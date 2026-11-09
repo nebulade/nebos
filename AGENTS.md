@@ -830,7 +830,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `@font-face` loads one regular TTF per family from a local path or HTTP URL
   (the browser fetches remote faces before layout).  The compatibility
   ladder is `testdata/browser/compat/`
-  (`make compat-serve`); pages 010–039 and 030a pass (036a needs the
+  (`make compat-serve`); pages 010–040 and 030a pass (036a needs the
   POST echo server).  Inline
   `<svg>` subtrees and closed `<details>` are skipped (not renderable), and
   `<video>` gets a placeholder box.  The default page canvas follows
@@ -1549,22 +1549,20 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     errors even though the static page renders.  CSS also lacks multiple
     background layers, `background-attachment`, 3D/perspective transforms
     and transformed text/descendants (`scale`/`rotate` paint the element box
-    and inline images; layout geometry is unchanged), sticky beyond the top
-    edge, border-radius clipping
+    and inline images; layout geometry is unchanged), border-radius clipping
     of descendant content, gradients/box-shadow/transitions (a gradient
     background falls back to its last solid colour), or CSS `color-mix`.
     A non-uniform `background-size` uses the width scale for both axes.
     CSS custom properties (`var()`), flex rows with wrap/grow/gap/justify/
-    align, two-track and
-    `repeat(auto-fit, minmax(...))` grids, inline-block runs, basic
-    proportional table columns, table rowspan/colspan/percentage columns and
-    inline SVG (`rect`, `line`, `path` with M/L/H/V, and `text`) are
+    align, two-track and `repeat(auto-fit, minmax(...))` grids, inline-block
+    runs, basic proportional table columns, table rowspan/colspan/percentage
+    columns and inline SVG (`rect`, `line`, `path` with M/L/H/V, and `text`) are
     supported.
     `position:fixed`/`absolute` boxes are deferred and painted above the
     flow; `z-index` sorts that deferred list; `position:relative` shifts
-    painting without moving flow, and `position:sticky` clamps against the
-    top edge (no bottom/container clamping).  `prefers-color-scheme` media
-    queries are ignored so the page's base palette is used.  Block
+    painting without moving flow, and `position:sticky` supports top and
+    bottom offsets and clamps to the containing block.  `prefers-color-scheme`
+    media queries are ignored so the page's base palette is used.  Block
     `width`/`max-width`/`min-width`, content-box `height` with `min`/`max`,
     `box-sizing: border-box`, `margin: 0 auto` and `calc(percent ± px)` work;
     percentage widths resolve against the containing block.  Float support

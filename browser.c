@@ -193,6 +193,7 @@ struct lay {
 	int y;
 	int line_x, line_y, line_h;
 	int line_left, line_right;
+	int parent_top;
 	int run_x;
 	int align;
 	int depth;
@@ -4387,6 +4388,7 @@ static void layout_block(struct lay *l, unsigned int node,
 			 unsigned short link)
 {
 	int old_left = l->left, old_right = l->right, old_align = l->align;
+	int saved_parent_top = l->parent_top;
 	int top, l0, r0;
 	int flow_y, flow_left, flow_right, positioned, relative, sticky, shifted;
 	int cbw, ml, mr, bl, br, pl, pr, bt, bb, pt, pb;
@@ -4538,16 +4540,40 @@ static void layout_block(struct lay *l, unsigned int node,
 		r0 = l0 + 8;
 	normal_top = top;
 	if (sticky) {
-		int stick = page_rect.y + 4 + (st->top_set ? st->top : 0);
+		if (st->top_set) {
+			int stick = page_rect.y + 4 + st->top;
 
-		if (normal_top < stick)
-			rel_dy += stick - normal_top;
+			if (normal_top < stick)
+				rel_dy += stick - normal_top;
+		} else if (st->bottom_set && block_h[node]) {
+			int stick = page_rect.y + page_rect.h - st->bottom -
+				    block_h[node];
+
+			if (normal_top > stick)
+				rel_dy += stick - normal_top;
+		}
+		if (l->draw && doc.nodes[node].parent < BR_MAX_NODES &&
+		    block_h[doc.nodes[node].parent]) {
+			unsigned int p = doc.nodes[node].parent;
+			int ptop = l->parent_top;
+			int pbottom = ptop + block_h[p];
+			int eh = block_h[node];
+			int moved_top = normal_top + rel_dy;
+			int moved_bottom = moved_top + eh;
+
+			if (moved_bottom > pbottom)
+				rel_dy -= moved_bottom - pbottom;
+			moved_top = normal_top + rel_dy;
+			if (moved_top < ptop)
+				rel_dy += ptop - moved_top;
+		}
 	}
 	if (shifted && l->draw) {
 		top += rel_dy;
 		l0 += rel_dx;
 		r0 += rel_dx;
 	}
+	l->parent_top = top;
 	if (l->draw && block_h[node] &&
 	    top < page_rect.y + page_rect.h &&
 	    top + block_h[node] > page_rect.y) {
@@ -4756,6 +4782,7 @@ static void layout_block(struct lay *l, unsigned int node,
 		l->left = flow_left;
 		l->right = flow_right;
 	}
+	l->parent_top = saved_parent_top;
 }
 
 
@@ -6419,6 +6446,7 @@ static int measure_page(int left, int right)
 	l->line_h = 0;
 	l->align = BR_ALIGN_LEFT;
 	l->float_active = 0;
+	l->parent_top = 0;
 	l->depth = 0;
 	l->nruns = 0;
 	l->space_pending = 0;
@@ -6472,6 +6500,7 @@ static void render_page(int left, int right, int y0)
 	l->line_h = 0;
 	l->align = BR_ALIGN_LEFT;
 	l->float_active = 0;
+	l->parent_top = 0;
 	l->depth = 0;
 	l->nruns = 0;
 	l->space_pending = 0;
