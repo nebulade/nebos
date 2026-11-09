@@ -1,7 +1,9 @@
 /* netlog: see netlog.h. */
 
 #include "net.h"
+#include "netcore.h"
 #include "netdev.h"
+#include "tcp.h"
 #include "timer.h"
 #include "netlog.h"
 
@@ -101,7 +103,8 @@ void netlog_flush(void)
 	static const char dropmsg[] = "[netlog: output dropped, buffer full]\n";
 	unsigned int i;
 
-	if (!enabled || netdev_in_use() || !netdev_mgmt())
+	if (!enabled || netdev_in_use() || tcp_client_count() != 0 ||
+	    net_stack_busy() || !netdev_mgmt())
 		return;
 
 	avail = pending();

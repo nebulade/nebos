@@ -224,8 +224,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   by skipping a queued process that is still marked running on another CPU.
   The **big kernel lock** (`bkl_*`) is a sleeping recursive mutex: every
   ring-3 syscall and every kernel thread takes it, voluntary block/sleep
-  points drop it (`sched_yield`), and long serial/network waits release it via
-  `bkl_pause()`/`bkl_resume()`.  A BKL holder is not timer-preempted, so it can
+  points drop it (`sched_yield`), and long serial/raw-network waits release it
+  via `bkl_pause()`/`bkl_resume()`.  A BKL holder is not timer-preempted, so it can
   safely be in the middle of kernel data structures.  Kernel threads are pinned
   to the BSP; user processes may run on any CPU.  The idle fallback uses
   `bkl_trylock()` (never blocks); the kworker and kernel commands take the BKL
@@ -544,11 +544,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   request to UDP port 123, three one-second tries, origin-timestamp
   validation and the reply's transmit timestamp converted from the 1900
   epoch to UTC.  `SYS_NTP_SYNC` exposes it to the Date & Time app; the
-  default server is `pool.ntp.org`, the service takes the NIC receiver for
-  the duration and is refused with `SYS_NTP_EBUSY` while another command
-  owns it.  `tcp.c/h` — a minimal TCP *client* (connect/send/recv/close, in-order
-  receive with an 8 KB receive queue so data arriving during a send is never
-  lost, one segment of retransmit; the caller owns the NIC).
+  default server is `pool.ntp.org`, the service takes the raw NIC receiver for
+  the duration and is refused with `SYS_NTP_EBUSY` while another raw command
+  or a TCP client is active.  `tcp.c/h` — a minimal TCP *client table*
+  (connect/send/recv/close, one connection per process, in-order receive with
+  a 4 KB queue per connection so data arriving during a send is never lost,
+  one segment of retransmit; `net_pump()` dispatches frames to every client).
   `curl` — the ring-3 command: `http://` or `https://` GET with DNS, ARP,
   a dumped status/headers/body, chunked decoding (redirects are followed,
   up to 5 hops); TLS 1.3 via `tls.c/h` + `tls_sha256.c`, `tls_chacha20.c`,
@@ -855,15 +856,19 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   so later visits to a bare domain go straight to its canonical scheme/host.
   Remote stylesheets are cached under `/share/bcss-*` for the current boot, so
   a reload or a fresh browser launch does not fetch the same CSS sheets again.
-  Images are fetched one per main-loop iteration (so text and scrolling stay
-  responsive) and only when their measured position is within the viewport
-  plus 160 px; deferred images are loaded as the page scrolls.  Network work
-  runs in a headless `curl __fetch` helper process (`ucmd_curl.c`): it writes
-  the raw body and a small metadata file
-  under `/share`, while the browser keeps drawing and scrolling its own
-  window.  The helper asks for identity encoding because inflating multi-MB
-  pages in the browser process stalled the UI; if a server still sends gzip,
-  the browser's inflate has a progress hook that pumps the UI.  Page, CSS and
+  Images are prefetched up to three at a time and only when their measured
+  position is within the viewport plus 160 px; deferred images are loaded as
+  the page scrolls.  Network work runs in up to `FETCH_WORKERS` (three)
+  headless `curl __serve` helper processes (`ucmd_curl.c`), each with its own
+  `/share/bfreqN`, `bfbodyN`, `bfmetaN` and `bfdoneN` files.  The browser
+  starts jobs, harvests completed ones from its main loop and decodes them,
+  so text and scrolling stay responsive while several TCP/TLS connections are
+  in flight; page/CSS/script fetches stay ordered.  Each helper keeps its own
+  TCP/TLS connection (TLS stays per-process), and workers are stopped when a
+  page finishes loading so raw commands can acquire the NIC.  The helper asks
+  for identity encoding because inflating multi-MB pages in the browser process
+  stalled the UI; if a server still sends gzip, the browser's inflate has a
+  progress hook that pumps the UI.  Page, CSS and
   image buffers come from the ring-3 libc heap; the DOM uses fixed static
   arenas (6144 nodes, 512 KB attributes, 4608 rules), and page bodies are
   capped at 2 MB with CSS sheets up to 832 KB (six sheets).  Each image gets
@@ -942,17 +947,28 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
 - **Network service**: `sys_net.c/h` — the NIC and the stack stay in the
   kernel; ring-3 commands get `SYS_NET_INFO`/config, the DNS, DHCP and NTP
   clients and the raw frame paths (`NET_TX/RX/DECODE/REPLY/LOOPBACK/REGS/RESET`), so
-  the packet-level commands ported unchanged.  The receiver is owned by one
-  process at a time (`netdev_acquire`): the background kexec watcher pauses
-  while a command owns it, and the reaper force-releases it if that process
+  the packet-level commands ported unchanged.  Packet-level commands take the
+  receiver exclusively through `netdev_acquire`; the background kexec watcher
+  pauses while one owns it, and the reaper force-releases it if that process
   dies (`sys_net_reap`, driven by `netdev_owner()`/`netdev_release_all()`).
-  The TCP client is exposed as `TCP_CONNECT/PEER_MSS/SEND/RECV/CLOSE` (one
-  connection at a time, `tcp.c` keeps the state) plus `NET_NEXT_HOP`/`NET_ARP`
-  for the route to the peer.  Calls that wait inside the stack (ARP, DNS,
-  DHCP, NTP, TCP) re-enable interrupts for the duration: the syscall stub enters
-  with them off, and the deadlines spin on `get_ticks_ms()` -- a frozen tick
-  counter would never satisfy them.  The netdev ownership already serializes
-  net users, so being preempted mid-wait is safe.
+  TCP clients do NOT take that lease: `tcp.c` keeps a table of up to
+  `TCP_CLIENT_MAX` (six) connections, one per process, each with its own 4 KB
+  receive queue and source port.  `TCP_CONNECT/PEER_MSS/SEND/RECV/CLOSE` keep
+  their ABI and look the connection up by calling pid; `NET_NEXT_HOP`/`NET_ARP`
+  provide the route to the peer.  Every stack syscall drains the NIC through
+  `net_pump()` (`netcore.c/h`), which dispatches each frame to the client
+  table, the WebDAV listener, a pending DNS query, the ARP cache and
+  `netkexec_capture_frame()`, and answers ARP/ICMP.  The pump runs under the
+  BKL, so the shared receive scratch and protocol state stay serialized; waits
+  yield with `process_sleep_ms()` and re-enable interrupts around driver TX
+  timeouts (the syscall stub enters with them off).  A raw acquire fails while
+  any TCP socket is open, and `SYS_TCP_CONNECT` fails while a raw owner exists;
+  DNS/ARP keep their direct-poll path when the caller is the raw owner.
+  `SYS_NET_ACQUIRE` is still the gate for `ping`/`netrecv`/`websrv`; DHCP and
+  NTP return busy while TCP clients are active.  The background netkexec
+  watcher and the netlog flush pause while a TCP socket or a stack DNS/ARP
+  operation is active (`net_stack_busy`), so they cannot steal the replies or
+  flood the small RX ring.
 
   The server side is the WebDAV command: `tcp.c` has a small listener (one
   active connection + 3 backlog/closing slots, SYN-ACK/RST, and a fast FIN that keeps
@@ -1119,8 +1135,9 @@ host tool (`netkexec_send.c`) sends the kernel then the gz rootfs as one
 stop-and-wait stream, the board acks every datagram with the next expected
 offset, verifies the 32-bit checksum, writes boot info for the staging tail
 and jumps.  `pack_size == 0` keeps the running rootfs.  ~480 KB takes a
-couple of seconds on a wired LAN.  While a net command owns the receiver
-(`netrecv`/`ping`/`netloop`) or a kexec is in progress, the auto-detect pauses.
+couple of seconds on a wired LAN.  While a raw command owns the receiver
+(`netrecv`/`ping`/`netloop`), a TCP client or stack DNS/ARP wait is active,
+or a kexec is in progress, the auto-detect pauses.
 
 The old `KXNU`/`KXEC` magics are deliberately not understood by this kernel
 (and it uses `KXN2`/`KXE2`), so a board still running a pre-rootfs build must
@@ -1154,7 +1171,9 @@ narrows it to one host (datagrams carry the broadcast MAC, so the board needs
 no ARP entry for it), `netconsole off`/`on` toggles it, and `netlog <text>`
 sends an ad-hoc line.  Nothing is sent before the NIC is up, the producer
 never blocks (a full buffer drops characters and reports it), and the flush
-pauses while a net command owns the receiver.  The producer path is
+pauses while a raw command owns the receiver or a TCP/stack network operation
+is active (its broadcast traffic would otherwise compete with the replies).
+The producer path is
 `netlog_char` (via `screen_putchar`/`serial_putc`) and is non-blocking;
 `SYS_NETLOG` is the direct-send command path — never call it from the WM or
 from any BKL holder, because a blocking NIC TX can wedge the whole board.
@@ -1497,7 +1516,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
 11. The BKL serializes all kernel execution: a long FAT/disk operation, a
     non-network driver wait or a big shadow-buffer operation can stall syscalls
     on the other CPUs for its duration.  `bkl_pause()`/`bkl_resume()` is used
-    for serial/network waits, the format raw-sector loop and the installer's
+    for serial/raw-network waits, the format raw-sector loop and the installer's
     target writes; the installer keeps the BKL only for its source-read burst
     so a USB source cannot be re-enumerated mid-read.
 12. Kernel threads (kworker, kexec/payload, kernel commands) are pinned to
@@ -1533,15 +1552,17 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     with 409 instead of silently truncating (two long names could otherwise
     collide and overwrite each other).  Use `/share` for long names.
 19. The WebDAV server and the packet-level net commands are mutually
-    exclusive: both need the single NIC receiver (`netdev_acquire`).  Starting
-    `websrv` while `ping`/`curl`/`netrecv` owns the NIC fails; kill the other
+    exclusive: both need the raw NIC receiver (`netdev_acquire`).  Starting
+    `websrv` while `ping`/`netrecv`/`host` owns the NIC fails; TCP clients
+    (`curl`, browser workers) also fail while `websrv` owns the raw lease, and
+    `websrv` cannot start while any TCP socket is open.  Kill the other
     command first.
 20. `/share` is RAM only: a reboot/kexec starts empty, and the 16 MB cap is
     charged against the 512 MB identity-mapped window.
 
 21. The TCP backlog's early-request buffers cost 8 KB of kernel BSS
     (8 slots x 1 KB), and the FAT listing cache another 5 KB.  The command
-    pack is out of the kernel now, so `_end` keeps ~170 KB of headroom below
+    pack is out of the kernel now, so `_end` keeps ~100 KB of headroom below
     the `0x90000` wall; the remaining limit is kernel code/buffers only.
 
 22. Browser limits: JavaScript runs inline and external classic scripts on
@@ -1612,11 +1633,12 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     cached bitmap on every repaint.  Lazy
     image loading uses the last measured positions; adding an image can
     reflow the content above it, and images below the viewport stay as
-    `[image]` until scrolled into range.  Each network fetch starts a
-    one-shot helper process and opens a fresh TCP/TLS connection (the
-    `uhttp` keep-alive path exists but the browser does not use it across
-    helper jobs), so many tiny resources have extra process/connection
-    overhead.  The helper deliberately requests identity encoding, so a page
+    `[image]` until scrolled into range.  The browser keeps up to three
+    `curl __serve` workers, each with its own TCP/TLS keep-alive connection
+    and private `/share/bf*N` files; images are prefetched in parallel and
+    decoded as jobs complete.  Page/CSS/script fetches stay ordered, and the
+    workers are stopped when a page finishes loading so their sockets do not
+    block raw commands.  The helper deliberately requests identity encoding, so a page
     that is only small when compressed can exceed the 2 MB page/832 KB CSS
     caps.  Video/audio elements are placeholders.  Bare `&` characters are
     consumed by the entity decoder instead of looping forever.  A page with

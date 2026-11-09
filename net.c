@@ -2,8 +2,10 @@
    Freestanding, no malloc; fixed-size buffers and a single configured IP. */
 
 #include "io.h"
+#include "netcore.h"
 #include "netdev.h"
 #include "net.h"
+#include "process.h"
 #include "timer.h"
 
 static unsigned char my_ip[4] = { 192, 168, 178, 240 };
@@ -421,9 +423,23 @@ static unsigned int arp_build_request(const unsigned char *my_mac,
 	return 42;
 }
 
-/* 1 + peer MAC if frame is an ARP reply from target_ip. */
-static int arp_parse_reply(const unsigned char *f, unsigned int len,
-			   const unsigned char *target_ip, unsigned char *mac)
+/* ---- ARP cache (shared by the stack pump and the raw poll path) ---- */
+
+#define ARP_CACHE_MAX    8
+#define ARP_CACHE_TTL_MS 60000
+
+struct arp_entry {
+	unsigned char ip[4];
+	unsigned char mac[6];
+	unsigned int  age_ms;
+	int           used;
+};
+
+static struct arp_entry arp_cache[ARP_CACHE_MAX];
+
+/* Sender address of an ARP reply.  Returns 1 and fills spa/sha. */
+static int arp_parse_sender(const unsigned char *f, unsigned int len,
+			    unsigned char spa[4], unsigned char sha[6])
 {
 	const unsigned char *a = f + 14;
 	unsigned int i;
@@ -432,14 +448,75 @@ static int arp_parse_reply(const unsigned char *f, unsigned int len,
 		return 0;
 	if ((((unsigned int)f[12] << 8) | f[13]) != ET_ARP)
 		return 0;
-	if ((((unsigned int)a[6] << 8) | a[7]) != 2)   /* opcode reply */
+	if (a[0] != 0 || a[1] != 1)                    /* htype Ethernet */
+		return 0;
+	if (a[2] != 0x08 || a[3] != 0x00)              /* ptype IPv4 */
 		return 0;
 	if (a[4] != 6 || a[5] != 4)
 		return 0;
-	if (!ip_eq(a + 14, target_ip))                 /* sender IP == target */
+	if (a[6] != 0 || a[7] != 2)                    /* opcode reply */
 		return 0;
 	for (i = 0; i < 6; i++)
-		mac[i] = a[8 + i];
+		sha[i] = a[8 + i];
+	for (i = 0; i < 4; i++)
+		spa[i] = a[14 + i];
+	return 1;
+}
+
+static void arp_cache_put(const unsigned char *ip, const unsigned char *mac)
+{
+	unsigned int i, oldest = 0;
+
+	for (i = 0; i < ARP_CACHE_MAX; i++) {
+		if (arp_cache[i].used && ip_eq(arp_cache[i].ip, ip)) {
+			oldest = i;
+			goto store;
+		}
+	}
+	for (i = 0; i < ARP_CACHE_MAX; i++) {
+		if (!arp_cache[i].used) {
+			oldest = i;
+			goto store;
+		}
+		if (arp_cache[i].age_ms < arp_cache[oldest].age_ms)
+			oldest = i;
+	}
+store:
+	for (i = 0; i < 4; i++)
+		arp_cache[oldest].ip[i] = ip[i];
+	for (i = 0; i < 6; i++)
+		arp_cache[oldest].mac[i] = mac[i];
+	arp_cache[oldest].age_ms = get_ticks_ms();
+	arp_cache[oldest].used = 1;
+}
+
+static int arp_cache_lookup(const unsigned char *ip, unsigned char mac[6])
+{
+	unsigned int i, j, now = get_ticks_ms();
+
+	for (i = 0; i < ARP_CACHE_MAX; i++) {
+		if (!arp_cache[i].used || !ip_eq(arp_cache[i].ip, ip))
+			continue;
+		if (now - arp_cache[i].age_ms > ARP_CACHE_TTL_MS) {
+			arp_cache[i].used = 0;
+			return 0;
+		}
+		for (j = 0; j < 6; j++)
+			mac[j] = arp_cache[i].mac[j];
+		return 1;
+	}
+	return 0;
+}
+
+/* Feed one received frame to the cache.  Returns 1 when it was an ARP
+ * reply (consumed), 0 otherwise. */
+int net_arp_input(const unsigned char *f, unsigned int len)
+{
+	unsigned char spa[4], sha[6];
+
+	if (!arp_parse_sender(f, len, spa, sha))
+		return 0;
+	arp_cache_put(spa, sha);
 	return 1;
 }
 
@@ -448,32 +525,68 @@ int net_arp_resolve(const unsigned char *dst_ip, unsigned char mac[6])
 	const struct netdev *nd = netdev_active();
 	unsigned char my_mac[6], my_ip[4];
 	unsigned char req[64];
-	unsigned char *rxbuf = netdev_rx_scratch();
 	unsigned int tries;
+	int raw;
 
+	if (arp_cache_lookup(dst_ip, mac))
+		return 0;
 	if (!nd || !nd->get_mac)
 		return -2;
+	raw = current_proc() && netdev_owner() == current_proc()->pid;
 	nd->get_mac(my_mac);
 	net_get_ip(my_ip);
+	if (!raw)
+		net_stack_enter();
 
 	for (tries = 0; tries < 3; tries++) {
 		unsigned int deadline = get_ticks_ms() + 1000;
 		unsigned int reqlen = arp_build_request(my_mac, my_ip,
 							dst_ip, req);
+		unsigned int flags = 0;
+		int tx;
 
-		if (nd->tx(req, reqlen) != 0)
+		/* A driver TX timeout spins on get_ticks_ms(); keep the PIT
+		 * alive even though the syscall gate entered with IF=0. */
+		if (!raw)
+			flags = net_irq_enter();
+		tx = nd->tx(req, reqlen);
+		if (!raw)
+			net_irq_exit(flags);
+		if (tx != 0) {
+			if (!raw)
+				net_stack_leave();
 			return -2;
+		}
 
 		while ((int)(get_ticks_ms() - deadline) < 0) {
-			int len = nd->rx(rxbuf, NETDEV_FRAME_MAX);
+			if (raw) {
+				unsigned char spa[4], sha[6];
+				int len = nd->rx(netdev_rx_scratch(),
+						 NETDEV_FRAME_MAX);
 
-			if (len < 0)
-				continue;
-			if (arp_parse_reply(rxbuf, (unsigned int)len,
-					    dst_ip, mac))
-				return 0;
+				if (len < 0)
+					continue;
+				if (arp_parse_sender(netdev_rx_scratch(),
+						     (unsigned int)len,
+						     spa, sha)) {
+					arp_cache_put(spa, sha);
+					if (ip_eq(spa, dst_ip)) {
+						arp_cache_lookup(dst_ip, mac);
+						return 0;
+					}
+				}
+			} else {
+				net_pump(8);
+				if (arp_cache_lookup(dst_ip, mac)) {
+					net_stack_leave();
+					return 0;
+				}
+				process_sleep_ms(1);
+			}
 		}
 	}
+	if (!raw)
+		net_stack_leave();
 	return -1;
 }
 

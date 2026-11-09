@@ -86,7 +86,6 @@ struct uhttp {
 	int eof;
 	int error;                      /* UHTTP_ERR_* once a read failed */
 	int connected;
-	int owns_nic;
 	int keepalive;                  /* reuse the TCP/TLS connection */
 	int peer_close;                 /* response asked to close it */
 

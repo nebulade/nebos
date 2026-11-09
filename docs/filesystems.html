@@ -327,10 +327,11 @@
 			<li><strong>No auth.</strong> This is a trusted-LAN service; <code>/share</code> is writable by anyone who can reach it.</li>
 		</ul>
 		<p>
-			The WebDAV server and the packet-level <code>ping</code>/<code>curl</code>/
-			<code>netrecv</code> commands are mutually exclusive: both need the
-			single NIC receiver. Starting <code>websrv</code> while another
-			command owns the receiver fails.
+			The WebDAV server still takes the raw NIC lease, so it is mutually
+			exclusive with packet-level commands and with TCP client connections
+			(<code>curl</code> and the browser workers).  Starting
+			<code>websrv</code> while another raw owner exists fails; TCP clients
+			fail to connect while it owns the receiver.
 		</p>
 	</section>
 

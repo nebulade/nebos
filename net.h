@@ -41,10 +41,15 @@ void net_set_dns(const unsigned char dns[4]);
  * known, else dst itself. */
 void net_next_hop(const unsigned char dst[4], unsigned char hop[4]);
 
-/* Resolve dst_ip's MAC by ARP (3 tries, 1 s apart), polling the active NIC.
+/* Resolve dst_ip's MAC by ARP (3 tries, 1 s apart), using a small cache.
  * Returns 0 on success, -1 when no reply arrived, -2 on transmit error.
- * The caller must own the NIC (netdev_acquire). */
+ * A raw owner (netdev_acquire) polls the NIC directly; stack users are driven
+ * by net_pump() and must not hold the raw lease. */
 int net_arp_resolve(const unsigned char *dst_ip, unsigned char mac[6]);
+
+/* Feed one received frame to the ARP cache.  Returns 1 when it was an ARP
+ * reply (consumed), 0 otherwise.  Called by net_pump(). */
+int net_arp_input(const unsigned char *frame, unsigned int len);
 
 const char *net_ethertype_name(unsigned short et);
 

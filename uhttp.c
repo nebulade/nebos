@@ -405,6 +405,8 @@ static int http_connect(struct uhttp *h)
 		return UHTTP_ERR_TIMEOUT;
 	if (rv == -2)
 		return UHTTP_ERR_REFUSED;
+	if (rv == -4)
+		return UHTTP_ERR_BUSY;
 	if (rv != 0)
 		return UHTTP_ERR_CONNECT;
 	h->connected = 1;
@@ -692,16 +694,13 @@ int uhttp_open(struct uhttp *h, const char *url, unsigned int flags,
 		reuse = 0;
 		if (h->connected)
 			transport_close(h);
-		if (!h->owns_nic) {
+		{
 			struct sys_netinfo ni;
 
 			if (u_syscall1(SYS_NET_INFO, (int)&ni) != 1)
 				return UHTTP_ERR_NIC;
 			if (u_syscall0(SYS_NET_CONFIGURED) != 1)
 				return UHTTP_ERR_IP;
-			if (u_syscall0(SYS_NET_ACQUIRE) != 0)
-				return UHTTP_ERR_BUSY;
-			h->owns_nic = 1;
 		}
 	}
 
@@ -886,10 +885,6 @@ void uhttp_close(struct uhttp *h)
 	if (h->keepalive && h->connected && !h->peer_close && !h->error)
 		return;
 	transport_close(h);
-	if (h->owns_nic) {
-		u_syscall0(SYS_NET_RELEASE);
-		h->owns_nic = 0;
-	}
 }
 
 const char *uhttp_error_string(int err)

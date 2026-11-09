@@ -23,7 +23,9 @@
 #include "io.h"
 #include "kexec.h"
 #include "net.h"
+#include "netcore.h"
 #include "netdev.h"
+#include "tcp.h"
 #include "process.h"
 #include "serial.h"
 #include "timer.h"
@@ -164,7 +166,8 @@ int netkexec_pending(void)
 {
 	const struct netdev *mgmt, *act;
 
-	if (kexec_busy || netdev_in_use())
+	if (kexec_busy || netdev_in_use() || tcp_client_count() != 0 ||
+	    net_stack_busy())
 		return 0;
 	if (have_header)
 		return 1;
@@ -336,6 +339,11 @@ void program_netkexec_main(void)
 {
 	if (!have_header) {
 		io_putstr("netkexec: no transfer pending\n");
+		kexec_busy = 0;
+		return;
+	}
+	if (tcp_client_count() != 0) {
+		io_putstr("netkexec: NIC busy (close network clients first)\n");
 		kexec_busy = 0;
 		return;
 	}

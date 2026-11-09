@@ -8,6 +8,7 @@
 #include "net.h"
 #include "process.h"
 #include "r8168.h"
+#include "tcp.h"
 static const struct netdev *const netdev_drivers[] = {
 	/* e1000e is the active test NIC; the ASIX is kept as the management
 	 * link by netdev_mgmt() even while e1000e is active. */
@@ -155,7 +156,7 @@ int netdev_select(const char *name)
 {
 	unsigned int i;
 
-	if (!name || !*name || busy)
+	if (!name || !*name || busy || tcp_client_count() != 0)
 		return -1;
 	while (*name == ' ')
 		name++;

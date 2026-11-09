@@ -3,16 +3,20 @@
  * The stack (net.c/dns.c/tcp.c) and the NIC drivers stay in the kernel; user
  * commands get the configuration, the DNS/DHCP clients and the raw frame
  * paths, so the packet-level commands (ping, pong, netrecv, ...) port over
- * their existing frame code.  The receiver is owned by one process at a time
- * (netdev_acquire/release): the background kexec watcher pauses while a
- * command owns it, and the reaper force-releases it if that process dies
- * (sys_net_reap). */
+ * their existing frame code.
+ *
+ * Packet-level commands take an exclusive raw lease (netdev_acquire); the
+ * background kexec watcher pauses while one owns the receiver, and the reaper
+ * releases it if that process dies.  TCP clients do NOT take that lease: each
+ * process may hold one connection in tcp.c, and every stack syscall drives
+ * the shared net_pump() so several apps can transfer concurrently. */
 
 #include "syscall.h"
 #include "dhcp.h"
 #include "dns.h"
 #include "io.h"
 #include "net.h"
+#include "netcore.h"
 #include "netdev.h"
 #include "netkexec.h"
 #include "netlog.h"
@@ -20,10 +24,6 @@
 #include "process.h"
 #include "tcp.h"
 #include "timer.h"
-
-/* One TCP connection at a time (the stack is single-connection, and the
- * receiver is owned by the process using it). */
-static struct tcp_conn tcp;
 
 /* Accepted server connection (NULL until SYS_TCP_ACCEPT returns one). */
 static struct tcp_conn *srv_conn;
@@ -65,6 +65,9 @@ void sys_net_reap(unsigned int pid)
 		tcp_srv_reset();
 		srv_conn = 0;
 	}
+	tcp_client_reap(pid);
+	dns_reap(pid);
+	net_stack_reap(pid);
 }
 
 int sys_net_info(struct sys_netinfo *out)
@@ -97,7 +100,7 @@ int sys_net_print_info(void)
 {
 	const struct netdev *nd = netdev_active();
 
-	if (!nd || !nd->print_info)
+	if (!nd || !nd->print_info || tcp_client_count() != 0)
 		return -1;
 	/* print_info reads the PHY via MDIC and can wait on the PHY/ME
 	 * semaphore; the syscall stub entered with interrupts off. */
@@ -117,7 +120,9 @@ int sys_net_acquire(void)
 {
 	if (owns_nic())
 		return 0;
-	if (netdev_in_use())
+	/* Raw commands consume every frame, so they cannot coexist with a
+	 * shared TCP client (whose data the pump must dispatch). */
+	if (netdev_in_use() || tcp_client_count() != 0)
 		return -1;
 	netdev_acquire();
 	return 0;
@@ -191,7 +196,7 @@ int sys_net_regs(void)
 {
 	const struct netdev *nd = netdev_active();
 
-	if (!nd || !nd->dump_regs)
+	if (!nd || !nd->dump_regs || tcp_client_count() != 0)
 		return -1;
 	net_enter();
 	nd->dump_regs();
@@ -204,6 +209,9 @@ int sys_net_reset(void)
 	const struct netdev *nd = netdev_active();
 
 	if (!nd || !nd->reset)
+		return -1;
+	if (tcp_client_count() != 0 ||
+	    (netdev_in_use() && !owns_nic()))
 		return -1;
 	/* Own the receiver for the whole reset, so the netlog kworker cannot
 	 * submit frames while the MAC and rings are being reinitialised. */
@@ -253,6 +261,8 @@ int sys_dhcp_run(unsigned int timeout_ms)
 {
 	int r;
 
+	if (netdev_in_use() || tcp_client_count() != 0)
+		return -1;
 	net_enter();
 	r = dhcp_run(timeout_ms);
 	net_exit();
@@ -268,12 +278,17 @@ int sys_dns_resolve(const char *name, unsigned char ip[4])
 {
 	int r;
 
-	if (!owns_nic())
+	/* A raw owner keeps its direct poll path; stack users share the pump.
+	 * Refuse only when another process owns the raw lease. */
+	if (netdev_in_use() && !owns_nic())
 		return -1;
-	net_enter();
-	r = dns_resolve(name, ip);
-	net_exit();
-	return r;
+	if (owns_nic()) {
+		net_enter();
+		r = dns_resolve(name, ip);
+		net_exit();
+		return r;
+	}
+	return dns_resolve(name, ip);
 }
 
 /* SNTP sync for ring-3 callers.  The service owns the receiver for the
@@ -291,6 +306,8 @@ int sys_ntp_sync(const char *server, unsigned int timeout_ms,
 	if (netdev_in_use()) {
 		if (netdev_owner() != pid)
 			return SYS_NTP_EBUSY;
+	} else if (tcp_client_count() != 0) {
+		return SYS_NTP_EBUSY;
 	} else {
 		netdev_acquire();
 		acquired = 1;
@@ -309,52 +326,28 @@ int sys_ntp_sync(const char *server, unsigned int timeout_ms,
 int sys_tcp_connect(const unsigned char mac[6], const unsigned char ip[4],
 		    unsigned int port)
 {
-	int r;
-
-	if (!owns_nic())
-		return -3;
-	net_enter();
-	r = tcp_connect(mac, ip, port, &tcp);
-	net_exit();
-	return r;
+	return tcp_client_connect(caller_pid(), mac, ip, port);
 }
 
 int sys_tcp_peer_mss(void)
 {
-	return (int)tcp.peer_mss;
+	return tcp_client_peer_mss(caller_pid());
 }
 
 int sys_tcp_send(const void *buf, unsigned int len)
 {
-	int r;
-
-	if (!owns_nic())
-		return -3;
-	net_enter();
-	r = tcp_send(&tcp, buf, len);
-	net_exit();
-	return r;
+	return tcp_client_send(caller_pid(), buf, len);
 }
 
 int sys_tcp_recv(void *buf, unsigned int max, unsigned int timeout_ms)
 {
-	int r;
-
-	if (!owns_nic())
-		return -2;
-	net_enter();
-	r = tcp_recv(&tcp, buf, max, get_ticks_ms() + timeout_ms);
-	net_exit();
-	return r;
+	return tcp_client_recv(caller_pid(), buf, max,
+			       get_ticks_ms() + timeout_ms);
 }
 
 void sys_tcp_close(void)
 {
-	if (!owns_nic())
-		return;
-	net_enter();
-	tcp_close(&tcp);
-	net_exit();
+	tcp_client_close(caller_pid());
 }
 
 /* ---- TCP server ---- */
@@ -470,12 +463,16 @@ int sys_net_arp(const unsigned char ip[4], unsigned char mac[6])
 {
 	int r;
 
-	if (!owns_nic())
+	/* Raw owners keep the direct poll path; stack users share the pump. */
+	if (netdev_in_use() && !owns_nic())
 		return -2;
-	net_enter();
-	r = net_arp_resolve(ip, mac);
-	net_exit();
-	return r;
+	if (owns_nic()) {
+		net_enter();
+		r = net_arp_resolve(ip, mac);
+		net_exit();
+		return r;
+	}
+	return net_arp_resolve(ip, mac);
 }
 
 int sys_net_configured(void)

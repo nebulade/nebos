@@ -10,17 +10,32 @@
 
 #include "io.h"
 #include "timer.h"
+#include "netcore.h"
 #include "netdev.h"
 #include "net.h"
+#include "process.h"
 #include "dns.h"
 
 #define DNS_PORT        53
 #define DNS_MAX_ANSWERS 4
 #define DNS_RETRY_MS    1000
 #define DNS_RETRIES     3
+#define DNS_WAIT_MS     5000
 
 /* Query buffer: 12-byte header + a 255-byte name + qtype/qclass. */
 static unsigned char query_buf[12 + 260 + 4];
+
+/* One query may be pending at a time.  Stack-mode resolvers hand received
+ * frames to dns_input() through net_pump(); a raw owner keeps its direct
+ * polling path because it consumes every frame itself. */
+static int dns_busy;
+static unsigned int dns_owner;
+static unsigned short dns_pending_id;
+static unsigned char dns_pending_server[4];
+static unsigned char dns_pending_ip[4];
+static unsigned char dns_pending_extra[DNS_MAX_ANSWERS][4];
+static unsigned int dns_pending_count;
+static int dns_pending_result;      /* 0 none, 1 answer, -1 failure */
 
 static void put_dec(unsigned int v)
 {
@@ -198,20 +213,86 @@ static int dns_parse(const unsigned char *frame, unsigned int len,
 	return *count > 0 ? 1 : 0;
 }
 
+/* Feed one frame to a pending stack-mode query.  Returns 1 when it was a
+ * reply to the pending query (consumed), 0 otherwise. */
+int dns_input(const unsigned char *frame, unsigned int len)
+{
+	int r;
+
+	if (!dns_busy || dns_pending_result)
+		return 0;
+	r = dns_parse(frame, len, dns_pending_id, dns_pending_server,
+		      dns_pending_ip, dns_pending_extra,
+		      &dns_pending_count);
+	if (r == 0)
+		return 0;
+	dns_pending_result = r > 0 ? 1 : -1;
+	return 1;
+}
+
+void dns_reap(unsigned int pid)
+{
+	if (dns_busy && dns_owner == pid) {
+		dns_busy = 0;
+		dns_owner = 0;
+		dns_pending_result = 0;
+	}
+}
+
+static void dns_print_answer(const char *name, const unsigned char *ip,
+			     const unsigned char extra[DNS_MAX_ANSWERS][4],
+			     unsigned int count)
+{
+	unsigned int i;
+
+	io_putstr("dns: ");
+	io_putstr(name);
+	io_putstr(" -> ");
+	put_ip(ip);
+	for (i = 1; i < count && i < DNS_MAX_ANSWERS; i++) {
+		io_putstr(", ");
+		put_ip(extra[i - 1]);
+	}
+	io_putchar('\n');
+}
+
 int dns_resolve(const char *name, unsigned char ip[4])
 {
 	unsigned char server[4], hop[4], server_mac[6];
 	unsigned char extra[DNS_MAX_ANSWERS][4];
-	unsigned char *rx_buf = netdev_rx_scratch();
 	const struct netdev *nd = netdev_active();
 	unsigned short id;
-	unsigned int sport, qlen, tries, count, i;
-	int r;
+	unsigned int sport, qlen, tries, count = 0, i;
+	unsigned int pid = current_proc() ? current_proc()->pid : 0;
+	unsigned int wait_start;
+	int raw, r = -1;
 
 	if (!nd) {
 		io_putstr("dns: no NIC found\n");
 		return -1;
 	}
+
+	raw = pid && netdev_owner() == pid;
+	if (!raw)
+		net_stack_enter();
+
+	/* One query in flight.  A second stack-mode resolver waits (and keeps
+	 * pumping TCP frames) until the first one finishes. */
+	wait_start = get_ticks_ms();
+	while (dns_busy && dns_owner != pid) {
+		if (raw ||
+		    (int)(get_ticks_ms() - (wait_start + DNS_WAIT_MS)) >= 0) {
+			if (!raw)
+				net_stack_leave();
+			return -1;
+		}
+		net_pump(8);
+		process_sleep_ms(1);
+	}
+	dns_busy = 1;
+	dns_owner = pid;
+	dns_pending_result = 0;
+	dns_pending_count = 0;
 
 	net_get_dns(server);
 	if (!(server[0] || server[1] || server[2] || server[3])) {
@@ -219,7 +300,7 @@ int dns_resolve(const char *name, unsigned char ip[4])
 		net_get_gateway(server);
 		if (!(server[0] || server[1] || server[2] || server[3])) {
 			io_putstr("dns: no resolver (run netdns <a.b.c.d>)\n");
-			return -1;
+			goto out;
 		}
 	}
 
@@ -239,7 +320,7 @@ int dns_resolve(const char *name, unsigned char ip[4])
 
 		if (n <= 0) {
 			io_putstr("dns: bad name\n");
-			return -1;
+			goto out;
 		}
 		qlen += (unsigned int)n;
 	}
@@ -249,51 +330,81 @@ int dns_resolve(const char *name, unsigned char ip[4])
 	query_buf[qlen++] = 1;
 
 	sport = 45000 + (id & 0x0FFF);
+	for (i = 0; i < 4; i++)
+		dns_pending_server[i] = server[i];
+	dns_pending_id = id;
 
 	net_next_hop(server, hop);
 	if (net_arp_resolve(hop, server_mac) != 0) {
 		io_putstr("dns: no ARP reply from ");
 		put_ip(hop);
 		io_putchar('\n');
-		return -1;
+		goto out;
 	}
 
 	for (tries = 0; tries < DNS_RETRIES; tries++) {
 		unsigned int deadline = get_ticks_ms() + DNS_RETRY_MS;
+		unsigned int flags;
+		int tx;
 
-		if (net_udp_send(server_mac, server, sport, DNS_PORT,
-				 query_buf, qlen) != 0) {
+		flags = net_irq_enter();
+		tx = net_udp_send(server_mac, server, sport, DNS_PORT,
+				  query_buf, qlen);
+		net_irq_exit(flags);
+		if (tx != 0) {
 			io_putstr("dns: send failed\n");
-			return -1;
+			goto out;
 		}
 
 		while ((int)(get_ticks_ms() - deadline) < 0) {
-			int len = nd->rx(rx_buf, NETDEV_FRAME_MAX);
+			if (raw) {
+				int len = nd->rx(netdev_rx_scratch(),
+						 NETDEV_FRAME_MAX);
 
-			if (len < 0)
-				continue;
-			r = dns_parse(rx_buf, (unsigned int)len, id, server,
-				      ip, extra, &count);
-			if (r < 0)
-				return -1;
-			if (r == 0)
-				continue;
-			io_putstr("dns: ");
-			io_putstr(name);
-			io_putstr(" -> ");
-			put_ip(ip);
-			for (i = 1; i < count && i < DNS_MAX_ANSWERS; i++) {
-				io_putstr(", ");
-				put_ip(extra[i - 1]);
+				if (len < 0)
+					continue;
+				r = dns_parse(netdev_rx_scratch(),
+					      (unsigned int)len, id, server,
+					      ip, extra, &count);
+				if (r < 0)
+					goto out;
+				if (r == 0)
+					continue;
+				dns_print_answer(name, ip, extra, count);
+				r = 0;
+				goto out;
 			}
-			io_putchar('\n');
-			return 0;
+			net_pump(8);
+			if (dns_pending_result > 0) {
+				for (i = 0; i < 4; i++)
+					ip[i] = dns_pending_ip[i];
+				for (i = 0; i < DNS_MAX_ANSWERS; i++) {
+					unsigned int j;
+
+					for (j = 0; j < 4; j++)
+						extra[i][j] =
+							dns_pending_extra[i][j];
+				}
+				count = dns_pending_count;
+				dns_print_answer(name, ip, extra, count);
+				r = 0;
+				goto out;
+			}
+			if (dns_pending_result < 0)
+				goto out;
+			process_sleep_ms(1);
 		}
 	}
 
 	io_putstr("dns: no reply from ");
 	put_ip(server);
 	io_putchar('\n');
-	return -1;
+out:
+	dns_busy = 0;
+	dns_owner = 0;
+	dns_pending_result = 0;
+	if (!raw)
+		net_stack_leave();
+	return r;
 }
 

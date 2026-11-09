@@ -33,12 +33,15 @@
 <main id="main" class="page">
 	<div class="page-head">
 		<p class="kicker">Networking</p>
-		<h1>A small stack with one receiver owner.</h1>
+		<h1>A small stack with a shared receive pump.</h1>
 		<p class="lede">
 			The NIC and the protocol stack live in the kernel; ring-3 commands
 			drive them through <code>SYS_NET_*</code> and <code>SYS_TCP_*</code>.
-			Only one process may own the receiver at a time, which keeps the
-			polled drivers and the single TCP connection simple.
+			Packet-level commands still take the receiver exclusively through
+			<code>SYS_NET_ACQUIRE</code>, while up to six processes can hold a
+			TCP client connection at the same time.  Every stack syscall drains
+			the NIC through <code>net_pump()</code>, so downloads overlap without
+			sharing one connection or one receive queue.
 		</p>
 		<div class="meta">
 			<span class="pill">ARP · ICMP · UDP · TCP</span>
@@ -68,10 +71,13 @@
 	<section id="stack">
 		<h2>Protocol stack</h2>
 		<p>
-			NebOS does not expose sockets. A ring-3 program asks the kernel for
-			info and configuration, acquires the receiver, then uses raw frame
-			paths or the single TCP connection. HTTP and TLS are libraries linked
-			into the command, not kernel services.
+			NebOS does not expose a general socket API. A ring-3 program asks the
+			kernel for info and configuration, then either acquires the receiver
+			for raw frame paths or opens one TCP client connection.  Each
+			connection has its own receive queue and is owned by one process;
+			<code>net_pump()</code> dispatches frames to every active client, the
+			WebDAV listener, a pending DNS query and the ARP cache. HTTP and TLS
+			are libraries linked into the command, not kernel services.
 		</p>
 
 		<figure class="figure">
@@ -101,14 +107,14 @@
 
 				<rect class="svg-box green" x="70" y="176" width="780" height="58" rx="9"/>
 				<text class="svg-text" x="92" y="201">SYS_NET_* · SYS_TCP_* · SYS_DNS_RESOLVE · SYS_DHCP_RUN · SYS_NTP_SYNC</text>
-				<text class="svg-sub" x="92" y="221">one receiver owner · interrupt-enabled waits</text>
+				<text class="svg-sub" x="92" y="221">raw owner for packet commands · shared net_pump for TCP/DNS/ARP</text>
 
 				<path class="svg-line green" d="M460 234v20"/>
 				<path class="svg-line green" d="M454 248l6 7 6-7"/>
 
 				<rect class="svg-box" x="70" y="256" width="780" height="58" rx="9"/>
 				<text class="svg-text" x="92" y="281">tcp.c · dns.c · dhcp.c</text>
-				<text class="svg-sub" x="92" y="301">TCP client + listener · one A query · DISCOVER/OFFER/REQUEST/ACK</text>
+				<text class="svg-sub" x="92" y="301">TCP client table + listener · one pending A query · DISCOVER/OFFER/REQUEST/ACK</text>
 
 				<path class="svg-line" d="M460 314v16"/>
 				<path class="svg-line" d="M454 324l6 7 6-7"/>
@@ -118,9 +124,9 @@
 			</svg>
 			<figcaption>
 				<strong>Thin kernel, thick command.</strong> The kernel owns
-				addressing, ARP, routing and the single TCP connection. HTTP, TLS
-				and WebDAV run in ring 3, so a protocol bug kills a command rather
-				than the kernel.
+				addressing, ARP, routing and the shared TCP client table. HTTP,
+				TLS and WebDAV run in ring 3, so a protocol bug kills a command
+				rather than the kernel.
 			</figcaption>
 		</figure>
 	</section>
@@ -224,18 +230,21 @@
 	<section id="tcp">
 		<h2>TCP</h2>
 		<p>
-			<span class="file">tcp.c</span> deliberately implements one client
-			connection, not a general socket layer: connect, send, receive and
-			close. An 8 KB receive queue lets data arriving during a send survive;
-			the window update is sent whenever the application drains the queue,
+			<span class="file">tcp.c</span> implements a small client table, not a
+			general socket layer: each process may hold one connect/send/receive/
+			close connection, and up to <code>TCP_CLIENT_MAX</code> (six)
+			connections can be active.  Every connection owns a 4 KB receive
+			queue, so one socket's data can never be read or reset by another.
+			The window update is sent whenever the application drains the queue,
 			so a full queue cannot deadlock until the peer's zero-window probe.
 		</p>
 		<ul>
+			<li><strong>Demultiplexing.</strong> <code>net_pump()</code> feeds every received frame to <code>tcp_client_input()</code>, which matches the destination IP and port pair and updates that connection's sequence state.</li>
 			<li><strong>MSS / window.</strong> Our MSS is 1460 bytes and the advertised window is 4 KB.</li>
 			<li><strong>Retransmit.</strong> A 500 ms retry timer with a small retry count carries the connection through loss; there is no full congestion-control state machine.</li>
 			<li><strong>Listener.</strong> The server side has one active connection plus three backlog/closing slots. SYN-ACK advertises a zero window while queued; a queued connection may hold 1 KB of early request, and the window opens when <code>tcp_srv_accept()</code> runs.</li>
 			<li><strong>Bursts.</strong> Responses go out in up to four-segment bursts with a cumulative ACK, rather than one segment per ACK.</li>
-			<li><strong>No keep-alive.</strong> With one active connection, an idle persistent connection would block the parallel connections Nautilus opens.</li>
+			<li><strong>No keep-alive.</strong> The WebDAV listener still has one active connection; an idle persistent connection would block the parallel connections Nautilus opens.  Client keep-alive is per helper process and does not hold the raw lease.</li>
 		</ul>
 		<p>
 			New SYNs and data are also handed to <code>tcp_srv_input()</code> from
@@ -274,10 +283,11 @@
 			exposes the DNS, DHCP and NTP clients and the TCP/HTTP helpers.
 		</p>
 		<ul>
-			<li><strong>One owner.</strong> <code>SYS_NET_ACQUIRE</code> takes the receiver for the calling process; the background kexec watcher pauses while a command owns it.</li>
-			<li><strong>Reaper safety.</strong> If the owner dies, <code>sys_net_reap</code> force-releases the receiver through <code>netdev_release_all()</code>.</li>
-			<li><strong>Wait semantics.</strong> ARP, DNS, DHCP, NTP and TCP waits re-enable interrupts for their duration and spin on <code>get_ticks_ms()</code>; the syscall stub enters with interrupts off.</li>
-			<li><strong>No sockets.</strong> The connection state lives in the kernel, one connection at a time; this is why the browser opens a fresh connection per fetch job.</li>
+			<li><strong>Raw owner.</strong> <code>SYS_NET_ACQUIRE</code> takes the receiver for a packet-level command; the background kexec watcher pauses while one owns it.  TCP clients do not take this lease, so they can run alongside each other.</li>
+			<li><strong>Mode gates.</strong> A raw acquire fails while any TCP client socket is open, and <code>SYS_TCP_CONNECT</code> fails while a raw owner exists.  This keeps packet commands and the shared pump from stealing each other's frames.</li>
+			<li><strong>Reaper safety.</strong> If a raw owner dies, <code>sys_net_reap</code> force-releases the receiver through <code>netdev_release_all()</code>; sockets and a pending DNS query owned by the dead process are closed separately.</li>
+			<li><strong>Wait semantics.</strong> Stack waits now yield with <code>process_sleep_ms()</code> and re-enable interrupts for driver TX timeouts; the syscall stub enters with interrupts off.</li>
+			<li><strong>One connection per process.</strong> The connection state lives in the kernel, keyed by the calling pid.  <code>SYS_TCP_CONNECT/SEND/RECV/CLOSE</code> keep their ABI, so uhttp and the TLS layer did not need a socket handle.</li>
 		</ul>
 	</section>
 
@@ -289,7 +299,10 @@
 			broadcasts; <code>netconsole host &lt;laptop-ip&gt;</code> narrows it,
 			<code>netconsole off</code>/<code>on</code> toggles it, and
 			<code>netlog &lt;text&gt;</code> sends an ad-hoc line. The producer
-			never blocks: a full buffer drops characters and reports it.
+			never blocks: a full buffer drops characters and reports it.  The
+			flush pauses while a raw command owns the receiver or a TCP/stack
+			operation is active, so its broadcast traffic cannot compete with
+			DNS/ARP replies.
 		</p>
 		<p>
 			<span class="file">netkexec.c</span> receives a new kernel/rootfs over
@@ -306,7 +319,7 @@
 		<ul>
 			<li><strong>curl</strong> — <code>http://</code> or <code>https://</code> GET with DNS, ARP, redirects (up to five hops), chunked decoding, status/headers/body dump and a TLS warning.</li>
 			<li><strong>uhttp</strong> — shared ring-3 HTTP/1.1 client used by curl and the browser: URL parsing, redirects, chunked decoding, timeouts and TLS.</li>
-			<li><strong>browser</strong> — runs network fetches in a headless <code>curl __fetch</code> helper that writes the body and metadata under <code>/share</code>, so the UI keeps drawing and scrolling. Each fetch opens a fresh connection.</li>
+			<li><strong>browser</strong> — runs network fetches in up to three headless <code>curl __serve</code> workers, each with its own request/body/meta files under <code>/share</code>.  Images are prefetched in parallel and decoded as jobs complete, so the UI keeps drawing and scrolling.  Each worker keeps its own TCP/TLS connection.</li>
 			<li><strong>websrv</strong> — the server side, speaking HTTP/1.1 + WebDAV over the TCP listener; see <a href="filesystems.html#webdav">Filesystems → WebDAV</a>.</li>
 		</ul>
 		<p>
@@ -328,7 +341,7 @@
 					<tr><td>TLS DRBG</td><td>Weak (RDTSC/ticks/MAC)</td><td>Not suitable for high-value secrets.</td></tr>
 					<tr><td>WebDAV</td><td>No authentication</td><td>Anyone on the LAN can read mounts and write <code>/share</code>.</td></tr>
 					<tr><td>NTP</td><td>Unauthenticated SNTP</td><td>Anyone who can answer for the server name can set the clock.</td></tr>
-					<tr><td>NIC ownership</td><td>One process at a time</td><td>Packet-level commands are mutually exclusive; a killed owner is force-released.</td></tr>
+					<tr><td>NIC ownership</td><td>Raw lease for packet commands; shared TCP client table</td><td>Raw commands are mutually exclusive; up to six processes can hold one TCP connection each.  A killed owner is force-released.</td></tr>
 					<tr><td>Kernel/user isolation</td><td>None (identity map)</td><td>A ring-3 bug can reach any mapped kernel page.</td></tr>
 				</tbody>
 			</table>
@@ -340,9 +353,10 @@
 		<ul class="filelist">
 			<li><code>netdev.c</code>, <code>netdev.h</code> — registry</li>
 			<li><code>e1000e.c</code>, <code>r8168.c</code>, <code>ne2000.c</code>, <code>asix.c</code></li>
-			<li><code>net.c</code>, <code>net.h</code> — ARP/ICMP/UDP/IP</li>
+			<li><code>net.c</code>, <code>net.h</code> — ARP cache/ICMP/UDP/IP</li>
+			<li><code>netcore.c</code>, <code>netcore.h</code> — shared receive pump and IRQ helpers</li>
 			<li><code>dhcp.c</code>, <code>dns.c</code>, <code>ntp.c</code></li>
-			<li><code>tcp.c</code>, <code>tcp.h</code> — client + listener</li>
+			<li><code>tcp.c</code>, <code>tcp.h</code> — client table + listener</li>
 			<li><code>tls.c</code>, <code>tls_*.c</code> — TLS 1.3</li>
 			<li><code>sys_net.c</code> — ring-3 service</li>
 			<li><code>netlog.c</code>, <code>netkexec.c</code></li>

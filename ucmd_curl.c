@@ -60,22 +60,20 @@ static const struct uhttp_hooks hooks = {
 
 /* ---- headless fetch helper for the browser ---------------------------- */
 
-#define FETCH_REQ   "/share/bfreq"
-#define FETCH_BODY  "/share/bfbody"
-#define FETCH_META  "/share/bfmeta"
-#define FETCH_DONE  "/share/bfdone"
-#define FETCH_POST  "/share/bfpost"
+#define FETCH_PATH_MAX 32
 #define FETCH_POST_MAX 4096u
 #define FETCH_MAX   (2u * 1024u * 1024u)
 
-static unsigned int c_len(const char *s)
-{
-	unsigned int n = 0;
-
-	while (s && s[n])
-		n++;
-	return n;
-}
+/* Each browser worker gets its own set of /share files; slot -1 keeps the
+ * historical single-helper names for the one-shot __fetch mode. */
+struct fetch_paths {
+	char req[FETCH_PATH_MAX];
+	char body[FETCH_PATH_MAX];
+	char meta[FETCH_PATH_MAX];
+	char done[FETCH_PATH_MAX];
+	char post[FETCH_PATH_MAX];
+};
+static struct fetch_paths fp;
 
 static void app_ch(char *d, unsigned int *n, char c, unsigned int cap)
 {
@@ -103,6 +101,31 @@ static void app_dec(char *d, unsigned int *n, unsigned int v, unsigned int cap)
 		app_ch(d, n, tmp[i - 1 - j], cap);
 }
 
+static void fetch_paths_init(int slot)
+{
+	unsigned int n = 0;
+
+	app_str(fp.req, &n, "/share/bfreq", sizeof(fp.req));
+	if (slot >= 0)
+		app_dec(fp.req, &n, (unsigned int)slot, sizeof(fp.req));
+	n = 0;
+	app_str(fp.body, &n, "/share/bfbody", sizeof(fp.body));
+	if (slot >= 0)
+		app_dec(fp.body, &n, (unsigned int)slot, sizeof(fp.body));
+	n = 0;
+	app_str(fp.meta, &n, "/share/bfmeta", sizeof(fp.meta));
+	if (slot >= 0)
+		app_dec(fp.meta, &n, (unsigned int)slot, sizeof(fp.meta));
+	n = 0;
+	app_str(fp.done, &n, "/share/bfdone", sizeof(fp.done));
+	if (slot >= 0)
+		app_dec(fp.done, &n, (unsigned int)slot, sizeof(fp.done));
+	n = 0;
+	app_str(fp.post, &n, "/share/bfpost", sizeof(fp.post));
+	if (slot >= 0)
+		app_dec(fp.post, &n, (unsigned int)slot, sizeof(fp.post));
+}
+
 static void fetch_fail(unsigned int status, int err, const char *ctype,
 		       const char *enc, const char *final)
 {
@@ -116,7 +139,7 @@ static void fetch_fail(unsigned int status, int err, const char *ctype,
 	app_str(meta, &n, ctype ? ctype : "", sizeof(meta)); app_ch(meta, &n, '\n', sizeof(meta));
 	app_str(meta, &n, final ? final : "", sizeof(meta)); app_ch(meta, &n, '\n', sizeof(meta));
 	app_dec(meta, &n, 0, sizeof(meta)); app_ch(meta, &n, '\n', sizeof(meta));
-	u_syscall3(SYS_WRITE_FILE, (int)FETCH_META, (int)meta, (int)n);
+	u_syscall3(SYS_WRITE_FILE, (int)fp.meta, (int)meta, (int)n);
 }
 
 static void write_meta(unsigned int seq, int with_seq, struct uhttp *h,
@@ -136,7 +159,7 @@ static void write_meta(unsigned int seq, int with_seq, struct uhttp *h,
 	app_str(meta, &n, h->resp.content_type, sizeof(meta)); app_ch(meta, &n, '\n', sizeof(meta));
 	app_str(meta, &n, h->resp.final_url, sizeof(meta)); app_ch(meta, &n, '\n', sizeof(meta));
 	app_dec(meta, &n, body_len, sizeof(meta)); app_ch(meta, &n, '\n', sizeof(meta));
-	u_syscall3(SYS_WRITE_FILE, (int)FETCH_META, (int)meta, (int)n);
+	u_syscall3(SYS_WRITE_FILE, (int)fp.meta, (int)meta, (int)n);
 }
 
 /* Fetch one URL through a possibly reused keep-alive connection. */
@@ -190,13 +213,15 @@ static void fetch_once(void)
 {
 	static struct uhttp h;
 	char req[768];
+
+	fetch_paths_init(-1);
 	unsigned char *buf;
 	unsigned int cap = 0;
 	unsigned int body_len = 0, body_trunc = 0;
 	unsigned int i;
 	int rn, err = 0;
 
-	rn = u_syscall3(SYS_READ_FILE, (int)FETCH_REQ, (int)req,
+	rn = u_syscall3(SYS_READ_FILE, (int)fp.req, (int)req,
 			(int)(sizeof(req) - 1));
 	if (rn <= 0)
 		u_exit(1);
@@ -227,7 +252,7 @@ static void fetch_once(void)
 	h.user_agent = "Mozilla/5.0 (X11; Linux i686) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
 	helper_fetch(&h, req + i, cap, 0, 0, buf, &body_len, &body_trunc, &err);
 	if (body_len)
-		u_syscall3(SYS_WRITE_FILE, (int)FETCH_BODY, (int)buf,
+		u_syscall3(SYS_WRITE_FILE, (int)fp.body, (int)buf,
 			   (int)body_len);
 	write_meta(0, 0, &h, err, body_len, body_trunc);
 	uhttp_close(&h);
@@ -239,12 +264,26 @@ static void fetch_once(void)
  * (reusing the same TCP/TLS connection whenever the host is unchanged) and
  * publish body + meta + a small done marker.  Idle instances exit and
  * release the NIC after ten seconds. */
-static void fetch_serve(void)
+static void fetch_serve(const char *arg)
 {
 	static struct uhttp h;
 	char req[768];
 	unsigned char *buf, *post;
 	unsigned int last_seq = 0, idle = 0;
+	int slot = -1;
+
+	while (arg && *arg == ' ')
+		arg++;
+	if (arg && !strncmp(arg, "__serve", 7))
+		arg += 7;
+	while (arg && *arg == ' ')
+		arg++;
+	if (arg && *arg >= '0' && *arg <= '9') {
+		slot = 0;
+		while (*arg >= '0' && *arg <= '9')
+			slot = slot * 10 + (*arg++ - '0');
+	}
+	fetch_paths_init(slot);
 
 	buf = (unsigned char *)malloc(FETCH_MAX);
 	post = (unsigned char *)malloc(FETCH_POST_MAX);
@@ -264,7 +303,7 @@ static void fetch_serve(void)
 		char *url;
 		int rn, err = 0;
 
-		rn = u_syscall3(SYS_READ_FILE, (int)FETCH_REQ, (int)req,
+		rn = u_syscall3(SYS_READ_FILE, (int)fp.req, (int)req,
 				(int)(sizeof(req) - 1));
 		if (rn <= 0) {
 			url = 0;
@@ -314,7 +353,7 @@ static void fetch_serve(void)
 
 			if (post_len > FETCH_POST_MAX)
 				post_len = FETCH_POST_MAX;
-			pn = u_syscall3(SYS_READ_FILE, (int)FETCH_POST,
+			pn = u_syscall3(SYS_READ_FILE, (int)fp.post,
 					(int)post, (int)FETCH_POST_MAX);
 			if (pn < 0)
 				pn = 0;
@@ -327,11 +366,11 @@ static void fetch_serve(void)
 		helper_fetch(&h, url, cap, is_post ? (char *)post : 0, post_len,
 			     buf, &body_len, &body_trunc, &err);
 		if (body_len)
-			u_syscall3(SYS_WRITE_FILE, (int)FETCH_BODY, (int)buf,
+			u_syscall3(SYS_WRITE_FILE, (int)fp.body, (int)buf,
 				   (int)body_len);
 		write_meta(seq, 1, &h, err, body_len, body_trunc);
 		app_dec(done, &dn, seq, sizeof(done));
-		u_syscall3(SYS_WRITE_FILE, (int)FETCH_DONE, (int)done, (int)dn);
+		u_syscall3(SYS_WRITE_FILE, (int)fp.done, (int)done, (int)dn);
 
 		if (err || body_trunc || h.peer_close || is_post) {
 			h.keepalive = 0;
@@ -359,11 +398,15 @@ void _start(const char *arg)
 	unsigned int total = 0;
 	int rv;
 
-	if (arg && c_len(arg) == 7 && arg[0] == '_' && arg[1] == '_') {
-		if (arg[2] == 'f')
+	if (arg && arg[0] == '_' && arg[1] == '_') {
+		if (!strncmp(arg, "__fetch", 7)) {
 			fetch_once();
-		else if (arg[2] == 's')
-			fetch_serve();
+			u_exit(0);
+		}
+		if (!strncmp(arg, "__serve", 7)) {
+			fetch_serve(arg);
+			u_exit(0);
+		}
 	}
 	if (!arg || !arg[0]) {
 		u_puts("curl: usage curl <http|https://host[:port]/[path]>\n");
