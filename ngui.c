@@ -32,12 +32,6 @@ static unsigned int slen(const char *s)
 	return n;
 }
 
-/* Secret fields are measured and painted from a '*' mask: the real text is
- * swapped out for everything except the edit loop, so the caret, selection
- * and click positions all follow the masked width. */
-static char secret_save[NGUI_INPUT_MAX];
-static struct ngui_input *secret_owner;
-
 static void scopy(char *dst, const char *src, unsigned int cap)
 {
 	unsigned int i = 0;
@@ -1179,14 +1173,14 @@ void ngui_input_set(struct ngui_input *in, const char *s)
 void ngui_input_value(const struct ngui_input *in, char *out,
 		      unsigned int max)
 {
-	const char *src;
 	unsigned int i;
 
 	if (!in || !out || !max)
 		return;
-	src = (in->secret && in == secret_owner) ? secret_save : in->text;
-	for (i = 0; src[i] && i + 1 < max; i++)
-		out[i] = src[i];
+	/* ngui_text_input() unmasks a secret field again after drawing, so
+	 * in->text is the real value between calls. */
+	for (i = 0; in->text[i] && i + 1 < max; i++)
+		out[i] = in->text[i];
 	out[i] = '\0';
 }
 
@@ -1399,11 +1393,12 @@ static void input_scroll_to_cursor(struct ngui *ui, struct ngui_input *in,
 /* Secret fields are measured and painted from a '*' mask: the real text is
  * swapped out for everything except the edit loop, so the caret, selection
  * and click positions all follow the masked width. */
+static char secret_save[NGUI_INPUT_MAX];
+
 static void secret_mask(struct ngui_input *in)
 {
 	unsigned int i;
 
-	secret_owner = in;
 	for (i = 0; i <= in->len && i < NGUI_INPUT_MAX; i++) {
 		secret_save[i] = in->text[i];
 		in->text[i] = i < in->len ? '*' : '\0';

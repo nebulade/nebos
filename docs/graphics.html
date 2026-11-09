@@ -143,15 +143,15 @@
 			and battery percentage, plus draggable
 			terminal and canvas windows with a title bar and close button.
 			Click-to-focus, drag-by-title-bar and close are routed through the
-			same pointer path. The right-aligned date/time text is also a
-			target: it highlights on hover and opens the Date &amp; Time editor
-			(<code>bin/settime</code>) on a click. To its left, a network status
-			icon shows a cable for wired Ethernet, signal bars for a connected
-			WiFi link, a USB mark for RNDIS tethering, or a red X when no link
-			is up. Clicking it opens the anchored <code>bin/netmenu</code>
-			window: present NICs can be selected (then DHCP runs), and scanned
-			WiFi networks can be joined, asking for the WPA2 passphrase first
-			when the AP requires one.
+			same pointer path. At the far right, a network status icon shows a
+			cable for wired Ethernet, signal bars for a connected WiFi link, a
+			USB mark for RNDIS tethering, or a red X when no link is up;
+			clicking it opens the anchored <code>bin/netmenu</code> window.
+			Present NICs can be selected (then DHCP runs), and scanned WiFi
+			networks can be joined, asking for the WPA2 passphrase first when
+			the AP requires one. The right-aligned date/time text sits to the
+			icon's left and is also a target: it highlights on hover and opens
+			the Date &amp; Time editor (<code>bin/settime</code>) on a click.
 		</p>
 		<p>
 			The WM is the ring-3 process loaded from

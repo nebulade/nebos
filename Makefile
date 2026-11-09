@@ -68,7 +68,7 @@ EFI_LDFLAGS = -nostdlib -Wl,--subsystem,10 -Wl,-e,efi_main \
 
 .PHONY: all clean run run-smp run-floppy run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-ahci test-usb test-install run-serial floppy usb uefi run-uefi test-uefi flash dev net-dev cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-font test-font-asan test-touchpad test-chat test-chat-e2e fonts kernel-dev kernel-net-dev rootfs
 
-all: floppy.img usb.img final.bin root.img
+all: floppy.img usb.img final.bin root.img image.bin
 
 boot.o: boot.S
 	$(AS) $(ASFLAGS) -o $@ $<

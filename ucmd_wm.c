@@ -418,6 +418,22 @@ static void draw_bar(void)
 		bar_clock_w = 0;
 		bar_net_x = -1;
 		bar_net_w = 0;
+		/* The network status is the rightmost item, so it survives
+		 * narrow screens and a full temperature/battery cluster. */
+		{
+			int nx = right - BAR_NET_W;
+
+			if (nx >= min_x) {
+				if (bar_net_hot)
+					usurf_fill(&screen, nx - 3, 2,
+						   BAR_NET_W + 6,
+						   WM_BAR_H - 4, 0x3A3A55u);
+				bar_draw_net_icon(nx, BAR_NET_Y);
+				bar_net_x = nx;
+				bar_net_w = BAR_NET_W;
+				right = nx - 8;
+			}
+		}
 		if (u_rtc_datetime(dt, sizeof(dt)) == 0) {
 			int tw = (int)usurf_text_width(&screen, dt);
 			int tx = right - tw;
@@ -479,19 +495,6 @@ static void draw_bar(void)
 					   ac_color(bar_ac_online), 0, 0,
 					   fbw, WM_BAR_H);
 				right = ax - 8;
-			}
-		}
-		{
-			int nx = right - BAR_NET_W;
-
-			if (nx >= min_x) {
-				if (bar_net_hot)
-					usurf_fill(&screen, nx - 3, 2,
-						   BAR_NET_W + 6,
-						   WM_BAR_H - 4, 0x3A3A55u);
-				bar_draw_net_icon(nx, BAR_NET_Y);
-				bar_net_x = nx;
-				bar_net_w = BAR_NET_W;
 			}
 		}
 	}

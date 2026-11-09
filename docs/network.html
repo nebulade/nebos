@@ -152,7 +152,9 @@
 			DHCP. The same window lists scanned WiFi networks; selecting a WPA2
 			network asks for the passphrase and starts the existing
 			<code>wifi</code> supplicant, which opens the data port and runs DHCP
-			itself.
+			itself. Mesh/repeater BSSIDs sharing one SSID are collapsed to the
+			strongest entry (the active BSSID wins when connected), and hidden
+			SSIDs are omitted because the menu cannot join them.
 		</p>
 		<p>
 			<span class="file">rndis.c</span> is the USB tethering path, not a

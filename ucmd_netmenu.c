@@ -99,6 +99,7 @@ static char *sput(char *p, const char *s)
 {
 	while (s && *s)
 		*p++ = *s++;
+	*p = '\0';
 	return p;
 }
 
@@ -269,6 +270,48 @@ static void sort_bss(void)
 		}
 }
 
+static int same_ssid(const struct sys_wifi_bss *a,
+		     const struct sys_wifi_bss *b)
+{
+	unsigned int i;
+
+	if (a->ssid_len == 0 || a->ssid_len != b->ssid_len)
+		return 0;
+	for (i = 0; i < a->ssid_len; i++)
+		if (a->ssid[i] != b->ssid[i])
+			return 0;
+	return 1;
+}
+
+/* Mesh/repeater setups often advertise one SSID from several BSSIDs.  The
+ * list is RSSI-sorted, so keep the strongest entry of each SSID/security
+ * pair (or the active BSSID when one of them is the current connection).
+ * Hidden-SSID entries are dropped: the menu cannot join them anyway. */
+static void filter_bss(void)
+{
+	int i, j, out = 0;
+
+	for (i = 0; i < nbss; i++) {
+		int dup = -1;
+
+		if (bss[i].ssid_len == 0)
+			continue;
+		for (j = 0; j < out; j++)
+			if (bss[i].security == bss[j].security &&
+			    same_ssid(&bss[i], &bss[j])) {
+				dup = j;
+				break;
+			}
+		if (dup < 0) {
+			bss[out++] = bss[i];
+		} else if (bss_is_active(&bss[i]) &&
+			   !bss_is_active(&bss[dup])) {
+			bss[dup] = bss[i];
+		}
+	}
+	nbss = out;
+}
+
 static void start_scan(void)
 {
 	int r;
@@ -317,6 +360,7 @@ static void poll_scan(void)
 	}
 	nbss = n;
 	sort_bss();
+	filter_bss();
 	if (nbss == 0)
 		set_status("No WiFi networks found", 1);
 	else
