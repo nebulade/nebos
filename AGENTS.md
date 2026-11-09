@@ -820,7 +820,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `text-transform: uppercase`, `display`, explicit/percentage block
   `width`/`height` with `min`/`max` and `box-sizing: border-box`,
   `margin: 0 auto`, `calc(percent ± px)` in widths, margins/padding,
-  heights and min/max, `white-space: nowrap`,
+  heights and min/max, `overflow: hidden` box clipping, `white-space: nowrap`,
   `position: relative`/`absolute`/`fixed`/`sticky`, `right`/`bottom`,
   `z-index`, `transform: translate`/`scale`/`rotate` with
   `transform-origin` (paint-time box and inline-image transforms), flex rows
@@ -831,7 +831,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `@font-face` loads one regular TTF per family from a local path or HTTP URL
   (the browser fetches remote faces before layout).  The compatibility
   ladder is `testdata/browser/compat/`
-  (`make compat-serve`); pages 010–042 and 030a pass (036a needs the
+  (`make compat-serve`); pages 010–044 and 030a pass (036a needs the
   POST echo server).  Inline
   `<svg>` subtrees and closed `<details>` are skipped (not renderable), and
   `<video>` gets a placeholder box.  The default page canvas follows
@@ -1562,7 +1562,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     supported.
     `position:fixed`/`absolute` boxes are deferred and painted above the
     flow; `z-index` sorts that deferred list; `position:relative` shifts
-    painting without moving flow, and `position:sticky` supports top and
+    painting without moving flow (and joins the deferred stack when it has a
+    z-index), and `position:sticky` supports top and
     bottom offsets and clamps to the containing block.  `prefers-color-scheme`
     media queries are ignored so the page's base palette is used.  Block
     `width`/`max-width`/`min-width`, content-box `height` with `min`/`max`,
