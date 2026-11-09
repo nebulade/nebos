@@ -143,6 +143,8 @@ struct br_style {
 	unsigned short line_h_px;   /* absolute px, 0 = default */
 	signed short mt, mb, ml, mr;
 	signed short pt, pb, pl, pr;
+	/* mt, mr, mb, ml, pt, pr, pb, pl: 0 px, 1 %, 2 em, 3 rem, 4 auto */
+	unsigned char mp_unit[8];
 };
 
 struct br_node {
@@ -264,6 +266,7 @@ int  br_tag_is_void(unsigned int tag);
 const char *br_tag_name(unsigned int tag);
 unsigned int br_tag_from_name(const char *name);
 const char *br_bg_image_url(unsigned int idx);
+unsigned int br_root_font_px(void);
 
 /* Runtime DOM helpers used by the JavaScript bindings.  br_find_id returns
  * node + 1 (0 means no match); br_text_content concatenates the subtree's

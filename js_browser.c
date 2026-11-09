@@ -998,13 +998,18 @@ static void node_queryselectorall(js_State *state)
 
 static void node_getrect(js_State *state)
 {
+	unsigned int node = node_of(js_currentfunctiondata(state));
+	int x = 0, y = 0, w = 0, h = 0;
+
+	if (host.rect)
+		host.rect(node, &x, &y, &w, &h);
 	js_newobject(state);
-	js_pushnumber(state, 0); js_setproperty(state, -2, "top");
-	js_pushnumber(state, 0); js_setproperty(state, -2, "left");
-	js_pushnumber(state, 0); js_setproperty(state, -2, "right");
-	js_pushnumber(state, 0); js_setproperty(state, -2, "bottom");
-	js_pushnumber(state, 0); js_setproperty(state, -2, "width");
-	js_pushnumber(state, 0); js_setproperty(state, -2, "height");
+	js_pushnumber(state, y); js_setproperty(state, -2, "top");
+	js_pushnumber(state, x); js_setproperty(state, -2, "left");
+	js_pushnumber(state, x + w); js_setproperty(state, -2, "right");
+	js_pushnumber(state, y + h); js_setproperty(state, -2, "bottom");
+	js_pushnumber(state, w); js_setproperty(state, -2, "width");
+	js_pushnumber(state, h); js_setproperty(state, -2, "height");
 }
 
 static void node_noop(js_State *state)
@@ -1224,18 +1229,25 @@ static int node_has(js_State *state, void *p, const char *name)
 		{ push_func_data(state, "removeEventListener", node_noop, 2, node + 1); return 1; }
 	if (!strcmp(name, "dispatchEvent"))
 		{ push_func_data(state, "dispatchEvent", node_noop, 1, node + 1); return 1; }
-	if (!strcmp(name, "getBoundingClientRect")) {
-		node_getrect(state);
-		return 1;
-	}
+	if (!strcmp(name, "getBoundingClientRect"))
+		{ push_func_data(state, "getBoundingClientRect", node_getrect, 0, node + 1); return 1; }
 	if (!strcmp(name, "getClientRects")) {
 		js_newarray(state);
 		return 1;
 	}
 	if (!strcmp(name, "offsetWidth") || !strcmp(name, "offsetHeight") ||
 	    !strcmp(name, "clientWidth") || !strcmp(name, "clientHeight") ||
-	    !strcmp(name, "scrollWidth") || !strcmp(name, "scrollHeight") ||
-	    !strcmp(name, "scrollTop") || !strcmp(name, "scrollLeft")) {
+	    !strcmp(name, "scrollWidth") || !strcmp(name, "scrollHeight")) {
+		int x = 0, y = 0, w = 0, h = 0;
+
+		if (host.rect)
+			host.rect(node, &x, &y, &w, &h);
+		js_pushnumber(state, (!strcmp(name, "offsetHeight") ||
+				      !strcmp(name, "clientHeight") ||
+				      !strcmp(name, "scrollHeight")) ? h : w);
+		return 1;
+	}
+	if (!strcmp(name, "scrollTop") || !strcmp(name, "scrollLeft")) {
 		js_pushnumber(state, 0);
 		return 1;
 	}

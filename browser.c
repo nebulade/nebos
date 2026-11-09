@@ -89,6 +89,15 @@ static struct br_doc doc;
 static struct br_image images[BR_MAX_IMAGES];
 static int image_count;
 
+/* Painted border boxes, in page/screen coordinates (layout starts at
+ * page_rect.y + 4 - scroll).  getBoundingClientRect() subtracts page_rect. */
+struct br_layout_box {
+	int x, y;
+	int w, h;
+	unsigned char valid;
+};
+static struct br_layout_box layout_boxes[BR_MAX_NODES];
+
 /* Images are loaded one per main-loop iteration so the parsed page stays
  * interactive while a slow network/TLS fetch or 4K decode is in progress. */
 static int preload_active;
@@ -162,6 +171,9 @@ struct lay_run {
 	unsigned short w;
 	unsigned char font_px, bold, italic, mono, underline;
 	unsigned char has_lit;
+	unsigned int form;          /* node + 1, 0 = not a control */
+	unsigned char form_kind;
+	unsigned char form_disabled;
 };
 
 struct lay {
@@ -182,6 +194,176 @@ struct hit {
 	int x, y, w, h;
 	unsigned short node;
 };
+
+/* Live form state; the DOM attributes stay the initial/default value. */
+#define FORM_MAX       64
+#define FORM_VALUE_MAX 63
+enum {
+	FORM_TEXT, FORM_PASSWORD, FORM_CHECKBOX, FORM_RADIO,
+	FORM_BUTTON, FORM_SUBMIT, FORM_RESET, FORM_SELECT, FORM_TEXTAREA
+};
+struct form_state {
+	unsigned int node;
+	char value[FORM_VALUE_MAX + 1];
+	unsigned char len, caret, checked, selected, used;
+};
+static struct form_state form_states[FORM_MAX];
+static unsigned int form_focus;
+
+static unsigned int s_len(const char *s);
+static int s_eq(const char *a, const char *b);
+static void form_key(int k);
+
+static int form_disabled(unsigned int node)
+{
+	struct br_node *n = &doc.nodes[node];
+
+	if (n->attr_flags & BR_ATTR_DISABLED)
+		return 1;
+	return br_find_attr(&doc, node, "disabled") != 0;
+}
+
+static int form_kind_of(unsigned int node)
+{
+	const char *type = br_type(&doc, node);
+
+	if (doc.nodes[node].tag == BR_TAG_TEXTAREA)
+		return FORM_TEXTAREA;
+	if (doc.nodes[node].tag == BR_TAG_SELECT)
+		return FORM_SELECT;
+	if (doc.nodes[node].tag == BR_TAG_BUTTON) {
+		if (s_eq(type, "reset"))
+			return FORM_RESET;
+		if (s_eq(type, "button"))
+			return FORM_BUTTON;
+		return FORM_SUBMIT;
+	}
+	if (s_eq(type, "password"))
+		return FORM_PASSWORD;
+	if (s_eq(type, "checkbox"))
+		return FORM_CHECKBOX;
+	if (s_eq(type, "radio"))
+		return FORM_RADIO;
+	if (s_eq(type, "submit"))
+		return FORM_SUBMIT;
+	if (s_eq(type, "reset"))
+		return FORM_RESET;
+	if (s_eq(type, "button"))
+		return FORM_BUTTON;
+	return FORM_TEXT;
+}
+
+static unsigned int form_option_count(unsigned int node)
+{
+	unsigned int c, n = 0;
+
+	for (c = doc.nodes[node].first; c; c = doc.nodes[c].next)
+		if (doc.nodes[c].type == BR_NODE_ELEM &&
+		    doc.nodes[c].tag == BR_TAG_OPTION)
+			n++;
+	return n;
+}
+
+static unsigned int form_option_selected(unsigned int node)
+{
+	unsigned int c, i = 0;
+
+	for (c = doc.nodes[node].first; c; c = doc.nodes[c].next) {
+		if (doc.nodes[c].type != BR_NODE_ELEM ||
+		    doc.nodes[c].tag != BR_TAG_OPTION)
+			continue;
+		if (br_find_attr(&doc, c, "selected"))
+			return i;
+		i++;
+	}
+	return 0;
+}
+
+static unsigned int form_option_text(unsigned int node, unsigned int idx,
+				     char *out, unsigned int cap)
+{
+	unsigned int c, i = 0;
+
+	for (c = doc.nodes[node].first; c; c = doc.nodes[c].next) {
+		if (doc.nodes[c].type != BR_NODE_ELEM ||
+		    doc.nodes[c].tag != BR_TAG_OPTION)
+			continue;
+		if (i == idx)
+			return br_text_content(&doc, c, out, cap);
+		i++;
+	}
+	return 0;
+}
+
+static struct form_state *form_get(unsigned int node, int create)
+{
+	struct form_state *slot = 0;
+	unsigned int i;
+
+	for (i = 0; i < FORM_MAX; i++) {
+		if (form_states[i].used) {
+			if (form_states[i].node == node)
+				return &form_states[i];
+		} else if (!slot) {
+			slot = &form_states[i];
+		}
+	}
+	if (!create || !slot)
+		return 0;
+	slot->node = node;
+	slot->len = 0;
+	slot->caret = 0;
+	slot->checked = br_find_attr(&doc, node, "checked") != 0;
+	slot->selected = form_option_selected(node);
+	slot->used = 1;
+	{
+		unsigned int n = 0;
+
+		if (doc.nodes[node].tag == BR_TAG_TEXTAREA) {
+			n = br_text_content(&doc, node, slot->value,
+					    FORM_VALUE_MAX + 1);
+		} else {
+			const char *v = br_value(&doc, node);
+
+			if (v) {
+				n = s_len(v);
+				if (n > FORM_VALUE_MAX)
+					n = FORM_VALUE_MAX;
+				for (unsigned int j = 0; j < n; j++)
+					slot->value[j] = v[j];
+			}
+			if (doc.nodes[node].tag == BR_TAG_BUTTON && n == 0)
+				n = br_text_content(&doc, node, slot->value,
+						    FORM_VALUE_MAX + 1);
+		}
+		if (n > FORM_VALUE_MAX)
+			n = FORM_VALUE_MAX;
+		slot->value[n] = '\0';
+		slot->len = (unsigned char)n;
+		slot->caret = (unsigned char)n;
+	}
+	return slot;
+}
+
+static void form_reset_state(void)
+{
+	unsigned int i;
+
+	for (i = 0; i < FORM_MAX; i++)
+		form_states[i].used = 0;
+	form_focus = 0;
+}
+
+static int form_is_control(unsigned int node)
+{
+	unsigned int tag;
+
+	if (node >= doc.nnode || doc.nodes[node].type != BR_NODE_ELEM)
+		return 0;
+	tag = doc.nodes[node].tag;
+	return tag == BR_TAG_INPUT || tag == BR_TAG_TEXTAREA ||
+	       tag == BR_TAG_SELECT || tag == BR_TAG_BUTTON;
+}
 
 #define HIT_MAX 96
 static struct hit hits[HIT_MAX];
@@ -383,6 +565,17 @@ static void js_host_changed(void)
 	ngui_invalidate(&ui);
 }
 
+static int js_host_rect(unsigned int node, int *x, int *y, int *w, int *h)
+{
+	if (node >= BR_MAX_NODES || !layout_boxes[node].valid)
+		return 0;
+	*x = layout_boxes[node].x - page_rect.x;
+	*y = layout_boxes[node].y - page_rect.y;
+	*w = layout_boxes[node].w;
+	*h = layout_boxes[node].h;
+	return 1;
+}
+
 static int fetch_script_text(const char *url, unsigned char **out,
 			     unsigned int *outlen, char *err,
 			     unsigned int errcap);
@@ -417,6 +610,7 @@ static void run_page_scripts(void)
 	host.report = js_host_report;
 	host.navigate = js_host_navigate;
 	host.changed = js_host_changed;
+	host.rect = js_host_rect;
 	host.page_url = page_url;
 	host.width = ui.w;
 	host.height = ui.h;
@@ -674,10 +868,18 @@ static int normalize_abs(const char *in, char *out, unsigned int cap)
 		}
 		depth++;
 	}
-	if (trailing && o > 1) {
+	if (trailing && o > 1 && in[i] != '?' && in[i] != '#') {
 		if (o + 1 >= cap)
 			return -1;
 		out[o++] = '/';
+	}
+	/* Keep the query/fragment suffix for form GET and in-page anchors. */
+	if (in[i] == '?' || in[i] == '#') {
+		while (in[i]) {
+			if (o + 1 >= cap)
+				return -1;
+			out[o++] = in[i++];
+		}
 	}
 	out[o] = '\0';
 	return 0;
@@ -1320,12 +1522,24 @@ static int read_url(const char *url, unsigned int cap, unsigned char **out,
 		ctype[0] = '\0';
 
 	if (url[0] == '/') {
+		char pathbuf[BR_URL_MAX];
+		const char *open_url = url;
+		unsigned int i = 0;
+
+		/* A local form GET keeps ?query in the address bar but the
+		 * file lookup uses the path alone, like a real browser. */
+		while (url[i] && url[i] != '?' && url[i] != '#')
+			i++;
+		if (url[i]) {
+			s_copy(pathbuf, url, i + 1);
+			open_url = pathbuf;
+		}
 		buf = (unsigned char *)malloc(cap);
 		if (!buf) {
 			s_copy(err, "out of memory", errcap);
 			return -1;
 		}
-		rv = u_syscall3(SYS_READ_FILE, (int)url, (int)buf, (int)cap);
+		rv = u_syscall3(SYS_READ_FILE, (int)open_url, (int)buf, (int)cap);
 		if (rv < 0) {
 			free(buf);
 			s_copy(err, "file not found", errcap);
@@ -2067,6 +2281,7 @@ static void load_page(const char *url, int local, int push)
 	js_last_error = 0;
 	heap_clear();
 	image_reset();
+	form_reset_state();
 	layout_valid = 0;
 	page_scroll.offset = 0;
 	page_scroll.dragging = 0;
@@ -2192,6 +2407,7 @@ static void load_home(int push)
 	js_last_error = 0;
 	heap_clear();
 	image_reset();
+	form_reset_state();
 	layout_valid = 0;
 	page_scroll.offset = 0;
 	page_scroll.dragging = 0;
@@ -2422,6 +2638,21 @@ static struct br_style base_style(void)
 	return s;
 }
 
+/* Resolve a margin/padding raw value.  Percentages use the containing
+ * block width for all four sides, as CSS specifies. */
+static int css_mp_px(const struct br_style *st, int v, int unit, int base)
+{
+	if (unit == 1)
+		return base * v / 10000;
+	if (unit == 2)
+		return st->font_px * v / 100;
+	if (unit == 3)
+		return (int)br_root_font_px() * v / 100;
+	if (unit == 4)
+		return 0;
+	return v;
+}
+
 static int css_size(unsigned char kind, int val, int base)
 {
 	if (kind == 1)
@@ -2537,7 +2768,76 @@ static void flush_line(struct lay *l)
 
 		x += r->gap;
 		if (l->draw && vis) {
-			if (r->img == -2) {
+			if (r->form) {
+				unsigned int node = r->form - 1;
+				struct form_state *fs = form_get(node, 1);
+				int hh = r->ih ? r->ih : 20;
+				int focused = form_focus == node;
+				int disabled = r->form_disabled;
+				unsigned short bg = l->ui->theme.panel_alt;
+				unsigned short fg = disabled ? 0x8410 : r->color;
+				struct ngui_rect box = {x, ry, w, hh};
+
+				if (r->form_kind == FORM_CHECKBOX ||
+				    r->form_kind == FORM_RADIO) {
+					ngui_fill_rect(l->ui, box, bg);
+					ngui_frame(l->ui, box,
+						   focused ? l->ui->theme.accent :
+						   l->ui->theme.border);
+					if (fs && fs->checked) {
+						struct ngui_rect dot = {
+							x + 4, ry + 4,
+							w > 8 ? w - 8 : 1,
+							hh > 8 ? hh - 8 : 1
+						};
+
+						if (r->form_kind == FORM_RADIO)
+							ngui_fill_round_rect(
+								l->ui, dot, 4,
+								4, 4, 4,
+								l->ui->theme.accent);
+						else
+							ngui_fill_rect(l->ui,
+								dot,
+								l->ui->theme.accent);
+					}
+				} else {
+					ngui_fill_rect(l->ui, box, bg);
+					ngui_frame(l->ui, box,
+						   focused ? l->ui->theme.accent :
+						   l->ui->theme.border);
+					ngui_text_px(l->ui, x + 6, ry + 2,
+						     r->lit, s_len(r->lit), fg,
+						     r->font_px, r->bold,
+						     r->italic, r->mono);
+					if (focused && fs &&
+					    (r->form_kind == FORM_TEXT ||
+					     r->form_kind == FORM_PASSWORD ||
+					     r->form_kind == FORM_TEXTAREA)) {
+						int cw = 0;
+
+						if (fs->len && fs->caret)
+							cw = (int)ngui_text_width_px(
+								l->ui, r->lit,
+								fs->caret < fs->len ?
+								fs->caret : fs->len,
+								r->font_px, r->bold,
+								r->italic, r->mono);
+						ngui_fill_rect(l->ui,
+							(struct ngui_rect){
+								x + 6 + cw,
+								ry + 4, 1,
+								hh > 8 ? hh - 8 : 1
+							},
+							l->ui->theme.accent);
+					}
+					if (r->form_kind == FORM_SELECT) {
+						ngui_text_px(l->ui, x + w - 12,
+							     ry + 2, "v", 1, fg,
+							     r->font_px, 0, 0, 0);
+					}
+				}
+			} else if (r->img == -2) {
 				int hh = r->ih ? r->ih : 20;
 
 				ngui_fill_rect(l->ui,
@@ -2587,14 +2887,17 @@ static void flush_line(struct lay *l)
 								  r->mono) + 2,
 						 w, 1}, r->color);
 			}
-			if (r->href) {
+			if (r->form || r->href) {
 				if (nhits < HIT_MAX) {
 					struct hit *h = &hits[nhits];
-					int hh = r->img >= 0 ? r->ih :
+					unsigned int target = r->form ?
+						r->form - 1 : r->href;
+					int hh = (r->form || r->img >= 0) ?
+						 r->ih :
 						 ngui_text_line_height(l->ui,
 						 r->font_px, r->mono);
 					int merge = nhits > 0 &&
-						hits[nhits - 1].node == r->href &&
+						hits[nhits - 1].node == target &&
 						hits[nhits - 1].y == ry &&
 						hits[nhits - 1].h == hh &&
 						x <= hits[nhits - 1].x +
@@ -2609,7 +2912,7 @@ static void flush_line(struct lay *l)
 						h->y = ry;
 						h->w = w;
 						h->h = hh;
-						h->node = r->href;
+						h->node = (unsigned short)target;
 						nhits++;
 					}
 				}
@@ -2653,6 +2956,9 @@ static void add_run(struct lay *l, unsigned short off, unsigned short len,
 		r->href = href;
 		r->dy = 0;
 		r->has_lit = 0;
+		r->form = 0;
+		r->form_kind = 0;
+		r->form_disabled = 0;
 		r->lit[0] = '\0';
 		if (lit && lit[0]) {
 			unsigned int i;
@@ -2835,9 +3141,21 @@ static void add_image_run(struct lay *l, unsigned int node,
 		r->len = 0;
 		r->color = 0;
 		r->href = href;
+		r->form = 0;
+		r->form_kind = 0;
+		r->form_disabled = 0;
 		/* Inline replaced elements honour their vertical margins; this
 		 * is how Bootstrap's negative logo margins centre the wordmark. */
-		r->dy = st->mt;
+		{
+			int idy = css_mp_px(st, st->mt, st->mp_unit[0],
+					    l->right - l->left);
+
+			if (idy < -2048)
+				idy = -2048;
+			if (idy > 2048)
+				idy = 2048;
+			r->dy = (signed short)idy;
+		}
 		r->has_lit = 0;
 		r->lit[0] = '\0';
 		r->img = (short)idx;
@@ -2849,6 +3167,15 @@ static void add_image_run(struct lay *l, unsigned int node,
 		r->italic = st->italic;
 		r->mono = st->mono;
 		r->underline = 0;
+	}
+	if (node < BR_MAX_NODES) {
+		layout_boxes[node].x = l->line_x;
+		layout_boxes[node].y = l->line_y +
+			css_mp_px(st, st->mt, st->mp_unit[0],
+				  l->right - l->left);
+		layout_boxes[node].w = dw;
+		layout_boxes[node].h = dh;
+		layout_boxes[node].valid = 1;
 	}
 	l->line_x += dw;
 	l->run_x = l->line_x;
@@ -2991,49 +3318,63 @@ static int list_index(unsigned int parent, unsigned int node)
 	return (int)n + 1;
 }
 
-static const char *form_text(unsigned int node)
-{
-	const char *v = br_value(&doc, node);
-	const char *p = br_placeholder(&doc, node);
-	const char *t = br_type(&doc, node);
-
-	if (s_eq(t, "hidden"))
-		return 0;
-	if (s_eq(t, "submit") || s_eq(t, "button") || s_eq(t, "reset"))
-		return v[0] ? v : "Button";
-	if (v[0])
-		return v;
-	if (p[0])
-		return p;
-	if (doc.nodes[node].tag == BR_TAG_TEXTAREA)
-		return "Text";
-	if (doc.nodes[node].tag == BR_TAG_SELECT)
-		return "Select";
-	return "Search";
-}
-
 static void add_form_run(struct lay *l, unsigned int node,
 			 const struct br_style *st, unsigned short href)
 {
-	const char *text = form_text(node);
+	struct form_state *fs = form_get(node, 1);
+	char shown[FORM_VALUE_MAX + 1];
+	char opt[64];
+	const char *text = "";
 	struct lay_run *r;
-	int tw, w, h, i;
+	int kind = form_kind_of(node);
+	int disabled = form_disabled(node);
+	int tw, w = 120, h = 20, i;
 
-	if (!text)
+	if (!fs)
 		return;
+	if (kind == FORM_CHECKBOX || kind == FORM_RADIO) {
+		text = "";
+		w = 16;
+		h = 16;
+	} else if (kind == FORM_SELECT) {
+		if (!form_option_text(node, fs->selected, opt, sizeof(opt)))
+			s_copy(opt, "Select", sizeof(opt));
+		text = opt;
+		w = 120;
+	} else if (kind == FORM_BUTTON || kind == FORM_SUBMIT ||
+		   kind == FORM_RESET) {
+		if (fs->len)
+			text = fs->value;
+		else
+			text = kind == FORM_SUBMIT ? "Submit" :
+			       kind == FORM_RESET ? "Reset" : "Button";
+	} else if (kind == FORM_PASSWORD) {
+		for (i = 0; i < fs->len; i++)
+			shown[i] = '*';
+		shown[fs->len] = '\0';
+		text = fs->len ? shown : br_placeholder(&doc, node);
+	} else {
+		if (fs->len)
+			text = fs->value;
+		else
+			text = br_placeholder(&doc, node);
+		if (kind == FORM_TEXTAREA) {
+			w = 180;
+			h = 40;
+		}
+	}
 	tw = (int)ngui_text_width_px(l->ui, text, s_len(text), st->font_px,
 				     st->bold, st->italic, st->mono);
-	h = ngui_text_line_height(l->ui, st->font_px, st->mono) + 4;
-	if (h < 20)
-		h = 20;
-	if (st->width_kind == 1)
-		w = st->width;
-	else if (st->width_kind == 2)
-		w = (l->right - l->left) * (int)st->width / 100;
-	else
+	if (kind == FORM_BUTTON || kind == FORM_SUBMIT || kind == FORM_RESET) {
 		w = tw + 18;
-	if (w < 64)
-		w = 64;
+		if (w < 64)
+			w = 64;
+		h = 22;
+	} else if (kind == FORM_TEXT || kind == FORM_PASSWORD) {
+		w = st->width_kind == 1 ? st->width : 120;
+	} else if (kind == FORM_SELECT) {
+		w = st->width_kind == 1 ? st->width : 120;
+	}
 	if (w > l->right - l->left)
 		w = l->right - l->left;
 	if (w < 8)
@@ -3043,6 +3384,10 @@ static void add_form_run(struct lay *l, unsigned int node,
 		flush_line(l);
 	if (l->nruns >= 96)
 		return;
+	if (l->nruns == 0) {
+		l->line_y = l->y;
+		l->line_h = 0;
+	}
 	r = &l->runs[l->nruns++];
 	r->gap = (unsigned short)(l->line_x - l->run_x);
 	r->off = r->len = 0;
@@ -3062,6 +3407,16 @@ static void add_form_run(struct lay *l, unsigned int node,
 	r->italic = st->italic;
 	r->mono = st->mono;
 	r->underline = 0;
+	r->form = node + 1;
+	r->form_kind = (unsigned char)kind;
+	r->form_disabled = (unsigned char)disabled;
+	if (node < BR_MAX_NODES) {
+		layout_boxes[node].x = l->line_x;
+		layout_boxes[node].y = l->line_y;
+		layout_boxes[node].w = w;
+		layout_boxes[node].h = h;
+		layout_boxes[node].valid = 1;
+	}
 	l->line_x += w;
 	l->run_x = l->line_x;
 	if (l->line_h < h)
@@ -3107,6 +3462,10 @@ static unsigned int layout_inline_blocks(struct lay *l, unsigned int first,
 static void layout_table_row(struct lay *l, unsigned int row,
 			     const struct br_style *pst, int depth,
 			     unsigned short link);
+static int table_has_rowspan(unsigned int table);
+static void layout_table(struct lay *l, unsigned int table,
+			 const struct br_style *st, int depth,
+			 unsigned short link);
 
 /* A flex container whose items are only inline spans is usually just a
  * heading/icon pair.  Our flex row positions such items without emitting
@@ -3437,29 +3796,32 @@ static void layout_block(struct lay *l, unsigned int node,
 	}
 	if (doc.nodes[node].tag == BR_TAG_INPUT ||
 	    doc.nodes[node].tag == BR_TAG_TEXTAREA ||
-	    doc.nodes[node].tag == BR_TAG_SELECT) {
-		if (!(doc.nodes[node].tag == BR_TAG_INPUT &&
-		      s_eq(br_type(&doc, node), "hidden")))
-			add_form_run(l, node, st, link);
-		l->y += 20;
+	    doc.nodes[node].tag == BR_TAG_SELECT ||
+	    doc.nodes[node].tag == BR_TAG_BUTTON) {
+		if (doc.nodes[node].tag == BR_TAG_INPUT &&
+		    s_eq(br_type(&doc, node), "hidden"))
+			return;
+		add_form_run(l, node, st, link);
+		l->y += doc.nodes[node].tag == BR_TAG_TEXTAREA ? 40 :
+		       doc.nodes[node].tag == BR_TAG_BUTTON ? 22 : 20;
 		return;
 	}
 	flush_line(l);
-	l->y += st->mt;
-	top = l->y;
 	cbw = old_right - old_left;
 	if (cbw < 8)
 		cbw = 8;
-	ml = st->ml;
-	mr = st->mr;
+	l->y += css_mp_px(st, st->mt, st->mp_unit[0], cbw);
+	top = l->y;
+	ml = css_mp_px(st, st->ml, st->mp_unit[3], cbw);
+	mr = css_mp_px(st, st->mr, st->mp_unit[1], cbw);
 	bl = st->border_w[3];
 	br = st->border_w[1];
-	pl = st->pl;
-	pr = st->pr;
+	pl = css_mp_px(st, st->pl, st->mp_unit[7], cbw);
+	pr = css_mp_px(st, st->pr, st->mp_unit[5], cbw);
 	bt = st->border_w[0];
 	bb = st->border_w[2];
-	pt = st->pt;
-	pb = st->pb;
+	pt = css_mp_px(st, st->pt, st->mp_unit[4], cbw);
+	pb = css_mp_px(st, st->pb, st->mp_unit[6], cbw);
 	deco_w = bl + br + pl + pr;
 	deco_h = bt + bb + pt + pb;
 
@@ -3661,6 +4023,9 @@ static void layout_block(struct lay *l, unsigned int node,
 		}
 		if (doc.nodes[node].tag == BR_TAG_TR)
 			layout_table_row(l, node, st, depth + 1, link);
+		else if (doc.nodes[node].tag == BR_TAG_TABLE &&
+			 table_has_rowspan(node))
+			layout_table(l, node, st, depth + 1, link);
 		else if (st->grid_auto)
 			layout_grid_auto(l, node, st, depth + 1, link);
 		else if (st->display == BR_DISPLAY_GRID && st->grid_ncols >= 2 &&
@@ -3702,10 +4067,17 @@ static void layout_block(struct lay *l, unsigned int node,
 	if (box_h < 0)
 		box_h = 0;
 	l->y = (shifted ? normal_top : top) + box_h;
+	if (node < BR_MAX_NODES) {
+		layout_boxes[node].x = l0;
+		layout_boxes[node].y = top;
+		layout_boxes[node].w = r0 - l0;
+		layout_boxes[node].h = box_h;
+		layout_boxes[node].valid = r0 > l0;
+	}
 	l->left = old_left;
 	l->right = old_right;
 	l->align = old_align;
-	l->y += st->mb;
+	l->y += css_mp_px(st, st->mb, st->mp_unit[2], cbw);
 	if (!l->draw) {
 		if (box_h > 65535)
 			box_h = 65535;
@@ -3741,7 +4113,7 @@ static int text_space(char c)
 }
 
 static int intrinsic_width(struct ngui *ui, unsigned int node,
-			   const struct br_style *pst, int depth)
+			   const struct br_style *pst, int depth, int base)
 {
 	unsigned int c;
 	int w = 0;
@@ -3831,8 +4203,11 @@ static int intrinsic_width(struct ngui *ui, unsigned int node,
 			}
 			continue;
 		}
-		w += cs.pl + cs.pr + cs.ml + cs.mr;
-		w += intrinsic_width(ui, c, &cs, depth + 1);
+		w += css_mp_px(&cs, cs.pl, cs.mp_unit[7], base) +
+		     css_mp_px(&cs, cs.pr, cs.mp_unit[5], base) +
+		     css_mp_px(&cs, cs.ml, cs.mp_unit[3], base) +
+		     css_mp_px(&cs, cs.mr, cs.mp_unit[1], base);
+		w += intrinsic_width(ui, c, &cs, depth + 1, base);
 		if (w > 4096)
 			break;
 	}
@@ -3887,8 +4262,13 @@ static unsigned int layout_float_group(struct lay *l, unsigned int first,
 		else if (cs.width_kind == 1)
 			colw = (int)cs.width;
 		else {
-			colw = intrinsic_width(l->ui, n, &cs, 0) +
-			       cs.pl + cs.pr + cs.ml + cs.mr;
+			int base = row_right - row_left;
+
+			colw = intrinsic_width(l->ui, n, &cs, 0, base) +
+			       css_mp_px(&cs, cs.pl, cs.mp_unit[7], base) +
+			       css_mp_px(&cs, cs.pr, cs.mp_unit[5], base) +
+			       css_mp_px(&cs, cs.ml, cs.mp_unit[3], base) +
+			       css_mp_px(&cs, cs.mr, cs.mp_unit[1], base);
 			if (colw < 8)
 				colw = 8;
 		}
@@ -3977,8 +4357,11 @@ static int flex_item_width(struct lay *l, unsigned int n,
 		else
 			w = 64;
 	} else {
-		w = intrinsic_width(l->ui, n, cs, 0);
-		w += cs->pl + cs->pr + cs->ml + cs->mr;
+		w = intrinsic_width(l->ui, n, cs, 0, avail);
+		w += css_mp_px(cs, cs->pl, cs->mp_unit[7], avail);
+		w += css_mp_px(cs, cs->pr, cs->mp_unit[5], avail);
+		w += css_mp_px(cs, cs->ml, cs->mp_unit[3], avail);
+		w += css_mp_px(cs, cs->mr, cs->mp_unit[1], avail);
 	}
 	if (w < 24)
 		w = 24;
@@ -4532,8 +4915,11 @@ static void table_columns(struct lay *l, unsigned int table,
 				span = maxcols - col;
 			if (span < 1)
 				break;
-			w = intrinsic_width(l->ui, c, &cs, 0) + cs.pl + cs.pr +
-			    cs.ml + cs.mr +
+			w = intrinsic_width(l->ui, c, &cs, 0, avail) +
+			    css_mp_px(&cs, cs.pl, cs.mp_unit[7], avail) +
+			    css_mp_px(&cs, cs.pr, cs.mp_unit[5], avail) +
+			    css_mp_px(&cs, cs.ml, cs.mp_unit[3], avail) +
+			    css_mp_px(&cs, cs.mr, cs.mp_unit[1], avail) +
 			    cs.border_w[0] + cs.border_w[1] +
 			    cs.border_w[2] + cs.border_w[3];
 			if (w < 24)
@@ -4570,8 +4956,16 @@ static void table_columns(struct lay *l, unsigned int table,
 			if (span > 1) {
 				br_style_for(&doc, c, pst, &cs);
 				if (cs.display != BR_DISPLAY_NONE) {
-					w = intrinsic_width(l->ui, c, &cs, 0) +
-					    cs.pl + cs.pr + cs.ml + cs.mr +
+					w = intrinsic_width(l->ui, c, &cs,
+							    0, avail) +
+					    css_mp_px(&cs, cs.pl,
+						      cs.mp_unit[7], avail) +
+					    css_mp_px(&cs, cs.pr,
+						      cs.mp_unit[5], avail) +
+					    css_mp_px(&cs, cs.ml,
+						      cs.mp_unit[3], avail) +
+					    css_mp_px(&cs, cs.mr,
+						      cs.mp_unit[1], avail) +
 					    cs.border_w[0] + cs.border_w[1] +
 					    cs.border_w[2] + cs.border_w[3];
 					sum = 0;
@@ -4718,8 +5112,16 @@ static void layout_table_row(struct lay *l, unsigned int row,
 			struct br_style cs;
 
 			br_style_for(&doc, cell[c], pst, &cs);
-			raw[c] = intrinsic_width(l->ui, cell[c], &cs, 0) +
-				 cs.pl + cs.pr + cs.ml + cs.mr;
+			raw[c] = intrinsic_width(l->ui, cell[c], &cs, 0,
+						 avail) +
+				 css_mp_px(&cs, cs.pl, cs.mp_unit[7],
+					   avail) +
+				 css_mp_px(&cs, cs.pr, cs.mp_unit[5],
+					   avail) +
+				 css_mp_px(&cs, cs.ml, cs.mp_unit[3],
+					   avail) +
+				 css_mp_px(&cs, cs.mr, cs.mp_unit[1],
+					   avail);
 			if (raw[c] < 24)
 				raw[c] = 24;
 			total += raw[c];
@@ -4770,6 +5172,381 @@ static void layout_table_row(struct lay *l, unsigned int row,
 	l->line_h = 0;
 	l->nruns = 0;
 	l->space_pending = 0;
+}
+
+#define TBL_MAX_ROWS  32
+#define TBL_MAX_COLS  12
+#define TBL_MAX_CELLS 128
+
+struct tbl_cell {
+	unsigned int node;
+	unsigned char row, col, rowspan, colspan;
+	int height;
+};
+static struct tbl_cell tbl_cells[TBL_MAX_CELLS];
+static unsigned short tbl_at[TBL_MAX_ROWS][TBL_MAX_COLS];
+static int table_active;
+
+static int table_has_rowspan(unsigned int table)
+{
+	unsigned int r, c;
+
+	for (r = doc.nodes[table].first; r; r = doc.nodes[r].next) {
+		struct br_node *rn = &doc.nodes[r];
+
+		if (rn->type != BR_NODE_ELEM || rn->tag != BR_TAG_TR)
+			continue;
+		for (c = rn->first; c; c = doc.nodes[c].next) {
+			struct br_node *cn = &doc.nodes[c];
+
+			if (cn->type == BR_NODE_ELEM &&
+			    (cn->tag == BR_TAG_TD || cn->tag == BR_TAG_TH) &&
+			    cn->rowspan > 1)
+				return 1;
+		}
+	}
+	return 0;
+}
+
+static void table_cell_style(unsigned int row, unsigned int cell,
+			     const struct br_style *st, struct br_style *out)
+{
+	struct br_style trs;
+
+	br_style_for(&doc, row, st, &trs);
+	br_style_for(&doc, cell, &trs, out);
+}
+
+/* Tables that use rowspan need row heights before anything is painted.  This
+ * path builds a small occupancy grid, measures the natural cell heights, then
+ * lays every cell out at its row/column position.  Tables without rowspan
+ * keep the lighter per-row path in layout_table_row(). */
+static void layout_table(struct lay *l, unsigned int table,
+			 const struct br_style *st, int depth,
+			 unsigned short link)
+{
+	unsigned int rows[TBL_MAX_ROWS];
+	int rowh[TBL_MAX_ROWS], rowy[TBL_MAX_ROWS];
+	int raw[TBL_MAX_COLS], prefix[TBL_MAX_COLS + 1], fixed[TBL_MAX_COLS];
+	int nrows = 0, ncells = 0, cols = 0, total = 0, fixed_sum = 0;
+	int free_raw = 0, free_cols = 0;
+	int table_left = l->left, table_right = l->right;
+	int top = l->y, avail = table_right - table_left;
+	unsigned int r, c;
+	int i, rr, cc;
+
+	if (depth > 24 || table_active) {
+		layout_children(l, table, st, depth, link);
+		return;
+	}
+	table_active = 1;
+
+	for (r = doc.nodes[table].first;
+	     r && nrows < TBL_MAX_ROWS; r = doc.nodes[r].next) {
+		struct br_node *rn = &doc.nodes[r];
+
+		if (rn->type == BR_NODE_ELEM && rn->tag == BR_TAG_TR)
+			rows[nrows++] = r;
+	}
+	if (!nrows) {
+		table_active = 0;
+		layout_children(l, table, st, depth, link);
+		return;
+	}
+
+	for (rr = 0; rr < nrows; rr++)
+		for (cc = 0; cc < TBL_MAX_COLS; cc++)
+			tbl_at[rr][cc] = 0;
+
+	for (rr = 0; rr < nrows; rr++) {
+		int col = 0;
+
+		for (c = doc.nodes[rows[rr]].first; c;
+		     c = doc.nodes[c].next) {
+			struct br_node *cn = &doc.nodes[c];
+			struct br_style cs;
+			int rs, csn;
+
+			if (cn->type != BR_NODE_ELEM ||
+			    (cn->tag != BR_TAG_TD &&
+			     cn->tag != BR_TAG_TH))
+				continue;
+			table_cell_style(rows[rr], c, st, &cs);
+			if (cs.display == BR_DISPLAY_NONE)
+				continue;
+			while (col < TBL_MAX_COLS && tbl_at[rr][col])
+				col++;
+			if (col >= TBL_MAX_COLS)
+				break;
+			rs = cn->rowspan ? cn->rowspan : 1;
+			csn = cn->colspan ? cn->colspan : 1;
+			if (rr + rs > nrows)
+				rs = nrows - rr;
+			if (col + csn > TBL_MAX_COLS)
+				csn = TBL_MAX_COLS - col;
+			if (rs < 1 || csn < 1)
+				continue;
+			if (ncells >= TBL_MAX_CELLS)
+				break;
+			tbl_cells[ncells].node = c;
+			tbl_cells[ncells].row = (unsigned char)rr;
+			tbl_cells[ncells].col = (unsigned char)col;
+			tbl_cells[ncells].rowspan = (unsigned char)rs;
+			tbl_cells[ncells].colspan = (unsigned char)csn;
+			tbl_cells[ncells].height = 0;
+			for (i = rr; i < rr + rs; i++)
+				for (int j = col; j < col + csn; j++)
+					tbl_at[i][j] =
+						(unsigned short)(ncells + 1);
+			ncells++;
+			col += csn;
+			if (col > cols)
+				cols = col;
+		}
+	}
+	if (!ncells || cols < 1) {
+		table_active = 0;
+		layout_children(l, table, st, depth, link);
+		return;
+	}
+
+	for (i = 0; i < cols; i++) {
+		raw[i] = 0;
+		fixed[i] = 0;
+	}
+	/* Intrinsic widths of single-column cells. */
+	for (i = 0; i < ncells; i++) {
+		struct br_style cs;
+		int w;
+
+		table_cell_style(rows[tbl_cells[i].row], tbl_cells[i].node,
+				 st, &cs);
+		w = intrinsic_width(l->ui, tbl_cells[i].node, &cs, 0, avail) +
+		    css_mp_px(&cs, cs.pl, cs.mp_unit[7], avail) +
+		    css_mp_px(&cs, cs.pr, cs.mp_unit[5], avail) +
+		    css_mp_px(&cs, cs.ml, cs.mp_unit[3], avail) +
+		    css_mp_px(&cs, cs.mr, cs.mp_unit[1], avail) +
+		    cs.border_w[0] + cs.border_w[1] +
+		    cs.border_w[2] + cs.border_w[3];
+		if (w < 24)
+			w = 24;
+		if (tbl_cells[i].colspan == 1) {
+			int col = tbl_cells[i].col;
+
+			if (w > raw[col])
+				raw[col] = w;
+		}
+	}
+	/* A spanning cell only needs the sum of its columns to be large
+	 * enough; put the deficit in the last column. */
+	for (i = 0; i < ncells; i++) {
+		struct br_style cs;
+		int w, sum, col, span;
+
+		if (tbl_cells[i].colspan < 2)
+			continue;
+		table_cell_style(rows[tbl_cells[i].row], tbl_cells[i].node,
+				 st, &cs);
+		w = intrinsic_width(l->ui, tbl_cells[i].node, &cs, 0, avail) +
+		    css_mp_px(&cs, cs.pl, cs.mp_unit[7], avail) +
+		    css_mp_px(&cs, cs.pr, cs.mp_unit[5], avail) +
+		    css_mp_px(&cs, cs.ml, cs.mp_unit[3], avail) +
+		    css_mp_px(&cs, cs.mr, cs.mp_unit[1], avail) +
+		    cs.border_w[0] + cs.border_w[1] +
+		    cs.border_w[2] + cs.border_w[3];
+		col = tbl_cells[i].col;
+		span = tbl_cells[i].colspan;
+		sum = 0;
+		for (int j = 0; j < span; j++)
+			sum += raw[col + j];
+		if (w > sum)
+			raw[col + span - 1] += w - sum;
+	}
+	/* Explicit/percentage widths, as in table_columns(). */
+	for (i = 0; i < ncells; i++) {
+		struct br_style cs;
+		int col;
+
+		if (tbl_cells[i].colspan != 1)
+			continue;
+		table_cell_style(rows[tbl_cells[i].row], tbl_cells[i].node,
+				 st, &cs);
+		col = tbl_cells[i].col;
+		if (cs.width_kind == 1) {
+			raw[col] = cs.width;
+			fixed[col] = 1;
+		} else if (cs.width_kind == 2) {
+			raw[col] = avail * cs.width / 100;
+			fixed[col] = 1;
+		}
+	}
+	for (i = 0; i < cols; i++) {
+		if (raw[i] < 8)
+			raw[i] = 8;
+		total += raw[i];
+		if (fixed[i])
+			fixed_sum += raw[i];
+		else {
+			free_raw += raw[i];
+			free_cols++;
+		}
+	}
+	if (fixed_sum > 0 && fixed_sum < avail) {
+		int free_avail = avail - fixed_sum;
+
+		if (free_raw > 0) {
+			for (i = 0; i < cols; i++)
+				if (!fixed[i])
+					raw[i] = free_avail * raw[i] /
+						 free_raw;
+		} else if (free_cols > 0) {
+			for (i = 0; i < cols; i++)
+				if (!fixed[i])
+					raw[i] = free_avail / free_cols;
+		}
+	} else if (total < avail && total > 0) {
+		for (i = 0; i < cols; i++)
+			raw[i] = raw[i] * avail / total;
+	}
+	prefix[0] = table_left;
+	for (i = 0; i < cols; i++)
+		prefix[i + 1] = prefix[i] + raw[i];
+
+	/* Measure natural cell heights with the column widths. */
+	for (i = 0; i < ncells; i++) {
+		struct br_style cs;
+		int col = tbl_cells[i].col;
+		int span = tbl_cells[i].colspan;
+		int w = prefix[col + span] - prefix[col];
+		int sl = l->left, sr = l->right, sy = l->y;
+		int slx = l->line_x, srx = l->run_x, sly = l->line_y;
+		int slh = l->line_h, snr = l->nruns, ssp = l->space_pending;
+		int sal = l->align, sdraw = l->draw;
+		struct ngui *sui = l->ui;
+
+		if (w < 8)
+			w = 8;
+		table_cell_style(rows[tbl_cells[i].row], tbl_cells[i].node,
+				 st, &cs);
+		cs.width_kind = 0;
+		cs.max_width_kind = 0;
+		l->draw = 0;
+		l->ui = 0;
+		l->left = prefix[col];
+		l->right = l->left + w;
+		l->y = 0;
+		l->line_x = l->left;
+		l->run_x = l->left;
+		l->line_y = 0;
+		l->line_h = 0;
+		l->nruns = 0;
+		l->space_pending = 0;
+		l->align = cs.align;
+		layout_block(l, tbl_cells[i].node, &cs, depth + 1, link);
+		tbl_cells[i].height = block_h[tbl_cells[i].node];
+		l->left = sl;
+		l->right = sr;
+		l->y = sy;
+		l->line_x = slx;
+		l->run_x = srx;
+		l->line_y = sly;
+		l->line_h = slh;
+		l->nruns = snr;
+		l->space_pending = ssp;
+		l->align = sal;
+		l->draw = sdraw;
+		l->ui = sui;
+	}
+
+	for (i = 0; i < nrows; i++)
+		rowh[i] = 0;
+	for (i = 0; i < ncells; i++) {
+		int row = tbl_cells[i].row;
+
+		if (tbl_cells[i].rowspan == 1) {
+			if (tbl_cells[i].height > rowh[row])
+				rowh[row] = tbl_cells[i].height;
+		}
+	}
+	for (i = 0; i < ncells; i++) {
+		int row = tbl_cells[i].row;
+		int span = tbl_cells[i].rowspan;
+		int sum = 0;
+
+		if (span < 2)
+			continue;
+		for (int j = 0; j < span; j++)
+			sum += rowh[row + j];
+		if (sum < tbl_cells[i].height)
+			rowh[row + span - 1] +=
+				tbl_cells[i].height - sum;
+	}
+	for (i = 0; i < nrows; i++)
+		if (rowh[i] < 8)
+			rowh[i] = 8;
+	rowy[0] = top;
+	for (i = 1; i < nrows; i++)
+		rowy[i] = rowy[i - 1] + rowh[i - 1];
+
+	if (!l->draw) {
+		l->y = rowy[nrows - 1] + rowh[nrows - 1];
+		table_active = 0;
+		return;
+	}
+
+	for (i = 0; i < ncells; i++) {
+		struct br_style cs;
+		int col = tbl_cells[i].col;
+		int span = tbl_cells[i].colspan;
+		int row = tbl_cells[i].row;
+		int rspan = tbl_cells[i].rowspan;
+		int w = prefix[col + span] - prefix[col];
+		int h = 0;
+		int sl = l->left, sr = l->right, sy = l->y;
+		int slx = l->line_x, srx = l->run_x, sly = l->line_y;
+		int slh = l->line_h, snr = l->nruns, ssp = l->space_pending;
+		int sal = l->align;
+		int deco;
+
+		for (int j = 0; j < rspan; j++)
+			h += rowh[row + j];
+		table_cell_style(rows[row], tbl_cells[i].node, st, &cs);
+		cs.width_kind = 0;
+		cs.max_width_kind = 0;
+		cs.box_sizing = 0;
+		deco = css_mp_px(&cs, cs.pt, cs.mp_unit[4], avail) +
+		       css_mp_px(&cs, cs.pb, cs.mp_unit[6], avail) +
+		       cs.border_w[0] + cs.border_w[2];
+		cs.height_kind = 1;
+		cs.height = h > deco ? h - deco : 0;
+		/* The block painter reads block_h[] from the measure pass; make
+		 * the table cell fill its row/rowspan, not just its content. */
+		if (h > 0 && h < 65536)
+			block_h[tbl_cells[i].node] = (unsigned short)h;
+		l->left = prefix[col];
+		l->right = l->left + w;
+		l->y = rowy[row];
+		l->line_x = l->left;
+		l->run_x = l->left;
+		l->line_y = l->y;
+		l->line_h = 0;
+		l->nruns = 0;
+		l->space_pending = 0;
+		l->align = cs.align;
+		layout_block(l, tbl_cells[i].node, &cs, depth + 1, link);
+		l->left = sl;
+		l->right = sr;
+		l->y = sy;
+		l->line_x = slx;
+		l->run_x = srx;
+		l->line_y = sly;
+		l->line_h = slh;
+		l->nruns = snr;
+		l->space_pending = ssp;
+		l->align = sal;
+	}
+	l->y = rowy[nrows - 1] + rowh[nrows - 1];
+	table_active = 0;
 }
 
 /* Positioned elements (fixed headers, overlays) are drawn after the normal
@@ -4856,7 +5633,7 @@ static void layout_children(struct lay *l, unsigned int parent,
 			continue;
 		}
 		if (nd->tag == BR_TAG_INPUT || nd->tag == BR_TAG_TEXTAREA ||
-		    nd->tag == BR_TAG_SELECT) {
+		    nd->tag == BR_TAG_SELECT || nd->tag == BR_TAG_BUTTON) {
 			if (!(nd->tag == BR_TAG_INPUT &&
 			      s_eq(br_type(&doc, n), "hidden")))
 				add_form_run(l, n, &cs, lk);
@@ -4906,6 +5683,7 @@ static int measure_page(int left, int right)
 		block_h[i] = 0;
 		img_top[i] = 0;
 		img_h[i] = 0;
+		layout_boxes[i].valid = 0;
 	}
 	l->draw = 0;
 	l->ui = 0;
@@ -5266,6 +6044,13 @@ static void handle_keys(unsigned int *action)
 {
 	int k, scrolled = 0;
 
+	if (form_focus >= doc.nnode)
+		form_focus = 0;
+	if (form_focus && !ngui_focus(&ui)) {
+		while ((k = ngui_key(&ui)) != 0)
+			form_key(k);
+		return;
+	}
 	/* Batch queued page keys: a slow full-page render must not make a
 	 * held Page Down advance only once every few frames. */
 	while (scrolled < 3 && ngui_scroll_keys(&ui, &page_scroll))
@@ -5315,6 +6100,365 @@ static void handle_keys(unsigned int *action)
 	}
 }
 
+static unsigned int form_ancestor(unsigned int node)
+{
+	unsigned int p = node;
+
+	while (p && p < doc.nnode) {
+		if (doc.nodes[p].tag == BR_TAG_FORM &&
+		    doc.nodes[p].type == BR_NODE_ELEM)
+			return p;
+		p = doc.nodes[p].parent;
+	}
+	return 0;
+}
+
+static int form_descendant(unsigned int node, unsigned int form)
+{
+	unsigned int p = node;
+
+	while (p && p < doc.nnode) {
+		if (p == form)
+			return 1;
+		p = doc.nodes[p].parent;
+	}
+	return 0;
+}
+
+static void form_reset_form(unsigned int form)
+{
+	unsigned int i;
+
+	for (i = 0; i < FORM_MAX; i++)
+		if (form_states[i].used &&
+		    form_descendant(form_states[i].node, form))
+			form_states[i].used = 0;
+	form_focus = 0;
+}
+
+static void form_url_append(char *dst, unsigned int *n, unsigned int cap,
+			    const char *s)
+{
+	static const char hex[] = "0123456789ABCDEF";
+
+	while (s && *s && *n + 1 < cap) {
+		unsigned char c = (unsigned char)*s++;
+
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+		    (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+		    c == '.' || c == '~') {
+			dst[(*n)++] = (char)c;
+		} else if (c == ' ') {
+			dst[(*n)++] = '+';
+		} else if (*n + 3 < cap) {
+			dst[(*n)++] = '%';
+			dst[(*n)++] = hex[c >> 4];
+			dst[(*n)++] = hex[c & 15];
+		}
+	}
+	dst[*n] = '\0';
+}
+
+static void form_add_param(char *dst, unsigned int *n, unsigned int cap,
+			   const char *name, const char *value, int *first)
+{
+	if (!name || !name[0])
+		return;
+	if (!*first && *n + 1 < cap)
+		dst[(*n)++] = '&';
+	*first = 0;
+	form_url_append(dst, n, cap, name);
+	if (*n + 1 < cap)
+		dst[(*n)++] = '=';
+	form_url_append(dst, n, cap, value ? value : "");
+	dst[*n] = '\0';
+}
+
+static void form_submit(unsigned int node)
+{
+	unsigned int form = form_ancestor(node);
+	char action[BR_URL_MAX], query[2048];
+	unsigned int qn = 0, i;
+	int first = 1;
+	const char *a, *method;
+
+	if (!form)
+		return;
+	method = br_find_attr(&doc, form, "method");
+	if (method && (s_eq(method, "post") || s_eq(method, "POST"))) {
+		set_status("POST forms are not supported", 1, 4000);
+		ngui_invalidate(&ui);
+		return;
+	}
+	a = br_find_attr(&doc, form, "action");
+	if (a && a[0]) {
+		if (resolve_link(page_url, a, action, sizeof(action)) != 0)
+			return;
+	} else {
+		s_copy(action, page_url, sizeof(action));
+	}
+	query[0] = '\0';
+	for (i = 0; i < doc.nnode; i++) {
+		struct br_node *nd = &doc.nodes[i];
+		struct form_state *fs;
+		const char *name;
+		const char *value = "";
+
+		if (nd->type != BR_NODE_ELEM || i == form ||
+		    !form_descendant(i, form))
+			continue;
+		if (nd->tag != BR_TAG_INPUT && nd->tag != BR_TAG_TEXTAREA &&
+		    nd->tag != BR_TAG_SELECT)
+			continue;
+		if (form_disabled(i))
+			continue;
+		name = br_find_attr(&doc, i, "name");
+		if (!name || !name[0])
+			continue;
+		fs = form_get(i, 1);
+		if (!fs)
+			continue;
+		if (nd->tag == BR_TAG_SELECT) {
+			char opt[64];
+
+			if (!form_option_text(i, fs->selected, opt,
+					      sizeof(opt)))
+				s_copy(opt, "", sizeof(opt));
+			value = opt;
+			{
+				unsigned int c, oi = 0;
+
+				for (c = nd->first; c;
+				     c = doc.nodes[c].next) {
+					if (doc.nodes[c].type != BR_NODE_ELEM ||
+					    doc.nodes[c].tag != BR_TAG_OPTION)
+						continue;
+					if (oi == fs->selected) {
+						const char *v =
+							br_value(&doc, c);
+						if (v && v[0])
+							value = v;
+						break;
+					}
+					oi++;
+				}
+			}
+		} else if (nd->tag == BR_TAG_INPUT) {
+			int kind = form_kind_of(i);
+
+			if (kind == FORM_CHECKBOX || kind == FORM_RADIO) {
+				if (!fs->checked)
+					continue;
+				value = br_value(&doc, i);
+				if (!value || !value[0])
+					value = "on";
+			} else if (kind == FORM_SUBMIT || kind == FORM_RESET ||
+				   kind == FORM_BUTTON) {
+				if (i != node)
+					continue;
+				value = fs->value;
+			} else {
+				value = fs->value;
+			}
+		} else {
+			value = fs->value;
+		}
+		form_add_param(query, &qn, sizeof(query), name, value, &first);
+	}
+	if (qn) {
+		unsigned int an = s_len(action);
+
+		if (an + qn + 2 < sizeof(action)) {
+			action[an++] = strchr(action, '?') ? '&' : '?';
+			action[an] = '\0';
+			s_copy(action + an, query, sizeof(action) - an);
+		}
+	}
+	s_copy(pending_url, action, sizeof(pending_url));
+	pending_action |= ACT_NAV;
+	cancel_fetch = 1;
+	ngui_invalidate(&ui);
+}
+
+static void form_click(unsigned int node)
+{
+	struct form_state *fs;
+	int kind;
+
+	if (!form_is_control(node) || form_disabled(node))
+		return;
+	fs = form_get(node, 1);
+	if (!fs)
+		return;
+	kind = form_kind_of(node);
+	form_focus = node;
+	if (kind == FORM_CHECKBOX) {
+		fs->checked = !fs->checked;
+	} else if (kind == FORM_RADIO) {
+		const char *name = br_find_attr(&doc, node, "name");
+		unsigned int i;
+
+		fs->checked = 1;
+		if (name) {
+			for (i = 0; i < FORM_MAX; i++) {
+				struct form_state *o = &form_states[i];
+
+				if (!o->used || o->node == node)
+					continue;
+				if (form_kind_of(o->node) == FORM_RADIO) {
+					const char *on = br_find_attr(&doc,
+								      o->node,
+								      "name");
+					if (on && s_eq(on, name))
+						o->checked = 0;
+				}
+			}
+		}
+	} else if (kind == FORM_SELECT) {
+		unsigned int n = form_option_count(node);
+
+		if (n)
+			fs->selected = (unsigned char)((fs->selected + 1) % n);
+	} else if (kind == FORM_SUBMIT) {
+		form_submit(node);
+	} else if (kind == FORM_RESET) {
+		unsigned int f = form_ancestor(node);
+
+		if (f)
+			form_reset_form(f);
+		else
+			form_reset_state();
+		layout_valid = 0;
+		ngui_invalidate(&ui);
+		return;
+	} else if (kind == FORM_TEXT || kind == FORM_PASSWORD ||
+		   kind == FORM_TEXTAREA) {
+		fs->caret = fs->len;
+	}
+	layout_valid = 0;
+	ngui_invalidate(&ui);
+}
+
+static void form_focus_next(void)
+{
+	unsigned int start = form_focus ? form_focus + 1 : 0;
+	unsigned int i;
+
+	for (i = start; i < doc.nnode; i++) {
+		if (form_is_control(i) && !form_disabled(i) &&
+		    !s_eq(br_type(&doc, i), "hidden")) {
+			form_focus = i;
+			layout_valid = 0;
+			ngui_invalidate(&ui);
+			return;
+		}
+	}
+	form_focus = 0;
+	layout_valid = 0;
+	ngui_invalidate(&ui);
+}
+
+static void form_key(int k)
+{
+	struct form_state *fs;
+	int kind;
+
+	if (!form_focus || form_focus >= doc.nnode) {
+		form_focus = 0;
+		return;
+	}
+	fs = form_get(form_focus, 1);
+	if (!fs || form_disabled(form_focus))
+		return;
+	kind = form_kind_of(form_focus);
+	if (kind == FORM_SELECT) {
+		unsigned int n = form_option_count(form_focus);
+
+		if (k == NGUI_KEY_UP && n)
+			fs->selected = (unsigned char)
+				((fs->selected + n - 1) % n);
+		else if (k == NGUI_KEY_DOWN && n)
+			fs->selected = (unsigned char)
+				((fs->selected + 1) % n);
+		else if (k == NGUI_KEY_ESC || k == '\r' || k == '\n')
+			form_focus = 0;
+		else
+			return;
+	} else if (kind == FORM_CHECKBOX || kind == FORM_RADIO) {
+		if (k == ' ') {
+			form_click(form_focus);
+			return;
+		}
+		if (k == NGUI_KEY_ESC || k == '\r' || k == '\n') {
+			form_focus = 0;
+			layout_valid = 0;
+			ngui_invalidate(&ui);
+		}
+		return;
+	} else if (kind == FORM_BUTTON || kind == FORM_SUBMIT ||
+		   kind == FORM_RESET) {
+		if (k == NGUI_KEY_ESC || k == '\r' || k == '\n') {
+			form_focus = 0;
+			layout_valid = 0;
+			ngui_invalidate(&ui);
+		}
+		return;
+	} else if (k == NGUI_KEY_TAB) {
+		form_focus_next();
+		return;
+	} else if (k == NGUI_KEY_ESC) {
+		form_focus = 0;
+	} else if (k == '\r' || k == '\n') {
+		if (form_ancestor(form_focus)) {
+			form_submit(form_focus);
+			form_focus = 0;
+		} else {
+			form_focus = 0;
+		}
+	} else if (k == NGUI_KEY_BACKSPACE) {
+		if (fs->caret) {
+			unsigned int i = --fs->caret;
+
+			for (; i < fs->len; i++)
+				fs->value[i] = fs->value[i + 1];
+			if (fs->len)
+				fs->len--;
+		}
+	} else if (k == NGUI_KEY_DELETE) {
+		if (fs->caret < fs->len) {
+			unsigned int i;
+
+			for (i = fs->caret; i < fs->len; i++)
+				fs->value[i] = fs->value[i + 1];
+			fs->len--;
+		}
+	} else if (k == NGUI_KEY_LEFT) {
+		if (fs->caret)
+			fs->caret--;
+	} else if (k == NGUI_KEY_RIGHT) {
+		if (fs->caret < fs->len)
+			fs->caret++;
+	} else if (k == NGUI_KEY_HOME) {
+		fs->caret = 0;
+	} else if (k == NGUI_KEY_END) {
+		fs->caret = fs->len;
+	} else if (k >= 32 && k < 127) {
+		if (fs->len < FORM_VALUE_MAX) {
+			unsigned int i;
+
+			for (i = fs->len; i > fs->caret; i--)
+				fs->value[i] = fs->value[i - 1];
+			fs->value[fs->caret++] = (char)k;
+			fs->len++;
+		}
+	} else {
+		return;
+	}
+	fs->value[fs->len] = '\0';
+	layout_valid = 0;
+	ngui_invalidate(&ui);
+}
+
 static void handle_page_click(unsigned int *action)
 {
 	int node;
@@ -5330,6 +6474,11 @@ static void handle_page_click(unsigned int *action)
 	node = find_hit(ui.press_x, ui.press_y);
 	if (!node)
 		return;
+	if (form_is_control((unsigned int)node)) {
+		form_click((unsigned int)node);
+		return;
+	}
+	form_focus = 0;
 	if (resolve_link(page_url, br_href(&doc, (unsigned int)node), url,
 			 sizeof(url)) != 0)
 		return;

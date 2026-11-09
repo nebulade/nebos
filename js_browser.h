@@ -14,6 +14,9 @@ struct js_browser_host {
 	void (*report)(const char *msg);
 	void (*navigate)(const char *url);
 	void (*changed)(void);
+	/* Viewport-relative border box for getBoundingClientRect(); returns 0
+	 * when the node has no laid-out box. */
+	int (*rect)(unsigned int node, int *x, int *y, int *w, int *h);
 	const char *page_url;   /* location.href for every script on the page */
 	unsigned int width;     /* viewport size for window.inner* */
 	unsigned int height;
