@@ -19,5 +19,6 @@ int tls_recv(void *buf, unsigned int max, unsigned int timeout_ms);
 
 /* Best-effort close_notify (then the caller closes the TCP connection). */
 void tls_close(void);
+void tls_abandon(void);
 
 #endif

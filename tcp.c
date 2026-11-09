@@ -632,22 +632,18 @@ void tcp_client_close(unsigned int pid)
 	if (!cl)
 		return;
 	c = &cl->c;
+	/* Send our FIN and free the slot at once.  Every send is synchronous,
+	 * so all our data is already acknowledged; waiting for the peer's FIN
+	 * only cost a round trip (up to 500 ms) per closed connection, which
+	 * every redirect hop and helper teardown paid.  A late FIN/ACK
+	 * matches no client (source ports rotate) and is dropped. */
 	if (c->state == TCP_STATE_ESTABLISHED) {
-		unsigned int deadline = get_ticks_ms() + 500;
 		unsigned int flags;
 
 		flags = net_irq_enter();
 		tcp_send_segment(c, TCP_FIN | TCP_ACK, c->snd_nxt,
 				 c->rcv_nxt, 0, 0, 0);
 		net_irq_exit(flags);
-		c->snd_nxt++;
-		c->state = TCP_STATE_FIN_WAIT;
-		while ((int)(get_ticks_ms() - deadline) < 0) {
-			net_pump(4);
-			if (c->peer_fin || c->state == TCP_STATE_CLOSED)
-				break;
-			process_sleep_ms(1);
-		}
 	}
 	client_free(cl);
 }

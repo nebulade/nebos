@@ -385,6 +385,39 @@ static void transport_close(struct uhttp *h)
 	h->connected = 0;
 }
 
+/* Drop the connection without a TLS close_notify: used when a redirect
+ * leaves this origin, so the hop pays no extra round trip. */
+static void transport_abandon(struct uhttp *h)
+{
+	if (!h->connected)
+		return;
+	if (h->url.secure)
+		tls_abandon();
+	u_syscall0(SYS_TCP_CLOSE);
+	h->connected = 0;
+}
+
+static int reader_getc(struct uhttp *h, unsigned int timeout_ms);
+
+/* Discard a small, length-delimited redirect body so the next request can
+ * reuse the connection.  1 when the connection is still usable. */
+static int drain_small_body(struct uhttp *h)
+{
+	unsigned int left;
+
+	if (h->resp.chunked || !h->resp.have_length ||
+	    h->resp.content_length > 4096)
+		return 0;
+	left = h->resp.content_length;
+	while (left) {
+		if (reader_getc(h, UHTTP_IDLE_TIMEOUT_MS) < 0)
+			return 0;
+		left--;
+	}
+	/* Bytes past the body would belong to nothing we asked for. */
+	return h->pos >= h->len;
+}
+
 /* Connect to h->url (TCP + TLS).  Keeps the NIC acquired. */
 static int http_connect(struct uhttp *h)
 {
@@ -741,10 +774,26 @@ int uhttp_open(struct uhttp *h, const char *url, unsigned int flags,
 				rv = UHTTP_ERR_TOOMANY;
 				goto fail;
 			}
-			transport_close(h);
-			if (url_apply_location(&h->url, location) != 0) {
-				rv = UHTTP_ERR_REDIRECT;
-				goto fail;
+			{
+				struct uhttp_url next = h->url;
+
+				if (url_apply_location(&next, location) != 0) {
+					transport_abandon(h);
+					rv = UHTTP_ERR_REDIRECT;
+					goto fail;
+				}
+				/* A same-origin redirect (/ -> /en/) keeps the
+				 * TCP/TLS connection; any other one drops it
+				 * without the close handshake. */
+				if (h->keepalive && !h->peer_close &&
+				    host_same(next.host, h->url.host) &&
+				    next.port == h->url.port &&
+				    next.secure == h->url.secure &&
+				    drain_small_body(h))
+					reuse = 1;
+				else
+					transport_abandon(h);
+				h->url = next;
 			}
 			/* A redirected POST becomes a GET unless the
 			 * server explicitly asks to repeat the request. */

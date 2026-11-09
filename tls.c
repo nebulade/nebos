@@ -909,3 +909,10 @@ void tls_close(void)
 		send_record(21, cn, 2, 0);
 	phase = 0;                      /* no stale epoch on a later connection */
 }
+
+/* Forget the session without sending close_notify (the connection is being
+ * dropped anyway, e.g. after a redirect), so the close costs no round trip. */
+void tls_abandon(void)
+{
+	phase = 0;
+}

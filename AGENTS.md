@@ -559,6 +559,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   (connect/send/recv/close, one connection per process, in-order receive with
   a 4 KB queue per connection so data arriving during a send is never lost,
   one segment of retransmit; `net_pump()` dispatches frames to every client).
+  `tcp_client_close()` sends FIN and frees the slot at once (all sends are
+  synchronous, so nothing is unacknowledged); the peer's late FIN matches no
+  client and is dropped.
   `curl` — the ring-3 command: `http://` or `https://` GET with DNS, ARP,
   a dumped status/headers/body, chunked decoding (redirects are followed,
   up to 5 hops); TLS 1.3 via `tls.c/h` + `tls_sha256.c`, `tls_chacha20.c`,
@@ -878,7 +881,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   layout/render, URL bar, history, status bar and inline `<img>` decoding.
   A dotted input without a scheme that is not a known local file extension
   (`cloudron.io`) is treated as a hostname and skips the local-file stat;
-  origin-level redirects are remembered per process and in `/share/borigins`,
+  it is tried as `https://` first (skipping the usual http -> https redirect
+  connection) and retried once over `http://` when the https connection is
+  refused, reset, times out or fails the TLS handshake (the history entry is
+  replaced, not duplicated).  `uhttp` drops a connection it redirects away
+  from without a TLS close_notify, and keeps it for a same-origin redirect
+  with a small length-delimited body.
+  Origin-level redirects are remembered per process and in `/share/borigins`,
   so later visits to a bare domain go straight to its canonical scheme/host.
   Remote stylesheets are cached under `/share/bcss-*` for the current boot, so
   a reload or a fresh browser launch does not fetch the same CSS sheets again.
