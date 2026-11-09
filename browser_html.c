@@ -2298,6 +2298,13 @@ enum {
 	PROP_MINW, PROP_MINW_KIND, PROP_BOX_SIZING, PROP_ML_AUTO, PROP_MR_AUTO,
 	PROP_HEIGHT, PROP_HEIGHT_KIND, PROP_MINH, PROP_MINH_KIND,
 	PROP_MAXH, PROP_MAXH_KIND, PROP_LH_PCT, PROP_LH_PX, PROP_UPPER,
+	PROP_HEIGHT_CALC_PCT, PROP_HEIGHT_CALC_PX,
+	PROP_MINH_CALC_PCT, PROP_MINH_CALC_PX,
+	PROP_MAXH_CALC_PCT, PROP_MAXH_CALC_PX,
+	PROP_MINW_CALC_PCT, PROP_MINW_CALC_PX,
+	PROP_MAXW_CALC_PCT, PROP_MAXW_CALC_PX,
+	PROP_MT_CPX, PROP_MR_CPX, PROP_MB_CPX, PROP_ML_CPX,
+	PROP_PT_CPX, PROP_PR_CPX, PROP_PB_CPX, PROP_PL_CPX,
 	PROP_FLOAT, PROP_CLEAR, PROP_FLEX_GROW, PROP_FLEX_COL, PROP_FLEX_WRAP,
 	PROP_JUSTIFY, PROP_ALIGN_ITEMS,
 	PROP_GRID_NCOLS, PROP_GRID_GAP, PROP_GRID_SLOT, PROP_GRID_AUTO,
@@ -2680,6 +2687,28 @@ static int parse_margin_len(const char *s, unsigned int len,
 		return CSS_LEN_AUTO;
 	}
 	return parse_css_len(s, len, pos, unit);
+}
+
+static int parse_calc(const char *s, unsigned int len, int *pct, int *px);
+
+/* calc(P% +/- Npx) for a margin/padding token; *pos advances past ')'. */
+static int parse_margin_calc(const char *s, unsigned int len,
+			     unsigned int *pos, int *pct, int *px)
+{
+	unsigned int i = *pos, j;
+
+	if (i + 5 > len || !ci_eq_n(s + i, "calc(", 5))
+		return 0;
+	i += 5;
+	j = i;
+	while (j < len && s[j] != ')')
+		j++;
+	if (j >= len)
+		return 0;
+	if (!parse_calc(s + i, j - i, pct, px))
+		return 0;
+	*pos = j + 1;
+	return 1;
 }
 
 /* calc(P% +/- Npx) for the common width/margin forms. */
@@ -4763,23 +4792,85 @@ static void parse_decls(struct br_doc *d, const char *s,
 			unsigned short v;
 			unsigned char kind;
 
-			if (str_eq(prop, "width") &&
-			    vend - vstart >= 5 &&
+			if (vend - vstart >= 5 &&
 			    ci_eq_n(s + vstart, "calc(", 5)) {
 				int pct, px;
 
 				if (parse_calc(s + vstart + 5,
 					       vend - vstart - 5, &pct, &px)) {
-					decl_add(out, nout, PROP_WIDTH, 0,
-						 important);
-					decl_add(out, nout, PROP_WIDTH_KIND, 3,
-						 important);
-					decl_add(out, nout,
-						 PROP_WIDTH_CALC_PCT, pct,
-						 important);
-					decl_add(out, nout,
-						 PROP_WIDTH_CALC_PX, px,
-						 important);
+					if (str_eq(prop, "width")) {
+						decl_add(out, nout, PROP_WIDTH,
+							 0, important);
+						decl_add(out, nout,
+							 PROP_WIDTH_KIND, 3,
+							 important);
+						decl_add(out, nout,
+							 PROP_WIDTH_CALC_PCT,
+							 pct, important);
+						decl_add(out, nout,
+							 PROP_WIDTH_CALC_PX,
+							 px, important);
+					} else if (str_eq(prop, "max-width")) {
+						decl_add(out, nout, PROP_MAXW,
+							 0, important);
+						decl_add(out, nout,
+							 PROP_MAXW_KIND, 3,
+							 important);
+						decl_add(out, nout,
+							 PROP_MAXW_CALC_PCT,
+							 pct, important);
+						decl_add(out, nout,
+							 PROP_MAXW_CALC_PX,
+							 px, important);
+					} else if (str_eq(prop, "min-width")) {
+						decl_add(out, nout, PROP_MINW,
+							 0, important);
+						decl_add(out, nout,
+							 PROP_MINW_KIND, 3,
+							 important);
+						decl_add(out, nout,
+							 PROP_MINW_CALC_PCT,
+							 pct, important);
+						decl_add(out, nout,
+							 PROP_MINW_CALC_PX,
+							 px, important);
+					} else if (str_eq(prop, "height")) {
+						decl_add(out, nout, PROP_HEIGHT,
+							 0, important);
+						decl_add(out, nout,
+							 PROP_HEIGHT_KIND, 3,
+							 important);
+						decl_add(out, nout,
+							 PROP_HEIGHT_CALC_PCT,
+							 pct, important);
+						decl_add(out, nout,
+							 PROP_HEIGHT_CALC_PX,
+							 px, important);
+					} else if (str_eq(prop, "max-height")) {
+						decl_add(out, nout, PROP_MAXH,
+							 0, important);
+						decl_add(out, nout,
+							 PROP_MAXH_KIND, 3,
+							 important);
+						decl_add(out, nout,
+							 PROP_MAXH_CALC_PCT,
+							 pct, important);
+						decl_add(out, nout,
+							 PROP_MAXH_CALC_PX,
+							 px, important);
+					} else {
+						decl_add(out, nout, PROP_MINH,
+							 0, important);
+						decl_add(out, nout,
+							 PROP_MINH_KIND, 3,
+							 important);
+						decl_add(out, nout,
+							 PROP_MINH_CALC_PCT,
+							 pct, important);
+						decl_add(out, nout,
+							 PROP_MINH_CALC_PX,
+							 px, important);
+					}
 				}
 				continue;
 			}
@@ -5100,16 +5191,22 @@ static void parse_decls(struct br_doc *d, const char *s,
 				}
 			}
 		} else if (str_eq(prop, "margin") || str_eq(prop, "padding")) {
-			int vals[4], units[4], nv = 0;
+			int vals[4], units[4], cpx[4] = { 0, 0, 0, 0 }, nv = 0;
 			unsigned int pos = 0;
 			int is_pad = prop[0] == 'p';
 			unsigned char base = is_pad ? PROP_PT : PROP_MT;
 
 			while (pos < vend - vstart && nv < 4) {
 				units[nv] = 0;
-				vals[nv] = parse_margin_len(s + vstart,
-							    vend - vstart,
-							    &pos, &units[nv]);
+				if (parse_margin_calc(s + vstart,
+						      vend - vstart, &pos,
+						      &vals[nv], &cpx[nv])) {
+					units[nv] = 5;
+				} else {
+					vals[nv] = parse_margin_len(
+						s + vstart, vend - vstart,
+						&pos, &units[nv]);
+				}
 				nv++;
 				while (pos < vend - vstart &&
 				       is_space(s[vstart + pos]))
@@ -5118,14 +5215,18 @@ static void parse_decls(struct br_doc *d, const char *s,
 			if (nv == 1) {
 				vals[1] = vals[2] = vals[3] = vals[0];
 				units[1] = units[2] = units[3] = units[0];
+				cpx[1] = cpx[2] = cpx[3] = cpx[0];
 			} else if (nv == 2) {
 				vals[2] = vals[0];
 				vals[3] = vals[1];
 				units[2] = units[0];
 				units[3] = units[1];
+				cpx[2] = cpx[0];
+				cpx[3] = cpx[1];
 			} else if (nv == 3) {
 				vals[3] = vals[1];
 				units[3] = units[1];
+				cpx[3] = cpx[1];
 			}
 			if (nv > 0) {
 				int k;
@@ -5147,6 +5248,12 @@ static void parse_decls(struct br_doc *d, const char *s,
 						 ((is_pad ? PROP_PT_U :
 							   PROP_MT_U) + k),
 						 u, important);
+					if (u == 5)
+						decl_add(out, nout,
+							 (unsigned char)
+							 ((is_pad ? PROP_PT_CPX :
+							   PROP_MT_CPX) + k),
+							 cpx[k], important);
 					if (!is_pad && (k == 1 || k == 3))
 						decl_add(out, nout,
 							 k == 1 ? PROP_MR_AUTO :
@@ -5164,11 +5271,19 @@ static void parse_decls(struct br_doc *d, const char *s,
 			   str_eq(prop, "padding-left")) {
 			unsigned int pos = 0;
 			int unit = 0;
-			int v = parse_margin_len(s + vstart, vend - vstart,
-						 &pos, &unit);
+			int v = 0, cpx = 0;
 			unsigned char p = PROP_MT;
 			const char *side;
-			int au = unit == 4;
+			int au;
+
+			if (parse_margin_calc(s + vstart, vend - vstart,
+					      &pos, &v, &cpx))
+				unit = 5;
+			else
+				v = parse_margin_len(s + vstart,
+						     vend - vstart, &pos,
+						     &unit);
+			au = unit == 4;
 
 			if (au)
 				v = 0;
@@ -5191,6 +5306,13 @@ static void parse_decls(struct br_doc *d, const char *s,
 						 (p - (prop[0] == 'p' ?
 						       PROP_PT : PROP_MT))),
 				 unit, important);
+			if (unit == 5)
+				decl_add(out, nout,
+					 (unsigned char)((prop[0] == 'p' ?
+						PROP_PT_CPX : PROP_MT_CPX) +
+						(p - (prop[0] == 'p' ?
+						      PROP_PT : PROP_MT))),
+					 cpx, important);
 			if (str_eq(side, "right"))
 				decl_add(out, nout, PROP_MR_AUTO, au, important);
 			else if (str_eq(side, "left"))
@@ -6224,6 +6346,14 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 		st->overflow_hidden = (unsigned char)(dcl->val != 0);
 		break;
 	case PROP_MT: st->mt = dcl->val; break;
+	case PROP_MT_CPX: st->mp_calc_px[0] = (signed short)dcl->val; break;
+	case PROP_MR_CPX: st->mp_calc_px[1] = (signed short)dcl->val; break;
+	case PROP_MB_CPX: st->mp_calc_px[2] = (signed short)dcl->val; break;
+	case PROP_ML_CPX: st->mp_calc_px[3] = (signed short)dcl->val; break;
+	case PROP_PT_CPX: st->mp_calc_px[4] = (signed short)dcl->val; break;
+	case PROP_PR_CPX: st->mp_calc_px[5] = (signed short)dcl->val; break;
+	case PROP_PB_CPX: st->mp_calc_px[6] = (signed short)dcl->val; break;
+	case PROP_PL_CPX: st->mp_calc_px[7] = (signed short)dcl->val; break;
 	case PROP_MR: st->mr = dcl->val; break;
 	case PROP_MB: st->mb = dcl->val; break;
 	case PROP_ML: st->ml = dcl->val; break;
@@ -6297,11 +6427,23 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 	case PROP_MAXW_KIND:
 		st->max_width_kind = (unsigned char)dcl->val;
 		break;
+	case PROP_MAXW_CALC_PCT:
+		st->max_width_calc_pct = (signed short)dcl->val;
+		break;
+	case PROP_MAXW_CALC_PX:
+		st->max_width_calc_px = (signed short)dcl->val;
+		break;
 	case PROP_MINW:
 		st->min_width = (unsigned short)dcl->val;
 		break;
 	case PROP_MINW_KIND:
 		st->min_width_kind = (unsigned char)dcl->val;
+		break;
+	case PROP_MINW_CALC_PCT:
+		st->min_width_calc_pct = (signed short)dcl->val;
+		break;
+	case PROP_MINW_CALC_PX:
+		st->min_width_calc_px = (signed short)dcl->val;
 		break;
 	case PROP_HEIGHT:
 		st->height = (unsigned short)dcl->val;
@@ -6309,17 +6451,35 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 	case PROP_HEIGHT_KIND:
 		st->height_kind = (unsigned char)dcl->val;
 		break;
+	case PROP_HEIGHT_CALC_PCT:
+		st->height_calc_pct = (signed short)dcl->val;
+		break;
+	case PROP_HEIGHT_CALC_PX:
+		st->height_calc_px = (signed short)dcl->val;
+		break;
 	case PROP_MINH:
 		st->min_height = (unsigned short)dcl->val;
 		break;
 	case PROP_MINH_KIND:
 		st->min_height_kind = (unsigned char)dcl->val;
 		break;
+	case PROP_MINH_CALC_PCT:
+		st->min_height_calc_pct = (signed short)dcl->val;
+		break;
+	case PROP_MINH_CALC_PX:
+		st->min_height_calc_px = (signed short)dcl->val;
+		break;
 	case PROP_MAXH:
 		st->max_height = (unsigned short)dcl->val;
 		break;
 	case PROP_MAXH_KIND:
 		st->max_height_kind = (unsigned char)dcl->val;
+		break;
+	case PROP_MAXH_CALC_PCT:
+		st->max_height_calc_pct = (signed short)dcl->val;
+		break;
+	case PROP_MAXH_CALC_PX:
+		st->max_height_calc_px = (signed short)dcl->val;
 		break;
 	case PROP_LH_PCT:
 		st->line_h_pct = (unsigned char)dcl->val;
@@ -6483,14 +6643,21 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	out->width = out->max_width = out->min_width = out->height = 0;
 	out->min_height = out->max_height = 0;
 	out->width_calc_pct = out->width_calc_px = 0;
+	out->height_calc_pct = out->height_calc_px = 0;
+	out->min_height_calc_pct = out->min_height_calc_px = 0;
+	out->max_height_calc_pct = out->max_height_calc_px = 0;
+	out->min_width_calc_pct = out->min_width_calc_px = 0;
+	out->max_width_calc_pct = out->max_width_calc_px = 0;
 	out->width_kind = out->max_width_kind = out->min_width_kind = 0;
 	out->height_kind = out->min_height_kind = out->max_height_kind = 0;
 	out->box_sizing = 0;
 	out->ml_auto = out->mr_auto = 0;
 	out->mt = out->mr = out->mb = out->ml = 0;
 	out->pt = out->pr = out->pb = out->pl = 0;
-	for (i = 0; i < 8; i++)
+	for (i = 0; i < 8; i++) {
 		out->mp_unit[i] = 0;
+		out->mp_calc_px[i] = 0;
+	}
 	out->flex_grow = out->flex_col = out->flex_wrap = 0;
 	out->justify = out->align_items = 0;
 	out->grid_ncols = out->grid_gap = out->grid_slot = 0;

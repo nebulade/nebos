@@ -148,18 +148,25 @@ struct br_style {
 	unsigned short min_width;
 	unsigned char height_kind;
 	unsigned short height;
+	signed short height_calc_pct, height_calc_px;
 	unsigned char min_height_kind;
 	unsigned short min_height;
+	signed short min_height_calc_pct, min_height_calc_px;
 	unsigned char max_height_kind;
 	unsigned short max_height;
+	signed short max_height_calc_pct, max_height_calc_px;
+	signed short min_width_calc_pct, min_width_calc_px;
+	signed short max_width_calc_pct, max_width_calc_px;
 	unsigned char box_sizing;   /* 0 content-box, 1 border-box */
 	unsigned char ml_auto, mr_auto;
 	unsigned char line_h_pct;   /* percent of font size, 0 = default */
 	unsigned short line_h_px;   /* absolute px, 0 = default */
 	signed short mt, mb, ml, mr;
 	signed short pt, pb, pl, pr;
-	/* mt, mr, mb, ml, pt, pr, pb, pl: 0 px, 1 %, 2 em, 3 rem, 4 auto */
+	/* mt, mr, mb, ml, pt, pr, pb, pl: 0 px, 1 %, 2 em, 3 rem, 4 auto,
+	 * 5 calc (the raw value is the percent, mp_calc_px the px part) */
 	unsigned char mp_unit[8];
+	signed short mp_calc_px[8];
 };
 
 struct br_node {
