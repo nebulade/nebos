@@ -66,7 +66,7 @@ EFI_LDFLAGS = -nostdlib -Wl,--subsystem,10 -Wl,-e,efi_main \
               -Wl,--image-base,0x0 -Wl,--dynamicbase \
               -Wl,--enable-reloc-section -Wl,--no-insert-timestamp
 
-.PHONY: all clean run run-smp run-floppy run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-ahci test-usb test-install run-serial floppy usb uefi run-uefi test-uefi flash dev net-dev cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-images test-images-asan test-libc test-font test-font-asan test-touchpad test-chat test-chat-e2e fonts kernel-dev kernel-net-dev rootfs
+.PHONY: all clean run run-smp run-floppy run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-ahci test-usb test-install run-serial floppy usb uefi run-uefi test-uefi flash dev net-dev cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-images test-images-asan test-libc test-font test-font-asan test-touchpad test-chat test-chat-e2e fonts kernel-dev kernel-net-dev rootfs
 
 all: floppy.img usb.img final.bin root.img
 
@@ -212,6 +212,16 @@ asix.o: asix.c asix.h netdev.h usb.h io.h serial.h timer.h
 	$(CC) $(CFLAGS) -Os -o $@ $<
 
 rndis.o: rndis.c rndis.h netdev.h usb.h io.h serial.h timer.h
+	$(CC) $(CFLAGS) -Os -o $@ $<
+
+# Intel 7265D/3165 WiFi: PCIe transport, firmware commands, 802.11 station.
+iwl_trans.o: iwl_trans.c iwl_trans.h mm.h paging.h pci.h process.h ramfs.h serial.h
+	$(CC) $(CFLAGS) -Os -o $@ $<
+
+iwl_mvm.o: iwl_mvm.c iwl_mvm.h iwl_trans.h mm.h serial.h
+	$(CC) $(CFLAGS) -Os -o $@ $<
+
+wifi.o: wifi.c wifi.h iwl_mvm.h iwl_trans.h netdev.h io.h mm.h net.h paging.h process.h serial.h syscall.h
 	$(CC) $(CFLAGS) -Os -o $@ $<
 
 usb.o: usb.c usb.h usb_hcd.h io.h serial.h timer.h
@@ -403,7 +413,7 @@ sys_net.o: sys_net.c sys_net.h syscall.h dhcp.h dns.h net.h netcore.h netdev.h n
 syscall_stub.o: syscall_stub.S irqret.inc
 	$(AS) $(ASFLAGS) -o $@ $<
 
-kernel.elf: kernel.ld vesa_stage.o entry.o kernel.o timer.o switch.o sched.o process.o mm.o kmalloc.o paging.o elf.o tss.o syscall.o sys_wm.o syscall_stub.o screen.o io.o tty.o rtc.o terminal.o wm.o reboot.o poweroff.o disk.o fat.o serial.o serial_ring_buf.o serial_loop.o vga.o blit.o cpu.o thermal.o it87.o tpec.o ec.o cros_ec.o power_src.o power.o vga_copy.o gfxbench.o gpu.o ati.o cirrus.o intel.o nvidia.o nv50.o radeon.o mtrr.o font_8x8.o fbtext.o gfx.o display.o mouse.o i2c.o touchpad.o touchpad_gesture.o uhci.o ohci.o ehci.o xhci.o asix.o rndis.o usb.o usbmsc.o usbhid.o lsusb.o panic.o bootcon.o blkdev.o sdhci.o ata.o ahci.o fatdetect.o fatformat.o format.o install.o vfs.o sys_fs.o sys_info.o sys_mem.o sys_net.o idle.o kexec.o kexec_tramp.o dbg.o lspci.o peek.o ne2000.o r8168.o e1000e.o netdev.o net.o netcore.o netkexec.o netlog.o dhcp.o dns.o ntp.o tcp.o acpi.o lapic.o smp.o ap_tramp_embed.o inflate.o ramfs.o share.o payload.o
+kernel.elf: kernel.ld vesa_stage.o entry.o kernel.o timer.o switch.o sched.o process.o mm.o kmalloc.o paging.o elf.o tss.o syscall.o sys_wm.o syscall_stub.o screen.o io.o tty.o rtc.o terminal.o wm.o reboot.o poweroff.o disk.o fat.o serial.o serial_ring_buf.o serial_loop.o vga.o blit.o cpu.o thermal.o it87.o tpec.o ec.o cros_ec.o power_src.o power.o vga_copy.o gfxbench.o gpu.o ati.o cirrus.o intel.o nvidia.o nv50.o radeon.o mtrr.o font_8x8.o fbtext.o gfx.o display.o mouse.o i2c.o touchpad.o touchpad_gesture.o uhci.o ohci.o ehci.o xhci.o asix.o rndis.o iwl_trans.o iwl_mvm.o wifi.o usb.o usbmsc.o usbhid.o lsusb.o panic.o bootcon.o blkdev.o sdhci.o ata.o ahci.o fatdetect.o fatformat.o format.o install.o vfs.o sys_fs.o sys_info.o sys_mem.o sys_net.o idle.o kexec.o kexec_tramp.o dbg.o lspci.o peek.o ne2000.o r8168.o e1000e.o netdev.o net.o netcore.o netkexec.o netlog.o dhcp.o dns.o ntp.o tcp.o acpi.o lapic.o smp.o ap_tramp_embed.o inflate.o ramfs.o share.o payload.o
 	$(LD) $(KERNEL_LDFLAGS) -o $@ $(filter-out kernel.ld,$^)
 
 MBR_LDFLAGS = -T mbr.ld -nostdlib -m elf_i386
@@ -605,7 +615,8 @@ UCMDS = ucmd_cpuinfo ucmd_ls ucmd_cat ucmd_save ucmd_rm ucmd_mkdir ucmd_rmdir \
         ucmd_netsend ucmd_netrecv ucmd_ping ucmd_pong ucmd_netlog \
         ucmd_netconsole ucmd_netregs ucmd_netloop ucmd_netreset ucmd_net100 ucmd_netmac ucmd_curl \
         ucmd_files ucmd_view ucmd_sensors ucmd_powerinfo ucmd_mines ucmd_solitaire \
-        ucmd_settime ucmd_date ucmd_gallery ucmd_websrv ucmd_browser ucmd_chat
+        ucmd_settime ucmd_date ucmd_gallery ucmd_websrv ucmd_browser ucmd_chat \
+        ucmd_wifi
 
 # Keep the linked ELFs around (make would treat them as disposable
 # intermediates between the pattern rules).
@@ -864,6 +875,28 @@ tls_test: tls_test.c tls_sha256.c tls_chacha20.c tls_x25519.c \
 test-crypto: tls_test
 	./tls_test
 
+# WPA2-PSK supplicant for the ring-3 `wifi` command (wifi.c is the kernel
+# side).  Pure freestanding C with host vectors (make test-wpa).
+WPA_OBJS = wpa.o wpa_crypto.o
+
+wpa.o: wpa.c wpa.h wpa_crypto.h
+	$(CC) $(CFLAGS) -Os $(SECTION_CFLAGS) -o $@ $<
+
+wpa_crypto.o: wpa_crypto.c wpa_crypto.h
+	$(CC) $(CFLAGS) -O2 $(SECTION_CFLAGS) -o $@ $<
+
+ucmd_wifi.o: ucmd_wifi.c ucmd_lib.h syscall.h wpa.h tls_rng.h
+
+ucmd_wifi.elf: ucmd_wifi.o $(WPA_OBJS) tls_rng.o tls_sha256.o ucmd.ld libc.a
+	$(LD) -T ucmd.ld -z max-page-size=0x100 --gc-sections -nostdlib -m elf_i386 -o $@ $(filter-out ucmd.ld,$^)
+	$(OBJCOPY) --strip-all $@ $@
+
+wpa_test: wpa_test.c wpa.c wpa_crypto.c wpa.h wpa_crypto.h
+	gcc -O2 -Wall -Wextra -I. -o $@ wpa_test.c wpa.c wpa_crypto.c
+
+test-wpa: wpa_test
+	./wpa_test
+
 # Host image-library tests (no kernel needed).  The corpus and expected hashes
 # are committed; tools/gen_img_tests.py regenerates them.
 IMGTEST_SRCS = img_test.c img.c img_mem.c img_blit.c img_png.c img_bmp.c \
@@ -955,18 +988,49 @@ PACK_FILES = $(foreach f,$(UCMDS),bin/$(patsubst ucmd_%,%,$(f))=$(f).elf) \
              bin/gallery.app=gallery.elf \
              $(foreach f,$(FONT_FILES),$(f)=$(f))
 
+# WiFi firmware for the Intel 7265D/3165 (iwl_trans.c).  Taken from the
+# host's linux-firmware; a machine without it still builds, the pack then
+# simply has no firmware/ entry and `wifi` reports it missing.
+WIFI_FW_NAME = iwlwifi-7265D-29.ucode
+WIFI_FW ?= $(firstword $(wildcard \
+	/usr/lib/firmware/intel/iwlwifi/$(WIFI_FW_NAME).zst \
+	/usr/lib/firmware/$(WIFI_FW_NAME).zst \
+	/usr/lib/firmware/intel/iwlwifi/$(WIFI_FW_NAME) \
+	/usr/lib/firmware/$(WIFI_FW_NAME) \
+	/lib/firmware/$(WIFI_FW_NAME)))
+ifneq ($(WIFI_FW),)
+WIFI_FW_FILE = firmware/$(WIFI_FW_NAME)
+PACK_FW_FILES = $(WIFI_FW_FILE)=$(WIFI_FW_FILE)
+$(WIFI_FW_FILE): $(WIFI_FW)
+	@mkdir -p firmware
+	case "$<" in *.zst) zstd -q -d -c "$<" > $@ ;; *) cp "$<" $@ ;; esac
+else
+WIFI_FW_FILE =
+PACK_FW_FILES =
+$(info note: $(WIFI_FW_NAME) not found; building the pack without WiFi firmware)
+endif
+
 cmds.pack: $(addsuffix .elf,$(UCMDS)) hello.elf browser.elf gallery.elf \
+           $(FONT_FILES) $(WIFI_FW_FILE) mkpack
+	./mkpack $@ $(PACK_FILES) $(PACK_FW_FILES)
+
+# The floppy images cannot hold the ~1 MB firmware: they get the same pack
+# without firmware/*.
+cmds-lite.pack: $(addsuffix .elf,$(UCMDS)) hello.elf browser.elf gallery.elf \
            $(FONT_FILES) mkpack
 	./mkpack $@ $(PACK_FILES)
 
 # The boot-time rootfs is gzip-compressed; the raw cmds.pack is still what
 # cmds-dev/net-cmds send for a runtime replacement.  Prefer libdeflate's
 # level 12 when it is installed: it saves about 8 KB over gzip -9 on the
-# current pack.  The high-memory rootfs loader supports up to 1 MB; the
-# floppy image still has room for it after the kernel.
+# current pack.  The high-memory rootfs loader supports up to 2 MB; the
+# floppy images use the firmware-less lite pack (rootfs.bin).
 CMDS_GZ     = $(shell command -v libdeflate-gzip >/dev/null 2>&1 && \
 		     echo "libdeflate-gzip -12 -c" || echo "gzip -9 -n -c")
-CMDS_GZ_MAX = 1048576
+CMDS_GZ_MAX = 2097152
+cmds_lite_gz.bin: cmds-lite.pack
+	$(CMDS_GZ) $< > $@
+
 cmds_pack_gz.bin: cmds.pack
 	$(CMDS_GZ) $< > $@
 	@sz=$$(stat -c%s $@); \
@@ -979,10 +1043,10 @@ mkrootfs: mkrootfs.c rootfs.h
 	gcc -O2 -o $@ $<
 
 # Rootfs image: one NBROOT1 header sector + the gzip pack (rootfs.h).
-# rootfs.bin is appended directly to the floppy images; cmds.img is the
-# 8 MB image flashed into the USB rootfs partition.
-rootfs.bin: cmds_pack_gz.bin mkrootfs
-	./mkrootfs $@ cmds_pack_gz.bin
+# rootfs.bin (the lite pack, no firmware) is appended to the floppy images;
+# cmds.img is the 8 MB image flashed into the USB rootfs partition.
+rootfs.bin: cmds_lite_gz.bin mkrootfs
+	./mkrootfs $@ cmds_lite_gz.bin
 
 rootfs: cmds.img
 
@@ -1254,4 +1318,4 @@ kernel-net-dev: kernel.bin netkexec_send
 	./netkexec_send $(BOARD_IP) $(NETKEXEC_PORT) 0x$$entry kernel.bin
 
 clean:
-	rm -f boot.o vesa_stage.o entry.o kernel.o timer.o switch.o sched.o process.o mm.o kmalloc.o paging.o elf.o tss.o syscall.o sys_wm.o syscall_stub.o screen.o io.o tty.o rtc.o terminal.o wm.o hello.o reboot.o poweroff.o fat.o disk.o serial.o serial_ring_buf.o serial_loop.o vga.o blit.o cpu.o thermal.o it87.o tpec.o ec.o cros_ec.o power_src.o power.o vga_copy.o gfxbench.o gpu.o ati.o cirrus.o intel.o nvidia.o nv50.o radeon.o mtrr.o font_8x8.o font_8x16.o fbtext.o gfx.o display.o mouse.o i2c.o touchpad.o touchpad_gesture.o uhci.o ohci.o ehci.o xhci.o asix.o rndis.o usb.o usbmsc.o usbhid.o lsusb.o panic.o bootcon.o blkdev.o sdhci.o ata.o ahci.o fatdetect.o fatformat.o format.o install.o vfs.o sys_fs.o sys_info.o sys_mem.o inflate.o idle.o kexec.o kexec_tramp.o dbg.o lspci.o peek.o ne2000.o r8168.o e1000e.o netdev.o net.o netcore.o netkexec.o netlog.o dhcp.o dns.o ntp.o tcp.o acpi.o lapic.o smp.o ap_tramp.o ap_tramp.elf ap_tramp.bin ap_tramp_embed.o mbr.o boot.elf kernel.elf mbr.elf boot.bin mbr.bin kernel.bin boot.bin.tmp boot.bin.patched image.bin floppy.img usb.img final.bin root.img hello.elf cmds.pack cmds_pack_gz.bin cmds_pack.o rootfs.bin cmds.img mkrootfs ramfs.o share.o payload.o mkpack uwm_lib.o ngui.o img.o img_mem.o img_blit.o img_png.o img_bmp.o img_gif.o img_jpeg.o img_tga.o img_pnm.o img_ico.o img_pam.o img_gif_anim.o img_file.o browser.o browser_html.o uhttp.o browser.elf img_test img_test_asan *.boot.tmp $(addsuffix .o,$(UCMDS)) $(addsuffix .elf,$(UCMDS)) gallery.o gallery.elf $(TLSLIB_OBJS) tls_test kexec_send netkexec_send netmonitor BOOTX64.EFI esp.img usb-efi.img efi/main.o efi/payload.o efi/tramp.o efi/tramp.elf efi/tramp.bin efi/efi_entry.h libc.a libc/*.o malloc_test format_test math_test div64_test setjmp_test mujs_test js_browser.o $(MUJS_DIR)/mujs.o ufont.o ufont_ttf.o ufont_draw.o ufont_file.o ufont_test ufont_test_asan touchpad_gesture_test ujson_test uhttp_cookie_test chat_login_test chat_login.o ujson.o uhttp_cookie.o
+	rm -f boot.o vesa_stage.o entry.o kernel.o timer.o switch.o sched.o process.o mm.o kmalloc.o paging.o elf.o tss.o syscall.o sys_wm.o syscall_stub.o screen.o io.o tty.o rtc.o terminal.o wm.o hello.o reboot.o poweroff.o fat.o disk.o serial.o serial_ring_buf.o serial_loop.o vga.o blit.o cpu.o thermal.o it87.o tpec.o ec.o cros_ec.o power_src.o power.o vga_copy.o gfxbench.o gpu.o ati.o cirrus.o intel.o nvidia.o nv50.o radeon.o mtrr.o font_8x8.o font_8x16.o fbtext.o gfx.o display.o mouse.o i2c.o touchpad.o touchpad_gesture.o uhci.o ohci.o ehci.o xhci.o asix.o rndis.o usb.o usbmsc.o usbhid.o lsusb.o panic.o bootcon.o blkdev.o sdhci.o ata.o ahci.o fatdetect.o fatformat.o format.o install.o vfs.o sys_fs.o sys_info.o sys_mem.o inflate.o idle.o kexec.o kexec_tramp.o dbg.o lspci.o peek.o ne2000.o r8168.o e1000e.o netdev.o net.o netcore.o netkexec.o netlog.o dhcp.o dns.o ntp.o tcp.o acpi.o lapic.o smp.o ap_tramp.o ap_tramp.elf ap_tramp.bin ap_tramp_embed.o mbr.o boot.elf kernel.elf mbr.elf boot.bin mbr.bin kernel.bin boot.bin.tmp boot.bin.patched image.bin floppy.img usb.img final.bin root.img hello.elf cmds.pack cmds_pack_gz.bin cmds-lite.pack cmds_lite_gz.bin firmware/*.ucode cmds_pack.o rootfs.bin cmds.img mkrootfs ramfs.o share.o payload.o mkpack uwm_lib.o ngui.o img.o img_mem.o img_blit.o img_png.o img_bmp.o img_gif.o img_jpeg.o img_tga.o img_pnm.o img_ico.o img_pam.o img_gif_anim.o img_file.o browser.o browser_html.o uhttp.o browser.elf img_test img_test_asan *.boot.tmp $(addsuffix .o,$(UCMDS)) $(addsuffix .elf,$(UCMDS)) gallery.o gallery.elf $(TLSLIB_OBJS) tls_test kexec_send netkexec_send netmonitor BOOTX64.EFI esp.img usb-efi.img efi/main.o efi/payload.o efi/tramp.o efi/tramp.elf efi/tramp.bin efi/efi_entry.h libc.a libc/*.o malloc_test format_test math_test div64_test setjmp_test mujs_test js_browser.o $(MUJS_DIR)/mujs.o ufont.o ufont_ttf.o ufont_draw.o ufont_file.o ufont_test ufont_test_asan touchpad_gesture_test ujson_test uhttp_cookie_test chat_login_test chat_login.o ujson.o uhttp_cookie.o iwl_trans.o iwl_mvm.o wifi.o wpa.o wpa_crypto.o wpa_test

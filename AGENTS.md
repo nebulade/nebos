@@ -81,6 +81,7 @@ make test-mujs  # host smoke test for the vendored MuJS engine
 make test-font  # host TrueType parser/rasterizer specimen test
 make test-font-asan  # ASan/UBSan variant
 make test-touchpad  # host tests for the contact gesture engine
+make test-wpa   # host tests for the WPA2-PSK supplicant (SHA-1/PBKDF2/PRF/AES, 4-way)
 make test-chat  # host tests: JSON parser, cookie jar, chat login parsers (ASan)
 make test-chat-e2e  # QEMU + tools/mock_chat.py chat end-to-end (CHAT_E2E=--totp...)
 make compat-serve  # serve the browser A/B ladder on port 8000
@@ -94,10 +95,15 @@ make clean
   matching `MM_MAX_PHYS` in `phys.h`; all run and UEFI targets pass `-m`.
 - The command pack is the system rootfs: `cmds.pack` (NBPAK1), gzip-compressed
   to `cmds_pack_gz.bin`, wrapped by `mkrootfs` with a one-sector `NBROOT1`
-  header into `rootfs.bin` (floppy append) and `cmds.img` (the 8 MB USB
-  partition image).  The kernel itself no longer carries the pack; the boot
-  path loads it into RAM and `ramfs_init` takes a private copy (`bin/<name>`
-  mounted at `/ramfs`).
+  header into `cmds.img` (the 8 MB USB partition image) and `BOOTX64.EFI`.
+  The floppy images append `rootfs.bin`, built the same way from
+  `cmds-lite.pack` (everything but `firmware/*`), because the ~1 MB WiFi
+  firmware does not fit a 1.44 MB floppy.  The kernel itself no longer
+  carries the pack; the boot path loads it into RAM and `ramfs_init` takes a
+  private copy (`bin/<name>` mounted at `/ramfs`).
+- The WiFi firmware `firmware/iwlwifi-7265D-29.ucode` is decompressed from
+  the host's linux-firmware (`WIFI_FW` overrides the search; `zstd` needed for
+  `.zst`).  Without it the build prints a note and packs no firmware.
 - `root.img` is a second FAT12 floppy holding the disk fallback copies of the
   browser/gallery (`BROWSER`, `GALLERY`) and its `DEMO.HTM`/`JS.HTM` test
   pages plus `PIC.BMP`, and a few test files; it requires `mtools` to build.
@@ -107,9 +113,10 @@ make clean
   builds the legacy floppy/USB images normally.
 - `usb.img` is 9 MB: partition 1 (type `0x06`, LBA 63, 1024 sectors) is the
   boot sector + kernel and partition 2 (type `0x7F`, LBA 1088) is the 8 MB
-  rootfs image (`cmds.img`), 512 KB behind the boot sector.  The header and
-  the 242 KB gzip pack therefore still live in the first 1.44 MB, which even a
-  CHS-only USB BIOS can read.  The boot sector's `pack_lba` field points the
+  rootfs image (`cmds.img`), 512 KB behind the boot sector.  With the WiFi
+  firmware the gzip pack is ~1 MB, so it now ends past the first 1.44 MB: a
+  BIOS that boots the stick as a CHS-only floppy can no longer read all of
+  it (fixed-disk LBA boots are fine).  The boot sector's `pack_lba` field points the
   VESA stage at partition 2.  `usb-efi.img` (17 MB) adds an 8 MB FAT16 ESP
   as partition 3 (type `0xEF`, LBA 18432); `BOOTX64.EFI` embeds the kernel +
   gz pack.  The `install` command clones this used image (MBR through the
@@ -138,7 +145,7 @@ make clean
    12-dword `struct boot_info` (magic/checksum/rsdp/flags/pack range) to
    `0x500`, enters protected mode and jumps to `kernel_entry` (`entry.S`,
    re-points ESP to the current stack top, then `kernel_main`).  The pack
-   never occupies the low gap, so the cap is `PACK_MAX` (1 MB) and the
+   never occupies the low gap, so the cap is `PACK_MAX` (2 MB) and the
    kernel BSS/boot stack may extend past `0x60000`.  The stage prints
    `Loading rootfs [d=<drive> lba=<hex> e=<0|1> m=<C|L>]...`, then a dot
    after the header and one per 16 KB chunk, so a BIOS hang is localised.
@@ -546,7 +553,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `netdev [name]` is a kernel command that shows the active driver or
   switches it (`netdev rndis`, `netdev asix`, `netdev e1000e`, ...); it calls
   the selected driver's probe and leaves the current driver untouched on
-  failure.  `net.c` — ARP + ICMP echo, IPv4/UDP
+  failure.  `wifi.c` (the Intel 7265D/3165 netdev, see the WiFi bullet) is
+  last in the table; `struct netdev` has an optional `link_up()` hook, and
+  the boot DHCP is skipped while it returns 0.  `net.c` — ARP + ICMP echo, IPv4/UDP
   send + parse helpers,
   shared ARP resolution (`net_arp_resolve`) and routing (`net_next_hop`), frame
   decode, `net_checksum()`/`net_checksum_tcp()`.  `dhcp.c` — minimal DHCP client
@@ -584,6 +593,41 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   lives in the command pack, so `make net-cmds` updates it without a
   kernel reload.  Static IP default `192.168.178.240`, mask/gateway learned
   from DHCP (off-subnet traffic goes via the router).
+- **WiFi (Intel 7265D/3165, the HP Chromebook)**: `iwl_trans.c/h` — PCIe
+  transport after Linux iwlwifi (7000 family): PCI scan for
+  `8086:095a/095b/3165/3166`, D0, BAR0 mapped with `process_map_mmio_all`,
+  APM init, one legacy RX queue (256 x 4 KB RBDs), gen1 128-byte TFD queues
+  with dword byte-count tables, firmware TLV parse and section DMA through
+  the FH service channel (128 KB bounce, `LMPM_CHICK` for the extended
+  range), polled `CSR_INT`.  Everything is page-allocated; the NIC is kept
+  awake (MAC access request held) and INTx is disabled.  Host commands use
+  the wide header (legacy ids go out as group 1, like Linux's `DEF_ID`).
+  `iwl_mvm.c/h` — firmware commands for the 7265D-29 API: INIT image (BT
+  config, NVM HW section -> MAC at word 0x15, TX antennas, PHY config,
+  `CALIB_RES_NOTIF_PHY_DB` collection until `INIT_COMPLETE`), runtime image
+  (PHY-DB replay, PHY config, BT config, DQA enable, aux station 0 on queue
+  1, PHY context 0, CAM power, MCC `ZZ`, MAC context 0), LMAC scan
+  (`SCAN_OFFLOAD_REQUEST`, wildcard active, 37 channels), connect (PHY
+  context, binding + quota, `SCD_QUEUE_CFG` queue 4, AP station 1, time
+  event), `ADD_STA_KEY` v1, `TX_CMD` v6 (fixed legacy rates: 1M CCK / 6M
+  mgmt, 12M OFDM data), legacy `RX_PHY`/`RX_MPDU` parsing.  `wifi.c/h` —
+  802.11 station: beacon/probe parsing (SSID, DS channel, TIM DTIM, RSN with
+  PSK + CCMP pairwise/group), open-system auth and a non-QoS association
+  request (no WMM/HT IEs), Ethernet <-> 802.11 data + LLC/SNAP + host-built
+  CCMP header/PN, an EAPOL queue (ethertype 0x888e never reaches
+  `net_pump()`), the `wifi` netdev and `SYS_WIFI` (110, multiplexed op).
+  The firmware is loaded on the first `wifi` command, not at boot.
+  `netdev_shutdown()` always calls `wifi_shutdown()` before a kexec (the RX
+  ring would keep writing into reused pages).  The ring-3 side is
+  `ucmd_wifi.c` (`wifi`, `wifi up|scan|connect <ssid> [pass]|disconnect`),
+  `wpa.c/h` (4-way + group handshake, key descriptor v2) and
+  `wpa_crypto.c/h` (SHA-1, HMAC, PBKDF2, PRF, AES-128, RFC 3394 unwrap; host
+  test `make test-wpa`).  After the handshake `wifi connect` installs the
+  TK/GTK, calls `SYS_WIFI_AUTHORIZE` (data port open + `netdev_select
+  ("wifi")`), runs DHCP and leaves `wifi __keep` running for group rekeys.
+  There is no QEMU model: test on the Chromebook over `make net-dev` with
+  the RNDIS phone/ASIX dongle as the management link and `make netmon` for
+  the `iwl:`/`wifi:` trail.
 - **Hot-reload (kexec)**: `kexec.c/h`, `kexec_tramp.S`, `entry.S`, and the
   host-side `kexec_send.c` — reload the kernel over serial without rebooting
   (C-light: reuses the current framebuffer, re-runs `kernel_main`).
@@ -1116,7 +1160,7 @@ filesystem commands operate inside a mount, e.g. `cat /floppy1/HELLO.TXT`).
 `cpuinfo`, `ls`, `cat`, `save`, `rm`, `mkdir`, `rmdir`, `meminfo`, `top`, `spin`,
 `clock`, `colors`, `settime`, `date`, `files`, `gallery`, `chat`, `view`, `sensors`, `powerinfo`, `mouseinfo`, `storage`, `netinfo`, `netip`, `netdns`, `host`, `dhcp`, `ping`,
 `pong`, `netsend`, `netrecv`, `netlog`, `netconsole`, `netregs`, `netloop`,
-`netreset`, `websrv`, `curl`, `solitaire` and `hello` are files in `/ramfs/bin`
+`netreset`, `websrv`, `curl`, `wifi`, `solitaire` and `hello` are files in `/ramfs/bin`
 (packed by the Makefile), found through the shell's PATH; the rest are kernel
 commands spawned as processes, or builtins (`cd`, `path`, `help`, `clear`).
 
@@ -1167,15 +1211,17 @@ The commands live in `cmds.pack` (`bin/<name>` entries, built by `mkpack`),
 compressed with `libdeflate-gzip -12` when it is installed (falling back to
 `gzip -9`) to `cmds_pack_gz.bin` and wrapped by `mkrootfs` with a
 one-sector `NBROOT1` header (magic, version, exact `pack_bytes`, checksum,
-gzip flag).  The build rejects a pack above the `PACK_MAX` cap (1 MB);
+gzip flag).  The build rejects a pack above the `PACK_MAX` cap (2 MB,
+`CMDS_GZ_MAX` in the Makefile, `PACK_MAX` in `vesa_stage.S`);
 `libdeflate` buys several KB over `gzip -9` and is still preferred.  The boot
 path loads the gz pack into RAM — the legacy stage copies it directly to
 `0x900000` with INT 15h AH=87h, the UEFI loader into a loader-data buffer
 below 512 MB, kexec via its staging buffer — and `ramfs_init()`
 inflates it into page-allocated memory and mounts it read-only at `/ramfs`.
 The kernel image no longer contains it, so the pack no longer moves `_end`;
-the high-memory legacy path supports up to 1 MB (known issue 8).  The UI
-font subsets live in the pack under `fonts/`.
+the high-memory legacy path supports up to 2 MB (known issue 8).  The UI
+font subsets live in the pack under `fonts/`, the WiFi firmware under
+`firmware/`.  The floppy images use `cmds-lite.pack` (no firmware).
 
 `rootfs.bin` is the floppy append (header + pack); `cmds.img` is the 8 MB
 rootfs partition image written to USB partition 2.  `cmds-dev`/`net-cmds`
@@ -1583,12 +1629,14 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    load (the USB rootfs partition is 8 MB, so this only bites if the cap is
    raised without a bigger partition).  The legacy stage now copies the
    compressed pack directly to `0x900000` with INT 15h AH=87h, so the cap is
-   `PACK_MAX` 1 MB (not the old ~255 KB low-gap limit).  The browser and
+   `PACK_MAX` 2 MB (raised from 1 MB for the WiFi firmware).  The browser and
    its ring-3 dependencies are compiled with function sections and linked
-   with `--gc-sections`; the current pack with the UI fonts is ~445 KiB
-   (455591 bytes), leaving ~580 KiB under the cap.  `libdeflate-gzip -12` is
-   still preferred for the extra headroom, though the 1 MB cap leaves room
-   for `gzip -9` as a fallback.
+   with `--gc-sections`; the current full pack with the UI fonts and the
+   1,036,312-byte WiFi firmware is ~982 KiB gzip (1005719 bytes), inflating
+   to ~2 MB, which adds roughly half a second to the boot; the floppy lite
+   pack is ~540 KiB.  `libdeflate-gzip -12` is still preferred.  Over
+   115200 serial a raw `cmds-dev` pack now takes about three minutes; use
+   `net-cmds`.
 9. SMP is **ACPI/MADT only**: no Intel MP-table fallback, so a Pentium II SMP
     board that exposes only MP tables stays UP (deliberate; there is no test
     hardware).
@@ -1644,8 +1692,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
 
 21. The TCP backlog's early-request buffers cost 8 KB of kernel BSS
     (8 slots x 1 KB), and the FAT listing cache another 5 KB.  The command
-    pack is out of the kernel now, so `_end` keeps ~70 KB of headroom below
-    the `0x90000` wall; the remaining limit is kernel code/buffers only.
+    pack is out of the kernel now; after the WiFi driver `_end` is ~0x88750,
+    ~31 KB below the `0x90000` wall, and the remaining limit is kernel
+    code/buffers only.
 
 22. Browser limits: JavaScript runs inline and external classic scripts on
     MuJS with the DOM surface described above (creation/mutation/selectors/
@@ -1874,3 +1923,20 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     attachments/images/GIFs, edits or deletes beyond what a reload shows;
     messages over 4 KB are truncated, history holds 240 messages, times are
     UTC and text is Latin-1.  Network calls block the UI for their duration.
+
+35. WiFi limits (`iwl_trans.c`, `iwl_mvm.c`, `wifi.c`): Intel 7265 rev D and
+    3165 only (one firmware, `iwlwifi-7265D-29`); a non-D 7265 is logged and
+    will likely fail.  Open networks and WPA2-PSK with CCMP pairwise *and*
+    group only: no WPA3/SAE, PMF/802.11w, 802.1X, TKIP, WEP or hidden-SSID
+    connects.  Legacy rates only (12 Mb/s data, no LQ/rate scaling, no
+    HT/VHT, no aggregation, non-QoS association), no power save, roaming,
+    background scan or scan while associated, no regulatory database beyond
+    the firmware's MCC `ZZ` default.  Polled RX (the WM idle loop and every
+    stack call drain it).  The connect and firmware load hold the BKL for up
+    to a few seconds.  Group rekeys need the background `wifi __keep` helper
+    (it carries the PTK in its argument and memory); if it is killed the link
+    drops at the next rekey.  The SNonce comes from the weak TLS DRBG.  The
+    driver was written against the Linux iwlwifi sources without hardware
+    in the loop; expect bring-up debugging on the Chromebook.  The kernel
+    budget is tight: WiFi added ~20 KB, `_end` is ~0x88750 (31 KB below the
+    `0x90000` wall).

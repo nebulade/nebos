@@ -545,7 +545,8 @@ void kernel_main(void)
 	/* With a NIC present, try DHCP; on failure the static default stays.
 	 * Deliberately after the WM: a missing cable or DHCP server must not
 	 * delay the first frame. */
-	if (netdev_active() && !net_kept)
+	if (netdev_active() && !net_kept &&
+	    (!netdev_active()->link_up || netdev_active()->link_up()))
 		dhcp_run(4000);
 	boot_trace(net_kept ? "dhcp skipped" : "dhcp");
 

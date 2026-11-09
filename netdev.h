@@ -29,6 +29,10 @@ struct netdev {
 	void (*dump_brief)(void);
 	/* Stop DMA before a kexec jump; may be NULL. */
 	void (*stop)(void);
+	/* Link state for drivers whose link can be down for long (WiFi before
+	 * association): 0 = no link, so the boot DHCP is skipped.  NULL means
+	 * "always up" (the wired drivers). */
+	int (*link_up)(void);
 };
 
 /* First registered driver that probes successfully (probe result is cached);

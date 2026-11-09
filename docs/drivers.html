@@ -55,6 +55,7 @@
 			<li><a href="#pci">PCI &amp; discovery</a></li>
 			<li><a href="#storage">Storage</a></li>
 			<li><a href="#usb">USB stack</a></li>
+			<li><a href="#wifi">WiFi (Intel 7265D/3165)</a></li>
 			<li><a href="#hid">Input</a></li>
 			<li><a href="#serial">Serial</a></li>
 			<li><a href="#sensors">Sensors &amp; power</a></li>
@@ -84,6 +85,7 @@
 					<tr><td>eMMC</td><td><span class="file">sdhci.c</span></td><td>Intel Braswell SDHCI, PCI <code>00:10.0</code> (<code>8086:2294</code>)</td><td>Polled PIO, 1-bit/25 MHz; no DMA/IRQ</td></tr>
 					<tr><td>USB</td><td><span class="file">usb.c</span> + <span class="file">uhci.c</span> <span class="file">ohci.c</span> <span class="file">ehci.c</span> <span class="file">xhci.c</span></td><td>PCI I/O ports or MMIO</td><td>Polled; hotplug watcher in the WM loop</td></tr>
 					<tr><td>Network</td><td><span class="file">e1000e.c</span> <span class="file">r8168.c</span> <span class="file">ne2000.c</span> <span class="file">asix.c</span> <span class="file">rndis.c</span></td><td>PCI or USB</td><td>Polled, one active receiver</td></tr>
+					<tr><td>WiFi</td><td><span class="file">iwl_trans.c</span> <span class="file">iwl_mvm.c</span> <span class="file">wifi.c</span></td><td>PCIe, Intel 7265D/3165 (<code>8086:095a/095b/3165/3166</code>)</td><td>Polled RX ring; firmware from <code>/ramfs/firmware</code>, loaded on first use</td></tr>
 					<tr><td>PS/2</td><td><span class="file">mouse.c</span>, <span class="file">io.c</span></td><td>i8042</td><td>IRQ 1 keyboard, IRQ 12 mouse; polling fallback</td></tr>
 					<tr><td>Touchpad</td><td><span class="file">i2c.c</span>, <span class="file">touchpad.c</span>, <span class="file">touchpad_gesture.c</span></td><td>LPSS DesignWare I2C, slave <code>0x15</code></td><td>Polled input register every 25 ms; software tap and two-finger scroll gestures; no GPIO interrupt driver</td></tr>
 					<tr><td>Serial</td><td><span class="file">serial.c</span></td><td>16550 UART, COM1</td><td>IRQ 4 ring buffer + polled transmitter</td></tr>
@@ -338,6 +340,64 @@
 		</p>
 	</section>
 
+	<section id="wifi">
+		<h2>WiFi (Intel 7265D/3165)</h2>
+		<p>
+			The HP Chromebook (Braswell) has no wired NIC; its built-in Intel
+			Wireless-AC 7265 rev D or 3165 is driven in three layers, all
+			polled. The kernel part is about 20 KB of code; every ring and
+			buffer is page-allocated so nothing new lands in the kernel BSS.
+		</p>
+		<figure class="figure">
+			<svg viewBox="0 0 920 300" role="img" aria-labelledby="wifi-title wifi-desc">
+				<title id="wifi-title">WiFi software layers</title>
+				<desc id="wifi-desc">The ring-3 wifi command runs the WPA2 handshake and talks to wifi.c through SYS_WIFI; the network stack uses wifi.c as a normal netdev. wifi.c uses iwl_mvm.c for firmware commands, which uses the iwl_trans.c PCIe transport to reach the card.</desc>
+
+				<rect class="svg-box blue" x="40" y="20" width="400" height="56" rx="9"/>
+				<text class="svg-text" x="60" y="44">wifi command + wpa.c (ring 3)</text>
+				<text class="svg-sub" x="60" y="64">scan · PBKDF2 · 4-way / group handshake</text>
+
+				<rect class="svg-box blue" x="480" y="20" width="400" height="56" rx="9"/>
+				<text class="svg-text" x="500" y="44">net stack</text>
+				<text class="svg-sub" x="500" y="64">DHCP · DNS · TCP via struct netdev</text>
+
+				<rect class="svg-box accent" x="40" y="112" width="840" height="50" rx="9"/>
+				<text class="svg-text" x="60" y="134">wifi.c — 802.11 station + the wifi netdev</text>
+				<text class="svg-sub" x="60" y="152">auth/assoc · 802.11 ↔ Ethernet (LLC/SNAP, CCMP header) · EAPOL queue · SYS_WIFI</text>
+
+				<rect class="svg-box" x="40" y="182" width="840" height="44" rx="9"/>
+				<text class="svg-text" x="60" y="209">iwl_mvm.c — firmware commands: INIT/RT image, NVM, scan, contexts, stations, keys</text>
+
+				<rect class="svg-box green" x="40" y="246" width="840" height="44" rx="9"/>
+				<text class="svg-text" x="60" y="273">iwl_trans.c — CSR/PRPH access, TFD + RX rings, firmware section DMA (PCIe)</text>
+
+				<path class="svg-line blue" d="M240 76v28"/>
+				<path class="svg-line blue" d="M234 98l6 7 6-7"/>
+				<path class="svg-line blue" d="M680 76v28"/>
+				<path class="svg-line blue" d="M674 98l6 7 6-7"/>
+				<path class="svg-line" d="M460 162v14"/>
+				<path class="svg-line" d="M460 226v14"/>
+			</svg>
+			<figcaption>
+				<strong>Keys stay in ring 3 until installed.</strong> The supplicant
+				derives the PTK and unwraps the GTK; the kernel only moves EAPOL
+				frames and hands the TK/GTK to the firmware, which does CCMP.
+				Sources: <span class="file">ucmd_wifi.c</span>,
+				<span class="file">wpa.c</span>, <span class="file">wifi.c</span>,
+				<span class="file">iwl_mvm.c</span>, <span class="file">iwl_trans.c</span>.
+			</figcaption>
+		</figure>
+		<ul>
+			<li><strong>Transport.</strong> <span class="file">iwl_trans.c</span> follows Linux iwlwifi for the 7000 family: APM init, one legacy RX queue of 256 × 4 KB RBDs, gen1 128-byte TFDs, byte-count tables in dwords, and the FH service channel loading firmware sections through a 128 KB bounce buffer. The NIC is kept awake (MAC access request held) and interrupts stay masked; PCI INTx is disabled. Host commands use the wide 8-byte header (legacy commands go out as group 1).</li>
+			<li><strong>Firmware.</strong> <code>iwlwifi-7265D-29.ucode</code> ships in the command pack as <code>firmware/iwlwifi-7265D-29.ucode</code> (1,036,312 bytes). It is a single-CPU image with LMAC scan, DQA queues and the old station API. <span class="file">iwl_mvm.c</span> runs the INIT image (NVM read for the MAC address, calibration, PHY-DB collection), then the runtime image (PHY-DB replay, DQA, aux station, PHY context, CAM power, MCC <code>ZZ</code>, station MAC context).</li>
+			<li><strong>Queues.</strong> Command queue 0 (FIFO 7), aux queue 1 (scan probes), BSS queue 4 for the AP station (management and data, BE FIFO).</li>
+			<li><strong>Station.</strong> <span class="file">wifi.c</span> builds open-system authentication and the association request itself, without WMM or HT IEs, so data frames are plain non-QoS 802.11 + LLC/SNAP. Management frames go at 1 Mb/s CCK (6 Mb/s on 5 GHz), data at a fixed 12 Mb/s OFDM (no rate scaling table yet).</li>
+			<li><strong>Security.</strong> WPA2-PSK with CCMP only. The 4-way and group handshakes run in ring 3 (<span class="file">wpa.c</span>); the kernel queues EAPOL frames, installs the TK/GTK with <code>ADD_STA_KEY</code>, and the firmware does CCMP. The host builds the 8-byte CCMP header and its packet number.</li>
+			<li><strong>Bring-up on first use.</strong> The boot probe only finds the PCI function. The firmware is loaded by the first <code>wifi</code> command, so boot time and RAM do not change when WiFi is unused. The netdev reports <code>link_up() = 0</code> until it is connected, so the boot DHCP is skipped.</li>
+			<li><strong>kexec.</strong> <code>netdev_shutdown()</code> always stops the card through <code>wifi_shutdown()</code>, even when it is not the active netdev, because its RX ring would keep writing into pages the next kernel reuses.</li>
+		</ul>
+	</section>
+
 	<section id="hid">
 		<h2>Input</h2>
 		<p>
@@ -515,6 +575,7 @@
 			<li><strong>eMMC.</strong> Polled 1-bit/25 MHz PIO; no DMA, IRQ, CMD6 bus-width/high-speed/DDR switch or hotplug. Only the eMMC function is driven; the SDIO/SD functions and SD card reader are not.</li>
 			<li><strong>Storage serialization.</strong> A FAT/floppy operation sets <code>sys_fs_busy</code> and stalls process switching for its duration; the PIT keeps ticking.</li>
 			<li><strong>EC.</strong> The Chrome EC path uses the ACPI v2 memmap only: no MEC host-command interface, EC SCI events, charger current/voltage, charging limit or EC firmware version. The ThinkPad H8 path is limited to its page-selected battery window and has no SCI handler. Battery/AC is polled by the WM once a second.</li>
+			<li><strong>WiFi.</strong> Intel 7265 rev D and 3165 only (the 7265D firmware); WPA2-PSK/CCMP and open networks, no WPA3/SAE, 802.1X, TKIP or WEP. No roaming, power save, background scan, HT/VHT, aggregation or rate scaling. Group rekeys need the background <code>wifi __keep</code> helper running.</li>
 			<li><strong>Suspend.</strong> There is no S0ix/suspend path; package C-states and the EC sleep handshake remain firmware-managed.</li>
 		</ul>
 	</section>
@@ -531,6 +592,9 @@
 			<li><code>uhci.c</code>, <code>ohci.c</code>, <code>ehci.c</code>, <code>xhci.c</code></li>
 			<li><code>usbmsc.c</code>, <code>usbmsc.h</code> — USB BOT/SCSI mass storage</li>
 			<li><code>rndis.c</code>, <code>rndis.h</code> — USB RNDIS tethering</li>
+			<li><code>iwl_trans.c</code>, <code>iwl_trans.h</code> — Intel 7265D/3165 PCIe transport</li>
+			<li><code>iwl_mvm.c</code>, <code>iwl_mvm.h</code> — WiFi firmware commands</li>
+			<li><code>wifi.c</code>, <code>wifi.h</code> — 802.11 station, <code>wifi</code> netdev, <code>SYS_WIFI</code></li>
 			<li><code>install.c</code> — live-image clone installer</li>
 			<li><code>usbhid.c</code>, <code>mouse.c</code>, <code>io.c</code> — input</li>
 			<li><code>i2c.c</code>, <code>i2c.h</code> — DesignWare/LPSS I2C master</li>

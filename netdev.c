@@ -10,6 +10,7 @@
 #include "r8168.h"
 #include "rndis.h"
 #include "tcp.h"
+#include "wifi.h"
 static const struct netdev *const netdev_drivers[] = {
 	/* e1000e is the active test NIC; the ASIX is kept as the management
 	 * link by netdev_mgmt() even while e1000e is active. */
@@ -18,6 +19,9 @@ static const struct netdev *const netdev_drivers[] = {
 	&ne2000_netdev,
 	&asix_netdev,
 	&rndis_netdev,
+	/* Last: it only wins when nothing wired is present, and its link is
+	 * down until `wifi connect` (boot DHCP checks link_up). */
+	&wifi_netdev,
 };
 
 static const struct netdev *active;
@@ -132,6 +136,10 @@ void netdev_shutdown(void)
 		mgmt->stop();
 	if (act && act != mgmt && act->stop)
 		act->stop();
+	/* The WiFi card DMAs into its RX ring even when it is not the active
+	 * netdev; stop it so the next kernel does not get its pages written. */
+	if (act != &wifi_netdev && mgmt != &wifi_netdev)
+		wifi_shutdown();
 }
 
 int netdev_get_mac(unsigned char mac[6])

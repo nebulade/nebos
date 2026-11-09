@@ -169,7 +169,8 @@
 		</ol>
 		<p>
 			The pack no longer occupies the old <code>0x60000..0x9FBFF</code>
-			low gap, so the legacy cap is <code>PACK_MAX</code> (1 MB) and the
+			low gap, so the legacy cap is <code>PACK_MAX</code> (2 MB, raised
+			from 1 MB for the WiFi firmware) and the
 			kernel BSS/boot stack may use the gap. The kernel image only has to
 			stay below <code>0x90000</code> so the top of low memory and the
 			EBDA remain untouched; <span class="file">kernel.ld</span> enforces
@@ -279,8 +280,12 @@
 		<h2>Disk image layout</h2>
 		<p>
 			The build produces several images from the same boot sector, kernel
-			and rootfs. The layouts are intentionally conservative: the first
-			1.44 MB must remain readable by a CHS-only BIOS.
+			and rootfs. The floppy images append the <em>lite</em> pack
+			(<code>rootfs.bin</code> from <code>cmds-lite.pack</code>, everything
+			but <code>firmware/*</code>) so they still fit 1.44 MB. The USB
+			rootfs partition carries the full pack (about 1 MB gzip with the
+			WiFi firmware), which now ends past the first 1.44 MB: a BIOS that
+			boots the stick as a CHS-only floppy can no longer read all of it.
 		</p>
 
 		<figure class="figure">
@@ -295,7 +300,7 @@
 				<rect class="svg-box green" x="432" y="42" width="210" height="24" rx="3"/>
 				<rect class="svg-box" x="646" y="42" width="244" height="24" rx="3"/>
 				<text class="svg-tiny" x="186" y="59">kernel</text>
-				<text class="svg-tiny" x="440" y="59">rootfs.bin</text>
+				<text class="svg-tiny" x="440" y="59">rootfs.bin (lite)</text>
 				<text class="svg-tiny" x="654" y="59">zero padding</text>
 
 				<text class="svg-text" x="12" y="106">usb.img</text>
@@ -322,7 +327,7 @@
 				<text class="svg-tiny" x="232" y="288">gzip command pack</text>
 
 				<line class="svg-line" x1="160" y1="314" x2="890" y2="314"/>
-				<text class="svg-tiny" x="160" y="334">Schematic, not to scale. The first 1.44 MB keeps the pack reachable by CHS-only USB BIOSes.</text>
+				<text class="svg-tiny" x="160" y="334">Schematic, not to scale. Floppy images carry the lite pack (no firmware); the USB rootfs carries the full pack.</text>
 			</svg>
 			<figcaption>
 				<strong>Three images, one source tree.</strong> The dual-boot image
@@ -400,7 +405,7 @@
 		<h2>Failure modes to know</h2>
 		<ul>
 			<li><strong>No VBE mode.</strong> The legacy stage cannot produce a framebuffer; the kernel may start headless or the boot stops in the stage.</li>
-			<li><strong>Pack larger than the cap.</strong> The legacy BIOS path caps the compressed pack at 1 MB <code>PACK_MAX</code>; UEFI and kexec can carry larger packs up to the 8 MB ramfs cap.</li>
+			<li><strong>Pack larger than the cap.</strong> The legacy BIOS path caps the compressed pack at 2 MB <code>PACK_MAX</code> (<code>CMDS_GZ_MAX</code> in the Makefile); UEFI and kexec can carry larger packs up to the 8 MB ramfs cap. The WiFi firmware makes the full pack about 1 MB, and inflating it adds roughly half a second to the boot.</li>
 			<li><strong>PIT not ticking.</strong> <code>kernel_main</code> prints <code>*** PIT NOT TICKING ***</code> and halts; no process scheduling is possible.</li>
 			<li><strong>UEFI Secure Boot.</strong> The unsigned <code>BOOTX64.EFI</code> is rejected before any NebOS code runs.</li>
 			<li><strong>Stale boot info.</strong> The checksum makes an invalid <code>0x500</code> block read as absent rather than as a bogus pack or RSDP.</li>

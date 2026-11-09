@@ -29,3 +29,5 @@ ujson_test
 uhttp_cookie_test
 chat_login_test
 chat-test-out/
+wpa_test
+firmware/

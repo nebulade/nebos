@@ -163,6 +163,31 @@
 /* Current process id (used for per-process temporary paths). */
 #define SYS_GETPID        108  /* () -> pid */
 
+/* Intel 7265D/3165 WiFi (wifi.c).  One multiplexed call: (op, a2, a3). */
+#define SYS_WIFI          110
+#define SYS_WIFI_UP          0  /* () -> 0 / -1: load firmware, read NVM */
+#define SYS_WIFI_STATUS      1  /* (struct sys_wifi_status *out) -> 0/-1 */
+#define SYS_WIFI_SCAN        2  /* () -> 0 / -1: start a scan */
+#define SYS_WIFI_RESULTS     3  /* (struct sys_wifi_bss *out, max) -> n,
+				   -2 while the scan is still running */
+#define SYS_WIFI_CONNECT     4  /* (const struct sys_wifi_connect *) ->
+				   0 associated, -1 failed (auth/assoc) */
+#define SYS_WIFI_DISCONNECT  5  /* () -> 0 */
+#define SYS_WIFI_EAPOL_RX    6  /* (buf, max) -> len, 0 none, -1 */
+#define SYS_WIFI_EAPOL_TX    7  /* (buf, len) -> 0/-1 (EAPOL PDU) */
+#define SYS_WIFI_SET_KEY     8  /* (const struct sys_wifi_key *) -> 0/-1 */
+#define SYS_WIFI_AUTHORIZE   9  /* () -> 0/-1: open the data port and make
+				   the WiFi card the active netdev */
+
+#define SYS_WIFI_SEC_OPEN    0
+#define SYS_WIFI_SEC_PSK     1  /* RSN, PSK AKM, CCMP pairwise + group */
+#define SYS_WIFI_SEC_OTHER   2  /* WEP/WPA1/TKIP/802.1X/SAE: unsupported */
+
+#define SYS_WIFI_ST_DOWN     0
+#define SYS_WIFI_ST_IDLE     1  /* firmware up, not associated */
+#define SYS_WIFI_ST_ASSOC    2  /* associated, port closed */
+#define SYS_WIFI_ST_LINK     3  /* associated, data port open */
+
 /* Stat one path (the file service has no open handle). */
 #define SYS_FS_STAT        98  /* (path, struct sys_stat *out) -> 0/<0 */
 
@@ -419,6 +444,54 @@ struct sys_blkdev {
 	unsigned int kind;       /* 0 = floppy, 1 = IDE, 2 = SATA, 3 = MMC, 4 = USB */
 	unsigned int present;
 	unsigned int total_sectors;
+};
+
+struct sys_wifi_bss {
+	unsigned char bssid[6];
+	unsigned char channel;
+	signed char rssi;              /* dBm */
+	unsigned short beacon_int;     /* TU */
+	unsigned short capab;
+	unsigned char dtim;
+	unsigned char security;        /* SYS_WIFI_SEC_* */
+	unsigned char ssid_len;
+	unsigned char rsn_len;         /* AP's RSN IE (id/len included) */
+	unsigned char ssid[32];
+	unsigned char rsn[64];
+};
+
+struct sys_wifi_status {
+	int state;                     /* SYS_WIFI_ST_* */
+	unsigned char mac[6];
+	unsigned char bssid[6];
+	unsigned char channel;
+	signed char rssi;
+	unsigned char ssid_len;
+	unsigned char present;         /* card found on PCI */
+	unsigned char ssid[32];
+	char chip[24];
+	char fw[24];
+	char detail[24];               /* firmware state / last error */
+	unsigned int rx_frames, tx_frames, rx_dropped;
+	unsigned int conn_id;          /* bumped by every SYS_WIFI_CONNECT */
+};
+
+struct sys_wifi_connect {
+	unsigned char bssid[6];
+	unsigned char channel;
+	unsigned char ssid_len;
+	unsigned short beacon_int;
+	unsigned char dtim;
+	unsigned char ie_len;          /* our RSN IE for the assoc request */
+	unsigned char ssid[32];
+	unsigned char ie[64];
+};
+
+struct sys_wifi_key {
+	int pairwise;                  /* 1 = TK, 0 = GTK */
+	int keyidx;                    /* GTK key id 1..3 */
+	unsigned char key[16];
+	unsigned char rsc[8];          /* GTK receive sequence counter */
 };
 
 int syscall_dispatch(int num, int a1, int a2, int a3);

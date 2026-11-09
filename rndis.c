@@ -915,6 +915,7 @@ const struct netdev rndis_netdev = {
 	0,
 	0,
 	net_stop,
+	0,
 };
 
 static int device_probe(unsigned int ctrl, unsigned int addr,
