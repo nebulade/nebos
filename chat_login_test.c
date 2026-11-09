@@ -70,6 +70,32 @@ static void test_page(void)
 		CHECK(chat_login_parse_page(p6, strlen(p6), "https://h.test/",
 					    url, sizeof(url), name, sizeof(name)) == -1);
 	}
+	/* The real Cloudron consent page: a bare auto-submit form with no
+	 * cloudron-config JSON (dashboard/oidc_interaction_confirm.html). */
+	{
+		const char *p7 =
+			"<!DOCTYPE html>\n<html lang=\"en\">\n  <head>\n"
+			"    <title>Authorize chat</title>\n  </head>\n<body>\n"
+			"<form id=\"submitForm\" method=\"post\" "
+			"action=\"/openid/interaction/UdA3nm_PJ/confirm\">\n"
+			"  <!-- <button type=\"submit\"></button> -->\n"
+			"</form>\n"
+			"<script type=\"module\" "
+			"src=\"/src/oidcinteractionconfirm.js\"></script>\n"
+			"</body>\n</html>\n";
+
+		CHECK(chat_login_parse_page(p7, strlen(p7),
+					    "https://my.example.com/openid/interaction/UdA3nm_PJ",
+					    url, sizeof(url), name, sizeof(name)) == 0);
+		CHECK(strcmp(url, "https://my.example.com/openid/interaction/UdA3nm_PJ/confirm") == 0);
+	}
+	/* Other forms must not be mistaken for an interaction form. */
+	{
+		const char *p8 = "<form action=\"/search\"><input name=\"q\"></form>";
+
+		CHECK(chat_login_parse_page(p8, strlen(p8), "https://h.test/",
+					    url, sizeof(url), name, sizeof(name)) == -1);
+	}
 }
 
 static void test_reply(void)

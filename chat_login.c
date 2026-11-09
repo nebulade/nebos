@@ -67,6 +67,64 @@ static int c_find(const char *hay, unsigned int len, const char *needle,
 	return -1;
 }
 
+/* Cloudron's consent interaction page is a bare auto-submit form, not the
+ * login SPA:  <form id="submitForm" method="post"
+ *                   action="/openid/interaction/<uid>/confirm">
+ * Return the action of such an interaction form (relative to the page). */
+static int c_form_action(const char *html, unsigned int len, char *out,
+			 unsigned int cap)
+{
+	unsigned int at = 0;
+
+	while (at < len) {
+		int f = c_find(html, len, "<form", at);
+		int end, a;
+
+		if (f < 0)
+			return 0;
+		end = c_find(html, len, ">", (unsigned int)f);
+		if (end < 0)
+			return 0;
+		a = c_find(html, (unsigned int)end, "action", (unsigned int)f);
+		if (a >= 0) {
+			unsigned int i = (unsigned int)a + 6, k = 0;
+			char q;
+
+			while (i < (unsigned int)end &&
+			       (html[i] == ' ' || html[i] == '\t' ||
+				html[i] == '\r' || html[i] == '\n'))
+				i++;
+			if (i < (unsigned int)end && html[i] == '=') {
+				i++;
+				while (i < (unsigned int)end &&
+				       (html[i] == ' ' || html[i] == '\t' ||
+					html[i] == '\r' || html[i] == '\n'))
+					i++;
+				if (i < (unsigned int)end &&
+				    (html[i] == '"' || html[i] == '\'')) {
+					q = html[i++];
+					while (i < (unsigned int)end &&
+					       html[i] != q) {
+						if (k + 1 >= cap)
+							return 0;
+						out[k++] = html[i++];
+					}
+					out[k] = '\0';
+					if (i < (unsigned int)end &&
+					    html[i] == q &&
+					    c_find(out, k,
+						   "/openid/interaction/", 0) >= 0 &&
+					    (c_suffix(out, "/confirm") ||
+					     c_suffix(out, "/abort")))
+						return 1;
+				}
+			}
+		}
+		at = (unsigned int)end + 1;
+	}
+	return 0;
+}
+
 /* ---- server URL / config file ---- */
 
 int chat_server_normalize(const char *in, char *out, unsigned int cap)
@@ -298,6 +356,10 @@ int chat_login_parse_page(const char *html, unsigned int len,
 			if (i >= len || html[i] != '"')
 				raw[0] = '\0';
 		}
+	}
+	if (!raw[0]) {
+		if (!c_form_action(html, len, raw, sizeof(raw)))
+			raw[0] = '\0';
 	}
 	if (!raw[0])
 		return -1;

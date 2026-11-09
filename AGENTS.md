@@ -1037,8 +1037,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   Cloudron OIDC `/openid/interaction/<uid>` page), the page's
   `cloudron-config` JSON `submitUrl`, `POST {"username","password",
   "totpToken"}` (401 / `twoFactorRequired`+`totpRequired` / passkey-only /
-  `redirectTo`), then following `redirectTo` to `/auth/callback` (a consent
-  interaction is auto-confirmed) and validating with `/api/me`.  External
+  `redirectTo`), then following `redirectTo` to `/auth/callback` (the consent
+  interaction is a bare auto-submit form, so its `<form action=.../confirm>`
+  is parsed and posted) and validating with `/api/me`.  External
   SSO and passkey accounts use the pasted-cookie screen.  The password is
   wiped after each attempt and never stored; the Chat host's cookie header
   and the server go to `/share/chat.cfg` (or the given path) and are
