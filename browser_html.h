@@ -12,6 +12,9 @@
 #define BR_CSS_SIZE      12288
 #define BR_MAX_RULES     4608
 #define BR_RULE_FALLBACK 256
+#define BR_MAX_FACES     8
+#define BR_FACE_FAMILY   40
+#define BR_FACE_URL      192
 #define BR_MAX_VARS      512
 #define BR_TAG_MAX       128
 #define BR_RULE_HASH     256
@@ -94,6 +97,7 @@ struct br_style {
 	unsigned char bold;
 	unsigned char italic;
 	unsigned char mono;
+	unsigned char font_face;    /* 1-based @font-face id, 0 = built-in */
 	unsigned char underline;
 	unsigned char align;        /* BR_ALIGN_* */
 	unsigned char display;      /* BR_DISPLAY_* */
@@ -268,6 +272,14 @@ const char *br_tag_name(unsigned int tag);
 unsigned int br_tag_from_name(const char *name);
 const char *br_bg_image_url(unsigned int idx);
 unsigned int br_root_font_px(void);
+
+/* @font-face table.  Ids are 1-based; the browser resolves URLs against the
+ * stored base (the stylesheet URL or the page URL) and loads the faces. */
+int br_font_face_count(void);
+const char *br_font_face_url(int id);
+const char *br_font_face_base(int id);
+const char *br_font_face_family(int id);
+void br_set_font_base(const char *base);
 
 /* Runtime DOM helpers used by the JavaScript bindings.  br_find_id returns
  * node + 1 (0 means no match); br_text_content concatenates the subtree's

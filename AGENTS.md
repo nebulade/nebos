@@ -419,8 +419,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   fixed-point (26.6, no FPU) TrueType parser and antialiased rasterizer for
   ring-3 text.  Latin-1 only for now; the faces are the Arimo regular/bold/
   italic/bold-italic and Liberation Mono subsets in `fonts/`, packed into
-  `/ramfs/fonts`.  `ufont` owns one 256 KB `malloc` arena for face data and
-  glyph masks; `ngui_font_attach/detach` (ngui) and `usurf_font_attach`
+  `/ramfs/fonts`.  `ufont` owns one 512 KB `malloc` arena for face data and
+  glyph masks; the five built-in faces plus up to 11 `@font-face` faces share
+  it.  `ngui_font_attach/detach` (ngui) and `usurf_font_attach`
   (`uwm_lib`) load faces and leave the 8×16 bitmap fallback when they are
   absent.  The **browser calls `ngui_font_detach` before `heap_reset()` and
   reattaches after `heap_start()`**, because its page heap is reset on every
@@ -822,9 +823,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `align-items`, two-column grids, table colspan and percentage columns,
   and basic `float: left/right` columns.
   `@media (min-width/max-width)` blocks are evaluated against the browser
-  canvas width when the page is parsed; `@font-face`/`@import`/`@keyframes` are
-  skipped.  The compatibility ladder is `testdata/browser/compat/`
-  (`make compat-serve`); pages 010–036 and 030a pass (036a needs the
+  canvas width when the page is parsed; `@import`/`@keyframes` are skipped.
+  `@font-face` loads one regular TTF per family from a local path or HTTP URL
+  (the browser fetches remote faces before layout).  The compatibility
+  ladder is `testdata/browser/compat/`
+  (`make compat-serve`); pages 010–037 and 030a pass (036a needs the
   POST echo server).  Inline
   `<svg>` subtrees and closed `<details>` are skipped (not renderable), and
   `<video>` gets a placeholder box.  The default page canvas follows
@@ -1540,7 +1543,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     assigned to `innerHTML`, and `style`/`dataset` cover inline state rather
     than computed style.  Libraries that need those APIs (jQuery plugins
     beyond Bootstrap's tooltip, Angular apps that use `$http`) still log
-    errors even though the static page renders.  CSS also lacks `@font-face`,
+    errors even though the static page renders.  CSS also lacks
     `background-repeat`/`position`/`size` (a background image is stretched
     to its box), the rest of `transform` (`translate` only), sticky beyond
     the top edge, border-radius clipping of descendant content, gradients/
@@ -1574,7 +1577,10 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     margin/padding percentages/`em` resolve against the containing
     width/element font (root for `rem`).  Text
     is Latin-1 only (non-Latin-1 characters become `?`); there is no shaping,
-    bidi, `@font-face` or full-Unicode fallback.
+    bidi, WOFF/unicode-range or full-Unicode fallback.  `@font-face` supports
+    one regular TTF/OTF per family; bold/italic/inherited weights fall back to
+    the installed faces, and the `font` shorthand does not resolve a custom
+    family (use `font-family`).
     Pages that need multi-row grid templates, `color-mix()` or full
     transforms can still lay out imperfectly.  Images are decoded into a per-image `img_estimate()`-sized
     arena that is freed after the 1000 px display bitmap is made (16 images,
@@ -1639,9 +1645,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
 26. Fonts: `ufont` is a Latin-1-only, unhinted fixed-point TrueType subset;
     there is no shaping/bidi/kerning, CFF or variable-font support, and no
     full-Unicode fallback.  Small sizes (below ~12 px) are softer than the
-    bitmap font.  The 256 KB arena is shared by five faces plus glyph masks;
-    a very text-heavy page can exhaust it and fall back to re-rasterizing
-    evicted glyphs.  The browser must detach/re-attach its font arena around
+    bitmap font.  The 512 KB arena is shared by five built-in faces, up to
+    11 `@font-face` faces and glyph masks; a very text-heavy page can exhaust
+    it and fall back to re-rasterizing evicted glyphs.  The browser must detach/re-attach its font arena around
     `heap_reset()`; terminal/editor cell grids stay on the 8×16 bitmap font,
     while ngui text fields use the proportional face.
 

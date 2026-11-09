@@ -17,20 +17,19 @@ Serve this directory from the host and open it on the board:
   browser http://<host>:8000/            # board
   browser http://10.0.2.2:8000/         # QEMU with -netdev user
 
-Status: 010-036 and 030a pass.  036a needs the POST echo server:
+Status: 010-037 and 030a pass.  036a needs the POST echo server:
 
   python3 testdata/browser/compat/post_server.py
   browser /floppy1/036a.htm      # action is http://10.0.2.2:8765/echo
 
-Still missing from the ladder: @font-face, background repeat/position/size,
-the rest of transform, sticky bottom/container clamping, and calc() beyond
-widths.
+Still missing from the ladder: background repeat/position/size, the rest of
+transform, sticky bottom/container clamping, and calc() beyond widths.
 
 Rules for new pages:
   - one behaviour per page;
   - no network assets outside this directory (036a is the one explicit
     POST test and documents its server);
-  - pages up to 034 are static; 035/036 use JavaScript and assert their own
+  - pages up to 034 are static; 035-037 use JavaScript and assert their own
     PASS/FAIL line;
   - explicit white background and dark text;
   - page chrome uses only primitives introduced earlier in the ladder;

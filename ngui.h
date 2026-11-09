@@ -205,6 +205,20 @@ unsigned int ngui_text_width_px(struct ngui *ui, const char *s, unsigned int n,
 				int px, int bold, int italic, int mono);
 int ngui_text_ascent(struct ngui *ui, int px, int mono);
 int ngui_text_line_height(struct ngui *ui, int px, int mono);
+
+/* Face-aware variants: a non-NULL `face` (an @font-face loaded by the
+ * caller) overrides the built-in regular/bold/italic/mono selection. */
+unsigned int ngui_text_width_face(struct ngui *ui, struct ufont_face *face,
+				  const char *s, unsigned int n, int px,
+				  int bold, int italic, int mono);
+int ngui_text_ascent_face(struct ngui *ui, struct ufont_face *face, int px,
+			  int mono);
+int ngui_text_line_height_face(struct ngui *ui, struct ufont_face *face,
+			       int px, int mono);
+void ngui_text_px_face(struct ngui *ui, struct ufont_face *face, int x,
+		       int y, const char *s, unsigned int n,
+		       unsigned short color, int px, int bold, int italic,
+		       int mono);
 void ngui_icon(struct ngui *ui, struct ngui_rect r, enum ngui_icon icon,
 	       unsigned short color);
 

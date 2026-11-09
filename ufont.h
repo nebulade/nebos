@@ -10,7 +10,7 @@
 
 #include <stddef.h>
 
-#define UFONT_ARENA_BYTES   (256u * 1024u)
+#define UFONT_ARENA_BYTES   (512u * 1024u)
 #define UFONT_MAX_FILE      (256u * 1024u)
 #define UFONT_CACHE_SLOTS   512
 

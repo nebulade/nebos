@@ -3,7 +3,7 @@
 #ifndef UFONT_INTERNAL_H
 #define UFONT_INTERNAL_H
 
-#define UFONT_MAX_FACES   8
+#define UFONT_MAX_FACES   16
 #define UFONT_MAX_POINTS  256
 #define UFONT_MAX_CONTOURS 16
 

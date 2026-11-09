@@ -3,6 +3,7 @@
  * implements the properties in the browser's documented subset. */
 
 #include "browser_html.h"
+#include <string.h>
 
 static int is_space(char c);
 static int is_ident(char c);
@@ -18,6 +19,65 @@ static int root_font_px = 16;
 #define BR_BG_URLS 16
 static char bg_urls[BR_BG_URLS][192];
 static unsigned int bg_url_count;
+
+/* @font-face definitions, one document at a time.  The URL is resolved by
+ * the browser against `base` (the sheet URL, or the page URL for <style>). */
+struct br_font_def {
+	char family[BR_FACE_FAMILY];
+	char url[BR_FACE_URL];
+	char base[192];
+	unsigned char used;
+};
+static struct br_font_def font_defs[BR_MAX_FACES];
+static int font_face_count;
+static char font_base[192];
+
+static void font_reset(void)
+{
+	memset(font_defs, 0, sizeof(font_defs));
+	font_face_count = 0;
+	font_base[0] = '\0';
+}
+
+void br_set_font_base(const char *base)
+{
+	unsigned int i = 0;
+
+	if (!base)
+		base = "";
+	while (base[i] && i + 1 < sizeof(font_base)) {
+		font_base[i] = base[i];
+		i++;
+	}
+	font_base[i] = '\0';
+}
+
+int br_font_face_count(void)
+{
+	return font_face_count;
+}
+
+const char *br_font_face_url(int id)
+{
+	if (id < 1 || id > font_face_count)
+		return "";
+	return font_defs[id - 1].url;
+}
+
+const char *br_font_face_base(int id)
+{
+	if (id < 1 || id > font_face_count)
+		return "";
+	return font_defs[id - 1].base[0] ? font_defs[id - 1].base :
+					   font_base;
+}
+
+const char *br_font_face_family(int id)
+{
+	if (id < 1 || id > font_face_count)
+		return "";
+	return font_defs[id - 1].family;
+}
 
 const char *br_bg_image_url(unsigned int idx)
 {
@@ -744,6 +804,7 @@ void br_doc_init(struct br_doc *d)
 		d->var_slot[vi] = 0;
 	root_font_px = 16;
 	bg_url_count = 0;
+	font_reset();
 }
 
 void br_set_rule_store(struct br_doc *d, struct br_rule *buf,
@@ -780,6 +841,7 @@ static void doc_reset(struct br_doc *d)
 	d->script_src = 0;
 	d->nscripts = 0;
 	d->scripts_truncated = 0;
+	font_reset();
 	for (i = 0; i < BR_MAX_NODES; i++) {
 		d->nodes[i].type = BR_NODE_ELEM;
 		d->nodes[i].tag = BR_TAG_UNKNOWN;
@@ -2217,7 +2279,7 @@ static int str_eq(const char *a, const char *b)
 
 enum {
 	PROP_COLOR, PROP_BG, PROP_BG_IMAGE, PROP_FONT_PX, PROP_FONT_UNIT,
-	PROP_BOLD, PROP_ITALIC, PROP_MONO,
+	PROP_BOLD, PROP_ITALIC, PROP_MONO, PROP_FONT_FACE,
 	PROP_ALIGN, PROP_UNDERLINE,
 	PROP_DISPLAY, PROP_MT, PROP_MR, PROP_MB, PROP_ML,
 	PROP_PT, PROP_PR, PROP_PB, PROP_PL,
@@ -3430,6 +3492,253 @@ static unsigned int css_skip_nested(const char *s, unsigned int len,
 	return i;
 }
 
+/* ---- @font-face ------------------------------------------------------- */
+
+static void font_trim(const char **sp, unsigned int *len)
+{
+	const char *s = *sp;
+	unsigned int n = *len;
+
+	while (n && is_space(*s)) {
+		s++;
+		n--;
+	}
+	while (n && is_space(s[n - 1]))
+		n--;
+	if (n >= 2 && (s[0] == '"' || s[0] == '\'') && s[n - 1] == s[0]) {
+		s++;
+		n -= 2;
+	}
+	*sp = s;
+	*len = n;
+}
+
+static void font_add(const char *family, unsigned int flen,
+		     const char *url, unsigned int ulen)
+{
+	unsigned int i, n = 0, k;
+
+	font_trim(&family, &flen);
+	font_trim(&url, &ulen);
+	if (!flen || !ulen || flen >= BR_FACE_FAMILY || ulen >= BR_FACE_URL)
+		return;
+	for (i = 0; i < (unsigned int)font_face_count; i++) {
+		struct br_font_def *f = &font_defs[i];
+
+		if (s_len(f->family) != flen)
+			continue;
+		for (k = 0; k < flen; k++) {
+			char a = f->family[k], b = family[k];
+
+			if (a >= 'A' && a <= 'Z')
+				a = (char)(a - 'A' + 'a');
+			if (b >= 'A' && b <= 'Z')
+				b = (char)(b - 'A' + 'a');
+			if (a != b)
+				break;
+		}
+		if (k != flen)
+			continue;
+		n = 0;
+		while (url[n] && n + 1 < sizeof(f->url)) {
+			f->url[n] = url[n];
+			n++;
+		}
+		f->url[n] = '\0';
+		n = 0;
+		while (font_base[n] && n + 1 < sizeof(f->base)) {
+			f->base[n] = font_base[n];
+			n++;
+		}
+		f->base[n] = '\0';
+		return;
+	}
+	if (font_face_count >= BR_MAX_FACES)
+		return;
+	{
+		struct br_font_def *f = &font_defs[font_face_count];
+
+		for (n = 0; n < flen; n++)
+			f->family[n] = family[n];
+		f->family[n] = '\0';
+		for (n = 0; n < ulen; n++)
+			f->url[n] = url[n];
+		f->url[n] = '\0';
+		for (n = 0; font_base[n] && n + 1 < sizeof(f->base); n++)
+			f->base[n] = font_base[n];
+		f->base[n] = '\0';
+		f->used = 1;
+		font_face_count++;
+	}
+}
+
+/* Look up the first name in a font-family list that has an @font-face. */
+static int font_family_id(const char *s, unsigned int len)
+{
+	unsigned int i = 0;
+
+	while (i < len) {
+		unsigned int start, end, q = 0;
+
+		while (i < len && (is_space(s[i]) || s[i] == ','))
+			i++;
+		if (i >= len)
+			break;
+		if (s[i] == '"' || s[i] == '\'') {
+			char quote = s[i++];
+
+			start = i;
+			while (i < len && s[i] != quote)
+				i++;
+			end = i;
+			if (i < len)
+				i++;
+		} else {
+			start = i;
+			while (i < len && s[i] != ',')
+				i++;
+			end = i;
+			while (end > start && is_space(s[end - 1]))
+				end--;
+		}
+		if (end > start) {
+			for (q = 0; q < (unsigned int)font_face_count; q++) {
+				const char *f = font_defs[q].family;
+				unsigned int fl = s_len(f), k;
+
+				if (fl != end - start)
+					continue;
+				for (k = 0; k < fl; k++) {
+					char a = f[k], b = s[start + k];
+
+					if (a >= 'A' && a <= 'Z')
+						a = (char)(a - 'A' + 'a');
+					if (b >= 'A' && b <= 'Z')
+						b = (char)(b - 'A' + 'a');
+					if (a != b)
+						break;
+				}
+				if (k == fl)
+					return (int)q + 1;
+			}
+		}
+	}
+	return 0;
+}
+
+/* Pre-scan a stylesheet for @font-face blocks.  The main rule parser skips
+ * at-rules, so faces must be registered before any font-family declaration
+ * in the same sheet is resolved. */
+static void scan_font_faces(const char *s, unsigned int len)
+{
+	unsigned int i = 0;
+
+	while (i + 10 <= len) {
+		unsigned int j, end;
+		char family[BR_FACE_FAMILY], url[BR_FACE_URL];
+		unsigned int flen = 0, ulen = 0, p;
+		int have_family = 0, have_url = 0;
+
+		if (s[i] != '@' || !ci_eq_n(s + i, "@font-face", 10)) {
+			i++;
+			continue;
+		}
+		j = i + 10;
+		while (j < len && s[j] != '{' && s[j] != ';')
+			j++;
+		if (j >= len || s[j] == ';') {
+			i = j + 1;
+			continue;
+		}
+		end = css_skip_nested(s, len, j + 1);
+		p = j + 1;
+		while (p < end) {
+			unsigned int ds, de, vs, ve;
+
+			while (p < end && (is_space(s[p]) || s[p] == ';'))
+				p++;
+			if (p >= end)
+				break;
+			ds = p;
+			while (p < end && s[p] != ':' && s[p] != ';')
+				p++;
+			de = p;
+			if (p >= end || s[p] != ':') {
+				while (p < end && s[p] != ';')
+					p++;
+				continue;
+			}
+			p++;
+			vs = p;
+			while (p < end && s[p] != ';')
+				p++;
+			ve = p;
+			while (ds < de && is_space(s[ds]))
+				ds++;
+			while (de > ds && is_space(s[de - 1]))
+				de--;
+			while (vs < ve && is_space(s[vs]))
+				vs++;
+			while (ve > vs && is_space(s[ve - 1]))
+				ve--;
+			if (de - ds == 11 &&
+			    ci_eq_n(s + ds, "font-family", 11)) {
+				const char *fp = s + vs;
+				unsigned int fn = ve - vs;
+
+				font_trim(&fp, &fn);
+				if (fn && fn < sizeof(family)) {
+					unsigned int k;
+
+					for (k = 0; k < fn; k++)
+						family[k] = fp[k];
+					family[fn] = '\0';
+					flen = fn;
+					have_family = 1;
+				}
+			} else if (de - ds == 3 &&
+				   ci_eq_n(s + ds, "src", 3)) {
+				unsigned int q = vs;
+
+				while (q + 4 <= ve) {
+					unsigned int us, ue;
+
+					if (!ci_eq_n(s + q, "url(", 4)) {
+						q++;
+						continue;
+					}
+					q += 4;
+					us = q;
+					while (q < ve && s[q] != ')')
+						q++;
+					ue = q;
+					{
+						const char *up = s + us;
+						unsigned int un = ue - us;
+
+						font_trim(&up, &un);
+						if (un && un < sizeof(url) &&
+						    !contains_ci_len(up, un,
+								     "woff")) {
+							unsigned int k;
+
+							for (k = 0; k < un; k++)
+								url[k] = up[k];
+							url[un] = '\0';
+							ulen = un;
+							have_url = 1;
+							break;
+						}
+					}
+				}
+			}
+		}
+		if (have_family && have_url)
+			font_add(family, flen, url, ulen);
+		i = end;
+	}
+}
+
 /* One border-radius length.  Unlike parse_size(), percentages keep their
  * kind: the drawer scales them to the box, not the viewport. */
 static int parse_radius_value(const char *s, unsigned int len,
@@ -3569,6 +3878,7 @@ static void add_font_shorthand(struct br_decl *out, unsigned int *nout,
 	decl_add(out, nout, PROP_BOLD, bold, important);
 	decl_add(out, nout, PROP_ITALIC, italic, important);
 	decl_add(out, nout, PROP_MONO, mono, important);
+	decl_add(out, nout, PROP_FONT_FACE, 0, important);
 	decl_add(out, nout, PROP_LH_PX, lh_px, important);
 	decl_add(out, nout, PROP_LH_PCT, lh_pct, important);
 }
@@ -3752,10 +4062,12 @@ static void parse_decls(struct br_doc *d, const char *s,
 		} else if (str_eq(prop, "font-family")) {
 			unsigned int j;
 			int mono = 0;
+			int face = font_family_id(s + vstart, vend - vstart);
 
 			for (j = vstart; j + 4 <= vend; j++)
 				if (ci_eq_n(s + j, "mono", 4))
 					mono = 1;
+			decl_add(out, nout, PROP_FONT_FACE, face, important);
 			decl_add(out, nout, PROP_MONO, mono, important);
 		} else if (str_eq(prop, "font")) {
 			add_font_shorthand(out, nout, s + vstart,
@@ -5038,6 +5350,7 @@ static void detect_root_font(const char *s, unsigned int len)
 
 void br_parse_css_text(struct br_doc *d, const char *css, unsigned int len)
 {
+	scan_font_faces(css, len);
 	detect_root_font(css, len);
 	css_collect_only = 1;
 	parse_css(d, css, len);
@@ -5048,6 +5361,7 @@ void br_parse_css_text(struct br_doc *d, const char *css, unsigned int len)
 void br_parse_inline_css(struct br_doc *d)
 {
 	if (d->inline_css_len) {
+		scan_font_faces(css_store, d->inline_css_len);
 		detect_root_font(css_store, d->inline_css_len);
 		css_collect_only = 1;
 		parse_css(d, css_store, d->inline_css_len);
@@ -5495,6 +5809,9 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 		break;
 	case PROP_MONO:
 		st->mono = (unsigned char)(dcl->val != 0);
+		break;
+	case PROP_FONT_FACE:
+		st->font_face = (unsigned char)dcl->val;
 		break;
 	case PROP_ALIGN:
 		st->align = (unsigned char)dcl->val;

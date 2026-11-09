@@ -718,9 +718,10 @@ static void ngui_clip_bounds(struct ngui *ui, int *cx, int *cy,
 	*ch = r.h;
 }
 
-int ngui_text_ascent(struct ngui *ui, int px, int mono)
+int ngui_text_ascent_face(struct ngui *ui, struct ufont_face *face, int px,
+			  int mono)
 {
-	struct ufont_face *f = ngui_face(ui, 0, 0, mono);
+	struct ufont_face *f = face ? face : ngui_face(ui, 0, 0, mono);
 	struct ufont_metrics m;
 
 	if (f) {
@@ -730,9 +731,15 @@ int ngui_text_ascent(struct ngui *ui, int px, int mono)
 	return 16 * (px >= 24 ? 2 : 1);
 }
 
-int ngui_text_line_height(struct ngui *ui, int px, int mono)
+int ngui_text_ascent(struct ngui *ui, int px, int mono)
 {
-	struct ufont_face *f = ngui_face(ui, 0, 0, mono);
+	return ngui_text_ascent_face(ui, 0, px, mono);
+}
+
+int ngui_text_line_height_face(struct ngui *ui, struct ufont_face *face,
+			       int px, int mono)
+{
+	struct ufont_face *f = face ? face : ngui_face(ui, 0, 0, mono);
 	struct ufont_metrics m;
 
 	if (f) {
@@ -742,16 +749,28 @@ int ngui_text_line_height(struct ngui *ui, int px, int mono)
 	return 16 * (px >= 24 ? 2 : 1);
 }
 
-unsigned int ngui_text_width_px(struct ngui *ui, const char *s, unsigned int n,
-				int px, int bold, int italic, int mono)
+int ngui_text_line_height(struct ngui *ui, int px, int mono)
 {
-	struct ufont_face *f = ngui_face(ui, bold, italic, mono);
+	return ngui_text_line_height_face(ui, 0, px, mono);
+}
+
+unsigned int ngui_text_width_face(struct ngui *ui, struct ufont_face *face,
+				  const char *s, unsigned int n, int px,
+				  int bold, int italic, int mono)
+{
+	struct ufont_face *f = face ? face : ngui_face(ui, bold, italic, mono);
 	int scale;
 
 	if (f)
 		return (unsigned int)ufont_text_width(f, px, s, (int)n, 0);
 	scale = px >= 24 ? 2 : 1;
 	return n * 8u * (unsigned int)scale;
+}
+
+unsigned int ngui_text_width_px(struct ngui *ui, const char *s, unsigned int n,
+				int px, int bold, int italic, int mono)
+{
+	return ngui_text_width_face(ui, 0, s, n, px, bold, italic, mono);
 }
 
 unsigned int ngui_text_width_ui(struct ngui *ui, const char *s)
@@ -773,11 +792,12 @@ unsigned int ngui_text_width_n(const char *s, unsigned int n, int scale)
 	return n * 8u * (unsigned int)scale;
 }
 
-void ngui_text_px(struct ngui *ui, int x, int y, const char *s,
-		  unsigned int n, unsigned short color, int px, int bold,
-		  int italic, int mono)
+static void ngui_text_px_common(struct ngui *ui, struct ufont_face *face,
+				int x, int y, const char *s, unsigned int n,
+				unsigned short color, int px, int bold,
+				int italic, int mono)
 {
-	struct ufont_face *f = ngui_face(ui, bold, italic, mono);
+	struct ufont_face *f = face ? face : ngui_face(ui, bold, italic, mono);
 	int scale, i, pen = 0, ascent;
 	int cx, cy, cw, ch;
 
@@ -791,7 +811,7 @@ void ngui_text_px(struct ngui *ui, int x, int y, const char *s,
 					  scale, bold);
 		return;
 	}
-	ascent = ngui_text_ascent(ui, px, mono);
+	ascent = ngui_text_ascent_face(ui, face, px, mono);
 	ngui_clip_bounds(ui, &cx, &cy, &cw, &ch);
 	for (i = 0; i < (int)n && s[i]; i++) {
 		const struct ufont_glyph *g =
@@ -806,6 +826,22 @@ void ngui_text_px(struct ngui *ui, int x, int y, const char *s,
 				  cx, cy, cw, ch);
 		pen += g->advance;
 	}
+}
+
+void ngui_text_px(struct ngui *ui, int x, int y, const char *s,
+		  unsigned int n, unsigned short color, int px, int bold,
+		  int italic, int mono)
+{
+	ngui_text_px_common(ui, 0, x, y, s, n, color, px, bold, italic, mono);
+}
+
+void ngui_text_px_face(struct ngui *ui, struct ufont_face *face, int x,
+		       int y, const char *s, unsigned int n,
+		       unsigned short color, int px, int bold, int italic,
+		       int mono)
+{
+	ngui_text_px_common(ui, face, x, y, s, n, color, px, bold, italic,
+			    mono);
 }
 
 void ngui_text_n(struct ngui *ui, int x, int y, const char *s, unsigned int n,
