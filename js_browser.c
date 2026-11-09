@@ -2554,17 +2554,72 @@ static void win_performance_now(js_State *state)
 	js_pushnumber(state, (double)u_ticks_ms());
 }
 
-static void win_getproperty(js_State *state)
+struct computed_prop {
+	const char *js;
+	const char *css;
+};
+
+static const struct computed_prop computed_props[] = {
+	{ "display", "display" }, { "position", "position" },
+	{ "width", "width" }, { "height", "height" },
+	{ "color", "color" }, { "backgroundColor", "background-color" },
+	{ "fontSize", "font-size" }, { "fontWeight", "font-weight" },
+	{ "fontStyle", "font-style" }, { "fontFamily", "font-family" },
+	{ "textAlign", "text-align" }, { "float", "float" },
+	{ "cssFloat", "float" }, { "clear", "clear" },
+	{ "opacity", "opacity" }, { "visibility", "visibility" },
+	{ "overflow", "overflow" }, { "whiteSpace", "white-space" },
+	{ "textTransform", "text-transform" }, { "boxSizing", "box-sizing" },
+	{ "lineHeight", "line-height" }, { "zIndex", "z-index" },
+	{ "top", "top" }, { "left", "left" }, { "right", "right" },
+	{ "bottom", "bottom" },
+	{ "marginTop", "margin-top" }, { "marginRight", "margin-right" },
+	{ "marginBottom", "margin-bottom" }, { "marginLeft", "margin-left" },
+	{ "paddingTop", "padding-top" }, { "paddingRight", "padding-right" },
+	{ "paddingBottom", "padding-bottom" },
+	{ "paddingLeft", "padding-left" },
+	{ "borderTopWidth", "border-top-width" },
+	{ "borderRightWidth", "border-right-width" },
+	{ "borderBottomWidth", "border-bottom-width" },
+	{ "borderLeftWidth", "border-left-width" },
+	{ "backgroundImage", "background-image" },
+	{ "backgroundRepeat", "background-repeat" },
+	{ "backgroundPosition", "background-position" },
+	{ "backgroundSize", "background-size" },
+	{ "transform", "transform" },
+	{ 0, 0 }
+};
+
+static void computed_get(js_State *state)
 {
-	(void)state;
-	js_pushstring(state, "");
+	unsigned int node = node_of(js_currentfunctiondata(state));
+	const char *prop = js_tostring(state, 1);
+	char buf[192];
+
+	if (host.computed && host.computed(node, prop, buf, sizeof(buf)))
+		js_pushstring(state, buf);
+	else
+		js_pushstring(state, "");
 }
 
 static void win_getcomputedstyle(js_State *state)
 {
-	(void)state;
+	unsigned int node = 0;
+	char buf[192];
+	int i;
+
+	if (js_isuserdata(state, 1, "node"))
+		node = node_of(js_touserdata(state, 1, "node"));
 	js_newobject(state);
-	def_func(state, "getPropertyValue", win_getproperty, 1);
+	def_func_data(state, "getPropertyValue", computed_get, 1, node + 1);
+	for (i = 0; computed_props[i].js; i++) {
+		if (!host.computed ||
+		    !host.computed(node, computed_props[i].css, buf,
+				   sizeof(buf)))
+			continue;
+		js_pushstring(state, buf);
+		js_setproperty(state, -2, computed_props[i].js);
+	}
 	js_pushstring(state, "");
 	js_setproperty(state, -2, "cssText");
 }

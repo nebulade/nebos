@@ -29,6 +29,9 @@ struct js_browser_host {
 	int (*form_submit)(unsigned int form);  /* JS submit(), no event */
 	int (*form_reset)(unsigned int form);   /* JS reset(), fires reset */
 	int (*click)(unsigned int node);        /* element.click() */
+	/* Computed style for getComputedStyle(); return 1 when known. */
+	int (*computed)(unsigned int node, const char *property, char *buf,
+			int cap);
 	const char *page_url;   /* location.href for every script on the page */
 	unsigned int width;     /* viewport size for window.inner* */
 	unsigned int height;

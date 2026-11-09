@@ -18,7 +18,7 @@
 #define BR_MAX_VARS      512
 #define BR_TAG_MAX       128
 #define BR_RULE_HASH     256
-#define BR_DECLS         24
+#define BR_DECLS         48
 #define BR_TITLE_MAX     96
 #define BR_MAX_SCRIPTS   32
 
