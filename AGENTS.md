@@ -811,7 +811,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   the browser both use it.  `browser_html.c/h` is a tolerant HTML tree + the
   CSS subset: external `<link rel=stylesheet>` sheets (in document order,
   inline `<style>` last), tag/class/id and descendant/child selectors,
-  colours/`rgba()`, solid backgrounds and a stretched `background-image`,
+  colours/`rgba()`, solid backgrounds and `background-image` with
+  `repeat`/`position`/`size` (`auto` keeps the legacy stretch, `cover` and
+  `contain` scale the image), plus the `background` shorthand URL,
   font size (`px`/`%`/`em`/`rem`, resolved against the parent for `em`/`%`),
   the `font` shorthand, numeric weights, `!important`, line-height,
   alignment, margins, padding, per-side borders, `list-style: none`,
@@ -827,7 +829,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `@font-face` loads one regular TTF per family from a local path or HTTP URL
   (the browser fetches remote faces before layout).  The compatibility
   ladder is `testdata/browser/compat/`
-  (`make compat-serve`); pages 010–037 and 030a pass (036a needs the
+  (`make compat-serve`); pages 010–038 and 030a pass (036a needs the
   POST echo server).  Inline
   `<svg>` subtrees and closed `<details>` are skipped (not renderable), and
   `<video>` gets a placeholder box.  The default page canvas follows
@@ -1543,13 +1545,14 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     assigned to `innerHTML`, and `style`/`dataset` cover inline state rather
     than computed style.  Libraries that need those APIs (jQuery plugins
     beyond Bootstrap's tooltip, Angular apps that use `$http`) still log
-    errors even though the static page renders.  CSS also lacks
-    `background-repeat`/`position`/`size` (a background image is stretched
-    to its box), the rest of `transform` (`translate` only), sticky beyond
-    the top edge, border-radius clipping of descendant content, gradients/
-    box-shadow/transitions (a gradient background falls back to its last
-    solid colour), or CSS `color-mix`.  CSS custom properties (`var()`),
-    flex rows with wrap/grow/gap/justify/align, two-track and
+    errors even though the static page renders.  CSS also lacks multiple
+    background layers, `background-attachment`, the rest of `transform`
+    (`translate` only), sticky beyond the top edge, border-radius clipping
+    of descendant content, gradients/box-shadow/transitions (a gradient
+    background falls back to its last solid colour), or CSS `color-mix`.
+    A non-uniform `background-size` uses the width scale for both axes.
+    CSS custom properties (`var()`), flex rows with wrap/grow/gap/justify/
+    align, two-track and
     `repeat(auto-fit, minmax(...))` grids, inline-block runs, basic
     proportional table columns, table rowspan/colspan/percentage columns and
     inline SVG (`rect`, `line`, `path` with M/L/H/V, and `text`) are

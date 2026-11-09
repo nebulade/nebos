@@ -90,6 +90,11 @@ struct br_style {
 	unsigned short bg;
 	unsigned short border_c[4]; /* top, right, bottom, left */
 	unsigned short bg_image;    /* 1-based background URL, 0 none */
+	unsigned char bg_repeat;    /* 0 repeat, 1 no-repeat, 2 repeat-x, 3 repeat-y */
+	unsigned char bg_pos_x_kind, bg_pos_y_kind; /* 0 px, 1 percent */
+	signed short bg_pos_x, bg_pos_y;
+	unsigned char bg_size_kind; /* 0 auto/stretch, 1 px, 2 percent, 3 cover, 4 contain */
+	unsigned short bg_size_w, bg_size_h;
 	unsigned char has_bg;
 	unsigned char font_px;      /* 8..48 */
 	unsigned short font_raw;    /* font-size before unit resolution */

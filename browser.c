@@ -3038,6 +3038,10 @@ static void draw_bg_image(struct lay *l, struct ngui_rect box,
 {
 	struct br_image *bi;
 	struct img_blit b;
+	int tw, th, x, y, rep_x, rep_y, posx, posy;
+	unsigned int scale = 65536;
+	int legacy, tiles = 0, rows = 0;
+	int cx1, cy1, cx2, cy2;
 
 	if (!st->bg_image || box.w <= 0 || box.h <= 0)
 		return;
@@ -3045,22 +3049,119 @@ static void draw_bg_image(struct lay *l, struct ngui_rect box,
 	    doc.nodes[node].bg_img_index >= image_count)
 		return;
 	bi = &images[doc.nodes[node].bg_img_index];
-	if (bi->state != 1 || bi->img.w <= 0)
+	if (bi->state != 1 || bi->img.w <= 0 || bi->img.h <= 0)
 		return;
+
+	legacy = st->bg_size_kind == 0 && st->bg_repeat == 0 &&
+		 st->bg_pos_x_kind == 0 && st->bg_pos_x == 0 &&
+		 st->bg_pos_y_kind == 0 && st->bg_pos_y == 0;
+	if (legacy) {
+		scale = ((unsigned int)box.w << 16) / bi->img.w;
+		tw = box.w;
+		th = (int)(((unsigned int)bi->img.h * scale) >> 16);
+		x = box.x;
+		y = box.y;
+		rep_x = rep_y = 0;
+	} else {
+		if (st->bg_size_kind == 3 || st->bg_size_kind == 4) {
+			unsigned int sx = ((unsigned int)box.w << 16) /
+					  bi->img.w;
+			unsigned int sy = ((unsigned int)box.h << 16) /
+					  bi->img.h;
+
+			scale = st->bg_size_kind == 3 ?
+				(sx > sy ? sx : sy) : (sx < sy ? sx : sy);
+		} else if (st->bg_size_kind == 1 ||
+			   st->bg_size_kind == 2) {
+			int w = st->bg_size_w;
+			int h = st->bg_size_h;
+
+			if (st->bg_size_kind == 2) {
+				if (w)
+					w = box.w * w / 100;
+				if (h)
+					h = box.h * h / 100;
+			}
+			if (w)
+				scale = ((unsigned int)w << 16) / bi->img.w;
+			else if (h)
+				scale = ((unsigned int)h << 16) / bi->img.h;
+		}
+		tw = (int)(((unsigned int)bi->img.w * scale) >> 16);
+		th = (int)(((unsigned int)bi->img.h * scale) >> 16);
+		if (tw < 1)
+			tw = 1;
+		if (th < 1)
+			th = 1;
+		posx = st->bg_pos_x_kind == 1 ?
+			(box.w - tw) * st->bg_pos_x / 100 : st->bg_pos_x;
+		posy = st->bg_pos_y_kind == 1 ?
+			(box.h - th) * st->bg_pos_y / 100 : st->bg_pos_y;
+		x = box.x + posx;
+		y = box.y + posy;
+		rep_x = st->bg_repeat == 0 || st->bg_repeat == 2;
+		rep_y = st->bg_repeat == 0 || st->bg_repeat == 3;
+		if (rep_x) {
+			int m = (x - box.x) % tw;
+
+			if (m > 0)
+				m -= tw;
+			x = box.x + m;
+		}
+		if (rep_y) {
+			int m = (y - box.y) % th;
+
+			if (m > 0)
+				m -= th;
+			y = box.y + m;
+		}
+	}
+
+	cx1 = box.x > page_rect.x ? box.x : page_rect.x;
+	cy1 = box.y > page_rect.y ? box.y : page_rect.y;
+	cx2 = box.x + box.w;
+	cy2 = box.y + box.h;
+	if (cx2 > page_rect.x + page_rect.w - 12)
+		cx2 = page_rect.x + page_rect.w - 12;
+	if (cy2 > page_rect.y + page_rect.h)
+		cy2 = page_rect.y + page_rect.h;
+	if (cx1 >= cx2 || cy1 >= cy2)
+		return;
+
 	b.dst = l->ui->px;
 	b.dst_w = l->ui->w;
 	b.dst_h = l->ui->h;
-	b.clip_x = page_rect.x;
-	b.clip_y = page_rect.y;
-	b.clip_w = page_rect.w - 12;
-	b.clip_h = page_rect.h;
-	b.x = box.x;
-	b.y = box.y;
-	b.scale = ((unsigned int)box.w << 16) / bi->img.w;
+	b.clip_x = cx1;
+	b.clip_y = cy1;
+	b.clip_w = cx2 - cx1;
+	b.clip_h = cy2 - cy1;
+	b.scale = scale;
 	b.bg = ui.theme.bg;
 	b.bg2 = ui.theme.bg;
 	b.flags = IMG_BLIT_OVER_DST;
-	img_draw(&bi->img, &b);
+
+	{
+		int row_x = x;
+
+		for (;;) {
+			for (;;) {
+				b.x = x;
+				b.y = y;
+				img_draw(&bi->img, &b);
+				if (!rep_x || ++tiles > 512)
+					break;
+				x += tw;
+				if (x >= box.x + box.w)
+					break;
+			}
+			if (!rep_y || ++rows > 64)
+				break;
+			y += th;
+			if (y >= box.y + box.h)
+				break;
+			x = row_x;
+		}
+	}
 }
 
 static int run_width(const struct lay_run *r)
