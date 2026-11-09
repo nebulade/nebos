@@ -151,7 +151,11 @@
 			<span class="file">fat.c</span> supports FAT12, FAT16 and FAT32 on
 			any registered block device. It reads the BPB, validates the media
 			byte and mounts partitions as separate entries such as
-			<code>ide0p1</code> or <code>sata0p2</code>.
+			<code>ide0p1</code>, <code>sata0p2</code> or <code>usb0p1</code>.
+			USB mass-storage devices are registered by
+			<span class="file">usbmsc.c</span> and mount exactly like an
+			internal disk; the <code>install</code> command is separate and
+			clones raw image sectors without parsing FAT.
 		</p>
 		<ul>
 			<li><strong>Read/write.</strong> Read, write, delete, mkdir and rmdir are implemented; FAT32 allocation uses an FSInfo-seeded free-cluster hint.</li>
@@ -386,6 +390,8 @@
 			<li><code>inflate.c</code> — DEFLATE/gzip</li>
 			<li><code>ucmd_websrv.c</code> — HTTP/WebDAV</li>
 			<li><code>fatdetect.c</code>, <code>fatformat.c</code> — format</li>
+			<li><code>usbmsc.c</code>, <code>usbmsc.h</code> — USB mass-storage block devices</li>
+			<li><code>install.c</code> — live-image clone installer</li>
 		</ul>
 	</section>
 </main>

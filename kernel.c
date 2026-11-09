@@ -27,6 +27,7 @@
 #include "tpec.h"
 #include "tss.h"
 #include "usbhid.h"
+#include "usbmsc.h"
 #include "wm.h"
 #include "serial.h"
 #include "smp.h"
@@ -449,6 +450,7 @@ void kernel_main(void)
 	 * scan; devices plugged in later are picked up by the hotplug
 	 * watcher in the WM loop. */
 	asix_register();
+	usbmsc_register();
 	usbhid_init();
 	boot_trace("usb");
 	vga_shadow_init();

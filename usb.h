@@ -56,9 +56,10 @@ int usb_bulk_in(unsigned int ctrl, unsigned int addr, unsigned int ep,
 		unsigned int mps, unsigned char *buf, unsigned int len);
 
 /* Device-level probe for drivers that do not use HID interfaces (the
- * USB Ethernet driver parses the whole configuration itself).  Return 1
- * when the device was claimed.  Called for every non-hub device during a
- * scan, before the per-interface HID probe. */
+ * USB Ethernet and mass-storage drivers parse the whole configuration
+ * themselves).  Return 1 when the device was claimed.  Several probes may
+ * register; each is called (in registration order) for every non-hub
+ * device during a scan, before the per-interface HID probe. */
 typedef int (*usb_device_probe_fn)(unsigned int ctrl, unsigned int addr,
 				   unsigned int mps, int low_speed,
 				   unsigned int port, unsigned int vendor,

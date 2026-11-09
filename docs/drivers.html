@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Drivers &amp; Buses | NebOS Architecture</title>
-<meta name="description" content="NebOS drivers: PCI enumeration, floppy/ATA/AHCI storage, the USB core with UHCI, OHCI, EHCI and xHCI, HID input, serial, board sensors and the panic path.">
+<meta name="description" content="NebOS drivers: PCI enumeration, floppy/ATA/AHCI storage, the USB core with UHCI, OHCI, EHCI and xHCI, HID input, USB mass storage, serial, board sensors and the panic path.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -116,21 +116,22 @@
 		<h2>Storage</h2>
 		<p>
 			<span class="file">blkdev.c</span> is a small registry of block
-			devices. Each device exposes sector read/write plus geometry; FAT and
-			the format command sit above that interface and never talk to a
-			controller directly. Devices are named <code>floppy0</code>,
-			<code>ide0</code>, <code>sata0</code>, <code>mmc0</code> and so on; partitions append
+			devices. Each device exposes sector read/write plus geometry; FAT,
+			the format command and the installer sit above that interface and
+			never talk to a controller directly. Devices are named
+			<code>floppy0</code>, <code>ide0</code>, <code>sata0</code>,
+			<code>mmc0</code>, <code>usb0</code> and so on; partitions append
 			<code>p1</code>, <code>p2</code>.
 		</p>
 
 		<figure class="figure">
 			<svg viewBox="0 0 920 246" role="img" aria-labelledby="storage-title storage-desc">
 				<title id="storage-title">Storage software layers</title>
-				<desc id="storage-desc">The VFS and format tools use a block-device registry, which dispatches to the floppy, ATA PIO or AHCI driver, then to the physical disk.</desc>
+				<desc id="storage-desc">The VFS, format and install tools use a block-device registry, which dispatches to the floppy, ATA PIO, AHCI, SDHCI or USB mass-storage driver, then to the physical disk.</desc>
 
 				<rect class="svg-box blue" x="40" y="30" width="230" height="62" rx="9"/>
-				<text class="svg-text" x="60" y="57">VFS · FAT · format</text>
-				<text class="svg-sub" x="60" y="77">files, not sectors</text>
+				<text class="svg-text" x="60" y="57">VFS · FAT · format · install</text>
+				<text class="svg-sub" x="60" y="77">files, or a whole-image clone</text>
 
 				<rect class="svg-box accent" x="345" y="30" width="230" height="62" rx="9"/>
 				<text class="svg-text" x="365" y="57">blkdev registry</text>
@@ -138,7 +139,7 @@
 
 				<rect class="svg-box" x="650" y="30" width="230" height="62" rx="9"/>
 				<text class="svg-text" x="670" y="57">driver</text>
-				<text class="svg-sub" x="670" y="77">FDC · ATA · AHCI · SDHCI</text>
+				<text class="svg-sub" x="670" y="77">FDC · ATA · AHCI · SDHCI · USB</text>
 
 				<path class="svg-line blue" d="M270 61h67"/>
 				<path class="svg-line blue" d="M330 55l7 6-7 6"/>
@@ -154,8 +155,8 @@
 				<text class="svg-sub" x="365" y="189">PIO, legacy or native BARs</text>
 
 				<rect class="svg-box green" x="650" y="142" width="230" height="62" rx="9"/>
-				<text class="svg-text" x="670" y="169">sata0 · mmc0</text>
-				<text class="svg-sub" x="670" y="189">AHCI port · SDHCI PIO</text>
+				<text class="svg-text" x="670" y="169">sata0 · mmc0 · usb0</text>
+				<text class="svg-sub" x="670" y="189">AHCI · SDHCI · USB MSC</text>
 
 				<path class="svg-line" d="M175 92v42"/>
 				<path class="svg-line" d="M169 126l6 7 6-7"/>
@@ -167,8 +168,10 @@
 			<figcaption>
 				<strong>One narrow waist.</strong> Filesystems and tools only see
 				<code>struct blk_dev</code>. The floppy still needs IRQ 6, but ATA,
-				AHCI and SDHCI are polled; a FAT operation takes <code>sys_fs_busy</code>
-				so the scheduler does not switch away mid-transfer.
+				AHCI, SDHCI and USB MSC are polled; a FAT operation takes a
+				non-preemptible section and <code>format_busy</code> keeps a
+				destructive format/install exclusive. The installer clones the
+				MBR and every used sector of the source image.
 			</figcaption>
 		</figure>
 
@@ -228,7 +231,7 @@
 		<figure class="figure">
 			<svg viewBox="0 0 920 300" role="img" aria-labelledby="usb-title usb-desc">
 				<title id="usb-title">USB controller topology</title>
-				<desc id="usb-desc">EHCI handles high-speed root ports, UHCI and OHCI handle low and full speed devices, xHCI handles USB2 root ports. All feed the same USB core and HID layer.</desc>
+				<desc id="usb-desc">EHCI handles high-speed root ports, UHCI and OHCI handle low and full speed devices, xHCI handles USB2 root ports. All feed the same USB core, which drives HID input and USB mass storage.</desc>
 
 				<rect class="svg-box accent" x="30" y="24" width="200" height="64" rx="9"/>
 				<text class="svg-text" x="50" y="50">EHCI</text>
@@ -258,8 +261,9 @@
 				<path class="svg-line" d="M460 214v34"/>
 				<path class="svg-line" d="M454 240l6 7 6-7"/>
 
-				<rect class="svg-box" x="300" y="248" width="320" height="44" rx="9"/>
-				<text class="svg-text" x="320" y="275">usbhid · keyboard + mouse</text>
+				<rect class="svg-box" x="300" y="248" width="320" height="50" rx="9"/>
+				<text class="svg-text" x="320" y="266">usbhid · keyboard + mouse</text>
+				<text class="svg-text" x="320" y="286">usbmsc · mass storage</text>
 			</svg>
 			<figcaption>
 				<strong>Companions are not optional.</strong> EHCI is scanned first
@@ -291,6 +295,28 @@
 			Hotplug watches root ports; a device behind a hub is only found when a
 			full scan runs (<code>lsusb</code> also bumps the USB generation so
 			<code>usbhid</code> re-attaches).
+		</p>
+
+		<h3>Mass storage</h3>
+		<p>
+			<span class="file">usbmsc.c</span> is a device-level probe alongside
+			the ASIX Ethernet driver. It claims an interface with class 8,
+			subclass 6 and protocol 0x50, parses its bulk IN/OUT endpoints and
+			identifies the disk with SCSI INQUIRY + READ CAPACITY. Commands use
+			Bulk-Only Transport with LUN 0 and 512-byte blocks: READ(10),
+			WRITE(10), SYNCHRONIZE CACHE and a BOT reset/endpoint-halt recovery.
+			Present devices are registered as <code>usb0..</code>
+			(<code>BLK_USB</code>) by <code>blk_scan()</code>, so
+			<code>storage</code>, the VFS, <code>format</code> and
+			<code>install</code> can use them.
+		</p>
+		<p>
+			Bulk transfers exist on EHCI and xHCI only; a mass-storage device on
+			a UHCI/OHCI companion is left unclaimed, and the xHCI driver does not
+			drive USB3 SuperSpeed ports. This is what makes the installer's
+			<code>usb0</code> source possible on the supported hardware: it reads
+			the live image from the stick and clones its used sectors to the
+			target.
 		</p>
 	</section>
 
@@ -457,6 +483,8 @@
 			<li><code>ata.c</code>, <code>ahci.c</code> — PATA/SATA</li>
 			<li><code>usb.c</code>, <code>usb_hcd.h</code> — USB core</li>
 			<li><code>uhci.c</code>, <code>ohci.c</code>, <code>ehci.c</code>, <code>xhci.c</code></li>
+			<li><code>usbmsc.c</code>, <code>usbmsc.h</code> — USB BOT/SCSI mass storage</li>
+			<li><code>install.c</code> — live-image clone installer</li>
 			<li><code>usbhid.c</code>, <code>mouse.c</code>, <code>io.c</code> — input</li>
 			<li><code>i2c.c</code>, <code>i2c.h</code> — DesignWare/LPSS I2C master</li>
 			<li><code>touchpad.c</code>, <code>touchpad.h</code> — Elan HID-over-I2C touchpad</li>

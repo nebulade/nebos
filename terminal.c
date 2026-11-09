@@ -23,6 +23,7 @@ extern void program_lsusb_main(void);
 extern void program_touchpad_main(void);
 extern void program_netdev_main(const char *arg);
 extern void program_format_main(const char *arg);
+extern void program_install_main(const char *arg);
 extern void program_lspci_main(const char *filter);
 extern void program_peek_main(const char *arg);
 extern void program_poke_main(const char *arg);
@@ -60,6 +61,7 @@ struct kcmd {
 static int cmd_bootlog(struct term *t, const char *args);
 static int cmd_dbg(struct term *t, const char *args);
 static int cmd_format(struct term *t, const char *args);
+static int cmd_install(struct term *t, const char *args);
 static int cmd_help(struct term *t, const char *args);
 static int cmd_idle(struct term *t, const char *args);
 static int cmd_cpufreq(struct term *t, const char *args);
@@ -86,6 +88,7 @@ static const struct kcmd cmds[] = {
 	{ "touchpad",   "touchpad",                      CK_SPAWN, 0, program_touchpad_main, 0, 0, 0 },
 	{ "netdev",     "netdev [name]",                 CK_SPAWN_ARG, 0, 0, program_netdev_main, 0, 0 },
 	{ "format",     "format <device> [size]",        CK_CUSTOM, 0, 0, 0, 0, cmd_format },
+	{ "install",    "install <target> [source]",     CK_CUSTOM, 0, 0, 0, 0, cmd_install },
 	{ "lspci",      "lspci [id]",                    CK_SPAWN_ARG, 0, 0, program_lspci_main, 0, 0 },
 	{ "peek",       "peek <addr> [len]",             CK_SPAWN_ARG, 0, 0, program_peek_main, 0, 0 },
 	{ "poke",       "poke <addr> <val>",             CK_SPAWN_ARG, CMD_REQARG, 0, program_poke_main, 0, 0 },
@@ -204,6 +207,13 @@ static int cmd_format(struct term *t, const char *args)
 {
 	(void)t;
 	program_format_main(args);
+	return 0;
+}
+
+static int cmd_install(struct term *t, const char *args)
+{
+	(void)t;
+	program_install_main(args);
 	return 0;
 }
 

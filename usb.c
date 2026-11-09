@@ -105,7 +105,9 @@ static unsigned int generation;
 static unsigned int next_addr[USB_MAX_CTRL];
 static const struct usb_hcd_ops *slot_ops[USB_HCD_INT_SLOTS];
 static usb_probe_fn current_probe;
-static usb_device_probe_fn device_probe;
+#define USB_MAX_DEVICE_PROBES 4
+static usb_device_probe_fn device_probes[USB_MAX_DEVICE_PROBES];
+static unsigned int n_device_probes;
 static int print_devices;
 static int scan_busy;
 
@@ -398,8 +400,14 @@ static void enumerate_device(unsigned int ctrl, unsigned int addr,
 	subcls  = dev_desc[5];
 	proto   = dev_desc[6];
 
-	if (device_probe)
-		device_probe(ctrl, addr, mps, low, port, vendor, product);
+	{
+		unsigned int i;
+
+		for (i = 0; i < n_device_probes; i++)
+			if (device_probes[i](ctrl, addr, mps, low, port,
+					     vendor, product))
+				break;
+	}
 
 	if (print_devices) {
 		indent(depth);
@@ -703,7 +711,15 @@ void usb_int_in_stop(unsigned int slot)
 
 void usb_register_device_probe(usb_device_probe_fn fn)
 {
-	device_probe = fn;
+	unsigned int i;
+
+	if (!fn)
+		return;
+	for (i = 0; i < n_device_probes; i++)
+		if (device_probes[i] == fn)
+			return;
+	if (n_device_probes < USB_MAX_DEVICE_PROBES)
+		device_probes[n_device_probes++] = fn;
 }
 
 int usb_bulk_out(unsigned int ctrl, unsigned int addr, unsigned int ep,

@@ -1126,15 +1126,11 @@ static int xhci_bulk_in(unsigned int ctrl, unsigned int addr, unsigned int ep,
 		err = (unsigned int)b->error;
 		b->pending = 0;
 		b->error = 0;
-		if (!err && b->active) {
-			b->trb_len = len;
-			ring_queue(b->ring, XHCI_BULK_TRBS, &b->enq,
-				   &b->cycle, (unsigned int)buf, 0, len,
-				   TRB_TYPE(TRB_NORMAL) | TRB_IOC);
-			b->armed = 1;
-			__asm__ volatile ("" ::: "memory");
-			mmio_wr(db_off + 4 * b->slot, b->ep_id);
-		}
+		/* Do not re-arm here: the next call may use a different
+		 * buffer/length (the mass-storage driver alternates CBW,
+		 * data and CSW buffers).  The caller's next usb_bulk_in()
+		 * arms the new transfer with its own buffer. */
+		b->armed = 0;
 		spin_unlock_irqrestore(&xhci_lock, flags);
 		return err ? -1 : (int)n;
 	}

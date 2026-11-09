@@ -8,6 +8,7 @@
 #include "sdhci.h"
 #include "serial.h"
 #include "timer.h"
+#include "usbmsc.h"
 
 blk_dev_t blk_devs[BLKDEV_MAX];
 unsigned int blk_dev_count;
@@ -154,6 +155,10 @@ void blk_scan(void)
 			}
 		}
 	}
+
+	/* USB mass storage: the bus scan ran before the first blk_scan;
+	 * register the devices it found. */
+	usbmsc_blk_scan();
 }
 
 static int name_eq(const char *a, const char *b)
@@ -188,6 +193,8 @@ int blk_read(blk_dev_t *d, unsigned int lba, void *buf, unsigned int count)
 		return ahci_read_sectors(d->unit, lba, buf, count);
 	if (d->kind == BLK_MMC)
 		return sdhci_read_sectors(lba, buf, count);
+	if (d->kind == BLK_USB)
+		return usbmsc_read(d->unit, lba, buf, count);
 	return ata_read_sectors(d->bus, d->unit, lba, buf, count);
 }
 
@@ -203,6 +210,8 @@ int blk_write(blk_dev_t *d, unsigned int lba, const void *buf, unsigned int coun
 		return ahci_write_sectors(d->unit, lba, buf, count);
 	if (d->kind == BLK_MMC)
 		return sdhci_write_sectors(lba, buf, count);
+	if (d->kind == BLK_USB)
+		return usbmsc_write(d->unit, lba, buf, count);
 	return ata_write_sectors(d->bus, d->unit, lba, buf, count);
 }
 
@@ -216,5 +225,7 @@ int blk_flush(blk_dev_t *d)
 		return ahci_flush(d->unit);
 	if (d->kind == BLK_MMC)
 		return sdhci_flush();
+	if (d->kind == BLK_USB)
+		return usbmsc_flush(d->unit);
 	return ata_flush(d->bus, d->unit);
 }

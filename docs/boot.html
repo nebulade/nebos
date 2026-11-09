@@ -346,6 +346,20 @@
 				</tbody>
 			</table>
 		</div>
+
+		<h3>Installing to a disk</h3>
+		<p>
+			The live system's <code>install &lt;target&gt; [source]</code>
+			command clones the image's used sectors (MBR through the end of the
+			last partition) onto a target disk. It finds the source by the MBR
+			plus the LBA-63 boot-sector signature and prefers <code>usb0</code>,
+			the USB mass-storage view of the live stick. A clone of
+			<code>usb-efi.img</code> keeps the legacy MBR chain and the ESP/UEFI
+			chain; a clone of <code>usb.img</code> is BIOS-only. The copy writes
+			the source MBR last, flushes and verifies the target. The rest of the
+			target stays unpartitioned, and runtime <code>cmds-dev</code> pack
+			updates are not part of the cloned image.
+		</p>
 	</section>
 
 	<section id="init">
@@ -405,6 +419,7 @@
 			<li><code>kexec.c</code>, <code>kexec_tramp.S</code> — serial reload</li>
 			<li><code>netkexec.c</code> — network reload</li>
 			<li><code>kernel.c</code> — init order</li>
+			<li><code>install.c</code> — live-image clone installer</li>
 			<li><code>kernel.ld</code> — image limits</li>
 			<li><code>Makefile</code> — image sizes and layout rules</li>
 		</ul>
