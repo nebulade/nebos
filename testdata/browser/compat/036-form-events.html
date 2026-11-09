@@ -1,0 +1,95 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>036 form events</title>
+<style>
+html, body { margin: 0; padding: 0; background: #ffffff; color: #202020; }
+body { font-family: sans-serif; font-size: 13px; padding: 10px; }
+h1 { font-size: 20px; margin: 0 0 6px 0; }
+p { margin: 0 0 10px 0; }
+.row { margin: 6px 0; }
+label { margin-right: 8px; }
+input, select, textarea, button { font-family: sans-serif; font-size: 13px; }
+#result { margin-top: 10px; padding: 8px; background: #eeeeee; color: #000000; font-family: monospace; font-weight: bold; }
+</style>
+</head>
+<body>
+<h1>036 &middot; form events and elements</h1>
+<p>Listeners must bubble to document, <code>form.elements</code> must list the controls, and a cancelled click/submit must block the default action.</p>
+<form id="f" action="/nowhere.html">
+  <div class="row">
+    <label for="alpha">Alpha</label><input id="alpha" name="alpha" value="one">
+    <label><input id="beta" name="beta" type="checkbox"> Beta</label>
+  </div>
+  <div class="row">
+    <button id="go" type="submit" name="send" value="yes">Go</button>
+  </div>
+</form>
+<div id="result">checking...</div>
+<script>
+setTimeout(function () {
+  var f = document.getElementById('f');
+  var a = document.getElementById('alpha');
+  var b = document.getElementById('beta');
+  var go = document.getElementById('go');
+  var out = document.getElementById('result');
+  var inputs = 0, clicks = 0, docClicks = 0, submits = 0, changes = 0;
+  var details = [];
+
+  a.addEventListener('click', function (e) { clicks++; e.preventDefault(); });
+  a.addEventListener('input', function (e) {
+    inputs += (e.target === a) ? 1 : 0;
+  });
+  a.addEventListener('change', function () { changes++; });
+  f.addEventListener('submit', function (e) { submits++; e.preventDefault(); });
+  document.addEventListener('click', function (e) {
+    if (e.target === a) docClicks++;
+  });
+
+  a.dispatchEvent(new Event('input', { bubbles: true }));
+  a.value = 'two';
+  a.click();
+  go.click();
+
+  var ok = true;
+  var elems = f.elements;
+  if (elems.length !== 3) { ok = false; details.push('length=' + elems.length); }
+  if (elems.alpha !== a) { ok = false; details.push('named element mismatch'); }
+  if (elems[0] !== a) { ok = false; details.push('indexed element mismatch'); }
+  if (inputs !== 1) { ok = false; details.push('input=' + inputs); }
+  if (clicks !== 1) { ok = false; details.push('click=' + clicks); }
+  if (docClicks !== 1) { ok = false; details.push('document click=' + docClicks); }
+  if (submits !== 1) { ok = false; details.push('submit=' + submits); }
+  if (a.value !== 'two') { ok = false; details.push('value=' + a.value); }
+
+  b.checked = true;
+  f.reset();
+  if (a.value !== 'one' || b.checked !== false) {
+    ok = false;
+    details.push('reset value=' + a.value + ' checked=' + b.checked);
+  }
+
+  var removed = 0;
+  function once() { removed++; }
+  a.addEventListener('change', once);
+  a.removeEventListener('change', once);
+  a.dispatchEvent(new Event('change', { bubbles: true }));
+  if (removed !== 0) { ok = false; details.push('removed listener ran=' + removed); }
+  if (changes !== 1) { ok = false; details.push('change=' + changes); }
+
+  var ceTarget = false;
+  a.addEventListener('change', function (e) { ceTarget = (e.target === a); });
+  var ce = document.createEvent('Event');
+  ce.initEvent('change', true, false);
+  a.dispatchEvent(ce);
+  if (!ceTarget) { ok = false; details.push('createEvent target'); }
+  if (changes !== 2) { ok = false; details.push('createEvent change=' + changes); }
+
+  out.textContent = ok ? 'PASS: form events and elements' :
+    ('FAIL: ' + details.join(', '));
+  out.style.background = ok ? '#ccffcc' : '#ffcccc';
+}, 600);
+</script>
+</body>
+</html>

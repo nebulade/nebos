@@ -589,7 +589,8 @@ static int send_request(struct uhttp *h, unsigned int flags)
 	unsigned int n = 0;
 	int rv;
 
-	n = req_app(req, 0, sizeof(req), "GET ");
+	n = req_app(req, 0, sizeof(req), h->method ? h->method : "GET");
+	n = req_app(req, n, sizeof(req), " ");
 	n = req_app(req, n, sizeof(req), h->url.path);
 	n = req_app(req, n, sizeof(req), " HTTP/1.1\r\nHost: ");
 	n = req_app(req, n, sizeof(req), h->url.host);
@@ -602,6 +603,14 @@ static int send_request(struct uhttp *h, unsigned int flags)
 	n = req_app(req, n, sizeof(req), "\r\nAccept: */*\r\n");
 	if (flags & UHTTP_GZIP)
 		n = req_app(req, n, sizeof(req), "Accept-Encoding: gzip\r\n");
+	if (h->body_len) {
+		n = req_app(req, n, sizeof(req), "Content-Type: ");
+		n = req_app(req, n, sizeof(req), h->content_type ?
+			    h->content_type : "application/octet-stream");
+		n = req_app(req, n, sizeof(req), "\r\nContent-Length: ");
+		n = req_app_dec(req, n, sizeof(req), h->body_len);
+		n = req_app(req, n, sizeof(req), "\r\n");
+	}
 	n = req_app(req, n, sizeof(req),
 		      (h->keepalive && !h->peer_close) ?
 		      "Connection: keep-alive\r\n\r\n" :
@@ -612,6 +621,11 @@ static int send_request(struct uhttp *h, unsigned int flags)
 	rv = xport_send(h, req, n);
 	if (rv != 0)
 		return UHTTP_ERR_SEND;
+	if (h->body_len) {
+		rv = xport_send(h, h->body, h->body_len);
+		if (rv != 0)
+			return UHTTP_ERR_SEND;
+	}
 	return 0;
 }
 
@@ -622,6 +636,15 @@ void uhttp_init(struct uhttp *h)
 	for (i = 0; i < sizeof(*h); i++)
 		((unsigned char *)h)[i] = 0;
 	h->user_agent = "Mozilla/5.0 (X11; Linux i686) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
+}
+
+void uhttp_set_method(struct uhttp *h, const char *method, const char *body,
+		      unsigned int body_len, const char *content_type)
+{
+	h->method = method;
+	h->body = body;
+	h->body_len = body_len;
+	h->content_type = content_type;
 }
 
 static int host_same(const char *a, const char *b)
@@ -723,6 +746,14 @@ int uhttp_open(struct uhttp *h, const char *url, unsigned int flags,
 			if (url_apply_location(&h->url, location) != 0) {
 				rv = UHTTP_ERR_REDIRECT;
 				goto fail;
+			}
+			/* A redirected POST becomes a GET unless the
+			 * server explicitly asks to repeat the request. */
+			if (h->resp.status != 307 && h->resp.status != 308) {
+				h->method = 0;
+				h->body = 0;
+				h->body_len = 0;
+				h->content_type = 0;
 			}
 			url_build(&h->url, h->resp.final_url,
 				  sizeof(h->resp.final_url));

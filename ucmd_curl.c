@@ -9,6 +9,7 @@
  * only keeps the CLI, the helper mode and the verbose output hooks. */
 
 #include <stdlib.h>
+#include <string.h>
 
 #include "ucmd_lib.h"
 #include "uhttp.h"
@@ -63,6 +64,8 @@ static const struct uhttp_hooks hooks = {
 #define FETCH_BODY  "/share/bfbody"
 #define FETCH_META  "/share/bfmeta"
 #define FETCH_DONE  "/share/bfdone"
+#define FETCH_POST  "/share/bfpost"
+#define FETCH_POST_MAX 4096u
 #define FETCH_MAX   (2u * 1024u * 1024u)
 
 static unsigned int c_len(const char *s)
@@ -138,6 +141,7 @@ static void write_meta(unsigned int seq, int with_seq, struct uhttp *h,
 
 /* Fetch one URL through a possibly reused keep-alive connection. */
 static void helper_fetch(struct uhttp *h, const char *url, unsigned int cap,
+			 const char *post, unsigned int post_len,
 			 unsigned char *buf, unsigned int *outlen,
 			 unsigned int *outtrunc, int *outerr)
 {
@@ -147,6 +151,8 @@ static void helper_fetch(struct uhttp *h, const char *url, unsigned int cap,
 	*outlen = 0;
 	*outtrunc = 0;
 	*outerr = 0;
+	uhttp_set_method(h, post_len ? "POST" : 0, post, post_len,
+			 "application/x-www-form-urlencoded");
 	rv = uhttp_open(h, url, UHTTP_GZIP, 0);
 	if (rv == UHTTP_ERR_BUSY) {
 		int tries;
@@ -219,7 +225,7 @@ static void fetch_once(void)
 
 	uhttp_init(&h);
 	h.user_agent = "Mozilla/5.0 (X11; Linux i686) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
-	helper_fetch(&h, req + i, cap, buf, &body_len, &body_trunc, &err);
+	helper_fetch(&h, req + i, cap, 0, 0, buf, &body_len, &body_trunc, &err);
 	if (body_len)
 		u_syscall3(SYS_WRITE_FILE, (int)FETCH_BODY, (int)buf,
 			   (int)body_len);
@@ -237,11 +243,12 @@ static void fetch_serve(void)
 {
 	static struct uhttp h;
 	char req[768];
-	unsigned char *buf;
+	unsigned char *buf, *post;
 	unsigned int last_seq = 0, idle = 0;
 
 	buf = (unsigned char *)malloc(FETCH_MAX);
-	if (!buf)
+	post = (unsigned char *)malloc(FETCH_POST_MAX);
+	if (!buf || !post)
 		u_exit(1);
 	uhttp_init(&h);
 	h.user_agent = "Mozilla/5.0 (X11; Linux i686) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
@@ -249,6 +256,8 @@ static void fetch_serve(void)
 
 	for (;;) {
 		unsigned int seq = 0, cap = 0, body_len = 0, body_trunc = 0;
+		unsigned int post_len = 0;
+		int is_post = 0;
 		char done[16];
 		unsigned int dn = 0;
 		unsigned int i = 0;
@@ -273,6 +282,17 @@ static void fetch_serve(void)
 			}
 			while (req[i] == ' ')
 				i++;
+			if (!strncmp(req + i, "POST ", 5)) {
+				is_post = 1;
+				i += 5;
+				while (req[i] >= '0' && req[i] <= '9') {
+					post_len = post_len * 10 +
+						(unsigned int)(req[i] - '0');
+					i++;
+				}
+				while (req[i] == ' ')
+					i++;
+			}
 			while (rn > 0 && (req[rn - 1] == '\n' ||
 					  req[rn - 1] == '\r'))
 				req[--rn] = '\0';
@@ -289,8 +309,23 @@ static void fetch_serve(void)
 		last_seq = seq;
 		if (cap == 0 || cap > FETCH_MAX)
 			cap = FETCH_MAX;
+		if (is_post) {
+			int pn;
 
-		helper_fetch(&h, url, cap, buf, &body_len, &body_trunc, &err);
+			if (post_len > FETCH_POST_MAX)
+				post_len = FETCH_POST_MAX;
+			pn = u_syscall3(SYS_READ_FILE, (int)FETCH_POST,
+					(int)post, (int)FETCH_POST_MAX);
+			if (pn < 0)
+				pn = 0;
+			if ((unsigned int)pn < post_len)
+				post_len = (unsigned int)pn;
+		} else {
+			post_len = 0;
+		}
+
+		helper_fetch(&h, url, cap, is_post ? (char *)post : 0, post_len,
+			     buf, &body_len, &body_trunc, &err);
 		if (body_len)
 			u_syscall3(SYS_WRITE_FILE, (int)FETCH_BODY, (int)buf,
 				   (int)body_len);
@@ -298,15 +333,22 @@ static void fetch_serve(void)
 		app_dec(done, &dn, seq, sizeof(done));
 		u_syscall3(SYS_WRITE_FILE, (int)FETCH_DONE, (int)done, (int)dn);
 
-		if (err || body_trunc || h.peer_close) {
+		if (err || body_trunc || h.peer_close || is_post) {
 			h.keepalive = 0;
 			uhttp_close(&h);
-			h.keepalive = 1;
+			if (is_post) {
+				uhttp_init(&h);
+				h.user_agent = "Mozilla/5.0 (X11; Linux i686) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
+				h.keepalive = 1;
+			} else {
+				h.keepalive = 1;
+			}
 		}
 	}
 	h.keepalive = 0;
 	uhttp_close(&h);
 	free(buf);
+	free(post);
 	u_exit(0);
 }
 

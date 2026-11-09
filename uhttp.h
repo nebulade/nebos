@@ -75,6 +75,10 @@ struct uhttp {
 	struct uhttp_response resp;
 	const struct uhttp_hooks *hooks;
 	const char *user_agent;
+	const char *method;        /* NULL means GET */
+	const char *body;          /* request body for POST */
+	unsigned int body_len;
+	const char *content_type;
 
 	unsigned char buf[UHTTP_READER_MAX];
 	unsigned int len, pos;
@@ -93,6 +97,10 @@ struct uhttp {
 };
 
 void uhttp_init(struct uhttp *h);
+/* Select the request method and body.  Call after uhttp_init() and before
+ * uhttp_open(); NULL method restores GET. */
+void uhttp_set_method(struct uhttp *h, const char *method, const char *body,
+		      unsigned int body_len, const char *content_type);
 int  uhttp_parse_url(const char *s, struct uhttp_url *u);
 int  uhttp_open(struct uhttp *h, const char *url, unsigned int flags,
 		const struct uhttp_hooks *hooks);

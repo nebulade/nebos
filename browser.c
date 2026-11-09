@@ -143,6 +143,9 @@ static int hist_len, hist_pos;
 
 static char click_url[BR_URL_MAX];
 static char pending_url[BR_URL_MAX];
+#define BR_POST_MAX 4096
+static char pending_post[BR_POST_MAX];
+static unsigned int pending_post_len;
 static unsigned int pending_action;
 static int cancel_fetch;
 static int quit;
@@ -212,10 +215,16 @@ struct form_state {
 };
 static struct form_state form_states[FORM_MAX];
 static unsigned int form_focus;
+static unsigned int form_dirty;
+
+static int form_descendant(unsigned int node, unsigned int form);
+static int form_submit_form(unsigned int node, int fire_event);
+static void form_reset_event(unsigned int form);
 
 static unsigned int s_len(const char *s);
 static int s_eq(const char *a, const char *b);
 static void form_key(int k);
+static void form_click(unsigned int node);
 
 static int form_disabled(unsigned int node)
 {
@@ -721,6 +730,62 @@ static int js_host_form_set_selected(unsigned int node, int index)
 	return 1;
 }
 
+static int js_host_form_elements(unsigned int form, unsigned int *out, int cap)
+{
+	unsigned int i;
+	int n = 0;
+
+	if (!form || form >= doc.nnode || doc.nodes[form].type != BR_NODE_ELEM ||
+	    doc.nodes[form].tag != BR_TAG_FORM)
+		return 0;
+	for (i = 0; i < doc.nnode && n < cap; i++) {
+		struct br_node *nd = &doc.nodes[i];
+
+		if (i == form || nd->type != BR_NODE_ELEM)
+			continue;
+		if (nd->tag != BR_TAG_INPUT && nd->tag != BR_TAG_SELECT &&
+		    nd->tag != BR_TAG_TEXTAREA && nd->tag != BR_TAG_BUTTON)
+			continue;
+		if (!form_descendant(i, form))
+			continue;
+		out[n++] = i;
+	}
+	return n;
+}
+
+static int js_host_form_submit(unsigned int form)
+{
+	form_submit_form(form, 0);
+	return 1;
+}
+
+static int js_host_form_reset(unsigned int form)
+{
+	form_reset_event(form);
+	return 1;
+}
+
+static int js_host_click(unsigned int node)
+{
+	char url[BR_URL_MAX];
+	const char *href;
+
+	if (node >= doc.nnode)
+		return 0;
+	if (form_is_control(node)) {
+		form_click(node);
+		return 1;
+	}
+	href = br_href(&doc, node);
+	if (resolve_link(page_url, href, url, sizeof(url)) != 0)
+		return 0;
+	s_copy(pending_url, url, sizeof(pending_url));
+	pending_action |= ACT_NAV;
+	cancel_fetch = 1;
+	ngui_invalidate(&ui);
+	return 1;
+}
+
 static int fetch_script_text(const char *url, unsigned char **out,
 			     unsigned int *outlen, char *err,
 			     unsigned int errcap);
@@ -762,6 +827,10 @@ static void run_page_scripts(void)
 	host.form_set_value = js_host_form_set_value;
 	host.form_set_checked = js_host_form_set_checked;
 	host.form_set_selected = js_host_form_set_selected;
+	host.form_elements = js_host_form_elements;
+	host.form_submit = js_host_form_submit;
+	host.form_reset = js_host_form_reset;
+	host.click = js_host_click;
 	host.page_url = page_url;
 	host.width = ui.w;
 	host.height = ui.h;
@@ -1399,6 +1468,7 @@ static int inflate_trunc(const unsigned char *src, unsigned int len,
 #define FETCH_BODY "/share/bfbody"
 #define FETCH_META "/share/bfmeta"
 #define FETCH_DONE "/share/bfdone"
+#define FETCH_POST "/share/bfpost"
 
 struct fetch_meta {
 	int status;
@@ -1507,6 +1577,7 @@ static int fetch_helper_start(char *err, unsigned int errcap)
 }
 
 static int worker_fetch(const char *url, unsigned int cap,
+			const char *post, unsigned int post_len,
 			struct fetch_meta *m, char *err, unsigned int errcap)
 {
 	static char req[768], meta[1024], done[24];
@@ -1529,8 +1600,18 @@ static int worker_fetch(const char *url, unsigned int cap,
 	s_append(req, &n, " ", sizeof(req));
 	s_append_dec(req, &n, cap, sizeof(req));
 	s_append(req, &n, " ", sizeof(req));
+	if (post_len) {
+		s_append(req, &n, "POST ", sizeof(req));
+		s_append_dec(req, &n, post_len, sizeof(req));
+		s_append(req, &n, " ", sizeof(req));
+	}
 	s_append(req, &n, url, sizeof(req));
 	s_append(req, &n, "\n", sizeof(req));
+	if (post_len && u_syscall3(SYS_WRITE_FILE, (int)FETCH_POST,
+				   (int)post, (int)post_len) < 0) {
+		s_copy(err, "cannot queue form body", errcap);
+		return -1;
+	}
 	u_syscall1(SYS_UNLINK, (int)FETCH_DONE);
 	u_syscall1(SYS_UNLINK, (int)FETCH_META);
 	if (u_syscall3(SYS_WRITE_FILE, (int)FETCH_REQ, (int)req, (int)n) < 0) {
@@ -1601,6 +1682,7 @@ static int worker_fetch(const char *url, unsigned int cap,
 }
 
 static int fetch_remote(const char *url, unsigned int cap,
+			const char *post, unsigned int post_len,
 			unsigned char *plain, unsigned int plaincap,
 			unsigned char *comp, unsigned int compcap,
 			struct fetch_meta *m, int *truncated,
@@ -1608,7 +1690,7 @@ static int fetch_remote(const char *url, unsigned int cap,
 {
 	int rv, zr, was_trunc;
 
-	rv = worker_fetch(url, cap, m, err, errcap);
+	rv = worker_fetch(url, cap, post, post_len, m, err, errcap);
 	if (rv == FETCH_ABORT)
 		return FETCH_ABORT;
 	if (rv != 0)
@@ -1657,7 +1739,8 @@ static int fetch_remote(const char *url, unsigned int cap,
 static int read_url(const char *url, unsigned int cap, unsigned char **out,
 		    unsigned int *outlen, int *is_local, char *ctype,
 		    unsigned int ctcap, char *final, unsigned int finalcap,
-		    char *err, unsigned int errcap, int *truncated)
+		    char *err, unsigned int errcap, int *truncated,
+		    const char *post, unsigned int post_len)
 {
 	unsigned char *buf;
 	unsigned int len;
@@ -1713,8 +1796,8 @@ static int read_url(const char *url, unsigned int cap, unsigned char **out,
 		s_copy(err, "out of memory", errcap);
 		return -1;
 	}
-	rv = fetch_remote(url, cap, buf, cap, image_io_buf, BR_PAGE_COMP_MAX,
-			  &fetch_meta, &tr, err, errcap);
+	rv = fetch_remote(url, cap, post, post_len, buf, cap, image_io_buf,
+			  BR_PAGE_COMP_MAX, &fetch_meta, &tr, err, errcap);
 	if (rv == FETCH_ABORT) {
 		free(buf);
 		return FETCH_ABORT;
@@ -1863,7 +1946,7 @@ static int fetch_script_text(const char *url, unsigned char **out,
 		return 0;
 	rv = read_url(url, BR_SCRIPT_MAX, &buf, &len, &local, ctype,
 		      sizeof(ctype), final, sizeof(final), err, errcap,
-		      &truncated);
+		      &truncated, 0, 0);
 	if (rv != 0)
 		return rv;
 	if (truncated || len >= BR_SCRIPT_MAX) {
@@ -1904,7 +1987,7 @@ static int fetch_image(const char *url, unsigned int cap,
 		*outlen = (unsigned int)rv;
 		return 0;
 	}
-	rv = fetch_remote(url, cap, image_file_buf, cap, image_comp_buf,
+	rv = fetch_remote(url, cap, 0, 0, image_file_buf, cap, image_comp_buf,
 			  BR_IMG_FILE_MAX, &fetch_meta, &tr, err, errcap);
 	if (rv == FETCH_ABORT)
 		return FETCH_ABORT;
@@ -2044,7 +2127,7 @@ static int fetch_css(const char *url, unsigned char **out, unsigned int *outlen,
 	}
 	if (css_cache_get(url, out, outlen))
 		return 0;
-	rv = fetch_remote(url, BR_CSS_MAX, image_io_buf, BR_CSS_MAX,
+	rv = fetch_remote(url, BR_CSS_MAX, 0, 0, image_io_buf, BR_CSS_MAX,
 			  image_io_buf + BR_CSS_MAX, BR_CSS_COMP_MAX,
 			  &fetch_meta, &tr, err, errcap);
 	if (rv == FETCH_ABORT)
@@ -2420,9 +2503,12 @@ static void load_page(const char *url, int local, int push)
 	char final[BR_URL_MAX];
 	char err[80];
 	const char *detail = 0;
+	const char *post = pending_post_len ? pending_post : 0;
+	unsigned int post_len = pending_post_len;
 	int rv;
 
 	final[0] = '\0';
+	pending_post_len = 0;
 	cancel_fetch = 0;
 	preload_active = 0;
 	preload_pending = 0;
@@ -2463,7 +2549,7 @@ static void load_page(const char *url, int local, int push)
 	browser_rules_alloc();
 	rv = read_url(url, BR_PAGE_MAX, &body, &len, &local, ctype,
 		     sizeof(ctype), final, sizeof(final), err, sizeof(err),
-		     &truncated);
+		     &truncated, post, post_len);
 	if (rv == FETCH_ABORT)
 		return;
 	if (rv != 0) {
@@ -2550,6 +2636,7 @@ static void load_page(const char *url, int local, int push)
 
 static void load_home(int push)
 {
+	pending_post_len = 0;
 	cancel_fetch = 0;
 	preload_active = 0;
 	preload_pending = 0;
@@ -6445,26 +6532,25 @@ static void form_add_param(char *dst, unsigned int *n, unsigned int cap,
 	dst[*n] = '\0';
 }
 
-static void form_submit(unsigned int node)
+static int form_submit_form(unsigned int node, int fire_event)
 {
 	unsigned int form = form_ancestor(node);
 	char action[BR_URL_MAX], query[2048];
 	unsigned int qn = 0, i;
-	int first = 1;
+	int first = 1, is_post = 0;
 	const char *a, *method;
 
 	if (!form)
-		return;
+		return 0;
+	if (fire_event && !js_browser_event(form, "submit", 1, 1))
+		return 0;
 	method = br_find_attr(&doc, form, "method");
-	if (method && (s_eq(method, "post") || s_eq(method, "POST"))) {
-		set_status("POST forms are not supported", 1, 4000);
-		ngui_invalidate(&ui);
-		return;
-	}
+	if (method && (s_eq(method, "post") || s_eq(method, "POST")))
+		is_post = 1;
 	a = br_find_attr(&doc, form, "action");
 	if (a && a[0]) {
 		if (resolve_link(page_url, a, action, sizeof(action)) != 0)
-			return;
+			return 0;
 	} else {
 		s_copy(action, page_url, sizeof(action));
 	}
@@ -6536,40 +6622,88 @@ static void form_submit(unsigned int node)
 		}
 		form_add_param(query, &qn, sizeof(query), name, value, &first);
 	}
-	if (qn) {
-		unsigned int an = s_len(action);
+	if (is_post) {
+		if (action[0] == '/') {
+			set_status("POST forms need an HTTP action URL", 1, 4000);
+			ngui_invalidate(&ui);
+			return 0;
+		}
+		if (qn >= sizeof(pending_post))
+			qn = sizeof(pending_post) - 1;
+		if (qn)
+			memcpy(pending_post, query, qn);
+		pending_post[qn] = '\0';
+		pending_post_len = qn;
+	} else {
+		pending_post_len = 0;
+		if (qn) {
+			unsigned int an = s_len(action);
 
-		if (an + qn + 2 < sizeof(action)) {
-			action[an++] = strchr(action, '?') ? '&' : '?';
-			action[an] = '\0';
-			s_copy(action + an, query, sizeof(action) - an);
+			if (an + qn + 2 < sizeof(action)) {
+				action[an++] = strchr(action, '?') ? '&' : '?';
+				action[an] = '\0';
+				s_copy(action + an, query,
+				       sizeof(action) - an);
+			}
 		}
 	}
 	s_copy(pending_url, action, sizeof(pending_url));
 	pending_action |= ACT_NAV;
 	cancel_fetch = 1;
 	ngui_invalidate(&ui);
+	return 1;
+}
+
+static void form_reset_event(unsigned int form)
+{
+	if (form && !js_browser_event(form, "reset", 1, 1))
+		return;
+	if (form)
+		form_reset_form(form);
+	else
+		form_reset_state();
+	form_dirty = 0;
+	layout_valid = 0;
+	ngui_invalidate(&ui);
+}
+
+static void form_blur(void)
+{
+	unsigned int node = form_focus;
+
+	form_focus = 0;
+	if (node && form_dirty) {
+		form_dirty = 0;
+		js_browser_event(node, "change", 1, 0);
+	}
 }
 
 static void form_click(unsigned int node)
 {
 	struct form_state *fs;
-	int kind;
+	int kind, changed = 0;
 
 	if (!form_is_control(node) || form_disabled(node))
+		return;
+	if (form_focus != node)
+		form_blur();
+	if (!js_browser_event(node, "click", 1, 1))
 		return;
 	fs = form_get(node, 1);
 	if (!fs)
 		return;
 	kind = form_kind_of(node);
 	form_focus = node;
+	form_dirty = 0;
 	if (kind == FORM_CHECKBOX) {
 		fs->checked = !fs->checked;
+		changed = 1;
 	} else if (kind == FORM_RADIO) {
 		const char *name = br_find_attr(&doc, node, "name");
 		unsigned int i;
 
 		fs->checked = 1;
+		changed = 1;
 		if (name) {
 			for (i = 0; i < FORM_MAX; i++) {
 				struct form_state *o = &form_states[i];
@@ -6588,23 +6722,24 @@ static void form_click(unsigned int node)
 	} else if (kind == FORM_SELECT) {
 		unsigned int n = form_option_count(node);
 
-		if (n)
-			fs->selected = (unsigned char)((fs->selected + 1) % n);
+		if (n) {
+			fs->selected = (unsigned char)
+				((fs->selected + 1) % n);
+			changed = 1;
+		}
 	} else if (kind == FORM_SUBMIT) {
-		form_submit(node);
+		form_submit_form(node, 1);
+		return;
 	} else if (kind == FORM_RESET) {
-		unsigned int f = form_ancestor(node);
-
-		if (f)
-			form_reset_form(f);
-		else
-			form_reset_state();
-		layout_valid = 0;
-		ngui_invalidate(&ui);
+		form_reset_event(form_ancestor(node));
 		return;
 	} else if (kind == FORM_TEXT || kind == FORM_PASSWORD ||
 		   kind == FORM_TEXTAREA) {
 		fs->caret = fs->len;
+	}
+	if (changed) {
+		js_browser_event(node, "input", 1, 0);
+		js_browser_event(node, "change", 1, 0);
 	}
 	layout_valid = 0;
 	ngui_invalidate(&ui);
@@ -6615,6 +6750,7 @@ static void form_focus_next(void)
 	unsigned int start = form_focus ? form_focus + 1 : 0;
 	unsigned int i;
 
+	form_blur();
 	for (i = start; i < doc.nnode; i++) {
 		if (form_is_control(i) && !form_disabled(i) &&
 		    !s_eq(br_type(&doc, i), "hidden")) {
@@ -6644,48 +6780,66 @@ static void form_key(int k)
 	kind = form_kind_of(form_focus);
 	if (kind == FORM_SELECT) {
 		unsigned int n = form_option_count(form_focus);
+		int changed = 0;
 
-		if (k == NGUI_KEY_UP && n)
+		if (k == NGUI_KEY_UP && n) {
 			fs->selected = (unsigned char)
 				((fs->selected + n - 1) % n);
-		else if (k == NGUI_KEY_DOWN && n)
+			changed = 1;
+		} else if (k == NGUI_KEY_DOWN && n) {
 			fs->selected = (unsigned char)
 				((fs->selected + 1) % n);
-		else if (k == NGUI_KEY_ESC || k == '\r' || k == '\n')
-			form_focus = 0;
-		else
+			changed = 1;
+		} else if (k == NGUI_KEY_ESC || k == '\r' || k == '\n') {
+			form_blur();
+			layout_valid = 0;
+			ngui_invalidate(&ui);
 			return;
+		} else {
+			return;
+		}
+		if (changed) {
+			js_browser_event(form_focus, "input", 1, 0);
+			js_browser_event(form_focus, "change", 1, 0);
+		}
 	} else if (kind == FORM_CHECKBOX || kind == FORM_RADIO) {
 		if (k == ' ') {
 			form_click(form_focus);
 			return;
 		}
 		if (k == NGUI_KEY_ESC || k == '\r' || k == '\n') {
-			form_focus = 0;
+			form_blur();
 			layout_valid = 0;
 			ngui_invalidate(&ui);
 		}
 		return;
 	} else if (kind == FORM_BUTTON || kind == FORM_SUBMIT ||
 		   kind == FORM_RESET) {
-		if (k == NGUI_KEY_ESC || k == '\r' || k == '\n') {
-			form_focus = 0;
+		if (k == NGUI_KEY_ESC) {
+			form_blur();
 			layout_valid = 0;
 			ngui_invalidate(&ui);
+		} else if (k == '\r' || k == '\n' || k == ' ') {
+			form_click(form_focus);
 		}
 		return;
 	} else if (k == NGUI_KEY_TAB) {
 		form_focus_next();
 		return;
 	} else if (k == NGUI_KEY_ESC) {
-		form_focus = 0;
+		form_blur();
+		layout_valid = 0;
+		ngui_invalidate(&ui);
+		return;
 	} else if (k == '\r' || k == '\n') {
-		if (form_ancestor(form_focus)) {
-			form_submit(form_focus);
-			form_focus = 0;
-		} else {
-			form_focus = 0;
-		}
+		unsigned int node = form_focus;
+
+		form_blur();
+		if (form_ancestor(node))
+			form_submit_form(node, 1);
+		layout_valid = 0;
+		ngui_invalidate(&ui);
+		return;
 	} else if (k == NGUI_KEY_BACKSPACE) {
 		if (fs->caret) {
 			unsigned int i = --fs->caret;
@@ -6694,6 +6848,8 @@ static void form_key(int k)
 				fs->value[i] = fs->value[i + 1];
 			if (fs->len)
 				fs->len--;
+			form_dirty = 1;
+			js_browser_event(form_focus, "input", 1, 0);
 		}
 	} else if (k == NGUI_KEY_DELETE) {
 		if (fs->caret < fs->len) {
@@ -6702,6 +6858,8 @@ static void form_key(int k)
 			for (i = fs->caret; i < fs->len; i++)
 				fs->value[i] = fs->value[i + 1];
 			fs->len--;
+			form_dirty = 1;
+			js_browser_event(form_focus, "input", 1, 0);
 		}
 	} else if (k == NGUI_KEY_LEFT) {
 		if (fs->caret)
@@ -6721,6 +6879,8 @@ static void form_key(int k)
 				fs->value[i] = fs->value[i - 1];
 			fs->value[fs->caret++] = (char)k;
 			fs->len++;
+			form_dirty = 1;
+			js_browser_event(form_focus, "input", 1, 0);
 		}
 	} else {
 		return;
@@ -6749,7 +6909,9 @@ static void handle_page_click(unsigned int *action)
 		form_click((unsigned int)node);
 		return;
 	}
-	form_focus = 0;
+	form_blur();
+	if (!js_browser_event((unsigned int)node, "click", 1, 1))
+		return;
 	if (resolve_link(page_url, br_href(&doc, (unsigned int)node), url,
 			 sizeof(url)) != 0)
 		return;

@@ -24,6 +24,11 @@ struct js_browser_host {
 	int (*form_set_value)(unsigned int node, const char *value);
 	int (*form_set_checked)(unsigned int node, int checked);
 	int (*form_set_selected)(unsigned int node, int index);
+	/* Collect a form's listed controls (input/select/textarea/button). */
+	int (*form_elements)(unsigned int form, unsigned int *out, int cap);
+	int (*form_submit)(unsigned int form);  /* JS submit(), no event */
+	int (*form_reset)(unsigned int form);   /* JS reset(), fires reset */
+	int (*click)(unsigned int node);        /* element.click() */
 	const char *page_url;   /* location.href for every script on the page */
 	unsigned int width;     /* viewport size for window.inner* */
 	unsigned int height;
@@ -38,6 +43,11 @@ int js_browser_run(const char *source, const char *url);
 
 /* Run due setTimeout/setInterval callbacks; call once per UI loop. */
 void js_browser_tick(void);
+
+/* Dispatch a DOM event at a node.  Returns 0 when a handler called
+ * preventDefault().  Bubbles to ancestors, document and window. */
+int js_browser_event(unsigned int node, const char *type, int bubbles,
+		     int cancelable);
 
 int js_browser_active(void);
 

@@ -824,7 +824,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `@media (min-width/max-width)` blocks are evaluated against the browser
   canvas width when the page is parsed; `@font-face`/`@import`/`@keyframes` are
   skipped.  The compatibility ladder is `testdata/browser/compat/`
-  (`make compat-serve`); pages 010–035 and 030a pass.  Inline
+  (`make compat-serve`); pages 010–036 and 030a pass (036a needs the
+  POST echo server).  Inline
   `<svg>` subtrees and closed `<details>` are skipped (not renderable), and
   `<video>` gets a placeholder box.  The default page canvas follows
   `ngui_theme_dark` (dark page, light text, `theme.panel` for `<pre>`);
@@ -888,14 +889,19 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `/share/bjs-*` for the current boot.  Classic scripts run sloppy by
   default; the vendored engine also carries small Annex B parser fixes for
   regex literals after control parentheses and identity escapes/braces.
-  `addEventListener`/`removeEventListener`/`dispatchEvent` are no-ops (no
-  event dispatch yet).  Form controls render, focus, edit, toggle and select
+  `addEventListener`/`removeEventListener`/`dispatchEvent` dispatch real DOM
+  events (capture/bubble, `preventDefault`, `stopPropagation`, `Event` and
+  `document.createEvent`), and element `.click()` runs the default click
+  action.  Form controls render, focus, edit, toggle and select
   (text/password/textarea, checkbox/radio, buttons, select); GET submission
-  builds a query from successful controls, native reset works, and the DOM
+  builds a query from successful controls and POST sends the same encoded
+  body through the fetch helper, native reset works, and the DOM
   `value`/`checked`/`selectedIndex` properties read/write the live control
-  state.  POST and JS `input`/`change`/`submit` events are not implemented.
-  Flex/grid, basic tables, inline SVG and CSS variables are supported (see
-  known issue 22 for the remaining CSS and DOM gaps).  `SYS_SPAWN`
+  state.  Forms expose `elements`/`length`/`submit()`/`reset()`; typing and
+  checkbox/select changes fire `input` and `change`, and submit/reset fire
+  their cancellable events.  Flex/grid, basic tables, inline SVG and CSS
+  variables are supported (see known issue 22 for the remaining CSS and DOM
+  gaps).  `SYS_SPAWN`
   loads FAT ELFs through `kmalloc` now (the old 16 KB `fat_load_buf` is gone)
   and wraps the load in `sys_fs_enter/exit`,
   since the floppy needs IRQ 6.
@@ -1519,11 +1525,17 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
 
 22. Browser limits: JavaScript runs inline and external classic scripts on
     MuJS with the DOM surface described above (creation/mutation/selectors/
-    attributes/classList/dataset/style/innerHTML/timers).  Still missing:
-    event dispatch (`addEventListener` is a no-op), POST forms and JS form
-    events, `type="module"`, `defer`/`async`, `MutationObserver`/
-    `IntersectionObserver`, `XMLHttpRequest`/`fetch`, `DOMParser`, canvas/2D
-    contexts and pseudo-class/element selectors.  `getComputedStyle` is a
+    attributes/classList/dataset/style/innerHTML/timers/events).  Event
+    listeners support capture/bubble, `preventDefault`, `stopPropagation`,
+    `Event` and `document.createEvent`; still missing: inline event
+    attributes (`onclick=`), `MouseEvent`/`CustomEvent` and
+    `once`/`passive` options.  POST uses
+    `application/x-www-form-urlencoded`; a redirected POST follows as GET,
+    and `enctype=multipart/form-data` plus file inputs are unsupported.
+    Also missing: `type="module"`,
+    `defer`/`async`, `MutationObserver`/`IntersectionObserver`,
+    `XMLHttpRequest`/`fetch`, `DOMParser`, canvas/2D contexts and
+    pseudo-class/element selectors.  `getComputedStyle` is a
     stub (it returns empty values), `outerHTML` returns only the string last
     assigned to `innerHTML`, and `style`/`dataset` cover inline state rather
     than computed style.  Libraries that need those APIs (jQuery plugins
