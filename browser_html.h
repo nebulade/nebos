@@ -99,6 +99,7 @@ struct br_style {
 	unsigned char display;      /* BR_DISPLAY_* */
 	unsigned char vis_hidden, opacity_hidden, overflow_hidden;
 	unsigned char float_left;   /* float: left/right */
+	unsigned char clear;        /* 0 none, 1 left, 2 right, 3 both */
 	unsigned char flex_grow;    /* flex-grow, 0..100 */
 	unsigned char flex_col;     /* flex-direction: column */
 	unsigned char flex_wrap;    /* flex-wrap: wrap */

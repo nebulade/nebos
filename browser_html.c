@@ -2233,7 +2233,7 @@ enum {
 	PROP_MINW, PROP_MINW_KIND, PROP_BOX_SIZING, PROP_ML_AUTO, PROP_MR_AUTO,
 	PROP_HEIGHT, PROP_HEIGHT_KIND, PROP_MINH, PROP_MINH_KIND,
 	PROP_MAXH, PROP_MAXH_KIND, PROP_LH_PCT, PROP_LH_PX, PROP_UPPER,
-	PROP_FLOAT, PROP_FLEX_GROW, PROP_FLEX_COL, PROP_FLEX_WRAP,
+	PROP_FLOAT, PROP_CLEAR, PROP_FLEX_GROW, PROP_FLEX_COL, PROP_FLEX_WRAP,
 	PROP_JUSTIFY, PROP_ALIGN_ITEMS,
 	PROP_GRID_NCOLS, PROP_GRID_GAP, PROP_GRID_SLOT, PROP_GRID_AUTO,
 	PROP_POS, PROP_LEFT, PROP_TOP, PROP_LEFT_SET, PROP_TOP_SET,
@@ -3830,6 +3830,18 @@ static void parse_decls(struct br_doc *d, const char *s,
 				 ci_eq_n(s + vstart, "right", 5))
 				f = 2;
 			decl_add(out, nout, PROP_FLOAT, f, important);
+		} else if (str_eq(prop, "clear")) {
+			int c = 0;
+
+			if (contains_ci_len(s + vstart, vend - vstart, "both"))
+				c = 3;
+			else if (contains_ci_len(s + vstart, vend - vstart,
+						 "left"))
+				c = 1;
+			else if (contains_ci_len(s + vstart, vend - vstart,
+						 "right"))
+				c = 2;
+			decl_add(out, nout, PROP_CLEAR, c, important);
 		} else if (str_eq(prop, "flex-grow") ||
 			   str_eq(prop, "flex")) {
 			unsigned int q = vstart;
@@ -5613,6 +5625,9 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 	case PROP_FLOAT:
 		st->float_left = (unsigned char)dcl->val;
 		break;
+	case PROP_CLEAR:
+		st->clear = (unsigned char)dcl->val;
+		break;
 	case PROP_FLEX_GROW:
 		st->flex_grow = (unsigned char)dcl->val;
 		break;
@@ -5721,6 +5736,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	out->has_bg = 0;
 	out->bg_image = 0;
 	out->float_left = 0;
+	out->clear = 0;
 	out->list_item = 0;
 	out->font_unit = 0;
 	for (i = 0; i < 4; i++) {

@@ -824,7 +824,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `@media (min-width/max-width)` blocks are evaluated against the browser
   canvas width when the page is parsed; `@font-face`/`@import`/`@keyframes` are
   skipped.  The compatibility ladder is `testdata/browser/compat/`
-  (`make compat-serve`); pages 010–029 pass.  Inline
+  (`make compat-serve`); pages 010–035 and 030a pass.  Inline
   `<svg>` subtrees and closed `<details>` are skipped (not renderable), and
   `<video>` gets a placeholder box.  The default page canvas follows
   `ngui_theme_dark` (dark page, light text, `theme.panel` for `<pre>`);
@@ -866,7 +866,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `style` (`cssText`, property get/set and `getPropertyValue`/
   `setProperty`/`removeProperty`), `innerHTML` (fragment parser in
   `browser_html.c`), `textContent`/`nodeValue`, child/sibling/parent
-  traversal, `matches` and `getBoundingClientRect`.  `<a>` elements expose
+  traversal, `matches` and `getBoundingClientRect` (real block/table/
+  absolute/image boxes; inline text boxes are still approximate).  `<a>` elements expose
   the DOM URL components (`href`/`protocol`/`host`/`hostname`/`port`/
   `pathname`/`search`/`hash`/`origin`) resolved against the page URL.
   `document` exposes `createElement`/`createTextNode`/`createComment`/
@@ -888,9 +889,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   default; the vendored engine also carries small Annex B parser fixes for
   regex literals after control parentheses and identity escapes/braces.
   `addEventListener`/`removeEventListener`/`dispatchEvent` are no-ops (no
-  event dispatch yet), and forms are not supported; flex/grid, basic tables,
-  inline SVG and CSS variables are supported (see known issue 22 for the
-  remaining CSS and DOM gaps).  `SYS_SPAWN`
+  event dispatch yet).  Form controls render, focus, edit, toggle and select
+  (text/password/textarea, checkbox/radio, buttons, select); GET submission
+  builds a query from successful controls, native reset works, and the DOM
+  `value`/`checked`/`selectedIndex` properties read/write the live control
+  state.  POST and JS `input`/`change`/`submit` events are not implemented.
+  Flex/grid, basic tables, inline SVG and CSS variables are supported (see
+  known issue 22 for the remaining CSS and DOM gaps).  `SYS_SPAWN`
   loads FAT ELFs through `kmalloc` now (the old 16 KB `fat_load_buf` is gone)
   and wraps the load in `sys_fs_enter/exit`,
   since the floppy needs IRQ 6.
@@ -1515,18 +1520,15 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
 22. Browser limits: JavaScript runs inline and external classic scripts on
     MuJS with the DOM surface described above (creation/mutation/selectors/
     attributes/classList/dataset/style/innerHTML/timers).  Still missing:
-    event dispatch (`addEventListener` is a no-op), form submission,
-    `type="module"`, `defer`/`async`, `MutationObserver`/
+    event dispatch (`addEventListener` is a no-op), POST forms and JS form
+    events, `type="module"`, `defer`/`async`, `MutationObserver`/
     `IntersectionObserver`, `XMLHttpRequest`/`fetch`, `DOMParser`, canvas/2D
     contexts and pseudo-class/element selectors.  `getComputedStyle` is a
     stub (it returns empty values), `outerHTML` returns only the string last
     assigned to `innerHTML`, and `style`/`dataset` cover inline state rather
     than computed style.  Libraries that need those APIs (jQuery plugins
     beyond Bootstrap's tooltip, Angular apps that use `$http`) still log
-    errors even though the static page renders.  CSS also lacks table
-    `rowspan`, text wrap around floats and a real `clear` (the row-based
-    float model puts following blocks below the row), percentage margins/
-    padding (still resolved against the viewport), `@font-face`,
+    errors even though the static page renders.  CSS also lacks `@font-face`,
     `background-repeat`/`position`/`size` (a background image is stretched
     to its box), the rest of `transform` (`translate` only), sticky beyond
     the top edge, border-radius clipping of descendant content, gradients/
@@ -1534,8 +1536,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     solid colour), or CSS `color-mix`.  CSS custom properties (`var()`),
     flex rows with wrap/grow/gap/justify/align, two-track and
     `repeat(auto-fit, minmax(...))` grids, inline-block runs, basic
-    proportional table columns, table colspan/percentage columns and inline
-    SVG (`rect`, `line`, `path` with M/L/H/V, and `text`) are supported.
+    proportional table columns, table rowspan/colspan/percentage columns and
+    inline SVG (`rect`, `line`, `path` with M/L/H/V, and `text`) are
+    supported.
     `position:fixed`/`absolute` boxes are deferred and painted above the
     flow; `z-index` sorts that deferred list; `position:relative` shifts
     painting without moving flow, and `position:sticky` clamps against the
@@ -1547,16 +1550,17 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     is the basic Bootstrap-grid case: consecutive floated blocks are laid
     side by side with percentage/px widths, left floats pack from the row's
     left edge and right floats from its right edge, inline floats are
-    blockified (Bootstrap floats the navbar brand and its text links), there
-    is no `clear`, percentage margins are approximated as pixels, and a
-    float without a width uses a text-width estimate.  `@media` width
+    blockified (Bootstrap floats the navbar brand and its text links), inline
+    text following a float wraps beside it, `clear` advances past the active
+    float, and a float without a width uses a text-width estimate.  `@media` width
     blocks are evaluated against the canvas width at page-parse time, so a
     window resize does not re-evaluate them until the next load, and
     pseudo-classes are never matched.  `font-size` maps to real pixel sizes
     (8..48), `font-weight` selects the bold face, `font-style: italic`
     selects the italic face, `font-family: monospace` selects Liberation
-    Mono, and nested `em`/`%` font sizes and `em`/`rem` widths resolve
-    against the parent/root; margin/padding `em` is still root-based.  Text
+    Mono, and nested `em`/`%` font sizes, `em`/`rem` widths, and
+    margin/padding percentages/`em` resolve against the containing
+    width/element font (root for `rem`).  Text
     is Latin-1 only (non-Latin-1 characters become `?`); there is no shaping,
     bidi, `@font-face` or full-Unicode fallback.
     Pages that need multi-row grid templates, `color-mix()` or full

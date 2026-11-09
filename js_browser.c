@@ -1147,13 +1147,41 @@ static int node_has(js_State *state, void *p, const char *name)
 	}
 	if (!strcmp(name, "href")) { push_attr(state, node, "href", 0); return 1; }
 	if (!strcmp(name, "src")) { push_attr(state, node, "src", 0); return 1; }
-	if (!strcmp(name, "value")) { push_attr(state, node, "value", 0); return 1; }
+	if (!strcmp(name, "value")) {
+		char buf[128];
+
+		if (host.form_value && host.form_value(node, buf, sizeof(buf)))
+			js_pushstring(state, buf);
+		else
+			push_attr(state, node, "value", 0);
+		return 1;
+	}
 	if (!strcmp(name, "type")) { push_attr(state, node, "type", 0); return 1; }
 	if (!strcmp(name, "name")) { push_attr(state, node, "name", 0); return 1; }
 	if (!strcmp(name, "alt")) { push_attr(state, node, "alt", 0); return 1; }
 	if (!strcmp(name, "title")) { push_attr(state, node, "title", 0); return 1; }
-	if (!strcmp(name, "checked") || !strcmp(name, "disabled") ||
-	    !strcmp(name, "selected")) {
+	if (!strcmp(name, "checked")) {
+		int c = host.form_checked ? host.form_checked(node) : -1;
+
+		js_pushboolean(state, c >= 0 ? c : node_attr(node, name) != 0);
+		return 1;
+	}
+	if (!strcmp(name, "selectedIndex")) {
+		int c = host.form_selected ? host.form_selected(node) : -1;
+
+		js_pushnumber(state, c >= 0 ? c : 0);
+		return 1;
+	}
+	if (!strcmp(name, "selected")) {
+		int c = host.form_selected ? host.form_selected(node) : -1;
+
+		if (c >= 0)
+			js_pushboolean(state, c != 0);
+		else
+			js_pushboolean(state, node_attr(node, name) != 0);
+		return 1;
+	}
+	if (!strcmp(name, "disabled")) {
 		js_pushboolean(state, node_attr(node, name) != 0);
 		return 1;
 	}
@@ -1300,15 +1328,31 @@ static int node_put(js_State *state, void *p, const char *name)
 	    !strcmp(name, "name") || !strcmp(name, "alt") ||
 	    !strcmp(name, "title")) {
 		const char *value = js_tostring(state, -1);
+		if (!strcmp(name, "value") && host.form_set_value &&
+		    host.form_set_value(node, value))
+			return 1;
 		if (!strcmp(name, "className"))
 			node_set_string(node, "class", value);
 		else
 			node_set_string(node, name, value);
 		return 1;
 	}
+	if (!strcmp(name, "selectedIndex")) {
+		if (host.form_set_selected)
+			host.form_set_selected(node, js_tointeger(state, -1));
+		return 1;
+	}
 	if (!strcmp(name, "checked") || !strcmp(name, "disabled") ||
 	    !strcmp(name, "selected")) {
-		if (js_toboolean(state, -1))
+		int b = js_toboolean(state, -1);
+
+		if (!strcmp(name, "checked") && host.form_set_checked &&
+		    host.form_set_checked(node, b))
+			return 1;
+		if (!strcmp(name, "selected") && host.form_set_selected &&
+		    host.form_set_selected(node, b ? 1 : 0))
+			return 1;
+		if (b)
 			br_set_attr(D, node, name, "", 0);
 		else
 			br_remove_attr(D, node, name);

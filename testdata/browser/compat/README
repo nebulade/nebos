@@ -17,10 +17,9 @@ Serve this directory from the host and open it on the board:
   browser http://<host>:8000/            # board
   browser http://10.0.2.2:8000/         # QEMU with -netdev user
 
-Status: 010-031, 033-034 and 030a pass.  Still missing from the ladder:
-float text wrap/clear, POST forms and JS form events, @font-face,
-background repeat/position/size, the rest of transform, sticky
-bottom/container clamping, and calc() beyond widths.
+Status: 010-035 and 030a pass.  Still missing from the ladder: POST forms
+and JS form events, @font-face, background repeat/position/size, the rest
+of transform, sticky bottom/container clamping, and calc() beyond widths.
 
 Rules for new pages:
   - one behaviour per page;

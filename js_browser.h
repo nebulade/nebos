@@ -17,6 +17,13 @@ struct js_browser_host {
 	/* Viewport-relative border box for getBoundingClientRect(); returns 0
 	 * when the node has no laid-out box. */
 	int (*rect)(unsigned int node, int *x, int *y, int *w, int *h);
+	/* Live form state; return 1 when the node has a control state. */
+	int (*form_value)(unsigned int node, char *buf, int cap);
+	int (*form_checked)(unsigned int node);
+	int (*form_selected)(unsigned int node);
+	int (*form_set_value)(unsigned int node, const char *value);
+	int (*form_set_checked)(unsigned int node, int checked);
+	int (*form_set_selected)(unsigned int node, int index);
 	const char *page_url;   /* location.href for every script on the page */
 	unsigned int width;     /* viewport size for window.inner* */
 	unsigned int height;
