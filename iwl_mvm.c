@@ -91,8 +91,8 @@ struct mac_ctx_cmd {                 /* MAC_CONTEXT_CMD_API_S_VER_1 */
 	/* struct iwl_mac_data_sta (+ p2p ctwin padding of the union) */
 	unsigned int is_assoc, dtim_time;
 	unsigned int dtim_tsf_lo, dtim_tsf_hi;
-	unsigned int bi, res2, dtim_interval, data_policy, listen_interval;
-	unsigned int assoc_id, assoc_beacon_arrive_time;
+	unsigned int bi, bi_reciprocal, dtim_interval, dtim_reciprocal;
+	unsigned int listen_interval, assoc_id, assoc_beacon_arrive_time;
 	unsigned int union_pad;
 } PACKED;
 
@@ -177,8 +177,18 @@ struct scan_chan_lmac {
 } PACKED;
 
 typedef char chk1[sizeof(struct mac_ctx_cmd) == 148 ? 1 : -1];
+typedef char chk1a[__builtin_offsetof(struct mac_ctx_cmd, filter_flags) == 52
+		   ? 1 : -1];
+typedef char chk1b[__builtin_offsetof(struct mac_ctx_cmd, is_assoc) == 100
+		   ? 1 : -1];
 typedef char chk2[sizeof(struct add_sta_cmd) == 44 ? 1 : -1];
+typedef char chk2a[__builtin_offsetof(struct add_sta_cmd, addr) == 8 ? 1 : -1];
+typedef char chk2b[__builtin_offsetof(struct add_sta_cmd, tfd_queue_msk) == 40
+		   ? 1 : -1];
 typedef char chk3[sizeof(struct sta_key_cmd) == 64 ? 1 : -1];
+typedef char chk3a[__builtin_offsetof(struct sta_key_cmd, key_flags) == 2
+		   ? 1 : -1];
+typedef char chk3b[__builtin_offsetof(struct sta_key_cmd, key) == 4 ? 1 : -1];
 typedef char chk4[sizeof(struct tx_cmd) == 56 ? 1 : -1];
 typedef char chk5[sizeof(struct scan_req_lmac) == 764 ? 1 : -1];
 typedef char chk6[sizeof(struct phy_ctx_cmd) == 36 ? 1 : -1];
@@ -206,12 +216,30 @@ static struct {
 	int te_started;
 	unsigned char tk[16];
 	int have_tk;
+	int tx_log;                  /* first few TX responses go to serial */
 	unsigned int valid_tx_ant, valid_rx_ant;
 } M;
 
 static void logs(const char *s)
 {
 	iwl_log(s);
+}
+
+static void log_mac(const char *tag, const unsigned char *m)
+{
+	static const char hx[] = "0123456789abcdef";
+	unsigned int i;
+
+	serial_puts(SERIAL_COM1, "iwl: ");
+	serial_puts(SERIAL_COM1, tag);
+	serial_puts(SERIAL_COM1, " ");
+	for (i = 0; i < 6; i++) {
+		if (i)
+			serial_putc(SERIAL_COM1, ':');
+		serial_putc(SERIAL_COM1, hx[m[i] >> 4]);
+		serial_putc(SERIAL_COM1, hx[m[i] & 15]);
+	}
+	serial_puts(SERIAL_COM1, "\n");
 }
 
 static void put16(unsigned char *p, unsigned int v)
@@ -380,6 +408,16 @@ static void rx_handler(const struct iwl_pkt *pkt)
 		iwl_tx_reclaim((pkt->seq >> 8) & 0x1f, pkt->seq & 0xff);
 		if (n >= 38 && d[36] != 1 && d[36] != 2) {
 			serial_puts(SERIAL_COM1, "iwl: tx failed q");
+			serial_putdec(SERIAL_COM1, (pkt->seq >> 8) & 0x1f);
+			serial_puts(SERIAL_COM1, " status ");
+			serial_puthex(SERIAL_COM1, get16(d + 36));
+			serial_puts(SERIAL_COM1, " retries ");
+			serial_putdec(SERIAL_COM1, d[3]);
+			serial_puts(SERIAL_COM1, "\n");
+		} else if (n >= 38 && ((pkt->seq >> 8) & 0x1f) == IWL_Q_BSS &&
+			   M.tx_log < 8) {
+			M.tx_log++;
+			serial_puts(SERIAL_COM1, "iwl: tx ok q");
 			serial_putdec(SERIAL_COM1, (pkt->seq >> 8) & 0x1f);
 			serial_puts(SERIAL_COM1, " status ");
 			serial_puthex(SERIAL_COM1, get16(d + 36));
@@ -676,7 +714,10 @@ static void fill_mac(struct mac_ctx_cmd *c, unsigned int action, int assoc,
 		c->filter_flags |= (1u << 6);   /* IN_BEACON */
 	}
 	c->bi = bi;
+	c->bi_reciprocal = bi ? 0xffffffffu / bi : 0;
 	c->dtim_interval = bi * (dtim ? dtim : 1);
+	c->dtim_reciprocal = c->dtim_interval ?
+			     0xffffffffu / c->dtim_interval : 0;
 	c->listen_interval = 10;
 }
 
@@ -684,9 +725,21 @@ static int mac_ctx(unsigned int action, int assoc, unsigned short aid,
 		   unsigned int bi, unsigned int dtim)
 {
 	struct mac_ctx_cmd c;
+	unsigned int status = 0;
 
 	fill_mac(&c, action, assoc, aid, bi, dtim);
-	return cmd(MAC_CONTEXT_CMD, &c, sizeof(c));
+	if (cmd_status(MAC_CONTEXT_CMD, &c, sizeof(c), &status) < 0)
+		return -1;
+	serial_puts(SERIAL_COM1, "iwl: mac_ctx action ");
+	serial_putdec(SERIAL_COM1, action);
+	serial_puts(SERIAL_COM1, " assoc ");
+	serial_putdec(SERIAL_COM1, assoc);
+	serial_puts(SERIAL_COM1, " ff ");
+	serial_puthex(SERIAL_COM1, c.filter_flags);
+	serial_puts(SERIAL_COM1, " status ");
+	serial_puthex(SERIAL_COM1, status);
+	serial_puts(SERIAL_COM1, "\n");
+	return 0;
 }
 
 static int run_rt_image(void)
@@ -944,7 +997,10 @@ static int add_ap_sta(int modify, unsigned short aid)
 	c.station_flags_msk = (3u << 26) | (3u << 28) | (1u << 17);
 	c.tfd_queue_msk = 1u << IWL_Q_BSS;
 	c.assoc_id = aid;
-	return add_sta(&c);
+	if (add_sta(&c) < 0)
+		return -1;
+	log_mac(modify ? "ap_sta mod" : "ap_sta add", c.addr);
+	return 0;
 }
 
 static int remove_sta(unsigned int id)
@@ -1097,9 +1153,14 @@ int iwl_mvm_set_key(int pairwise, int keyidx, const unsigned char key[16],
 
 	if (!M.ap_sta)
 		return -1;
+	/* iwlmvm allocates the PTK the first free key slot (0) and the GTK the
+	 * next one (1); the real key ID carried in the frame's CCMP header
+	 * lives in the key flags.  This holds for every group key ID, also
+	 * after an AP rekey (the key ID is 2 in the captured msg3), and the
+	 * D3 firmware path hardcodes the non-PTK key to offset 1 as well. */
 	iwl_memzero(&c, sizeof(c));
 	c.sta_id = IWL_STA_AP;
-	c.key_offset = pairwise ? 0 : (unsigned char)(1 + (keyidx & 3));
+	c.key_offset = pairwise ? 0 : 1;
 	c.key_flags = (unsigned short)(((keyidx & 3) << 8) | (1u << 3) | 2u);
 	if (!pairwise)
 		c.key_flags |= 1u << 14;         /* STA_KEY_MULTICAST */
@@ -1116,6 +1177,19 @@ int iwl_mvm_set_key(int pairwise, int keyidx, const unsigned char key[16],
 		iwl_loghex("ADD_STA_KEY failed, status", status);
 		return -1;
 	}
+	serial_puts(SERIAL_COM1, "iwl: key ");
+	serial_puts(SERIAL_COM1, pairwise ? "pair" : "group");
+	serial_puts(SERIAL_COM1, " sta ");
+	serial_putdec(SERIAL_COM1, IWL_STA_AP);
+	serial_puts(SERIAL_COM1, " off ");
+	serial_putdec(SERIAL_COM1, c.key_offset);
+	serial_puts(SERIAL_COM1, " idx ");
+	serial_putdec(SERIAL_COM1, keyidx & 3);
+	serial_puts(SERIAL_COM1, " flags ");
+	serial_puthex(SERIAL_COM1, c.key_flags);
+	serial_puts(SERIAL_COM1, " status ");
+	serial_puthex(SERIAL_COM1, status);
+	serial_puts(SERIAL_COM1, "\n");
 	if (pairwise) {
 		iwl_memcpy(M.tk, key, 16);
 		M.have_tk = 1;

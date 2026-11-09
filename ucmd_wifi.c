@@ -3,8 +3,10 @@
  *   wifi                         status
  *   wifi up                      load the firmware, show the MAC address
  *   wifi scan                    list networks (strongest first)
- *   wifi connect <ssid> [pass]   join an open or WPA2-PSK (CCMP) network,
- *                                run DHCP; quote an SSID with spaces
+ *   wifi connect <ssid> [pass] [bssid]
+ *                                join an open or WPA2-PSK (CCMP) network,
+ *                                run DHCP; quote an SSID with spaces; a
+ *                                BSSID picks one of several APs
  *   wifi disconnect
  *
  * The WPA2 handshake (wpa.c) runs here; a small background copy of this
@@ -190,6 +192,8 @@ static int cmd_scan(void)
 	if (n == 0)
 		u_puts("no networks found\n");
 	for (i = 0; i < n; i++) {
+		u_put_mac(bss[i].bssid);
+		u_puts("  ");
 		put_dbm(bss[i].rssi);
 		u_puts(bss[i].channel < 10 ? "  ch   " :
 		       bss[i].channel < 100 ? "  ch  " : "  ch ");
@@ -308,25 +312,31 @@ static int handshake(struct wpa_sm *sm)
 
 static void spawn_keeper(struct wpa_sm *sm, unsigned int conn_id)
 {
-	static char arg[8 + 96 + 16 + 12 + 4];
-	char *p = arg;
+	static char arg[16];
+	struct sys_wifi_ptk p;
+	unsigned char id[4];
+	char *q = arg;
 	unsigned int i;
 
-	for (i = 0; "__keep "[i]; i++)
-		*p++ = "__keep "[i];
-	tohex(sm->ptk, 48, p);
-	p += 96;
-	*p++ = ' ';
-	tohex(sm->replay, 8, p);
-	p += 16;
-	*p++ = ' ';
-	{
-		unsigned char id[4] = { conn_id >> 24, conn_id >> 16,
-					conn_id >> 8, conn_id };
-		tohex(id, 4, p);
-		p += 8;
+	p.conn_id = conn_id;
+	for (i = 0; i < 48; i++)
+		p.ptk[i] = sm->ptk[i];
+	for (i = 0; i < 8; i++)
+		p.replay[i] = sm->replay[i];
+	if (wifi(SYS_WIFI_SET_PTK, (int)&p, 0) < 0) {
+		u_puts("wifi: note: could not store rekey state; the link will "
+		       "drop at the next group rekey\n");
+		return;
 	}
-	*p = 0;
+	for (i = 0; "__keep "[i]; i++)
+		*q++ = "__keep "[i];
+	id[0] = conn_id >> 24;
+	id[1] = conn_id >> 16;
+	id[2] = conn_id >> 8;
+	id[3] = conn_id;
+	tohex(id, 4, q);
+	q += 8;
+	*q = 0;
 	if (u_spawn("/ramfs/bin/wifi", arg, 0, "/") < 0)
 		u_puts("wifi: note: rekey helper did not start; the link will "
 		       "drop at the next group rekey\n");
@@ -334,17 +344,26 @@ static void spawn_keeper(struct wpa_sm *sm, unsigned int conn_id)
 
 static int cmd_connect(const char *args)
 {
-	char ssid[33], pass[80];
+	char ssid[33], pass[80], bssid_s[13];
 	struct sys_wifi_connect c;
 	struct sys_wifi_status st;
 	static struct wpa_sm sm;
-	unsigned char pmk[32];
+	unsigned char pmk[32], want_bssid[6];
 	struct sys_wifi_bss *b = 0;
-	int n, i, r;
+	int n, i, r, have_bssid = 0;
 	unsigned int ssid_len;
 
 	args = word(args, ssid, sizeof(ssid));
-	word(args, pass, sizeof(pass));
+	args = word(args, pass, sizeof(pass));
+	if (*skip_ws(args)) {
+		word(args, bssid_s, sizeof(bssid_s));
+		if (slen(bssid_s) != 12 ||
+		    unhex(bssid_s, want_bssid, 6) < 0) {
+			u_puts("wifi: BSSID must be 12 hex digits\n");
+			return 1;
+		}
+		have_bssid = 1;
+	}
 	ssid_len = (unsigned int)slen(ssid);
 	if (!ssid_len) {
 		u_puts("usage: wifi connect <ssid> [passphrase]\n");
@@ -362,6 +381,12 @@ static int cmd_connect(const char *args)
 
 		if (bss[i].ssid_len != ssid_len)
 			continue;
+		if (have_bssid) {
+			for (j = 0; j < 6 && bss[i].bssid[j] == want_bssid[j]; j++)
+				;
+			if (j != 6)
+				continue;
+		}
 		for (j = 0; j < ssid_len && bss[i].ssid[j] == (unsigned char)ssid[j]; j++)
 			;
 		if (j == ssid_len) {
@@ -441,29 +466,55 @@ static int keeper(const char *args)
 	static struct wpa_sm sm;
 	static unsigned char frame[1024], reply[256];
 	struct sys_wifi_status st;
+	struct sys_wifi_ptk p;
 	unsigned char id[4];
-	unsigned int conn_id, rlen;
+	unsigned int conn_id, rlen, i;
 
 	args = skip_ws(args);
-	if (slen(args) < 96 + 1 + 16 + 1 + 8 ||
-	    unhex(args, sm.ptk, 48) < 0 ||
-	    unhex(args + 97, sm.replay, 8) < 0 ||
-	    unhex(args + 114, id, 4) < 0)
+	if (slen(args) < 8 || unhex(args, id, 4) < 0) {
+		u_puts("wifi: keeper: bad state argument\n");
 		return 1;
-	conn_id = ((unsigned int)id[0] << 24) | (id[1] << 16) | (id[2] << 8) | id[3];
+	}
+	conn_id = ((unsigned int)id[0] << 24) | (id[1] << 16) |
+		  (id[2] << 8) | id[3];
+	if (wifi(SYS_WIFI_GET_PTK, (int)&p, (int)conn_id) < 0 ||
+	    p.conn_id != conn_id) {
+		u_puts("wifi: keeper: no key state for this connection\n");
+		return 1;
+	}
+	for (i = 0; i < 48; i++)
+		sm.ptk[i] = p.ptk[i];
+	for (i = 0; i < 8; i++)
+		sm.replay[i] = p.replay[i];
 	sm.have_replay = 1;
 	sm.ptk_ok = 1;
+	u_puts("wifi: keeper running\n");
 	for (;;) {
-		int n;
+		int n, r;
 
 		if (wifi(SYS_WIFI_STATUS, (int)&st, 0) < 0 ||
 		    st.conn_id != conn_id || st.state < SYS_WIFI_ST_ASSOC)
 			return 0;
 		n = wifi(SYS_WIFI_EAPOL_RX, (int)frame, sizeof(frame));
-		if (n > 0 && wpa_rx(&sm, frame, (unsigned int)n, reply, &rlen,
-				    tls_random) == WPA_GTK) {
-			wifi(SYS_WIFI_EAPOL_TX, (int)reply, (int)rlen);
-			set_gtk(&sm);
+		if (n > 0) {
+			r = wpa_rx(&sm, frame, (unsigned int)n, reply, &rlen,
+				   tls_random);
+			u_puts("wifi: keeper eapol ");
+			u_putdec((unsigned int)n);
+			u_puts(" -> ");
+			u_putdec((unsigned int)r);
+			u_puts("\n");
+			if (r == WPA_GTK) {
+				wifi(SYS_WIFI_EAPOL_TX, (int)reply, (int)rlen);
+				u_puts("wifi: keeper gtk ");
+				u_putdec((unsigned int)sm.gtk_idx);
+				u_puts(set_gtk(&sm) == 0 ? " installed\n"
+							 : " install failed\n");
+			} else if (r == WPA_ERR) {
+				u_puts("wifi: keeper error: ");
+				u_puts(sm.error ? sm.error : "?");
+				u_puts("\n");
+			}
 		}
 		u_sleep_ms(200);
 	}
@@ -490,7 +541,7 @@ void _start(const char *arg)
 		wifi(SYS_WIFI_DISCONNECT, 0, 0);
 		u_puts("wifi: disconnected\n");
 	} else {
-		u_puts("usage: wifi [up|scan|connect <ssid> [pass]|disconnect]\n");
+		u_puts("usage: wifi [up|scan|connect <ssid> [pass] [bssid]|disconnect]\n");
 		r = 1;
 	}
 	u_exit(r);

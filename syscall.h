@@ -178,6 +178,9 @@
 #define SYS_WIFI_SET_KEY     8  /* (const struct sys_wifi_key *) -> 0/-1 */
 #define SYS_WIFI_AUTHORIZE   9  /* () -> 0/-1: open the data port and make
 				   the WiFi card the active netdev */
+#define SYS_WIFI_SET_PTK    10  /* (const struct sys_wifi_ptk *) -> 0/-1 */
+#define SYS_WIFI_GET_PTK    11  /* (struct sys_wifi_ptk *out, conn_id) ->
+				   0/-1: the background rekey helper */
 
 #define SYS_WIFI_SEC_OPEN    0
 #define SYS_WIFI_SEC_PSK     1  /* RSN, PSK AKM, CCMP pairwise + group */
@@ -492,6 +495,13 @@ struct sys_wifi_key {
 	int keyidx;                    /* GTK key id 1..3 */
 	unsigned char key[16];
 	unsigned char rsc[8];          /* GTK receive sequence counter */
+};
+
+/* The PTK and EAPOL replay counter kept for the `wifi __keep` helper. */
+struct sys_wifi_ptk {
+	unsigned int conn_id;
+	unsigned char ptk[48];
+	unsigned char replay[8];
 };
 
 int syscall_dispatch(int num, int a1, int a2, int a3);

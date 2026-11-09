@@ -605,10 +605,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `iwl_mvm.c/h` — firmware commands for the 7265D-29 API: INIT image (BT
   config, NVM HW section -> MAC at word 0x15, TX antennas, PHY config,
   `CALIB_RES_NOTIF_PHY_DB` collection until `INIT_COMPLETE`), runtime image
-  (PHY-DB replay, PHY config, BT config, DQA enable, aux station 0 on queue
+  (PHY-DB replay, PHY config, BT config, DQA enable, aux station 1 on queue
   1, PHY context 0, CAM power, MCC `ZZ`, MAC context 0), LMAC scan
   (`SCAN_OFFLOAD_REQUEST`, wildcard active, 37 channels), connect (PHY
-  context, binding + quota, `SCD_QUEUE_CFG` queue 4, AP station 1, time
+  context, binding + quota, `SCD_QUEUE_CFG` queue 4, AP station 0, time
   event), `ADD_STA_KEY` v1, `TX_CMD` v6 (fixed legacy rates: 1M CCK / 6M
   mgmt, 12M OFDM data), legacy `RX_PHY`/`RX_MPDU` parsing.  `wifi.c/h` —
   802.11 station: beacon/probe parsing (SSID, DS channel, TIM DTIM, RSN with
@@ -616,6 +616,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   request (no WMM/HT IEs), Ethernet <-> 802.11 data + LLC/SNAP + host-built
   CCMP header/PN, an EAPOL queue (ethertype 0x888e never reaches
   `net_pump()`), the `wifi` netdev and `SYS_WIFI` (110, multiplexed op).
+  RX CCMP is decrypted in software (`ccmp.c`, AES-CCM, RFC 3610 vector in
+  the host test) when the firmware reports `SEC_ENC_ERR`, because this
+  7265D-29 firmware does not use correctly installed `ADD_STA_KEY` keys for
+  RX even though TX (which embeds the TK in `TX_CMD`) works; there is no
+  software replay window yet.
   The firmware is loaded on the first `wifi` command, not at boot.
   `netdev_shutdown()` always calls `wifi_shutdown()` before a kexec (the RX
   ring would keep writing into reused pages).  The ring-3 side is
@@ -625,6 +630,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   test `make test-wpa`).  After the handshake `wifi connect` installs the
   TK/GTK, calls `SYS_WIFI_AUTHORIZE` (data port open + `netdev_select
   ("wifi")`), runs DHCP and leaves `wifi __keep` running for group rekeys.
+  The helper's PTK and EAPOL replay counter are kept in the kernel
+  (`SYS_WIFI_SET_PTK`/`SYS_WIFI_GET_PTK`) and fetched by connection ID, so
+  the 64-byte `SYS_SPAWN` argument limit cannot truncate the rekey state.
   There is no QEMU model: test on the Chromebook over `make net-dev` with
   the RNDIS phone/ASIX dongle as the management link and `make netmon` for
   the `iwl:`/`wifi:` trail.
@@ -1936,8 +1944,13 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     stack call drain it).  The connect and firmware load hold the BKL for up
     to a few seconds.  Group rekeys need the background `wifi __keep` helper
     (it carries the PTK in its argument and memory); if it is killed the link
-    drops at the next rekey.  The SNonce comes from the weak TLS DRBG.  The
-    driver was written against the Linux iwlwifi sources without hardware
-    in the loop; expect bring-up debugging on the Chromebook.  The kernel
-    budget is tight: WiFi added ~20 KB, `_end` is ~0x88750 (31 KB below the
-    `0x90000` wall).
+    drops at the next rekey.  The SNonce comes from the weak TLS DRBG.
+    RX CCMP is decrypted in software (`ccmp.c`) when the firmware reports
+    `SEC_ENC_ERR`: on the tested 7265D-29 the firmware does not use keys that
+    `ADD_STA_KEY` accepted, for either the PTK or the GTK, while TX (where the
+    TK is embedded in `TX_CMD`) works.  The software path has no replay
+    window yet and uses a byte-oriented AES-CCM per frame, so high RX
+    throughput is CPU-bound.  The driver was written against the Linux iwlwifi
+    sources without hardware in the loop; expect bring-up debugging on the
+    Chromebook.  The kernel budget is tight: WiFi added ~20 KB, `_end` is
+    ~0x89710 (27 KB below the `0x90000` wall).

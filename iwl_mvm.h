@@ -1,12 +1,16 @@
 /* Intel 7265D/3165 firmware command layer ("mvm"): see iwl_mvm.c.
  *
  * One station interface: MAC context 0, PHY context 0 (= binding 0), the aux
- * station 0 for scan probes and the AP station 1 on TX queue 4. */
+ * station 1 for scan probes and the AP station 0 on TX queue 4. */
 #ifndef IWL_MVM_H
 #define IWL_MVM_H
 
-#define IWL_STA_AUX 0
-#define IWL_STA_AP  1
+/* Station IDs follow iwlmvm's iwl_mvm_find_free_sta_id(): the aux station
+ * (added first, NL80211_IFTYPE_UNSPECIFIED) reserves ID 0, so it gets 1,
+ * and the BSS/AP station gets 0.  The firmware's RX/decrypt path expects
+ * the BSS station there. */
+#define IWL_STA_AUX 1
+#define IWL_STA_AP  0
 
 /* RX MPDU status bits (fw/api/rx.h). */
 #define IWL_RX_CRC_OK        (1u << 0)
