@@ -5197,6 +5197,20 @@ static void layout_block(struct lay *l, unsigned int node,
 			w = 0;
 		content_w = st->box_sizing ? w - deco_w : w;
 		definite_w = 1;
+	} else if ((doc.nodes[node].tag == BR_TAG_TABLE ||
+		    doc.nodes[node].tag == BR_TAG_TD ||
+		    doc.nodes[node].tag == BR_TAG_TH) &&
+		   doc.nodes[node].width_attr) {
+		/* Legacy table/cell width attributes: percentages resolve
+		 * against the containing block, bare numbers are pixels. */
+		int w = doc.nodes[node].width_pct ?
+			cbw * doc.nodes[node].width_attr / 100 :
+			doc.nodes[node].width_attr;
+
+		if (w < 0)
+			w = 0;
+		content_w = st->box_sizing ? w - deco_w : w;
+		definite_w = 1;
 	} else {
 		content_w = cbw - ml - mr - deco_w;
 	}
@@ -5451,11 +5465,18 @@ static void layout_block(struct lay *l, unsigned int node,
 			l->y = l->float_bottom;
 		l->float_active = 0;
 	}
-	if (st->height_kind) {
+	if (st->height_kind &&
+	    !((doc.nodes[node].tag == BR_TAG_HTML ||
+	       doc.nodes[node].tag == BR_TAG_BODY) &&
+	      st->height_kind == 2)) {
 		content_h = style_height_px(st, cbw);
 		if (st->box_sizing)
 			content_h -= deco_h;
 	} else {
+		/* Percentage heights on html/body resolve against the
+		 * viewport, but their content still defines the document
+		 * scroll height.  Treating them as auto avoids collapsing
+		 * the measured page to the containing block width. */
 		content_h = l->y - (top + bt + pt);
 	}
 	if (content_h < 0)
@@ -5470,7 +5491,10 @@ static void layout_block(struct lay *l, unsigned int node,
 		if (content_h + deco_h > max_box)
 			content_h = max_box - deco_h;
 	}
-	if (st->min_height_kind) {
+	if (st->min_height_kind &&
+	    !((doc.nodes[node].tag == BR_TAG_HTML ||
+	       doc.nodes[node].tag == BR_TAG_BODY) &&
+	      st->min_height_kind == 2)) {
 		int mh = st->min_height_kind == 3 ?
 			 cbw * st->min_height_calc_pct / 100 +
 			 st->min_height_calc_px :
@@ -6590,6 +6614,7 @@ static void layout_table_row(struct lay *l, unsigned int row,
 	if (cols < 2 || total <= 0) {
 		int c;
 
+		total = 0;
 		for (c = 0; c < ncell; c++) {
 			struct br_style cs;
 
@@ -6603,6 +6628,16 @@ static void layout_table_row(struct lay *l, unsigned int row,
 			if (raw[c] < 24)
 				raw[c] = 24;
 			total += raw[c];
+		}
+		/* A one-column table still has to fill its own width; the
+		 * intrinsic fallback above otherwise leaves the cell at its
+		 * text width (HN's outer table and nested story table). */
+		if (total > 0 && total < avail) {
+			int c;
+
+			for (c = 0; c < ncell; c++)
+				raw[c] = raw[c] * avail / total;
+			total = avail;
 		}
 	}
 	prefix[0] = row_left;
