@@ -7,6 +7,9 @@
  *                                join an open or WPA2-PSK (CCMP) network,
  *                                run DHCP; quote an SSID with spaces; a
  *                                BSSID picks one of several APs
+ *   wifi connectfile <path>      join using an SSID/passphrase/BSSID record
+ *                                staged by the network menu (SYS_SPAWN's
+ *                                argument buffer is only 64 bytes)
  *   wifi disconnect
  *
  * The WPA2 handshake (wpa.c) runs here; a small background copy of this
@@ -15,6 +18,7 @@
 
 #include "ucmd_lib.h"
 #include "tls_rng.h"
+#include "wifi_cfg.h"
 #include "wpa.h"
 
 #define MAX_BSS 32
@@ -70,6 +74,8 @@ static const char *word(const char *s, char *out, unsigned int max)
 		s++;
 	}
 	while (*s && *s != end) {
+		if (end == '"' && *s == '\\' && s[1])
+			s++;
 		if (n + 1 < max)
 			out[n++] = *s;
 		s++;
@@ -460,6 +466,64 @@ static int cmd_connect(const char *args)
 	return 0;
 }
 
+/* Quote a raw byte string for the connect argument parser (which understands
+ * backslash escapes inside double quotes). */
+static char *put_qbytes(char *p, const unsigned char *s, unsigned int n)
+{
+	unsigned int i;
+
+	*p++ = '"';
+	for (i = 0; i < n; i++) {
+		if (s[i] == '"' || s[i] == '\\')
+			*p++ = '\\';
+		*p++ = (char)s[i];
+	}
+	*p++ = '"';
+	return p;
+}
+
+/* `wifi connectfile <path>`: the network menu stages an SSID + passphrase +
+ * BSSID record in /share because SYS_SPAWN's argument buffer is only
+ * VFS_PATH_MAX (64) bytes.  The file is removed after it has been read. */
+static int cmd_connect_file(const char *args)
+{
+	static const char hx[] = "0123456789abcdef";
+	struct wifi_cfg cfg;
+	char path[80], line[320], *p;
+	unsigned int i, n;
+	int r;
+
+	args = word(args, path, sizeof(path));
+	for (i = 0; i < sizeof(cfg); i++)
+		((unsigned char *)&cfg)[i] = 0;
+	r = u_syscall3(SYS_READ_FILE, (int)path, (int)&cfg, (int)sizeof(cfg));
+	u_syscall1(SYS_UNLINK, (int)path);
+	if (r < 0 || (unsigned int)r < sizeof(cfg) ||
+	    cfg.magic != WIFI_CFG_MAGIC) {
+		u_puts("wifi: no valid staged connect request\n");
+		return 1;
+	}
+	if (cfg.ssid_len == 0 || cfg.ssid_len > 32 || cfg.pass_len > 64) {
+		u_puts("wifi: staged connect request is malformed\n");
+		return 1;
+	}
+	p = line;
+	for (n = 0; "connect "[n]; n++)
+		*p++ = "connect "[n];
+	p = put_qbytes(p, cfg.ssid, cfg.ssid_len);
+	*p++ = ' ';
+	p = put_qbytes(p, (const unsigned char *)cfg.pass, cfg.pass_len);
+	*p++ = ' ';
+	for (i = 0; i < 6; i++) {
+		*p++ = hx[cfg.bssid[i] >> 4];
+		*p++ = hx[cfg.bssid[i] & 15];
+	}
+	*p = '\0';
+	for (i = 0; i < sizeof(cfg); i++)
+		((unsigned char *)&cfg)[i] = 0;
+	return cmd_connect(line);
+}
+
 /* Background: answer group-key rekeys until the connection changes. */
 static int keeper(const char *args)
 {
@@ -537,11 +601,13 @@ void _start(const char *arg)
 		r = cmd_scan();
 	else if (starts(a, "connect "))
 		r = cmd_connect(a + 8);
+	else if (starts(a, "connectfile "))
+		r = cmd_connect_file(a + 12);
 	else if (starts(a, "disconnect")) {
 		wifi(SYS_WIFI_DISCONNECT, 0, 0);
 		u_puts("wifi: disconnected\n");
 	} else {
-		u_puts("usage: wifi [up|scan|connect <ssid> [pass] [bssid]|disconnect]\n");
+		u_puts("usage: wifi [up|scan|connect <ssid> [pass] [bssid]|connectfile <path>|disconnect]\n");
 		r = 1;
 	}
 	u_exit(r);

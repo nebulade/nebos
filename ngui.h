@@ -236,6 +236,9 @@ int ngui_icon_button(struct ngui *ui, unsigned int id, struct ngui_rect r,
 int ngui_text_input(struct ngui *ui, unsigned int id, struct ngui_rect r,
 		    struct ngui_input *in);
 void ngui_input_set(struct ngui_input *in, const char *s);
+/* Copy a field's real value out (a secret field's '*' mask is bypassed). */
+void ngui_input_value(const struct ngui_input *in, char *out,
+		      unsigned int max);
 
 /* Scrolling pane: call begin, draw the content with scroll->offset, end. */
 void ngui_scroll_begin(struct ngui *ui, struct ngui_rect r,

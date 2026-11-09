@@ -488,4 +488,30 @@ static inline void u_fat_name(const char *raw, char *out, unsigned int cap)
 	out[n] = '\0';
 }
 
+/* Network state and device selection (the kernel owns the stack/NIC). */
+static inline int u_net_info(struct sys_netinfo *out)
+{
+	return u_syscall1(SYS_NET_INFO, (int)out);
+}
+
+static inline int u_net_devlist(struct sys_netdev *out, unsigned int max)
+{
+	return u_syscall2(SYS_NET_DEVLIST, (int)out, (int)max);
+}
+
+static inline int u_net_select(const char *name)
+{
+	return u_syscall1(SYS_NET_SELECT, (int)name);
+}
+
+static inline int u_dhcp_run(unsigned int timeout_ms)
+{
+	return u_syscall1(SYS_DHCP_RUN, (int)timeout_ms);
+}
+
+static inline int u_wifi(int op, int a2, int a3)
+{
+	return u_syscall3(SYS_WIFI, op, a2, a3);
+}
+
 #endif

@@ -8,6 +8,8 @@
 void sys_net_reap(unsigned int pid);
 
 int sys_net_info(struct sys_netinfo *out);
+int sys_net_devlist(struct sys_netdev *out, unsigned int max);
+int sys_net_select(const char *name);
 int sys_net_print_info(void);
 int sys_net_acquire(void);
 int sys_net_release(void);

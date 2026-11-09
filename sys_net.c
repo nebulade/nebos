@@ -57,6 +57,35 @@ static unsigned int caller_pid(void)
 	return current_proc()->pid;
 }
 
+static int nd_name_eq(const char *a, const char *b)
+{
+	while (*a && *b) {
+		if (*a != *b)
+			return 0;
+		a++;
+		b++;
+	}
+	return *a == *b;
+}
+
+static void nd_copy_name(char *dst, unsigned int max, const char *src)
+{
+	unsigned int i;
+
+	for (i = 0; src && src[i] && i + 1 < max; i++)
+		dst[i] = src[i];
+	dst[i] = '\0';
+}
+
+static unsigned int nd_kind(const struct netdev *nd)
+{
+	if (nd_name_eq(nd->name, "wifi"))
+		return SYS_NETDEV_WIFI;
+	if (nd_name_eq(nd->name, "rndis"))
+		return SYS_NETDEV_USB;
+	return SYS_NETDEV_WIRED;
+}
+
 /* Called from the scheduler's reap loop for every dead process. */
 void sys_net_reap(unsigned int pid)
 {
@@ -72,13 +101,25 @@ void sys_net_reap(unsigned int pid)
 
 int sys_net_info(struct sys_netinfo *out)
 {
-	const struct netdev *nd = netdev_active();
+	const struct netdev *nd;
 	unsigned int i;
 
 	for (i = 0; i < sizeof(*out); i++)
 		((unsigned char *)out)[i] = 0;
 	out->mirror_on = netlog_get_enabled() ? 1 : 0;
 	netlog_get_host(out->mirror_host);
+
+	/* The first SYS_NET_INFO may be the first NIC probe (the WM's top-bar
+	 * poll runs before the boot DHCP on some boots).  Driver init waits on
+	 * the PHY/USB with tick-based delays, so run it with interrupts on and
+	 * the BKL released.  Once probed, this is just a cached lookup. */
+	if (!netdev_probed()) {
+		net_enter();
+		nd = netdev_active();
+		net_exit();
+	} else {
+		nd = netdev_active();
+	}
 	if (!nd)
 		return 0;
 
@@ -93,7 +134,61 @@ int sys_net_info(struct sys_netinfo *out)
 		out->name[i] = nd->name[i];
 	for (i = 0; nd->chip[i] && i + 1 < sizeof(out->chip); i++)
 		out->chip[i] = nd->chip[i];
+	out->link = (unsigned int)netdev_link(nd);
 	return 1;
+}
+
+/* Probe every registered driver once and return the ones that are present.
+ * The menu calls this when it opens, so a plain USB dongle or phone that was
+ * not the boot-time active NIC still shows up.  Driver init() can wait on the
+ * PHY/USB, so it runs with interrupts on and the BKL released. */
+int sys_net_devlist(struct sys_netdev *out, unsigned int max)
+{
+	const struct netdev *act;
+	unsigned int i, n = 0;
+
+	if (!out || !max)
+		return 0;
+	net_enter();
+	act = netdev_active();
+	for (i = 0; i < netdev_count() && n < max; i++) {
+		const struct netdev *nd = netdev_at(i);
+		unsigned int j;
+		int present;
+
+		if (!nd)
+			continue;
+		present = (nd == act);
+		if (!present && nd->init)
+			present = nd->init() == 0;
+		if (!present)
+			continue;
+
+		for (j = 0; j < sizeof(out[n]); j++)
+			((unsigned char *)&out[n])[j] = 0;
+		nd_copy_name(out[n].name, sizeof(out[n].name), nd->name);
+		nd_copy_name(out[n].chip, sizeof(out[n].chip), nd->chip);
+		out[n].kind = nd_kind(nd);
+		out[n].active = (nd == act);
+		out[n].link = (unsigned int)(nd == act ? netdev_link(nd) :
+					     (nd->link_up ? (nd->link_up() ? 1 : 0)
+							  : 1));
+		n++;
+	}
+	net_exit();
+	return (int)n;
+}
+
+int sys_net_select(const char *name)
+{
+	int r;
+
+	if (!name || !*name)
+		return -1;
+	net_enter();
+	r = netdev_select(name);
+	net_exit();
+	return r;
 }
 
 int sys_net_print_info(void)

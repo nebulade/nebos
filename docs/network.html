@@ -144,6 +144,17 @@
 			driver untouched if the probe fails.
 		</p>
 		<p>
+			The top-bar network icon opens <span class="file">ucmd_netmenu.c</span>.
+			It asks the kernel for every present driver through
+			<code>SYS_NET_DEVLIST</code> (111), so an RNDIS phone or a USB
+			Ethernet dongle that was not the boot-time winner still appears.
+			Selecting one calls <code>SYS_NET_SELECT</code> (112) and then runs
+			DHCP. The same window lists scanned WiFi networks; selecting a WPA2
+			network asks for the passphrase and starts the existing
+			<code>wifi</code> supplicant, which opens the data port and runs DHCP
+			itself.
+		</p>
+		<p>
 			<span class="file">rndis.c</span> is the USB tethering path, not a
 			WiFi driver: an Android phone (or QEMU's <code>usb-net</code>) is
 			parsed for an RNDIS control/data interface pair, initialized with
@@ -168,6 +179,12 @@
 			Data frames are converted between Ethernet and non-QoS 802.11 +
 			LLC/SNAP; EAPOL (ethertype <code>0x888e</code>) never reaches
 			<code>net_pump()</code> and is queued for the supplicant instead.
+			The top-bar menu starts the same supplicant through
+			<code>wifi connectfile &lt;path&gt;</code>: it stages the SSID,
+			passphrase and BSSID in a small <code>/share/netmenu.wifi</code>
+			record because a <code>SYS_SPAWN</code> argument is limited to
+			<code>VFS_PATH_MAX</code> (64) bytes. The helper removes the file
+			after reading it.
 		</p>
 		<div class="table-wrap">
 			<table>
@@ -432,6 +449,7 @@
 			<li><code>e1000e.c</code>, <code>r8168.c</code>, <code>ne2000.c</code>, <code>asix.c</code>, <code>rndis.c</code></li>
 			<li><code>wifi.c</code>, <code>iwl_mvm.c</code>, <code>iwl_trans.c</code> — Intel 7265D/3165 WiFi</li>
 			<li><code>wpa.c</code>, <code>wpa_crypto.c</code>, <code>ucmd_wifi.c</code> — WPA2-PSK supplicant and the <code>wifi</code> command (<code>make test-wpa</code>)</li>
+			<li><code>ucmd_netmenu.c</code>, <code>wifi_cfg.h</code> — top-bar network menu and its staged WiFi connect request</li>
 			<li><code>net.c</code>, <code>net.h</code> — ARP cache/ICMP/UDP/IP</li>
 			<li><code>netcore.c</code>, <code>netcore.h</code> — shared receive pump and IRQ helpers</li>
 			<li><code>dhcp.c</code>, <code>dns.c</code>, <code>ntp.c</code></li>

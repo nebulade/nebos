@@ -39,6 +39,19 @@ struct netdev {
  * NULL when no NIC is present. */
 const struct netdev *netdev_active(void);
 
+/* Driver table access for the ring-3 network menu: count and indexed entry.
+ * The menu probes each driver's init() to build its "available" list. */
+unsigned int netdev_count(void);
+const struct netdev *netdev_at(unsigned int index);
+
+/* Whether the boot-time probe has run (netdev_active() is then a cached
+ * lookup and can be called without releasing the BKL). */
+int netdev_probed(void);
+
+/* Effective link state of a driver (drivers without a link_up hook are
+ * treated as always up). */
+int netdev_link(const struct netdev *nd);
+
 /* A USB network device appeared after boot (hotplug probe succeeded).  Makes
  * it the active NIC when the boot probe found none; never overrides an
  * already-selected driver. */

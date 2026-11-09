@@ -186,6 +186,16 @@
 #define SYS_WIFI_SEC_PSK     1  /* RSN, PSK AKM, CCMP pairwise + group */
 #define SYS_WIFI_SEC_OTHER   2  /* WEP/WPA1/TKIP/802.1X/SAE: unsupported */
 
+/* NIC list and selection for the ring-3 network menu.  The list probes every
+ * registered driver, so only devices that are actually present are returned;
+ * `kind` picks the menu icon (wired, WiFi, USB tethering). */
+#define SYS_NET_DEVLIST  111  /* (struct sys_netdev *out, max) -> count */
+#define SYS_NET_SELECT   112  /* (const char *name) -> 0/-1 */
+
+#define SYS_NETDEV_WIRED 0
+#define SYS_NETDEV_WIFI  1
+#define SYS_NETDEV_USB   2
+
 #define SYS_WIFI_ST_DOWN     0
 #define SYS_WIFI_ST_IDLE     1  /* firmware up, not associated */
 #define SYS_WIFI_ST_ASSOC    2  /* associated, port closed */
@@ -223,6 +233,16 @@ struct sys_netinfo {
 	unsigned char mirror_host[4];
 	char name[8];
 	char chip[16];
+	unsigned int link;       /* active netdev reports a usable link */
+};
+
+/* One selectable NIC (see SYS_NET_DEVLIST). */
+struct sys_netdev {
+	char name[8];
+	char chip[24];
+	unsigned int kind;       /* SYS_NETDEV_* */
+	unsigned int active;
+	unsigned int link;
 };
 
 /* Error codes returned by the file syscalls. */

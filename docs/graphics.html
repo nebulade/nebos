@@ -145,7 +145,13 @@
 			Click-to-focus, drag-by-title-bar and close are routed through the
 			same pointer path. The right-aligned date/time text is also a
 			target: it highlights on hover and opens the Date &amp; Time editor
-			(<code>bin/settime</code>) on a click.
+			(<code>bin/settime</code>) on a click. To its left, a network status
+			icon shows a cable for wired Ethernet, signal bars for a connected
+			WiFi link, a USB mark for RNDIS tethering, or a red X when no link
+			is up. Clicking it opens the anchored <code>bin/netmenu</code>
+			window: present NICs can be selected (then DHCP runs), and scanned
+			WiFi networks can be joined, asking for the WPA2 passphrase first
+			when the AP requires one.
 		</p>
 		<p>
 			The WM is the ring-3 process loaded from
@@ -378,6 +384,7 @@
 			<li><code>cpu.c</code> — SSE2 probing</li>
 			<li><code>wm.c</code>, <code>wm.h</code>, <code>wm_abi.h</code> — kernel window server and shared ABI</li>
 			<li><code>ucmd_wm.c</code>, <code>uwm_lib.c</code> — ring-3 WM</li>
+			<li><code>ucmd_netmenu.c</code> — top-bar network menu (NIC selection, DHCP, WiFi scan/passphrase)</li>
 			<li><code>ucmd_settime.c</code>, <code>rtc.c</code>, <code>ntp.c</code> — Date &amp; Time editor, RTC access and SNTP sync</li>
 			<li><code>gfx.c</code>, <code>gfx.h</code> — RGB565 window canvases</li>
 			<li><code>sys_wm.c</code>, <code>sys_wm.h</code> — WM/window ABI</li>

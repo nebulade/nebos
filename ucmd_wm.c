@@ -61,6 +61,22 @@ static unsigned int bar_clock_w;
 static int bar_clock_hot;
 static unsigned int stat_frames, stat_ms, stat_px, stat_max, stat_last;
 
+/* Network status icon (right side of the bar). */
+#define BAR_NET_W 24
+#define BAR_NET_Y 6
+#define BAR_NET_NONE  0
+#define BAR_NET_WIRED 1
+#define BAR_NET_WIFI  2
+#define BAR_NET_USB   3
+static int bar_net_x = -1;
+static unsigned int bar_net_w;
+static int bar_net_hot;
+static int bar_net_kind;
+static int bar_net_bars;
+static unsigned int bar_net_color = 0xFF5050u;
+static int netmenu_pid;
+static int netmenu_placed;
+
 static void bar_notice(const char *msg)
 {
 	unsigned int i;
@@ -130,6 +146,126 @@ static void bar_button(unsigned int x, unsigned int y, unsigned int w,
 	usurf_fill(&screen, x, y, w, h, 0x963CD2u);
 	usurf_text(&screen, (int)x + ((int)w - tw) / 2, (int)(y + 3),
 		   label, COL_WHITE, 0, 0, fbw, WM_BAR_H);
+}
+
+static int name_is(const char *a, const char *b)
+{
+	while (*a && *b) {
+		if (*a != *b)
+			return 0;
+		a++;
+		b++;
+	}
+	return *a == *b;
+}
+
+static int net_rssi_bars(int rssi)
+{
+	if (rssi >= -55)
+		return 4;
+	if (rssi >= -65)
+		return 3;
+	if (rssi >= -75)
+		return 2;
+	return 1;
+}
+
+/* Small top-bar pictograms, drawn directly into the shadow. */
+static void bar_icon_cable(int x, int y, unsigned int c)
+{
+	usurf_fill(&screen, x + 1, y + 6, 9, 8, c);
+	usurf_fill(&screen, x + 3, y + 8, 2, 2, COL_BG);
+	usurf_fill(&screen, x + 6, y + 8, 2, 2, COL_BG);
+	usurf_fill(&screen, x + 10, y + 9, 7, 2, c);
+	usurf_fill(&screen, x + 17, y + 5, 5, 10, c);
+	usurf_fill(&screen, x + 19, y + 7, 2, 3, COL_BG);
+}
+
+static void bar_icon_wifi(int x, int y, unsigned int c, int bars)
+{
+	int i;
+
+	for (i = 0; i < 4; i++) {
+		int h = 3 + i * 3;
+
+		usurf_fill(&screen, x + 3 + i * 5, y + 16 - h, 3, h,
+			   i < bars ? c : 0x4A4A5Au);
+	}
+}
+
+static void bar_icon_x(int x, int y, unsigned int c)
+{
+	int i;
+
+	for (i = 0; i < 12; i++) {
+		usurf_fill(&screen, x + 6 + i, y + 4 + i, 2, 2, c);
+		usurf_fill(&screen, x + 17 - i, y + 4 + i, 2, 2, c);
+	}
+}
+
+static void bar_icon_usb(int x, int y, unsigned int c)
+{
+	usurf_text(&screen, x + 1, y + 1, "USB", c, 0, 0, fbw, WM_BAR_H);
+}
+
+static void bar_draw_net_icon(int x, int y)
+{
+	switch (bar_net_kind) {
+	case BAR_NET_WIRED:
+		bar_icon_cable(x, y, bar_net_color);
+		break;
+	case BAR_NET_WIFI:
+		bar_icon_wifi(x, y, bar_net_color, bar_net_bars);
+		break;
+	case BAR_NET_USB:
+		bar_icon_usb(x, y, bar_net_color);
+		break;
+	default:
+		bar_icon_x(x, y, bar_net_color);
+		break;
+	}
+}
+
+/* 1 Hz poll: cached state -> the bar's network icon.  The WiFi status call is
+ * only made when WiFi is the active netdev, so a machine without a card does
+ * not run a PCI scan on every tick. */
+static int poll_net_status(void)
+{
+	struct sys_netinfo ni;
+	int kind = BAR_NET_NONE, bars = 0, have_ip = 0;
+	unsigned int color = 0xFF5050u;
+	int changed;
+	int i;
+
+	if (u_net_info(&ni) == 1 && ni.present) {
+		for (i = 0; i < 4; i++)
+			if (ni.ip[i])
+				have_ip = 1;
+		if (name_is(ni.name, "wifi")) {
+			struct sys_wifi_status ws;
+
+			if (u_wifi(SYS_WIFI_STATUS, (int)&ws, 0) == 0 &&
+			    ws.present && ws.state >= SYS_WIFI_ST_ASSOC) {
+				kind = BAR_NET_WIFI;
+				bars = net_rssi_bars(ws.rssi);
+				color = (ws.state >= SYS_WIFI_ST_LINK && have_ip) ?
+					0x55FF55u : 0xFFD250u;
+			}
+		} else if (name_is(ni.name, "rndis")) {
+			kind = BAR_NET_USB;
+			color = have_ip ? 0x55FF55u : 0xFFD250u;
+		} else {
+			kind = BAR_NET_WIRED;
+			color = have_ip ? 0x55FF55u : 0xFFD250u;
+		}
+	}
+
+	changed = kind != bar_net_kind || bars != bar_net_bars ||
+		  color != bar_net_color;
+	bar_net_kind = kind;
+	bar_net_bars = bars;
+	bar_net_color = color;
+	return changed;
 }
 
 static unsigned int temp_color(int c)
@@ -261,6 +397,8 @@ static void draw_bar(void)
 		bar_clock_x = -1;
 		bar_clock_w = 0;
 		bar_clock_hot = 0;
+		bar_net_x = -1;
+		bar_net_w = 0;
 		n = 0;
 		while (msg[n])
 			dt[n] = msg[n], n++;
@@ -278,6 +416,8 @@ static void draw_bar(void)
 
 		bar_clock_x = -1;
 		bar_clock_w = 0;
+		bar_net_x = -1;
+		bar_net_w = 0;
 		if (u_rtc_datetime(dt, sizeof(dt)) == 0) {
 			int tw = (int)usurf_text_width(&screen, dt);
 			int tx = right - tw;
@@ -334,10 +474,25 @@ static void draw_bar(void)
 			(void)ac_text(ab, bar_ac_online);
 			ax = right - (int)usurf_text_width(&screen, ab);
 
-			if (ax >= min_x)
+			if (ax >= min_x) {
 				usurf_text(&screen, ax, 5, ab,
 					   ac_color(bar_ac_online), 0, 0,
 					   fbw, WM_BAR_H);
+				right = ax - 8;
+			}
+		}
+		{
+			int nx = right - BAR_NET_W;
+
+			if (nx >= min_x) {
+				if (bar_net_hot)
+					usurf_fill(&screen, nx - 3, 2,
+						   BAR_NET_W + 6,
+						   WM_BAR_H - 4, 0x3A3A55u);
+				bar_draw_net_icon(nx, BAR_NET_Y);
+				bar_net_x = nx;
+				bar_net_w = BAR_NET_W;
+			}
 		}
 	}
 }
@@ -762,6 +917,13 @@ static int bar_clock_hit(unsigned int mx, unsigned int my)
 	       (int)mx < bar_clock_x + (int)bar_clock_w + 5;
 }
 
+static int bar_net_hit(unsigned int mx, unsigned int my)
+{
+	return bar_net_w && bar_net_x >= 0 && my < WM_BAR_H &&
+	       (int)mx >= bar_net_x - 3 &&
+	       (int)mx < bar_net_x + (int)bar_net_w + 3;
+}
+
 static void do_update(struct wm_status *st)
 {
 	struct wm_present_info present;
@@ -811,6 +973,14 @@ static void do_update(struct wm_status *st)
 			bar_dirty = 1;
 		}
 	}
+	{
+		int hot = bar_net_hit(st->mouse.x, st->mouse.y);
+
+		if (hot != bar_net_hot) {
+			bar_net_hot = hot;
+			bar_dirty = 1;
+		}
+	}
 
 	/* Refresh cached window state and mappings before opening a frame:
 	 * MAP may unmap/remap content. */
@@ -842,6 +1012,44 @@ static void do_update(struct wm_status *st)
 			} else {
 				wins[i].mapped = 0;
 			}
+		}
+	}
+	/* Anchor the network menu under its bar icon once it has created its
+	 * window.  The WM owns the geometry syscall, so the app itself does
+	 * not need a special placement ABI. */
+	if (netmenu_pid > 0) {
+		int found = 0;
+
+		for (i = 0; i < WM_MAX_WINDOWS; i++) {
+			struct wm_window_info ni;
+
+			if (!wins[i].info.used ||
+			    wins[i].info.pid != (unsigned int)netmenu_pid)
+				continue;
+			found = 1;
+			if (!netmenu_placed) {
+				int nx = (bar_net_x >= 0 ?
+					  bar_net_x + (int)bar_net_w :
+					  (int)fbw) - (int)wins[i].info.w;
+				int ny = WM_BAR_H + 2;
+
+				if (nx < 4)
+					nx = 4;
+				if (nx + (int)wins[i].info.w > (int)fbw - 4)
+					nx = (int)fbw - 4 -
+					     (int)wins[i].info.w;
+				if (u_wm_set_geom(i, nx, ny) == 0 &&
+				    u_wm_info(i, &ni) == 1) {
+					wins[i].info = ni;
+					full_redraw = 1;
+				}
+				netmenu_placed = 1;
+			}
+			break;
+		}
+		if (!found && !u_alive((unsigned int)netmenu_pid)) {
+			netmenu_pid = 0;
+			netmenu_placed = 0;
 		}
 	}
 	/* The RTC is slow (CMOS polling) and the temperature/battery state only
@@ -904,6 +1112,8 @@ static void do_update(struct wm_status *st)
 					}
 				}
 			}
+			if (poll_net_status())
+				bar_dirty = 1;
 		}
 	}
 	if (full_redraw) {
@@ -1004,6 +1214,36 @@ static void spawn_app_checked(const char *path)
 	}
 }
 
+/* The network icon opens one menu at a time; a second click focuses it. */
+static void open_netmenu(void)
+{
+	unsigned int i;
+
+	if (netmenu_pid > 0 && u_alive((unsigned int)netmenu_pid)) {
+		for (i = 0; i < WM_MAX_WINDOWS; i++)
+			if (wins[i].info.used &&
+			    wins[i].info.pid == (unsigned int)netmenu_pid) {
+				u_wm_focus(i);
+				full_redraw = 1;
+				return;
+			}
+	}
+	if (!free_window_slot()) {
+		bar_notice("window limit");
+		full_redraw = 1;
+		return;
+	}
+	netmenu_pid = u_spawn("/ramfs/bin/netmenu", "", 0, "/");
+	netmenu_placed = 0;
+	if (netmenu_pid < 0) {
+		netmenu_pid = 0;
+		bar_notice("spawn failed");
+		full_redraw = 1;
+	} else {
+		full_redraw = 1;
+	}
+}
+
 static void handle_mouse(struct wm_status *st)
 {
 	unsigned int buttons = st->mouse.buttons;
@@ -1016,7 +1256,9 @@ static void handle_mouse(struct wm_status *st)
 		unsigned int now = u_ticks_ms();
 
 		last_title_id = -1;
-		if (bar_clock_hit(mx, my)) {
+		if (bar_net_hit(mx, my)) {
+			open_netmenu();
+		} else if (bar_clock_hit(mx, my)) {
 			spawn_app_checked("/ramfs/bin/settime");
 		} else if (mx >= WM_BTN_X && my >= WM_BTN_Y &&
 		    mx < WM_BTN_X + WM_BTN_W && my < WM_BTN_Y + WM_BTN_H) {

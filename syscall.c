@@ -410,6 +410,32 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 		return (int)current_proc()->pid;
 	case SYS_WIFI:
 		return sys_wifi(a1, a2, a3);
+	case SYS_NET_DEVLIST: {
+		struct sys_netdev list[8];
+		unsigned int max = (unsigned int)a2, i;
+		int n;
+
+		if (max > 8)
+			max = 8;
+		if (!max || !paging_user_range_ok(current_proc()->cr3,
+						  (unsigned int)a1,
+						  max * sizeof(list[0]), 1))
+			return -1;
+		n = sys_net_devlist(list, max);
+		if (n < 0)
+			return -1;
+		for (i = 0; i < (unsigned int)n; i++)
+			((struct sys_netdev *)a1)[i] = list[i];
+		return n;
+	}
+	case SYS_NET_SELECT: {
+		char name[16];
+
+		if (copy_user_string(name, sizeof(name),
+				     (const char *)a1) != 0)
+			return -1;
+		return sys_net_select(name);
+	}
 	case SYS_ALIVE:
 		return process_is_alive((unsigned int)a1);
 	case SYS_KILL:

@@ -320,6 +320,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   The right-aligned date/time text is itself a click target: `draw_bar()`
   records its rectangle, the pointer highlights it, and a click spawns
   `/ramfs/bin/settime` (the `Clock` launcher still opens the analog clock).
+  A network status icon sits to its left (before the temperature/AC/battery
+  status): a cable for a wired netdev, signal bars for an associated WiFi
+  link, a USB mark for RNDIS tethering, and a red X otherwise.  The WM polls
+  `SYS_NET_INFO` (and `SYS_WIFI_STATUS` only while WiFi is active) at 1 Hz;
+  clicking the icon spawns one `/ramfs/bin/netmenu` window and anchors it
+  under the icon once its window exists (`u_wm_set_geom`).
   The last launcher, `Chat`, spawns `/ramfs/bin/chat`; `WM_BTN_END_X`
   (`wm_abi.h`) is the launchers' right edge, and the bar notice and the
   right-aligned status never draw left of it.
@@ -553,7 +559,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `netdev [name]` is a kernel command that shows the active driver or
   switches it (`netdev rndis`, `netdev asix`, `netdev e1000e`, ...); it calls
   the selected driver's probe and leaves the current driver untouched on
-  failure.  `wifi.c` (the Intel 7265D/3165 netdev, see the WiFi bullet) is
+  failure.  The top-bar network icon opens `ucmd_netmenu.c`, which lists every
+  present driver through `SYS_NET_DEVLIST` (111), selects one through
+  `SYS_NET_SELECT` (112) and runs DHCP; the same window lists scanned WiFi
+  networks and asks for the WPA2 passphrase.  `wifi.c` (the Intel
+  7265D/3165 netdev, see the WiFi bullet) is
   last in the table; `struct netdev` has an optional `link_up()` hook, and
   the boot DHCP is skipped while it returns 0.  `net.c` — ARP + ICMP echo, IPv4/UDP
   send + parse helpers,
@@ -624,7 +634,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   The firmware is loaded on the first `wifi` command, not at boot.
   `netdev_shutdown()` always calls `wifi_shutdown()` before a kexec (the RX
   ring would keep writing into reused pages).  The ring-3 side is
-  `ucmd_wifi.c` (`wifi`, `wifi up|scan|connect <ssid> [pass]|disconnect`),
+  `ucmd_wifi.c` (`wifi`, `wifi up|scan|connect <ssid> [pass]|disconnect`,
+  `wifi connectfile <path>` for the network menu's staged SSID/pass/BSSID
+  record),
   `wpa.c/h` (4-way + group handshake, key descriptor v2) and
   `wpa_crypto.c/h` (SHA-1, HMAC, PBKDF2, PRF, AES-128, RFC 3394 unwrap; host
   test `make test-wpa`).  After the handshake `wifi connect` installs the
@@ -1169,7 +1181,7 @@ filesystem commands operate inside a mount, e.g. `cat /floppy1/HELLO.TXT`).
 `cpuinfo`, `ls`, `cat`, `save`, `rm`, `mkdir`, `rmdir`, `meminfo`, `top`, `spin`,
 `clock`, `colors`, `settime`, `date`, `files`, `gallery`, `chat`, `view`, `sensors`, `powerinfo`, `mouseinfo`, `storage`, `netinfo`, `netip`, `netdns`, `host`, `dhcp`, `ping`,
 `pong`, `netsend`, `netrecv`, `netlog`, `netconsole`, `netregs`, `netloop`,
-`netreset`, `websrv`, `curl`, `wifi`, `solitaire` and `hello` are files in `/ramfs/bin`
+`netreset`, `websrv`, `curl`, `wifi`, `netmenu`, `solitaire` and `hello` are files in `/ramfs/bin`
 (packed by the Makefile), found through the shell's PATH; the rest are kernel
 commands spawned as processes, or builtins (`cd`, `path`, `help`, `clear`).
 
@@ -1954,3 +1966,15 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     sources without hardware in the loop; expect bring-up debugging on the
     Chromebook.  The kernel budget is tight: WiFi added ~20 KB, `_end` is
     ~0x89710 (27 KB below the `0x90000` wall).
+
+36. Network menu limits (`ucmd_netmenu.c`): building the device list probes
+    every driver, so opening the menu on a machine with an unconfigured USB
+    NIC can take a moment (USB control transfers) and may initialize a device
+    that was not the boot-time winner.  The list shows at most six device
+    rows, one menu instance is kept open by the WM, and WiFi scanning is
+    refused while associated (use Disconnect first).  The staged
+    `/share/netmenu.wifi` record contains the WPA2 passphrase until the
+    `wifi` helper reads and unlinks it; the path is fixed, so two concurrent
+    netmenu instances (e.g. one launched from a terminal) would overwrite
+    each other.  The `wifi` helper is asynchronous: closing the menu does not
+    cancel a connection attempt.

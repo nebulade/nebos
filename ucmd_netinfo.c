@@ -19,6 +19,9 @@ void _start(const char *arg)
 	u_puts(" (");
 	u_puts(n.chip);
 	u_puts(")\n");
+	u_puts("link:   ");
+	u_puts(n.link ? "up" : "down");
+	u_puts("\n");
 	u_syscall0(SYS_NET_PRINT_INFO);
 
 	u_puts("ip=");

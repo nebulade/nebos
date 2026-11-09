@@ -97,6 +97,32 @@ const struct netdev *netdev_active(void)
 	return active;
 }
 
+unsigned int netdev_count(void)
+{
+	return sizeof(netdev_drivers) / sizeof(netdev_drivers[0]);
+}
+
+const struct netdev *netdev_at(unsigned int index)
+{
+	if (index >= netdev_count())
+		return 0;
+	return netdev_drivers[index];
+}
+
+int netdev_probed(void)
+{
+	return probed;
+}
+
+int netdev_link(const struct netdev *nd)
+{
+	if (!nd)
+		return 0;
+	if (!nd->link_up)
+		return 1;
+	return nd->link_up() ? 1 : 0;
+}
+
 /* The ASIX dongle is the direct management link when present.  Keeping
  * netlog/netkexec here lets the active driver be switched to e1000e for
  * testing without losing the netmon console or `make net-dev`. */
