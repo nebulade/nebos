@@ -21,8 +21,9 @@ unsigned int touchpad_addr(void);
 unsigned short touchpad_vendor(void);
 unsigned short touchpad_product(void);
 
-/* `touchpad` kernel command: print the cached probe result. */
-void program_touchpad_main(void);
+/* `touchpad` kernel command: print status, or set the tap gestures with
+ * `rightclick off|tap|corner|both` / `tapclick on|off`. */
+void program_touchpad_main(const char *arg);
 
 /* Poll one input report.  Returns 1 when the deltas or buttons changed;
  * values use the mouse layer's PS/2 convention (+dy is up). */
