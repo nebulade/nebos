@@ -232,7 +232,17 @@ void program_format_main(const char *arg)
 	/* Other filesystem syscalls wait while the FAT is half-written. */
 	format_owner_pid = current_proc()->pid;
 	format_busy = 1;
-	if (fat_format_limited(d, limit) != 0) {
+	/* The raw-sector loop does not touch shared kernel state (format_busy
+	 * keeps filesystem users off the disks; the block driver owns the
+	 * controller).  Release the BKL for its duration: a kernel command
+	 * otherwise holds it for its whole lifetime, and a long format starves
+	 * every ring-3 process (the WM stops compositing, the terminal stops
+	 * draining) even though it prints progress.  Reacquire it before the
+	 * remount below. */
+	bkl_unlock();
+	r = fat_format_limited(d, limit);
+	bkl_lock();
+	if (r != 0) {
 		format_busy = 0;
 		io_putstr("format: failed\n");
 		return;

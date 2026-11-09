@@ -452,11 +452,16 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   paths from Tab completion ("/ramfs/bin/") work.  `sys_fs.c` is the file
   service for ring-3 commands:
   whole-file read/write, index-based directory listing, mount listing,
-  unlink/mkdir/rmdir (writes to the ramfs return a read-only error).  A FAT
-  operation sets `sys_fs_busy`, which the scheduler honours (no process switch
-  during it): the FAT driver has static state and the floppy still needs its
-  IRQ.  So expect a brief system stall (not ticks — the PIT keeps running)
-  while a command reads or writes a disk.  Directory listings cache the first
+  unlink/mkdir/rmdir (writes to the ramfs return a read-only error).  A file
+  operation enters a non-preemptible section (`preempt_disable`, with
+  interrupts on for the floppy's IRQ 6) because the FAT driver has static
+  state; `vfs_scan_busy` and `format_busy` make it sleep first when a mount
+  scan or a destructive format owns the disks.  A format releases the BKL for
+  its raw-sector loop, so the WM and terminals keep running; `sys_fs_begin()`
+  applies the `format_busy` wait only to disk-backed mounts, so `/ramfs` and
+  `/share` stay usable during a format.  Expect a brief stall (not ticks —
+  the PIT keeps running) while a command reads or writes a disk.  Directory
+  listings cache the first
   64 entries of the last FAT directory (`fat_cache` in `vfs.c`), so the
   WebDAV server's index 0..N-1 sequence is one directory walk instead of N;
   any write/mkdir/rmdir/unlink invalidates it.
@@ -485,11 +490,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   (`SEC_COUNT` at 212, `CACHE_SIZE` at 249), and switches to a 25 MHz data
   clock. Sector I/O is CMD17/CMD24 over the polled PIO buffer port (one
   512-byte block per command; no DMA, IRQ, CMD6 bus-width/high-speed switch
-  or hotplug). `blkdev.c` registers it as `mmc0`, so `storage`, the VFS MBR+
-  FAT mount path and `format mmc0` work exactly like an IDE/SATA disk;
-  `sdhci_flush()` issues the CMD6 `FLUSH_CACHE` when the card reports a
-  write-back cache. A stock eMMC holds the ChromeOS image, so formatting it
-  is destructive.
+  or hotplug).  The read/write loops call `sched_yield()` every 32 sectors so
+  a long format does not starve the WM/terminal (a normal file read has
+  preemption disabled, so the yield is a no-op there). `blkdev.c` registers
+  it as `mmc0`, so `storage`, the VFS MBR+ FAT mount path and `format mmc0`
+  work exactly like an IDE/SATA disk; `sdhci_flush()` issues the CMD6
+  `FLUSH_CACHE` when the card reports a write-back cache. A stock eMMC holds
+  the ChromeOS image, so formatting it is destructive.
 - **Serial**: `serial.c`, `serial_ring_buf.c/h`, `serial_loop.c` — 16550 UART
   with an IRQ-driven ring buffer and the `serial test` loopback check.
 - **Network**: `netdev.c/h` — NIC driver registry (`struct netdev`, first probe

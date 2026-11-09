@@ -330,7 +330,9 @@
 			<p><strong>Why one big lock?</strong> The kernel is small and not
 			designed around fine-grained locking. The BKL keeps every kernel
 			invariant simple, at the cost of serializing long kernel operations.
-			Disk I/O still holds it; network and serial waits drop it.</p>
+			Disk I/O still holds it, except a destructive format's raw-sector
+			loop, which releases it so the WM and terminals keep running;
+			network and serial waits drop it.</p>
 		</div>
 	</section>
 

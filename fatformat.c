@@ -4,6 +4,7 @@
 #include "fatformat.h"
 #include "io.h"
 #include "mm.h"
+#include "process.h"
 #include "sched.h"
 
 #define SEC_SIZE 512
@@ -55,9 +56,12 @@ static void format_progress(unsigned int sectors)
 	fmt_done += sectors;
 	pct = (fmt_done * 100u) / fmt_total;
 	if (pct > 100) pct = 100;
-	if (pct >= fmt_last_pct + 10 || pct == 100) {
+	if (pct >= fmt_last_pct + 1 || pct == 100) {
 		fmt_last_pct = pct;
 		format_pct(pct);
+		/* Sleep briefly after the line so the ring-3 terminal drains
+		 * the tty and the WM presents the new row promptly. */
+		process_sleep_ms(10);
 	}
 }
 
@@ -361,7 +365,13 @@ int fat_format_limited(blk_dev_t *d, unsigned int limit_sectors)
 	zchunk = 1;
 	zpages = 0;
 	if (!is_floppy) {
+		/* The caller drops the BKL for the long format loop, but the
+		 * frame allocator bitmap is only protected by interrupts (not
+		 * SMP-safe), so take the BKL around the allocation.  bkl_lock()
+		 * nests when the caller still holds it. */
+		bkl_lock();
 		zbuf = (unsigned char *)mm_alloc_pages(ZERO_CHUNK_PAGES);
+		bkl_unlock();
 		if (zbuf) {
 			unsigned int k;
 			for (k = 0; k < ZERO_CHUNK_PAGES * PAGE_SIZE; k++)
@@ -441,8 +451,11 @@ int fat_format_limited(blk_dev_t *d, unsigned int limit_sectors)
 out:
 	if (zpages) {
 		unsigned int k;
+
+		bkl_lock();
 		for (k = 0; k < zpages; k++)
 			mm_free_page((unsigned int)zbuf + k * PAGE_SIZE);
+		bkl_unlock();
 	}
 	return rc;
 }

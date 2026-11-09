@@ -206,10 +206,12 @@
 			<code>CACHE_SIZE</code> at 249), and switches to a 25 MHz data clock.
 			Sector I/O is CMD17/CMD24 through the polled PIO buffer port at
 			1-bit/25 MHz; there is no DMA, IRQ, bus-width/high-speed switch or
-			hotplug. The eMMC appears as <code>mmc0</code>, and
-			<code>format mmc0</code> writes an MBR + FAT partition exactly like
-			an IDE/SATA disk. The write path flushes the card cache with CMD6
-			<code>FLUSH_CACHE</code> when EXT_CSD reports one.
+			hotplug. The read/write loops yield every 32 sectors so a long
+			format does not starve the window manager. The eMMC appears as
+			<code>mmc0</code>, and <code>format mmc0</code> writes an MBR + FAT
+			partition exactly like an IDE/SATA disk. The write path flushes the
+			card cache with CMD6 <code>FLUSH_CACHE</code> when EXT_CSD reports
+			one.
 		</p>
 	</section>
 

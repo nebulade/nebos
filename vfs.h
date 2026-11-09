@@ -129,4 +129,9 @@ int vfs_join_path(const char *cwd, const char *arg, char *out, unsigned int out_
  * known block device (i.e. it exists but has no mounted filesystem). */
 int vfs_device_known(const char *path);
 
+/* 1 when the mount is backed by a block device (the FAT driver), 0 for the
+ * RAM-backed ramfs/share mounts.  The file service uses this to block only
+ * disk filesystems while a destructive format is running. */
+int vfs_mount_is_disk(const vfs_mount_t *m);
+
 #endif

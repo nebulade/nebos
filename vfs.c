@@ -390,6 +390,13 @@ static const struct fs_ops fat_ops = {
 	.list_dir = fat_op_list_dir,
 };
 
+/* 1 for a block-device-backed mount (the FAT driver).  A destructive format
+ * rewrites such a mount; RAM-backed mounts stay usable while it runs. */
+int vfs_mount_is_disk(const vfs_mount_t *m)
+{
+	return m && m->ops == &fat_ops;
+}
+
 /* ---- ramfs implementation ---- */
 
 static int ramfs_op_read_file(struct vfs_mount *m, const char *path,

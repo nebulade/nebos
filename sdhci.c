@@ -18,6 +18,7 @@
 #include "paging.h"
 #include "pci.h"
 #include "process.h"
+#include "sched.h"
 #include "serial.h"
 #include "timer.h"
 
@@ -588,6 +589,12 @@ int sdhci_read_sectors(unsigned int lba, void *buf, unsigned int count)
 			      1, SDHCI_TRNS_READ,
 			      (unsigned char *)buf + i * 512u) != 0)
 			return -1;
+		/* The polled PIO path is slow; give the WM/terminal a slice
+		 * during a long format, which runs outside the filesystem's
+		 * non-preemptible section.  A normal file read disables
+		 * preemption, so the yield is a no-op there. */
+		if ((i & 31u) == 31u)
+			sched_yield();
 	}
 	return 0;
 }
@@ -608,6 +615,8 @@ int sdhci_write_sectors(unsigned int lba, const void *buf, unsigned int count)
 			      1, 0,
 			      (void *)((const unsigned char *)buf + i * 512u)) != 0)
 			return -1;
+		if ((i & 31u) == 31u)
+			sched_yield();
 	}
 	return 0;
 }
