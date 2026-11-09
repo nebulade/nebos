@@ -231,7 +231,7 @@
 		<figure class="figure">
 			<svg viewBox="0 0 920 300" role="img" aria-labelledby="usb-title usb-desc">
 				<title id="usb-title">USB controller topology</title>
-				<desc id="usb-desc">EHCI handles high-speed root ports, UHCI and OHCI handle low and full speed devices, xHCI handles USB2 root ports. All feed the same USB core, which drives HID input and USB mass storage.</desc>
+				<desc id="usb-desc">EHCI handles high-speed root ports, UHCI and OHCI handle low and full speed devices, xHCI handles USB2 and USB3 root ports. All feed the same USB core, which drives HID input and USB mass storage.</desc>
 
 				<rect class="svg-box accent" x="30" y="24" width="200" height="64" rx="9"/>
 				<text class="svg-text" x="50" y="50">EHCI</text>
@@ -247,7 +247,7 @@
 
 				<rect class="svg-box green" x="696" y="24" width="194" height="64" rx="9"/>
 				<text class="svg-text" x="716" y="50">xHCI</text>
-				<text class="svg-sub" x="716" y="70">USB2 root ports only</text>
+				<text class="svg-sub" x="716" y="70">USB2 + USB3 root ports</text>
 
 				<path class="svg-line accent" d="M130 88v40h330v28"/>
 				<path class="svg-line blue" d="M352 88v68"/>
@@ -282,7 +282,7 @@
 					<tr><td>UHCI</td><td>PCI I/O ports</td><td>1</td><td>Frame list at <code>0x3000</code>; control QH plus one QH per interrupt slot.</td></tr>
 					<tr><td>OHCI</td><td>PCI MMIO</td><td>up to 4</td><td>HCCA from the page allocator, static ED/TD sets, TDs start at <code>CC = NotAccessed</code>.</td></tr>
 					<tr><td>EHCI</td><td>PCI MMIO</td><td>up to 4</td><td>Async QH/qTD schedule, page-allocated descriptors, polling only, no periodic list.</td></tr>
-					<tr><td>xHCI</td><td>PCI MMIO</td><td>—</td><td>USB2 root ports only; USB3 SuperSpeed devices are not handled. Halts and waits for <code>HCH</code> around <code>HCRST</code>; EP0 max packet comes from the port speed; EP0 stages are encoded as one TD per stage (EDK2 style) because chained control TDs stall on Braswell.</td></tr>
+					<tr><td>xHCI</td><td>PCI MMIO</td><td>—</td><td>USB2 and USB3 root ports; direct SuperSpeed devices use a 512-byte EP0 and the port speed in the slot context (USB3 hubs are not decoded). Halts and waits for <code>HCH</code> around <code>HCRST</code>; EP0 max packet comes from the port speed; EP0 stages are encoded as one TD per stage (EDK2 style) because chained control TDs stall on Braswell.</td></tr>
 				</tbody>
 			</table>
 		</div>
@@ -305,18 +305,21 @@
 			identifies the disk with SCSI INQUIRY + READ CAPACITY. Commands use
 			Bulk-Only Transport with LUN 0 and 512-byte blocks: READ(10),
 			WRITE(10), SYNCHRONIZE CACHE and a BOT reset/endpoint-halt recovery.
-			Present devices are registered as <code>usb0..</code>
+			Short bulk-IN chunks are accumulated within a BOT data stage; a
+			failed READ(10) gets REQUEST SENSE, retries and a 1-sector
+			fallback. Present devices are registered as <code>usb0..</code>
 			(<code>BLK_USB</code>) by <code>blk_scan()</code>, so
 			<code>storage</code>, the VFS, <code>format</code> and
 			<code>install</code> can use them.
 		</p>
 		<p>
 			Bulk transfers exist on EHCI and xHCI only; a mass-storage device on
-			a UHCI/OHCI companion is left unclaimed, and the xHCI driver does not
-			drive USB3 SuperSpeed ports. This is what makes the installer's
-			<code>usb0</code> source possible on the supported hardware: it reads
-			the live image from the stick and clones its used sectors to the
-			target.
+			a UHCI/OHCI companion is left unclaimed. The xHCI driver drives
+			direct USB3 root-port devices (USB3 hubs are not decoded), so a
+			SuperSpeed stick on the Chromebook works. This is what makes the
+			installer's <code>usb0</code> source possible: it reads the whole
+			live image into RAM first and then writes the target, so slow eMMC
+			writes cannot leave the USB source idle between chunks.
 		</p>
 	</section>
 
@@ -463,7 +466,7 @@
 		<ul>
 			<li><strong>Polling.</strong> USB, storage and network drivers consume CPU time while waiting; there is no IRQ-driven data path outside PS/2, serial and the PIT.</li>
 			<li><strong>EHCI.</strong> High-speed root ports only; no split transactions for low/full-speed devices behind a high-speed hub.</li>
-			<li><strong>xHCI.</strong> USB2 root ports only; USB3 SuperSpeed devices are not handled.</li>
+			<li><strong>xHCI.</strong> USB2 and USB3 root ports; direct SuperSpeed devices work, but USB3 hub port-status decoding is not implemented.</li>
 			<li><strong>HID.</strong> Report IDs are not handled, absolute pointers/tablets are ignored, and there is no wheel support.</li>
 			<li><strong>AHCI.</strong> First controller only, no hotplug after boot, disks above 2 TB are clamped to 32-bit LBA.</li>
 			<li><strong>eMMC.</strong> Polled 1-bit/25 MHz PIO; no DMA, IRQ, CMD6 bus-width/high-speed/DDR switch or hotplug. Only the eMMC function is driven; the SDIO/SD functions and SD card reader are not.</li>

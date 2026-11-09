@@ -12,6 +12,7 @@
 
 #include "usbmsc.h"
 #include "blkdev.h"
+#include "io.h"
 #include "serial.h"
 #include "timer.h"
 #include "usb.h"
@@ -34,6 +35,8 @@ struct usb_msc {
 	unsigned int iface;
 	unsigned int sectors;
 	unsigned int tag;
+	unsigned int last_status, last_residue;
+	unsigned int sense_key, sense_asc, sense_ascq;
 	char model[41];
 };
 
@@ -100,12 +103,12 @@ static int msc_bulk_in(struct usb_msc *m, unsigned char *buf, unsigned int len)
 		if (n < 0)
 			return -1;
 		if (n > 0) {
+			/* A short packet is normal inside a BOT data stage:
+			 * the device may split it at any USB transfer
+			 * boundary.  Keep reading until the Stage's known
+			 * byte count is reached. */
 			got += (unsigned int)n;
 			t0 = get_ticks_ms();
-			/* A short packet before the requested end means the
-			 * device ended the data stage early. */
-			if (got < len && (unsigned int)n < want)
-				return -1;
 		} else if (get_ticks_ms() - t0 > MSC_TIMEOUT_MS) {
 			return -1;
 		}
@@ -164,12 +167,31 @@ static int bot_cmd(struct usb_msc *m, const unsigned char *cb,
 	}
 	if (msc_bulk_in(m, csw, sizeof(csw)) != 0)
 		return -1;
-	if (rd32le(csw) != MSC_CSW_SIG || rd32le(csw + 4) != tag)
+	if (rd32le(csw) != MSC_CSW_SIG || rd32le(csw + 4) != tag) {
+		m->last_status = 0xFF;
 		return -1;
+	}
+	m->last_status = csw[12];
+	m->last_residue = rd32le(csw + 8);
 	if (csw[12] != 0)
 		return -1;
-	if (rd32le(csw + 8) != 0)	/* residue */
+	if (m->last_residue != 0)
 		return -1;
+	return 0;
+}
+
+/* Fetch the sense data after a failed command so the next CBW does not keep
+ * returning the same unit attention/medium error. */
+static int msc_sense(struct usb_msc *m)
+{
+	unsigned char cb[6] = { 0x03, 0, 0, 0, 18, 0 };
+	unsigned char data[18];
+
+	if (bot_cmd(m, cb, sizeof(cb), data, sizeof(data), 1) != 0)
+		return -1;
+	m->sense_key = data[2] & 0x0F;
+	m->sense_asc = data[12];
+	m->sense_ascq = data[13];
 	return 0;
 }
 
@@ -211,6 +233,21 @@ static int msc_read10(struct usb_msc *m, unsigned int lba, unsigned int count,
 	put32be(cb + 2, lba);
 	put16be(cb + 7, count);
 	return bot_cmd(m, cb, sizeof(cb), buf, count * 512u, 1);
+}
+
+static int msc_read10_retry(struct usb_msc *m, unsigned int lba,
+			    unsigned int count, void *buf)
+{
+	unsigned int i;
+
+	for (i = 0; i < 3; i++) {
+		if (msc_read10(m, lba, count, buf) == 0)
+			return 0;
+		msc_sense(m);
+		msc_reset(m);
+		msc_delay(10);
+	}
+	return -1;
 }
 
 static int msc_write10(struct usb_msc *m, unsigned int lba, unsigned int count,
@@ -468,10 +505,37 @@ int usbmsc_read(unsigned int unit, unsigned int lba, void *buf,
 	while (count) {
 		unsigned int n = count > MSC_CHUNK_SECTORS ? MSC_CHUNK_SECTORS : count;
 
-		if (msc_read10(m, lba, n, p) != 0) {
-			msc_reset(m);
-			if (msc_read10(m, lba, n, p) != 0)
+		if (msc_read10_retry(m, lba, n, p) != 0) {
+			/* Some bridges/Sticks fail a large READ(10) but
+			 * accept the same range one sector at a time.  This
+			 * also narrows a real medium error to one LBA. */
+			if (n > 1) {
+				unsigned int i;
+
+				io_putstr("usbmsc: lba ");
+				io_puthex(lba);
+				io_putstr(" retrying 1-sector reads\n");
+				for (i = 0; i < n; i++)
+					if (msc_read10_retry(m, lba + i, 1,
+							     p + i * 512u) != 0) {
+						io_putstr("usbmsc: sector ");
+						io_puthex(lba + i);
+						io_putstr(" failed, sense ");
+						io_puthex((m->sense_key << 16) |
+							  (m->sense_asc << 8) |
+							  m->sense_ascq);
+						io_putchar('\n');
+						return -1;
+					}
+			} else {
+				io_putstr("usbmsc: lba ");
+				io_puthex(lba);
+				io_putstr(" failed, sense ");
+				io_puthex((m->sense_key << 16) |
+					  (m->sense_asc << 8) | m->sense_ascq);
+				io_putchar('\n');
 				return -1;
+			}
 		}
 		lba += n;
 		p += n * 512u;

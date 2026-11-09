@@ -168,9 +168,10 @@ def main():
         f.truncate(32 * 1024 * 1024)
 
     if xhci:
-        # p3=0 keeps the whole xHCI bus at USB2 speeds; the kernel's xHCI
-        # driver deliberately does not drive USB3 SuperSpeed ports.
-        usb = ["-device", "qemu-xhci,p2=4,p3=0",
+        # qemu-xhci's first port is SuperSpeed: this exercises the USB3
+        # path used by the Chromebook's USB 3.0 ports.  The HID devices
+        # land on the USB2 ports of the same controller.
+        usb = ["-device", "qemu-xhci",
                "-device", "usb-storage,drive=src",
                "-device", "usb-mouse", "-device", "usb-kbd"]
     else:

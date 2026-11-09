@@ -283,9 +283,10 @@
 			<code>install &lt;target&gt; [source]</code> clones the live NebOS
 			image to a target disk: it auto-detects a source whose MBR and LBA-63
 			boot sector carry the NebOS signature (preferring <code>usb0</code>),
-			copies the image's used sectors, writes the MBR last and verifies the
-			result. It installs the flashed image, so both the BIOS and UEFI boot
-			paths are cloned as-is.
+			reads the source image into RAM, then writes the target from RAM,
+			writes the MBR last and verifies the result. A source-read failure
+			leaves the target untouched. It installs the flashed image, so both
+			the BIOS and UEFI boot paths are cloned as-is.
 		</p>
 	</section>
 

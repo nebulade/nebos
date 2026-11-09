@@ -1,10 +1,11 @@
 /* xHCI (USB 3.0) host controller driver.
  *
- * Scope: one controller, USB2 root ports and devices plugged directly into
- * them.  The USB3 ports are left alone (devices there need SuperSpeed
- * resource/companion-descriptor handling that the HID stack does not need
- * yet).  Control transfers and one interrupt-IN endpoint per HID interface
- * are implemented, which is exactly what usbhid.c uses.
+ * Scope: one controller, USB2 and USB3 root ports and devices plugged
+ * directly into them.  Control transfers, one interrupt-IN endpoint per HID
+ * interface and the bulk endpoints used by ASIX and usbmsc are implemented.
+ * SuperSpeed devices use a 512-byte EP0 and their endpoint descriptors may
+ * carry a companion descriptor, which is ignored because only the bulk/HID
+ * endpoint itself is needed.
  *
  * The schedule is polled, like the rest of the kernel.  Rings and contexts
  * are page-allocated so the driver does not grow the kernel BSS. */
@@ -189,7 +190,7 @@ static unsigned int db_off;
 static unsigned int max_slots;
 static unsigned int max_ports;
 static unsigned int ctx_size;
-static unsigned int usb2_mask;
+static unsigned int port_mask;
 static unsigned int hcc_params;
 static unsigned int pci_bus, pci_dev, pci_func;
 static int found;
@@ -635,7 +636,7 @@ static int xhci_config_ep(struct xhci_slot *s, unsigned int ep_index,
  * enumeration scheme).  bsr=0: the command carries target_addr and moves
  * Enabled -> Addressed directly (traditional scheme), which is what Linux
  * does when the port is addressed before the first descriptor read.
- * mps == 0 means "derive it from the port speed". */
+ * mps == 0 (or a SuperSpeed port) derives it from the port speed. */
 static struct xhci_slot *new_slot_common(unsigned int target_addr,
 					 unsigned int mps, int bsr)
 {
@@ -680,7 +681,7 @@ static struct xhci_slot *new_slot_common(unsigned int target_addr,
 	s->ep_mask = 0;
 	s->dev_addr = 0;
 	ring_init(ep0, XHCI_EP0_TRBS, &s->ep0_enq, &s->ep0_cycle);
-	if (!mps)
+	if (!mps || s->speed >= 4)
 		mps = ep0_mps_for_speed(s->speed);
 
 	ram_wr64(dcbaa + slot_id * 8, dc);
@@ -776,6 +777,11 @@ static int set_address(unsigned int new_addr, unsigned int mps)
 
 	if (!s || new_addr == 0 || new_addr > 127)
 		return -1;
+
+	/* The USB core's first SET_ADDRESS uses its high/full-speed 64-byte
+	 * guess; a SuperSpeed slot's EP0 is always 512 bytes. */
+	if (s->speed >= 4)
+		mps = ep0_mps_for_speed(s->speed);
 
 	spin_lock_irqsave(&xhci_lock, &flags);
 	zero_page(input_ctx, 4096);
@@ -1239,7 +1245,7 @@ static int port_reset(unsigned int ctrl, unsigned int port)
 
 	(void)ctrl;
 	if (!found || port >= max_ports ||
-	    !(usb2_mask & (1u << port)))
+	    !(port_mask & (1u << port)))
 		return -1;
 
 	if (port_slot[port])
@@ -1298,9 +1304,8 @@ static int port_reset(unsigned int ctrl, unsigned int port)
 		return -1;
 	}
 
-	/* USB2 reset recovery: the device needs TRSTRCY (10 ms) before it
-	 * answers the first control request.  QEMU replies immediately,
-	 * real devices do not. */
+	/* Reset recovery: USB2 devices need TRSTRCY (10 ms) before the first
+	 * control request; the delay is harmless for SuperSpeed. */
 	delay_ms(10);
 
 	last_port = (int)port;
@@ -1313,7 +1318,7 @@ static int port_connected(unsigned int ctrl, unsigned int port)
 
 	(void)ctrl;
 	if (!found || port >= max_ports ||
-	    !(usb2_mask & (1u << port)))
+	    !(port_mask & (1u << port)))
 		return 0;
 	ps = mmio_rd(op(XHCI_OP_PORTSC) + port * 0x10);
 	return (ps & PORTSC_CCS) ? 1 : 0;
@@ -1398,7 +1403,7 @@ static void scan_protocols(void)
 {
 	unsigned int off, guard = 0;
 
-	usb2_mask = 0;
+	port_mask = 0;
 	off = ((hcc_params >> 16) & 0xFFFF) << 2;
 
 	while (off && guard++ < 32) {
@@ -1413,9 +1418,12 @@ static void scan_protocols(void)
 			unsigned int pc = (pi >> 8) & 0xFF;
 			unsigned int i;
 
-			if (major <= 2 && po >= 1) {
+			/* The controller may expose separate USB2 and USB3
+			 * protocol entries for the same physical connectors;
+			 * include both so a SuperSpeed device is not skipped. */
+			if ((major == 2 || major == 3) && po >= 1) {
 				for (i = 0; i < pc && po + i <= 32; i++)
-					usb2_mask |= 1u << (po - 1 + i);
+					port_mask |= 1u << (po - 1 + i);
 			}
 		}
 		if (!next)
@@ -1423,8 +1431,8 @@ static void scan_protocols(void)
 		off += next << 2;
 	}
 
-	if (!usb2_mask)
-		usb2_mask = (max_ports >= 32) ? 0xFFFFFFFFu :
+	if (!port_mask)
+		port_mask = (max_ports >= 32) ? 0xFFFFFFFFu :
 			    ((1u << max_ports) - 1);
 }
 
@@ -1644,7 +1652,7 @@ found_xhci:
 	 * while commands complete normally. */
 
 	scan_protocols();
-	dbg_hex("xhci: usb2 ports ", usb2_mask);
+	dbg_hex("xhci: ports ", port_mask);
 
 	/* Power every root port.  VBus is supposed to come up after HCRST,
 	 * but some firmware/PPC combinations leave PP clear; the USB3

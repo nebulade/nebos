@@ -14,7 +14,9 @@
 #include "blkdev.h"
 #include "fatformat.h"
 #include "io.h"
+#include "mm.h"
 #include "process.h"
+#include "sched.h"
 #include "serial.h"
 #include "vga.h"
 #include "vfs.h"
@@ -34,6 +36,42 @@
 
 static unsigned char sector0[512];
 static unsigned char copy_buf[INSTALL_CHUNK * 512];
+
+/* The copy and verify release the BKL around each chunk, like the format
+ * raw-sector loop, so the WM and terminals keep running.  format_busy keeps
+ * disk-backed filesystem syscalls out; the device descriptors are copied
+ * before the loop so a mount rescan cannot invalidate them. */
+static int read_chunk(blk_dev_t *d, unsigned int lba, void *buf,
+		      unsigned int n)
+{
+	int r;
+
+	bkl_pause();
+	r = blk_read(d, lba, buf, n);
+	bkl_resume();
+	return r;
+}
+
+static int write_chunk(blk_dev_t *d, unsigned int lba, const void *buf,
+		       unsigned int n)
+{
+	int r;
+
+	bkl_pause();
+	r = blk_write(d, lba, buf, n);
+	bkl_resume();
+	return r;
+}
+
+static void free_pages(unsigned char *p, unsigned int pages)
+{
+	unsigned int i;
+
+	if (!p)
+		return;
+	for (i = 0; i < pages; i++)
+		mm_free_page((unsigned int)p + i * 4096u);
+}
 
 static unsigned int get16(const unsigned char *p)
 {
@@ -230,6 +268,10 @@ void program_install_main(const char *arg)
 	char target_name[INSTALL_NAME_MAX], source_name[INSTALL_NAME_MAX];
 	char source_dev[INSTALL_NAME_MAX];
 	blk_dev_t *target, *source;
+	blk_dev_t src_copy, dst_copy;
+	unsigned char *image = 0;
+	unsigned int image_pages = 0;
+	int have_copies = 0;
 	unsigned int used, i, j, lba, sum, vsum;
 	int has_esp = 0, explicit_source = 0;
 	int k;
@@ -341,9 +383,9 @@ void program_install_main(const char *arg)
 	io_putstr("? (y/n) ");
 	vga_fb_flush();
 
-	/* The copy runs with the BKL held: a USB source transfer must not be
-	 * interrupted by a bus rescan.  The confirmation loop yields so the
-	 * kworker can poll the USB HID keyboard. */
+	/* The confirmation loop yields so the kworker can poll the USB HID
+	 * keyboard.  The copy then releases the BKL per chunk; do not run
+	 * lsusb (a bus rescan) while an install is in progress. */
 	io_set_raw_keyboard(1);
 	for (;;) {
 		k = io_poll_key_with_hw();
@@ -376,42 +418,74 @@ void program_install_main(const char *arg)
 		io_putstr("install: device set changed; aborted\n");
 		goto fail;
 	}
-	if (used > target->total_sectors) {
+	src_copy = *source;
+	dst_copy = *target;
+	have_copies = 1;
+	if (used > dst_copy.total_sectors) {
 		io_putstr("install: source no longer fits; aborted\n");
 		goto fail;
 	}
-	if (!check_nebos_image(source, &used, &has_esp, sector0)) {
+	if (!check_nebos_image(&src_copy, &used, &has_esp, sector0)) {
 		io_putstr("install: source changed; aborted\n");
 		goto fail;
 	}
-	if (used > target->total_sectors) {
+	if (used > dst_copy.total_sectors) {
 		io_putstr("install: source no longer fits; aborted\n");
 		goto fail;
 	}
 
 	serial_puts(SERIAL_COM1, "install: ");
-	serial_puts(SERIAL_COM1, source->name);
+	serial_puts(SERIAL_COM1, src_copy.name);
 	serial_puts(SERIAL_COM1, " -> ");
-	serial_puts(SERIAL_COM1, target->name);
+	serial_puts(SERIAL_COM1, dst_copy.name);
 	serial_puts(SERIAL_COM1, ", ");
 	serial_putdec(SERIAL_COM1, used);
 	serial_puts(SERIAL_COM1, " sectors\n");
 
-	io_putstr("install: copying");
+	/* Read the whole image into RAM first.  Interleaving USB source reads
+	 * with the slow eMMC target writes lets the USB3 link go idle between
+	 * chunks; some sticks then fail the next READ(10) (the eMMC target is
+	 * still written from RAM afterwards). */
+	image_pages = (used * 512u + 4095u) / 4096u;
+	image = (unsigned char *)mm_alloc_pages(image_pages);
+	if (!image) {
+		io_putstr("install: out of memory for the source image\n");
+		goto fail;
+	}
+	for (i = 0; i < sizeof(sector0); i++)
+		image[i] = sector0[i];
+	/* LBA 1..62 are the unused zero gap (partition 1 starts at 63). */
+	for (i = sizeof(sector0); i < BOOT_LBA * 512u; i++)
+		image[i] = 0;
+	sum = sum_bytes(0, sector0, sizeof(sector0));
+
+	io_putstr("install: reading source");
 	vga_fb_flush();
 
-	sum = sum_bytes(0, sector0, sizeof(sector0));
+	/* Keep the BKL here: the USB source must stay active across all
+	 * chunks.  The target writes below release it per chunk. */
+	for (lba = BOOT_LBA; lba < used; lba += INSTALL_CHUNK) {
+		unsigned int n = used - lba;
+
+		if (n > INSTALL_CHUNK)
+			n = INSTALL_CHUNK;
+		if (blk_read(&src_copy, lba, image + lba * 512u, n) != 0) {
+			install_fail("source read failed", lba);
+			goto fail;
+		}
+		sum = sum_bytes(sum, image + lba * 512u, n * 512u);
+		if (lba >= INSTALL_DOT_LBA && lba % INSTALL_DOT_LBA < INSTALL_CHUNK)
+			io_putchar('.');
+	}
+	io_putchar('\n');
+
+	io_putstr("install: writing target");
 	for (lba = 1; lba < used; lba += INSTALL_CHUNK) {
 		unsigned int n = used - lba;
 
 		if (n > INSTALL_CHUNK)
 			n = INSTALL_CHUNK;
-		if (blk_read(source, lba, copy_buf, n) != 0) {
-			install_fail("source read failed", lba);
-			goto fail;
-		}
-		sum = sum_bytes(sum, copy_buf, n * 512u);
-		if (blk_write(target, lba, copy_buf, n) != 0) {
+		if (write_chunk(&dst_copy, lba, image + lba * 512u, n) != 0) {
 			install_fail("target write failed", lba);
 			goto fail;
 		}
@@ -420,15 +494,18 @@ void program_install_main(const char *arg)
 	}
 
 	/* MBR last: an interrupted copy is not bootable. */
-	if (blk_write(target, 0, sector0, 1) != 0) {
+	if (write_chunk(&dst_copy, 0, image, 1) != 0) {
 		install_fail("target MBR write failed", 0);
 		goto fail;
 	}
 	io_putchar('\n');
 
 	{
-		int fr = blk_flush(target);
+		int fr;
 
+		bkl_pause();
+		fr = blk_flush(&dst_copy);
+		bkl_resume();
 		if (fr != 0)
 			io_putstr("install: cache flush failed; verifying anyway\n");
 	}
@@ -440,7 +517,7 @@ void program_install_main(const char *arg)
 
 		if (n > INSTALL_CHUNK)
 			n = INSTALL_CHUNK;
-		if (blk_read(target, lba, copy_buf, n) != 0) {
+		if (read_chunk(&dst_copy, lba, copy_buf, n) != 0) {
 			install_fail("target read-back failed", lba);
 			goto fail;
 		}
@@ -454,14 +531,19 @@ void program_install_main(const char *arg)
 	format_putdec(used);
 	io_putstr(" sectors\n");
 
-	vfs_remount_device(target);
+	free_pages(image, image_pages);
+	image = 0;
+	vfs_remount_device(&dst_copy);
 	format_busy = 0;
 	io_putstr("install: done; remove the install medium and reboot.\n");
 	serial_puts(SERIAL_COM1, "install: done\n");
 	return;
 
 fail:
-	vfs_remount_device(target);
+	if (image)
+		free_pages(image, image_pages);
+	if (have_copies)
+		vfs_remount_device(&dst_copy);
 	format_busy = 0;
 	io_putstr("install: target is incomplete; do not boot it\n");
 	serial_puts(SERIAL_COM1, "install: failed\n");

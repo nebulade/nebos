@@ -286,10 +286,10 @@ fatformat.o: fatformat.c fatformat.h blkdev.h io.h mm.h sched.h
 format.o: format.c blkdev.h disk.h fatformat.h io.h process.h sched.h vga.h vfs.h
 	$(CC) $(CFLAGS) -Os -o $@ $<
 
-install.o: install.c blkdev.h fatformat.h io.h process.h serial.h vga.h vfs.h
+install.o: install.c blkdev.h fatformat.h io.h mm.h process.h sched.h serial.h vga.h vfs.h
 	$(CC) $(CFLAGS) -Os -o $@ $<
 
-usbmsc.o: usbmsc.c usbmsc.h blkdev.h serial.h timer.h usb.h
+usbmsc.o: usbmsc.c usbmsc.h blkdev.h io.h serial.h timer.h usb.h
 	$(CC) $(CFLAGS) -Os -o $@ $<
 
 mouse.o: mouse.c mouse.h bootinfo.h cirrus.h cursor_shape.h radeon.h timer.h touchpad.h usbhid.h vga.h

@@ -353,12 +353,14 @@
 			command clones the image's used sectors (MBR through the end of the
 			last partition) onto a target disk. It finds the source by the MBR
 			plus the LBA-63 boot-sector signature and prefers <code>usb0</code>,
-			the USB mass-storage view of the live stick. A clone of
-			<code>usb-efi.img</code> keeps the legacy MBR chain and the ESP/UEFI
-			chain; a clone of <code>usb.img</code> is BIOS-only. The copy writes
-			the source MBR last, flushes and verifies the target. The rest of the
-			target stays unpartitioned, and runtime <code>cmds-dev</code> pack
-			updates are not part of the cloned image.
+			the USB mass-storage view of the live stick. It reads the whole
+			source image into RAM first (the unused LBA 1..62 gap is synthesized
+			as zeros), then writes the target from RAM, writes the MBR last,
+			flushes and verifies it. A source-read failure leaves the target
+			untouched. A clone of <code>usb-efi.img</code> keeps the legacy MBR
+			chain and the ESP/UEFI chain; a clone of <code>usb.img</code> is
+			BIOS-only. The rest of the target stays unpartitioned, and runtime
+			<code>cmds-dev</code> pack updates are not part of the cloned image.
 		</p>
 	</section>
 
