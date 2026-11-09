@@ -12,6 +12,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <ucmd_heap.h>
 
 #include "ucmd_lib.h"
@@ -175,6 +176,10 @@ struct lay_run {
 	unsigned short iw, ih;
 	unsigned short w;
 	unsigned char font_px, bold, italic, mono, underline, font_face;
+	unsigned char transform_scale;
+	unsigned char origin_x_kind, origin_y_kind;
+	signed short scale_x, scale_y, rotate_x100;
+	signed short origin_x, origin_y;
 	unsigned char has_lit;
 	unsigned int form;          /* node + 1, 0 = not a control */
 	unsigned char form_kind;
@@ -3033,6 +3038,171 @@ static void draw_border_box(struct ngui *ui, struct ngui_rect r,
 			       st->border_c[1]);
 }
 
+static void transform_origin(const struct br_style *st, int w, int h,
+			    int *ox, int *oy)
+{
+	*ox = st->origin_x_kind ? w * st->origin_x / 100 : st->origin_x;
+	*oy = st->origin_y_kind ? h * st->origin_y / 100 : st->origin_y;
+}
+
+static unsigned short blend_rgb565(unsigned short d, unsigned short s,
+				   unsigned int a)
+{
+	unsigned int dr, dg, db, sr, sg, sb;
+
+	if (a >= 255)
+		return s;
+	dr = (d >> 11) & 31;
+	dg = (d >> 5) & 63;
+	db = d & 31;
+	sr = (s >> 11) & 31;
+	sg = (s >> 5) & 63;
+	sb = s & 31;
+	dr = (dr * (255 - a) + sr * a) / 255;
+	dg = (dg * (255 - a) + sg * a) / 255;
+	db = (db * (255 - a) + sb * a) / 255;
+	return (unsigned short)((dr << 11) | (dg << 5) | db);
+}
+
+/* Paint a solid box through scale()/rotate() around transform-origin.  This
+ * transforms the element's own background box; text and descendants keep
+ * their layout (documented approximation). */
+static void fill_transformed_rect(struct ngui *gui, struct ngui_rect box,
+				  unsigned short color,
+				  const struct br_style *st)
+{
+	double sx = st->scale_x / 100.0;
+	double sy = st->scale_y / 100.0;
+	double th = st->rotate_x100 / 100.0 * 3.14159265358979 / 180.0;
+	double c = cos(th), sn = sin(th);
+	int ox, oy, minx, miny, maxx, maxy, x, y;
+	double ax, ay;
+	double px[4], py[4];
+	int cx1, cy1, cx2, cy2, i;
+
+	if (sx == 0)
+		sx = 0.01;
+	if (sy == 0)
+		sy = 0.01;
+	transform_origin(st, box.w, box.h, &ox, &oy);
+	ax = box.x + ox;
+	ay = box.y + oy;
+	px[0] = -ox; py[0] = -oy;
+	px[1] = box.w - ox; py[1] = -oy;
+	px[2] = box.w - ox; py[2] = box.h - oy;
+	px[3] = -ox; py[3] = box.h - oy;
+	minx = miny = 1000000;
+	maxx = maxy = -1000000;
+	for (i = 0; i < 4; i++) {
+		double rx = (px[i] * sx) * c - (py[i] * sy) * sn;
+		double ry = (px[i] * sx) * sn + (py[i] * sy) * c;
+		int dx = (int)(ax + rx), dy = (int)(ay + ry);
+
+		if (dx < minx) minx = dx;
+		if (dx > maxx) maxx = dx;
+		if (dy < miny) miny = dy;
+		if (dy > maxy) maxy = dy;
+	}
+	cx1 = page_rect.x > 0 ? page_rect.x : 0;
+	cy1 = page_rect.y > 0 ? page_rect.y : 0;
+	cx2 = page_rect.x + page_rect.w - 12;
+	cy2 = page_rect.y + page_rect.h;
+	if (cx2 > gui->w) cx2 = gui->w;
+	if (cy2 > gui->h) cy2 = gui->h;
+	if (minx < cx1) minx = cx1;
+	if (miny < cy1) miny = cy1;
+	if (maxx > cx2 - 1) maxx = cx2 - 1;
+	if (maxy > cy2 - 1) maxy = cy2 - 1;
+	for (y = miny; y <= maxy; y++) {
+		for (x = minx; x <= maxx; x++) {
+			double dx = x + 0.5 - ax, dy = y + 0.5 - ay;
+			double rx = dx * c + dy * sn;
+			double ry = -dx * sn + dy * c;
+			double bx = rx / sx + ox;
+			double by = ry / sy + oy;
+
+			if (bx >= 0 && bx < box.w && by >= 0 && by < box.h)
+				gui->px[y * gui->w + x] = color;
+		}
+	}
+}
+
+static void draw_image_transformed(struct ngui *gui,
+				   const struct img_image *im,
+				   int x, int y, int w, int h,
+				   int sx100, int sy100, int rot100,
+				   int origin_x, int origin_y,
+				   int origin_x_kind, int origin_y_kind)
+{
+	double sx = sx100 / 100.0, sy = sy100 / 100.0;
+	double th = rot100 / 100.0 * 3.14159265358979 / 180.0;
+	double c = cos(th), sn = sin(th);
+	int ox, oy, minx, miny, maxx, maxy, px, py, i;
+	double ax, ay;
+	double bx[4], by[4];
+	int cx1, cy1, cx2, cy2;
+
+	if (!im || !im->px || w <= 0 || h <= 0 || sx == 0 || sy == 0)
+		return;
+	ox = origin_x_kind ? w * origin_x / 100 : origin_x;
+	oy = origin_y_kind ? h * origin_y / 100 : origin_y;
+	ax = x + ox;
+	ay = y + oy;
+	bx[0] = -ox; by[0] = -oy;
+	bx[1] = w - ox; by[1] = -oy;
+	bx[2] = w - ox; by[2] = h - oy;
+	bx[3] = -ox; by[3] = h - oy;
+	minx = miny = 1000000;
+	maxx = maxy = -1000000;
+	for (i = 0; i < 4; i++) {
+		double rx = (bx[i] * sx) * c - (by[i] * sy) * sn;
+		double ry = (bx[i] * sx) * sn + (by[i] * sy) * c;
+		int dx = (int)(ax + rx), dy = (int)(ay + ry);
+
+		if (dx < minx) minx = dx;
+		if (dx > maxx) maxx = dx;
+		if (dy < miny) miny = dy;
+		if (dy > maxy) maxy = dy;
+	}
+	cx1 = page_rect.x > 0 ? page_rect.x : 0;
+	cy1 = page_rect.y > 0 ? page_rect.y : 0;
+	cx2 = page_rect.x + page_rect.w - 12;
+	cy2 = page_rect.y + page_rect.h;
+	if (cx2 > gui->w) cx2 = gui->w;
+	if (cy2 > gui->h) cy2 = gui->h;
+	if (minx < cx1) minx = cx1;
+	if (miny < cy1) miny = cy1;
+	if (maxx > cx2 - 1) maxx = cx2 - 1;
+	if (maxy > cy2 - 1) maxy = cy2 - 1;
+	for (py = miny; py <= maxy; py++) {
+		for (px = minx; px <= maxx; px++) {
+			double dx = px + 0.5 - ax, dy = py + 0.5 - ay;
+			double rx = dx * c + dy * sn;
+			double ry = -dx * sn + dy * c;
+			double fx = rx / sx + ox;
+			double fy = ry / sy + oy;
+			int ix, iy;
+			unsigned int si, a;
+			unsigned short src;
+
+			if (fx < 0 || fx >= w || fy < 0 || fy >= h)
+				continue;
+			ix = (int)(fx * (double)im->w / w);
+			iy = (int)(fy * (double)im->h / h);
+			if (ix < 0 || ix >= (int)im->w ||
+			    iy < 0 || iy >= (int)im->h)
+				continue;
+			si = (unsigned int)iy * im->w + (unsigned int)ix;
+			src = im->px[si];
+			a = im->alpha ? im->alpha[si] : 255;
+			gui->px[py * gui->w + px] =
+				a >= 255 ? src :
+				blend_rgb565(gui->px[py * gui->w + px],
+					     src, a);
+		}
+	}
+}
+
 static void draw_bg_image(struct lay *l, struct ngui_rect box,
 			  unsigned int node, const struct br_style *st)
 {
@@ -3308,7 +3478,14 @@ static void flush_line(struct lay *l)
 						  r->mono);
 			} else if (r->img >= 0) {
 				struct br_image *bi = &images[r->img];
-				if (bi->state == 1) {
+				if (bi->state == 1 && r->transform_scale) {
+					draw_image_transformed(l->ui, &bi->img,
+						x, ry, r->iw, r->ih,
+						r->scale_x, r->scale_y,
+						r->rotate_x100, r->origin_x,
+						r->origin_y, r->origin_x_kind,
+						r->origin_y_kind);
+				} else if (bi->state == 1) {
 					struct img_blit b;
 					b.dst = l->ui->px;
 					b.dst_w = l->ui->w;
@@ -3622,6 +3799,14 @@ static void add_image_run(struct lay *l, unsigned int node,
 		r->italic = st->italic;
 		r->mono = st->mono;
 		r->font_face = st->font_face;
+		r->transform_scale = st->transform_scale;
+		r->scale_x = st->scale_x;
+		r->scale_y = st->scale_y;
+		r->rotate_x100 = st->rotate_x100;
+		r->origin_x = st->origin_x;
+		r->origin_y = st->origin_y;
+		r->origin_x_kind = st->origin_x_kind;
+		r->origin_y_kind = st->origin_y_kind;
 		r->underline = 0;
 	}
 	if (node < BR_MAX_NODES) {
@@ -4372,7 +4557,10 @@ static void layout_block(struct lay *l, unsigned int node,
 		int rbr = css_radius(st, 2, box.w, box.h);
 		int rbl = css_radius(st, 3, box.w, box.h);
 
-		if (rtl || rtr || rbr || rbl) {
+		if (st->transform_scale) {
+			if (st->has_bg)
+				fill_transformed_rect(l->ui, box, st->bg, st);
+		} else if (rtl || rtr || rbr || rbl) {
 			if (st->has_bg) {
 				int bw = st->border_w[0];
 

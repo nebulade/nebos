@@ -17,13 +17,14 @@ Serve this directory from the host and open it on the board:
   browser http://<host>:8000/            # board
   browser http://10.0.2.2:8000/         # QEMU with -netdev user
 
-Status: 010-038 and 030a pass.  036a needs the POST echo server:
+Status: 010-039 and 030a pass.  036a needs the POST echo server:
 
   python3 testdata/browser/compat/post_server.py
   browser /floppy1/036a.htm      # action is http://10.0.2.2:8765/echo
 
-Still missing from the ladder: the rest of transform (scale/rotate),
-sticky bottom/container clamping, and calc() beyond widths.
+Still missing from the ladder: 3D/perspective transforms, transformed
+text/descendants, sticky bottom/container clamping, and calc() beyond
+widths.
 
 Rules for new pages:
   - one behaviour per page;

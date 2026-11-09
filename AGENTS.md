@@ -821,15 +821,16 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `width`/`height` with `min`/`max` and `box-sizing: border-box`,
   `margin: 0 auto`, `calc(percent ± px)`, `white-space: nowrap`,
   `position: relative`/`absolute`/`fixed`/`sticky`, `right`/`bottom`,
-  `z-index`, `transform: translate`, flex rows with `justify-content`/
-  `align-items`, two-column grids, table colspan and percentage columns,
-  and basic `float: left/right` columns.
+  `z-index`, `transform: translate`/`scale`/`rotate` with
+  `transform-origin` (paint-time box and inline-image transforms), flex rows
+  with `justify-content`/`align-items`, two-column grids, table colspan and
+  percentage columns, and basic `float: left/right` columns.
   `@media (min-width/max-width)` blocks are evaluated against the browser
   canvas width when the page is parsed; `@import`/`@keyframes` are skipped.
   `@font-face` loads one regular TTF per family from a local path or HTTP URL
   (the browser fetches remote faces before layout).  The compatibility
   ladder is `testdata/browser/compat/`
-  (`make compat-serve`); pages 010–038 and 030a pass (036a needs the
+  (`make compat-serve`); pages 010–039 and 030a pass (036a needs the
   POST echo server).  Inline
   `<svg>` subtrees and closed `<details>` are skipped (not renderable), and
   `<video>` gets a placeholder box.  The default page canvas follows
@@ -1546,8 +1547,10 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     than computed style.  Libraries that need those APIs (jQuery plugins
     beyond Bootstrap's tooltip, Angular apps that use `$http`) still log
     errors even though the static page renders.  CSS also lacks multiple
-    background layers, `background-attachment`, the rest of `transform`
-    (`translate` only), sticky beyond the top edge, border-radius clipping
+    background layers, `background-attachment`, 3D/perspective transforms
+    and transformed text/descendants (`scale`/`rotate` paint the element box
+    and inline images; layout geometry is unchanged), sticky beyond the top
+    edge, border-radius clipping
     of descendant content, gradients/box-shadow/transitions (a gradient
     background falls back to its last solid colour), or CSS `color-mix`.
     A non-uniform `background-size` uses the width scale for both axes.
