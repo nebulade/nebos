@@ -8,6 +8,7 @@
 #include "net.h"
 #include "process.h"
 #include "r8168.h"
+#include "rndis.h"
 #include "tcp.h"
 static const struct netdev *const netdev_drivers[] = {
 	/* e1000e is the active test NIC; the ASIX is kept as the management
@@ -16,6 +17,7 @@ static const struct netdev *const netdev_drivers[] = {
 	&r8168_netdev,
 	&ne2000_netdev,
 	&asix_netdev,
+	&rndis_netdev,
 };
 
 static const struct netdev *active;
@@ -101,15 +103,20 @@ const struct netdev *netdev_mgmt(void)
 	return netdev_active();
 }
 
-/* Called from the ASIX device probe after a successful hotplug
- * enumeration.  The boot-time probe caches a NULL result, so without this a
- * dongle plugged in later would only be usable through `netdev asix`. */
+/* Called from a USB NIC probe after a successful hotplug enumeration.  The
+ * boot-time probe caches a NULL result, so without this a dongle or phone
+ * plugged in later would only be usable through `netdev <name>`. */
 void netdev_hotplug(void)
 {
 	if (active || !probed)
 		return;
 	if (asix_netdev.init() == 0) {
 		active = &asix_netdev;
+		netdev_apply_defaults(active);
+		return;
+	}
+	if (rndis_netdev.init() == 0) {
+		active = &rndis_netdev;
 		netdev_apply_defaults(active);
 	}
 }
@@ -166,7 +173,7 @@ int netdev_select(const char *name)
 			continue;
 		if (active == netdev_drivers[i]) {
 			probed = 1;
-			return 0;
+			return netdev_drivers[i]->init() == 0 ? 0 : -1;
 		}
 		if (netdev_drivers[i]->init() != 0)
 			return -1;
@@ -213,5 +220,5 @@ void program_netdev_main(const char *arg)
 	if (mgmt && mgmt != netdev_active())
 		print_netdev("mgmt   ", mgmt);
 	if (!(arg && *arg))
-		io_putstr("netdev: use netdev asix|e1000e|r8168|ne2000\n");
+		io_putstr("netdev: use netdev asix|rndis|e1000e|r8168|ne2000\n");
 }

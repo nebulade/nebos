@@ -741,6 +741,14 @@ int usb_bulk_in(unsigned int ctrl, unsigned int addr, unsigned int ep,
 					    mps, buf, len);
 }
 
+int usb_bulk_supported(unsigned int ctrl)
+{
+	if (ctrl >= n_usb_ctrls)
+		return 0;
+	return usb_ctrls[ctrl].ops->bulk_in != 0 &&
+	       usb_ctrls[ctrl].ops->bulk_out != 0;
+}
+
 int usb_scan(usb_probe_fn probe)
 {
 	unsigned int c, p;

@@ -55,6 +55,10 @@ int usb_bulk_out(unsigned int ctrl, unsigned int addr, unsigned int ep,
 int usb_bulk_in(unsigned int ctrl, unsigned int addr, unsigned int ep,
 		unsigned int mps, unsigned char *buf, unsigned int len);
 
+/* 1 when the controller behind `ctrl` implements both bulk directions.
+ * UHCI/OHCI do not, so device drivers that need bulk must check this. */
+int usb_bulk_supported(unsigned int ctrl);
+
 /* Device-level probe for drivers that do not use HID interfaces (the
  * USB Ethernet and mass-storage drivers parse the whole configuration
  * themselves).  Return 1 when the device was claimed.  Several probes may

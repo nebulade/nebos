@@ -21,6 +21,7 @@
 #include "power.h"
 #include "process.h"
 #include "ramfs.h"
+#include "rndis.h"
 #include "sched.h"
 #include "thermal.h"
 #include "timer.h"
@@ -451,6 +452,7 @@ void kernel_main(void)
 	 * watcher in the WM loop. */
 	asix_register();
 	usbmsc_register();
+	rndis_register();
 	usbhid_init();
 	boot_trace("usb");
 	vga_shadow_init();

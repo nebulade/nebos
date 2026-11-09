@@ -138,9 +138,21 @@
 			<code>struct netdev</code> drivers; the first one whose probe succeeds
 			becomes active. All drivers are polled and share the same transmit,
 			receive, register-dump and reset interface. <code>netdev</code> with
-			no argument shows the active driver; <code>netdev asix</code> switches
-			to a named one, leaving the current driver untouched if the probe
-			fails.
+			no argument shows the active driver; <code>netdev rndis</code> or
+			<code>netdev asix</code> switches to a named one, leaving the current
+			driver untouched if the probe fails.
+		</p>
+		<p>
+			<span class="file">rndis.c</span> is the USB tethering path, not a
+			WiFi driver: an Android phone (or QEMU's <code>usb-net</code>) is
+			parsed for an RNDIS control/data interface pair, initialized with
+			RNDIS INIT/QUERY/SET messages, and then presented as an ordinary
+			Ethernet NIC. <code>netdev rndis</code> selects it and
+			<code>dhcp</code> obtains the phone's tethering address. QEMU has no
+			phone dependency: <code>make run-rndis</code> boots with
+			<code>qemu-xhci</code> and <code>usb-net</code> on slirp. RNDIS only;
+			CDC-ECM/NCM, IPv6 and automatic DHCP after a hotplug are not
+			implemented.
 		</p>
 		<div class="table-wrap">
 			<table>
@@ -152,6 +164,7 @@
 					<tr><td><span class="file">r8168.c</span></td><td>RTL8111/8168</td><td>PCIe MMIO</td><td>C+ mode, 64-entry RX ring, polled.</td></tr>
 					<tr><td><span class="file">ne2000.c</span></td><td>RTL8029</td><td>ISA / QEMU PCI</td><td>Simple DP8390 path used by <code>make run-net</code>.</td></tr>
 					<tr><td><span class="file">asix.c</span></td><td>AX88772</td><td>USB bulk</td><td>Runs over the USB core; usable on EHCI/xHCI dongles.</td></tr>
+					<tr><td><span class="file">rndis.c</span></td><td>Android USB tethering, QEMU <code>usb-net</code></td><td>USB control + bulk</td><td>RNDIS INIT/QUERY/packet filter; presents the phone's tethering link as an Ethernet netdev.</td></tr>
 				</tbody>
 			</table>
 		</div>
@@ -355,7 +368,7 @@
 		<h2>Source map</h2>
 		<ul class="filelist">
 			<li><code>netdev.c</code>, <code>netdev.h</code> — registry</li>
-			<li><code>e1000e.c</code>, <code>r8168.c</code>, <code>ne2000.c</code>, <code>asix.c</code></li>
+			<li><code>e1000e.c</code>, <code>r8168.c</code>, <code>ne2000.c</code>, <code>asix.c</code>, <code>rndis.c</code></li>
 			<li><code>net.c</code>, <code>net.h</code> — ARP cache/ICMP/UDP/IP</li>
 			<li><code>netcore.c</code>, <code>netcore.h</code> — shared receive pump and IRQ helpers</li>
 			<li><code>dhcp.c</code>, <code>dns.c</code>, <code>ntp.c</code></li>

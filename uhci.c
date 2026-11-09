@@ -69,7 +69,10 @@ struct uhci_qh {
 	unsigned int element;
 } __attribute__((aligned(16)));
 
-#define UHCI_NUM_TD 16
+/* Control transfers are built from SETUP + one TD per max-packet chunk +
+ * STATUS in this fixed array.  32 entries cover a full 2 KB descriptor read
+ * at 64-byte packets (and the RNDIS 1 KB control/config buffers). */
+#define UHCI_NUM_TD 32
 
 /* Frame list lives in low memory (below the kernel at 0x7E00) to avoid
    bloating the kernel's BSS past its link-time budget (see kernel.ld). It
@@ -351,6 +354,8 @@ static int control_transfer(unsigned int dev_addr, unsigned int mps,
 		return -1;
 	if (mps == 0 || mps > 64)
 		mps = 64;
+	if (len > (UHCI_NUM_TD - 2) * mps)
+		return -1;
 
 	for (i = 0; i < 8; i++)
 		setup_buf[i] = setup[i];

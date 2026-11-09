@@ -83,7 +83,7 @@
 					<tr><td>SATA</td><td><span class="file">ahci.c</span></td><td>PCI AHCI MMIO</td><td>Polled, READ/WRITE DMA EXT</td></tr>
 					<tr><td>eMMC</td><td><span class="file">sdhci.c</span></td><td>Intel Braswell SDHCI, PCI <code>00:10.0</code> (<code>8086:2294</code>)</td><td>Polled PIO, 1-bit/25 MHz; no DMA/IRQ</td></tr>
 					<tr><td>USB</td><td><span class="file">usb.c</span> + <span class="file">uhci.c</span> <span class="file">ohci.c</span> <span class="file">ehci.c</span> <span class="file">xhci.c</span></td><td>PCI I/O ports or MMIO</td><td>Polled; hotplug watcher in the WM loop</td></tr>
-					<tr><td>Network</td><td><span class="file">e1000e.c</span> <span class="file">r8168.c</span> <span class="file">ne2000.c</span> <span class="file">asix.c</span></td><td>PCI or USB</td><td>Polled, one active receiver</td></tr>
+					<tr><td>Network</td><td><span class="file">e1000e.c</span> <span class="file">r8168.c</span> <span class="file">ne2000.c</span> <span class="file">asix.c</span> <span class="file">rndis.c</span></td><td>PCI or USB</td><td>Polled, one active receiver</td></tr>
 					<tr><td>PS/2</td><td><span class="file">mouse.c</span>, <span class="file">io.c</span></td><td>i8042</td><td>IRQ 1 keyboard, IRQ 12 mouse; polling fallback</td></tr>
 					<tr><td>Touchpad</td><td><span class="file">i2c.c</span>, <span class="file">touchpad.c</span>, <span class="file">touchpad_gesture.c</span></td><td>LPSS DesignWare I2C, slave <code>0x15</code></td><td>Polled input register every 25 ms; software tap and two-finger scroll gestures; no GPIO interrupt driver</td></tr>
 					<tr><td>Serial</td><td><span class="file">serial.c</span></td><td>16550 UART, COM1</td><td>IRQ 4 ring buffer + polled transmitter</td></tr>
@@ -321,6 +321,21 @@
 			live image into RAM first and then writes the target, so slow eMMC
 			writes cannot leave the USB source idle between chunks.
 		</p>
+
+		<h3>USB tethering</h3>
+		<p>
+			<span class="file">rndis.c</span> is another device-level probe. It
+			scans every configuration for an RNDIS control function
+			(<code>02/02/FF</code>, <code>E0/01/03</code> or an <code>EF</code>
+			variant) and a data interface with bulk endpoints, selects that
+			configuration, then sends RNDIS INIT/QUERY/packet-filter messages
+			over the control interface. Ethernet frames travel in 44-byte RNDIS
+			packet headers on the bulk pair, so the existing IPv4 stack sees a
+			normal netdev named <code>rndis</code>. This is Android USB
+			tethering, not WiFi; QEMU's full-speed <code>usb-net</code> device is
+			the test target (<code>make run-rndis</code>). CDC-ECM/NCM and the
+			RNDIS interrupt notification endpoint are not implemented.
+		</p>
 	</section>
 
 	<section id="hid">
@@ -515,6 +530,7 @@
 			<li><code>usb.c</code>, <code>usb_hcd.h</code> — USB core</li>
 			<li><code>uhci.c</code>, <code>ohci.c</code>, <code>ehci.c</code>, <code>xhci.c</code></li>
 			<li><code>usbmsc.c</code>, <code>usbmsc.h</code> — USB BOT/SCSI mass storage</li>
+			<li><code>rndis.c</code>, <code>rndis.h</code> — USB RNDIS tethering</li>
 			<li><code>install.c</code> — live-image clone installer</li>
 			<li><code>usbhid.c</code>, <code>mouse.c</code>, <code>io.c</code> — input</li>
 			<li><code>i2c.c</code>, <code>i2c.h</code> — DesignWare/LPSS I2C master</li>

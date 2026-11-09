@@ -61,6 +61,7 @@ make run-uhci   # like `make run` but with a UHCI controller + USB mouse
 make run-ehci   # EHCI + UHCI companion: high-speed storage on EHCI, HID on UHCI
 make run-ehci-asix # pass through a real ASIX AX88772 dongle on EHCI
 make run-net    # like `make run` + a PCI NE2000 NIC on QEMU's user network (slirp; DHCP/DNS/NAT)
+make run-rndis  # xHCI + QEMU usb-net RNDIS tethering device on slirp (rndis netdev)
 make run-ahci   # like `make run` + an ICH9 AHCI controller and a 512 MB SATA disk (sata0)
 make uefi       # build BOOTX64.EFI and the dual-boot usb-efi.img
 make run-uefi   # boot usb-efi.img under OVMF (x86-64 UEFI; serial log in /tmp/opencode)
@@ -529,11 +530,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   global MAC reset while the link is up, because the PCH/ME wedges on the
   CTRL_RST access), `r8168.c`
   RTL8111/8168 (PCIe, polled, C+ mode, 64-entry RX ring), `ne2000.c`
-  RTL8029 (QEMU/ISA) and `asix.c` AX88772 USB Ethernet (bulk over the USB
-  core, so an EHCI/xHCI dongle is usable).  `netdev [name]` is a kernel
-  command that shows the active driver or switches it (`netdev asix`,
-  `netdev e1000e`, ...); it calls the selected driver's probe and leaves the
-  current driver untouched on failure.  `net.c` — ARP + ICMP echo, IPv4/UDP
+  RTL8029 (QEMU/ISA), `asix.c` AX88772 USB Ethernet (bulk over the USB
+  core, so an EHCI/xHCI dongle is usable) and `rndis.c` USB RNDIS tethering
+  (Android phones and QEMU `usb-net`; device-level config scan, RNDIS
+  INIT/QUERY/packet-filter, 44-byte packet header and an Ethernet netdev).
+  `netdev [name]` is a kernel command that shows the active driver or
+  switches it (`netdev rndis`, `netdev asix`, `netdev e1000e`, ...); it calls
+  the selected driver's probe and leaves the current driver untouched on
+  failure.  `net.c` — ARP + ICMP echo, IPv4/UDP
   send + parse helpers,
   shared ARP resolution (`net_arp_resolve`) and routing (`net_next_hop`), frame
   decode, `net_checksum()`/`net_checksum_tcp()`.  `dhcp.c` — minimal DHCP client
@@ -1786,3 +1790,18 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     leaves the target untouched, while a target-write failure can leave it
     incomplete (the MBR is written last).  IDE, SATA and eMMC sources work
     without USB, but a target smaller than the image is refused.
+
+33. USB tethering is RNDIS only (`rndis.c`): Android phones and QEMU
+    `usb-net` work, but CDC-ECM/CDC-NCM (many iPhones and some Android
+    builds), IPv6, multiple phones and the RNDIS interrupt status endpoint
+    are not implemented.  The notification endpoint is ignored because
+    responses are polled on the control channel; a phone that insists on
+    `RESPONSE_AVAILABLE` needs an interrupt-slot allocator.  A hotplugged
+    phone becomes the active NIC but does not run DHCP automatically; use
+    `netdev rndis` and then `dhcp`.  Bulk transfers exist only on EHCI/xHCI;
+    each bulk-IN transfer is capped at 2 KB and messages are reassembled in
+    a 4 KB stream (a partial message larger than that is dropped).
+    `net_stop()` only clears software state: it cannot cancel an already
+    armed bulk-IN transfer, so kexec relies on the next USB controller reset.
+    QEMU's `usb-net` is full-speed, so `make run-rndis` exercises full-speed
+    bulk on xHCI rather than the phone's high-speed path.
