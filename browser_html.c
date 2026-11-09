@@ -6766,6 +6766,18 @@ void br_style_for(struct br_doc *d, unsigned int node,
 		break;
 	}
 
+	/* Legacy bgcolor attributes (tables/cells/body) are presentational
+	 * hints; author CSS still wins because it is applied below. */
+	{
+		unsigned short bgc;
+		const char *bga = br_find_attr(d, node, "bgcolor");
+
+		if (bga && parse_color(bga, s_len(bga), &bgc)) {
+			out->bg = bgc;
+			out->has_bg = 1;
+		}
+	}
+
 	/* presentational <font color>: author CSS below still wins */
 	if (d->nodes[node].color_off) {
 		unsigned short c;

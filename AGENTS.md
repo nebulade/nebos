@@ -811,7 +811,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   the browser both use it.  `browser_html.c/h` is a tolerant HTML tree + the
   CSS subset: external `<link rel=stylesheet>` sheets (in document order,
   inline `<style>` last), tag/class/id and descendant/child selectors,
-  colours/`rgba()`, solid backgrounds and `background-image` with
+  colours/`rgba()`, legacy `bgcolor` attributes, solid backgrounds and
+  `background-image` with
   `repeat`/`position`/`size` (`auto` keeps the legacy stretch, `cover` and
   `contain` scale the image), plus the `background` shorthand URL,
   font size (`px`/`%`/`em`/`rem`, resolved against the parent for `em`/`%`),
@@ -831,7 +832,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `@font-face` loads one regular TTF per family from a local path or HTTP URL
   (the browser fetches remote faces before layout).  The compatibility
   ladder is `testdata/browser/compat/`
-  (`make compat-serve`); pages 010–044 and 030a pass (036a needs the
+  (`make compat-serve`); pages 010–045 and 030a pass (036a needs the
   POST echo server).  Inline
   `<svg>` subtrees and closed `<details>` are skipped (not renderable), and
   `<video>` gets a placeholder box.  The default page canvas follows
