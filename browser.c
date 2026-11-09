@@ -176,7 +176,8 @@ struct lay_run {
 	signed short dy;       /* inline image vertical offset */
 	unsigned short iw, ih;
 	unsigned short w;
-	unsigned char font_px, bold, italic, mono, underline, font_face;
+	unsigned char font_px, bold, italic, mono, underline, strike;
+	unsigned char overline, font_face;
 	unsigned char transform_scale;
 	unsigned char origin_x_kind, origin_y_kind;
 	signed short scale_x, scale_y, rotate_x100;
@@ -392,7 +393,7 @@ static struct hit hits[HIT_MAX];
 static int nhits;
 
 static unsigned short block_h[BR_MAX_NODES];
-static char li_marker[BR_MAX_NODES][6];
+static char li_marker[BR_MAX_NODES][12];
 
 /* one connection object; the browser fetches one resource at a time */
 
@@ -3598,15 +3599,19 @@ static struct br_style base_style(void)
 	for (int i = 0; i < 4; i++) {
 		s.border_c[i] = 0;
 		s.border_w[i] = 0;
+		s.border_s[i] = BR_BORDER_SOLID;
 	}
 	s.font_px = 16;
 	s.bold = 0;
 	s.italic = 0;
 	s.mono = 0;
 	s.underline = 0;
+	s.strike = 0;
+	s.overline = 0;
 	s.align = BR_ALIGN_LEFT;
 	s.display = BR_DISPLAY_BLOCK;
 	s.no_bullet = 0;
+	s.list_style = BR_LIST_AUTO;
 	s.uppercase = 0;
 	s.width_kind = s.max_width_kind = s.min_width_kind = 0;
 	s.height_kind = s.min_height_kind = s.max_height_kind = 0;
@@ -3686,6 +3691,37 @@ static int css_size(unsigned char kind, int val, int base)
 	return -1;
 }
 
+static void draw_border_side(struct ngui *ui, int x, int y, int len,
+			     int thick, int horizontal, unsigned short color,
+			     unsigned char style)
+{
+	int pos;
+
+	if (len <= 0 || thick <= 0)
+		return;
+	if (style != BR_BORDER_DASHED && style != BR_BORDER_DOTTED) {
+		if (horizontal)
+			ngui_fill_rect(ui, (struct ngui_rect){
+				x, y, len, thick}, color);
+		else
+			ngui_fill_rect(ui, (struct ngui_rect){
+				x, y, thick, len}, color);
+		return;
+	}
+	for (pos = 0; pos < len; pos += style == BR_BORDER_DASHED ? 7 : 5) {
+		int seg = len - pos;
+
+		if (seg > (style == BR_BORDER_DASHED ? 4 : 2))
+			seg = style == BR_BORDER_DASHED ? 4 : 2;
+		if (horizontal)
+			ngui_fill_rect(ui, (struct ngui_rect){
+				x + pos, y, seg, thick}, color);
+		else
+			ngui_fill_rect(ui, (struct ngui_rect){
+				x, y + pos, thick, seg}, color);
+	}
+}
+
 static void draw_border_box(struct ngui *ui, struct ngui_rect r,
 			    const struct br_style *st)
 {
@@ -3705,22 +3741,18 @@ static void draw_border_box(struct ngui *ui, struct ngui_rect r,
 		return;
 	}
 	if (top)
-		ngui_fill_rect(ui, (struct ngui_rect){r.x, r.y, r.w, top},
-			       st->border_c[0]);
+		draw_border_side(ui, r.x, r.y, r.w, top, 1,
+				 st->border_c[0], st->border_s[0]);
 	if (bottom)
-		ngui_fill_rect(ui, (struct ngui_rect){r.x,
-						      r.y + r.h - bottom,
-						      r.w, bottom},
-			       st->border_c[2]);
+		draw_border_side(ui, r.x, r.y + r.h - bottom, r.w, bottom, 1,
+				 st->border_c[2], st->border_s[2]);
 	if (left)
-		ngui_fill_rect(ui, (struct ngui_rect){r.x, r.y + top, left,
-						      r.h - top - bottom},
-			       st->border_c[3]);
+		draw_border_side(ui, r.x, r.y + top, r.h - top - bottom,
+				 left, 0, st->border_c[3], st->border_s[3]);
 	if (right)
-		ngui_fill_rect(ui, (struct ngui_rect){r.x + r.w - right,
-						      r.y + top, right,
-						      r.h - top - bottom},
-			       st->border_c[1]);
+		draw_border_side(ui, r.x + r.w - right, r.y + top,
+				 r.h - top - bottom, right, 0,
+				 st->border_c[1], st->border_s[1]);
 }
 
 static void transform_origin(const struct br_style *st, int w, int h,
@@ -4201,6 +4233,17 @@ static void flush_line(struct lay *l)
 						(struct ngui_rect){x,
 						 ry + run_ascent(l->ui, r) + 2,
 						 w, 1}, r->color);
+				if (r->strike)
+					ngui_fill_rect(l->ui,
+						(struct ngui_rect){x,
+						 ry + run_ascent(l->ui, r) -
+						 (r->font_px > 3 ?
+						  r->font_px / 3 : 1),
+						 w, 1}, r->color);
+				if (r->overline)
+					ngui_fill_rect(l->ui,
+						(struct ngui_rect){x, ry,
+						 w, 1}, r->color);
 			}
 			if (r->form || r->href) {
 				if (nhits < HIT_MAX) {
@@ -4295,6 +4338,8 @@ static void add_run(struct lay *l, unsigned short off, unsigned short len,
 		/* A control with its own background is a button, not body copy;
 		 * an inherited link underline would strike through the fill. */
 		r->underline = st->underline && !st->has_bg;
+		r->strike = st->strike && !st->has_bg;
+		r->overline = st->overline && !st->has_bg;
 		r->w = (unsigned short)w;
 		if (r->has_lit)
 			r->w = (unsigned short)run_text_width(
@@ -4673,6 +4718,59 @@ static int list_index(unsigned int parent, unsigned int node)
 		if (doc.nodes[i].tag == BR_TAG_LI)
 			n++;
 	return (int)n + 1;
+}
+
+static void list_roman(char *m, unsigned int *n, int v, int upper,
+		       unsigned int cap)
+{
+	static const int val[] = { 1000, 900, 500, 400, 100, 90,
+				   50, 40, 10, 9, 5, 4, 1 };
+	static const char *lo[] = { "m", "cm", "d", "cd", "c", "xc",
+				    "l", "xl", "x", "ix", "v", "iv", "i" };
+	static const char *up[] = { "M", "CM", "D", "CD", "C", "XC",
+				    "L", "XL", "X", "IX", "V", "IV", "I" };
+	unsigned int i;
+
+	for (i = 0; i < sizeof(val) / sizeof(val[0]); i++) {
+		while (v >= val[i] && *n + 1 < cap) {
+			const char *s = upper ? up[i] : lo[i];
+
+			while (*s && *n + 1 < cap)
+				m[(*n)++] = *s++;
+			v -= val[i];
+		}
+	}
+}
+
+static void list_marker_text(char *m, unsigned int cap, int style, int idx)
+{
+	unsigned int n = 0;
+
+	if (style == BR_LIST_DISC) {
+		m[n++] = '-';
+	} else if (style == BR_LIST_CIRCLE) {
+		m[n++] = 'o';
+	} else if (style == BR_LIST_SQUARE) {
+		m[n++] = '+';
+	} else if (style == BR_LIST_LOWER_ALPHA ||
+		   style == BR_LIST_UPPER_ALPHA) {
+		if (idx >= 1 && idx <= 26)
+			m[n++] = (char)((style == BR_LIST_UPPER_ALPHA ?
+					 'A' : 'a') + idx - 1);
+		else
+			m[n++] = '?';
+		m[n++] = '.';
+	} else if (style == BR_LIST_LOWER_ROMAN ||
+		   style == BR_LIST_UPPER_ROMAN) {
+		list_roman(m, &n, idx, style == BR_LIST_UPPER_ROMAN, cap);
+		if (n + 1 < cap)
+			m[n++] = '.';
+	} else {
+		s_append_dec(m, &n, (unsigned int)idx, cap);
+		if (n + 1 < cap)
+			m[n++] = '.';
+	}
+	m[n] = '\0';
 }
 
 static void add_form_run(struct lay *l, unsigned int node,
@@ -5430,17 +5528,18 @@ static void layout_block(struct lay *l, unsigned int node,
 			char *m = li_marker[node];
 			if (!m[0]) {
 				unsigned int parent = doc.nodes[node].parent;
-				if (parent &&
-				    doc.nodes[parent].tag == BR_TAG_OL) {
-					int idx = list_index(parent, node);
-					unsigned int n = 0;
-					s_append_dec(m, &n, (unsigned int)idx, 6);
-					s_append(m, &n, ".", 6);
-				} else {
-					s_copy(m, "-", 6);
-				}
+				int style = st->list_style;
+				int idx = parent ? list_index(parent, node) : 1;
+
+				if (style == BR_LIST_AUTO)
+					style = (parent &&
+						 doc.nodes[parent].tag ==
+						 BR_TAG_OL) ?
+						BR_LIST_DECIMAL : BR_LIST_DISC;
+				list_marker_text(m, sizeof(li_marker[node]),
+						 style, idx);
 			}
-			if (l->draw) {
+			if (l->draw && m[0]) {
 				int mw = (int)ngui_text_width_ui(l->ui, m);
 				ngui_text(l->ui, l->left - mw - 6, l->y, m,
 					  st->color);
@@ -7237,6 +7336,7 @@ static int measure_page(int left, int right)
 		img_h[i] = 0;
 		layout_boxes[i].valid = 0;
 	}
+	memset(li_marker, 0, sizeof(li_marker));
 	l->draw = 0;
 	l->ui = &ui;
 	l->left = left;

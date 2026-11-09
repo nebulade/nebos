@@ -62,6 +62,22 @@
 #define BR_ALIGN_CENTER 1
 #define BR_ALIGN_RIGHT  2
 
+/* list-style-type; AUTO follows the parent ul/ol. */
+#define BR_LIST_AUTO        0
+#define BR_LIST_DISC        1
+#define BR_LIST_CIRCLE      2
+#define BR_LIST_SQUARE      3
+#define BR_LIST_DECIMAL     4
+#define BR_LIST_LOWER_ALPHA 5
+#define BR_LIST_UPPER_ALPHA 6
+#define BR_LIST_LOWER_ROMAN 7
+#define BR_LIST_UPPER_ROMAN 8
+#define BR_LIST_NONE        9
+
+#define BR_BORDER_SOLID   0
+#define BR_BORDER_DASHED  1
+#define BR_BORDER_DOTTED  2
+
 enum br_tag {
 	BR_TAG_UNKNOWN = 0,
 	BR_TAG_HTML, BR_TAG_HEAD, BR_TAG_BODY, BR_TAG_TITLE, BR_TAG_STYLE,
@@ -104,6 +120,8 @@ struct br_style {
 	unsigned char mono;
 	unsigned char font_face;    /* 1-based @font-face id, 0 = built-in */
 	unsigned char underline;
+	unsigned char strike;       /* text-decoration: line-through */
+	unsigned char overline;     /* text-decoration: overline */
 	unsigned char align;        /* BR_ALIGN_* */
 	unsigned char display;      /* BR_DISPLAY_* */
 	unsigned char vis_hidden, opacity_hidden, overflow_hidden;
@@ -131,10 +149,12 @@ struct br_style {
 	signed short origin_x, origin_y;
 	unsigned char origin_x_kind, origin_y_kind; /* 0 px, 1 percent */
 	unsigned char no_bullet;    /* list-style: none (inherited) */
+	unsigned char list_style;   /* BR_LIST_* (inherited from ul/ol) */
 	unsigned char list_item;    /* li marker is drawn */
 	unsigned char nowrap;       /* white-space: nowrap (inherited) */
 	unsigned char uppercase;    /* text-transform: uppercase (inherited) */
 	unsigned char border_w[4];  /* top, right, bottom, left */
+	unsigned char border_s[4];  /* BR_BORDER_* per side */
 	/* border-radius in pixels, one entry per corner: TL, TR, BR, BL.
 	 * Percentages are stored as 255 so they clamp to the box half. */
 	unsigned char radius[4];

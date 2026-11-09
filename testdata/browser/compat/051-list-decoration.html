@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>051 list styles and text decoration</title>
+<style>
+  body { background: #ffffff; color: #202020; font-family: sans-serif;
+         margin: 12px; font-size: 18px; }
+  .row { display: flex; gap: 24px; }
+  .row > div { flex-grow: 1; }
+  ul, ol { margin: 0 0 12px 0; padding-left: 28px; }
+  .disc { list-style-type: disc; }
+  .circle { list-style-type: circle; }
+  .square { list-style-type: square; }
+  .none { list-style-type: none; }
+  .alpha { list-style-type: lower-alpha; }
+  .ualpha { list-style-type: upper-alpha; }
+  .roman { list-style-type: lower-roman; }
+  .uroman { list-style-type: upper-roman; }
+  .strike { text-decoration: line-through; }
+  .over { text-decoration: overline; }
+  .both { text-decoration: underline line-through overline; }
+</style>
+</head>
+<body>
+<h1>051 &mdash; list styles and text decoration</h1>
+<div class="row">
+  <div>
+    <ul class="disc"><li>disc one</li><li>disc two</li></ul>
+    <ul class="circle"><li>circle one</li><li>circle two</li></ul>
+    <ul class="square"><li>square one</li><li>square two</li></ul>
+    <ul class="none"><li>no marker one</li><li>no marker two</li></ul>
+  </div>
+  <div>
+    <ol><li>decimal one</li><li>decimal two</li></ol>
+    <ol class="alpha"><li>lower alpha</li><li>lower alpha</li></ol>
+    <ol class="ualpha"><li>upper alpha</li><li>upper alpha</li></ol>
+    <ol class="roman"><li>lower roman</li><li>lower roman</li><li>lower roman</li></ol>
+    <ol class="uroman"><li>upper roman</li><li>upper roman</li><li>upper roman</li></ol>
+  </div>
+</div>
+<p><span class="strike">struck-through text</span> and
+   <span class="over">overlined text</span> and
+   <span class="both">all three lines</span> and <s>the s tag</s>.</p>
+<div style="background: #c8f0c8; color: #000000; padding: 8px; font-size: 18px;">
+  LIST/DECORATION: check the marker shapes and the three lines above.
+</div>
+</body>
+</html>
