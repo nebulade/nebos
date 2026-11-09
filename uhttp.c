@@ -359,11 +359,34 @@ static unsigned int parse_status(const char *line)
 
 /* ---- transport ---- */
 
+/* Send len bytes, split into pieces the transport accepts: one TLS record
+ * carries at most 1024 bytes and SYS_TCP_SEND at most one peer MSS. */
 static int xport_send(struct uhttp *h, const void *buf, unsigned int len)
 {
-	if (h->url.secure)
-		return tls_send(buf, len);
-	return (int)u_syscall2(SYS_TCP_SEND, (int)buf, (int)len);
+	const unsigned char *p = (const unsigned char *)buf;
+	unsigned int chunk;
+
+	if (h->url.secure) {
+		chunk = 1024;
+	} else {
+		int mss = u_syscall0(SYS_TCP_PEER_MSS);
+
+		chunk = mss > 0 ? (unsigned int)mss : 536;
+	}
+	while (len) {
+		unsigned int n = len < chunk ? len : chunk;
+		int rv;
+
+		if (h->url.secure)
+			rv = tls_send(p, n);
+		else
+			rv = (int)u_syscall2(SYS_TCP_SEND, (int)p, (int)n);
+		if (rv != 0)
+			return rv;
+		p += n;
+		len -= n;
+	}
+	return 0;
 }
 
 static int xport_recv(struct uhttp *h, void *buf, unsigned int max,
@@ -613,14 +636,27 @@ static int read_response_head(struct uhttp *h, char *location, int *have_loc)
 		} else if (hdr_match(line, "connection") &&
 			   contains_ci(line, "close")) {
 			h->peer_close = 1;
+		} else if (h->jar && hdr_match(line, "set-cookie")) {
+			char *v = line + 11;    /* past "set-cookie:" */
+
+			while (*v == ' ' || *v == '\t')
+				v++;
+			(void)uhttp_jar_set(h->jar, h->url.host, h->url.path, v);
 		}
+	}
+	/* 1xx/204/304 responses never carry a body; without this a kept-alive
+	 * 204 would be read until the idle timeout. */
+	if ((status >= 100 && status < 200) || status == 204 || status == 304) {
+		h->resp.chunked = 0;
+		h->resp.have_length = 1;
+		h->resp.content_length = 0;
 	}
 	return 0;
 }
 
 static int send_request(struct uhttp *h, unsigned int flags)
 {
-	char req[1024];
+	static char req[UHTTP_REQ_MAX];
 	unsigned int n = 0;
 	int rv;
 
@@ -635,7 +671,21 @@ static int send_request(struct uhttp *h, unsigned int flags)
 	}
 	n = req_app(req, n, sizeof(req), "\r\nUser-Agent: ");
 	n = req_app(req, n, sizeof(req), h->user_agent);
-	n = req_app(req, n, sizeof(req), "\r\nAccept: */*\r\n");
+	n = req_app(req, n, sizeof(req), "\r\nAccept: ");
+	n = req_app(req, n, sizeof(req), h->accept ? h->accept : "*/*");
+	n = req_app(req, n, sizeof(req), "\r\n");
+	if (h->jar) {
+		static char cookie[2048];
+
+		if (uhttp_jar_header(h->jar, h->url.host, h->url.path,
+				     h->url.secure, cookie, sizeof(cookie))) {
+			n = req_app(req, n, sizeof(req), "Cookie: ");
+			n = req_app(req, n, sizeof(req), cookie);
+			n = req_app(req, n, sizeof(req), "\r\n");
+		}
+	}
+	if (h->extra_headers)
+		n = req_app(req, n, sizeof(req), h->extra_headers);
 	if (flags & UHTTP_GZIP)
 		n = req_app(req, n, sizeof(req), "Accept-Encoding: gzip\r\n");
 	if (h->body_len) {
@@ -651,7 +701,9 @@ static int send_request(struct uhttp *h, unsigned int flags)
 		      "Connection: keep-alive\r\n\r\n" :
 		      "Connection: close\r\n\r\n");
 
-	if ((int)n > u_syscall0(SYS_TCP_PEER_MSS))
+	/* req_app stops one byte short of the end: a full buffer means the
+	 * request was truncated. */
+	if (n + 1 >= sizeof(req))
 		return UHTTP_ERR_TOOLONG;
 	rv = xport_send(h, req, n);
 	if (rv != 0)

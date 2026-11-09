@@ -1376,6 +1376,31 @@ static void input_scroll_to_cursor(struct ngui *ui, struct ngui_input *in,
 		in->scroll = in->len;
 }
 
+/* Secret fields are measured and painted from a '*' mask: the real text is
+ * swapped out for everything except the edit loop, so the caret, selection
+ * and click positions all follow the masked width. */
+static char secret_save[NGUI_INPUT_MAX];
+
+static void secret_mask(struct ngui_input *in)
+{
+	unsigned int i;
+
+	for (i = 0; i <= in->len && i < NGUI_INPUT_MAX; i++) {
+		secret_save[i] = in->text[i];
+		in->text[i] = i < in->len ? '*' : '\0';
+	}
+}
+
+static void secret_unmask(struct ngui_input *in)
+{
+	unsigned int i;
+
+	for (i = 0; i <= in->len && i < NGUI_INPUT_MAX; i++) {
+		in->text[i] = secret_save[i];
+		secret_save[i] = 0;
+	}
+}
+
 int ngui_text_input(struct ngui *ui, unsigned int id, struct ngui_rect r,
 		    struct ngui_input *in)
 {
@@ -1395,6 +1420,8 @@ int ngui_text_input(struct ngui *ui, unsigned int id, struct ngui_rect r,
 	if (inner.h < 1)
 		inner.h = 1;
 	avail = inner.w;
+	if (in->secret)
+		secret_mask(in);
 
 	if (in->disabled) {
 		/* A field that became disabled while focused gives the focus
@@ -1447,13 +1474,24 @@ int ngui_text_input(struct ngui *ui, unsigned int id, struct ngui_rect r,
 		in->dragging = 0;
 
 	if (focused) {
+		if (in->secret)
+			secret_unmask(in);
 		while ((k = ngui_key(ui)) != 0) {
+			if (in->secret) {
+				/* No word boundaries inside a password. */
+				if (k == NGUI_KEY_CTRL_LEFT)
+					k = NGUI_KEY_HOME;
+				else if (k == NGUI_KEY_CTRL_RIGHT)
+					k = NGUI_KEY_END;
+			}
 			if (k == '\n' || k == '\r') {
 				result |= NGUI_INPUT_SUBMIT;
 				break;
 			}
 			if (k == NGUI_KEY_ESC || k == NGUI_KEY_TAB) {
 				result |= NGUI_INPUT_CANCEL;
+				if (k == NGUI_KEY_TAB)
+					result |= NGUI_INPUT_NEXT;
 				ui->focus = 0;
 				break;
 			}
@@ -1516,6 +1554,8 @@ int ngui_text_input(struct ngui *ui, unsigned int id, struct ngui_rect r,
 				changed = 1;
 			}
 		}
+		if (in->secret)
+			secret_mask(in);
 	}
 
 	ngui_fill_rect(ui, r, focused ? ui->theme.panel_alt : ui->theme.panel);
@@ -1555,6 +1595,8 @@ int ngui_text_input(struct ngui *ui, unsigned int id, struct ngui_rect r,
 				       ui->theme.accent);
 	}
 	ngui_pop_clip(ui);
+	if (in->secret)
+		secret_unmask(in);
 
 	if (changed)
 		result |= NGUI_INPUT_CHANGED;

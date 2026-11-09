@@ -12,13 +12,15 @@
 #define UHTTP_H
 
 #include "ucmd_lib.h"
+#include "uhttp_cookie.h"
 
 #define UHTTP_HOST_MAX       128
-#define UHTTP_PATH_MAX       512
-#define UHTTP_LOC_MAX        640
-#define UHTTP_LINE_MAX       320
+#define UHTTP_PATH_MAX       1024   /* path + query (OIDC URLs are long) */
+#define UHTTP_LOC_MAX        1280
+#define UHTTP_LINE_MAX       1536   /* Location / Set-Cookie header lines */
 #define UHTTP_READER_MAX     2048
-#define UHTTP_MAX_REDIRECTS  5
+#define UHTTP_REQ_MAX        4096   /* request line + headers */
+#define UHTTP_MAX_REDIRECTS  8
 #define UHTTP_IDLE_TIMEOUT_MS  10000
 #define UHTTP_TOTAL_TIMEOUT_MS 60000
 
@@ -79,6 +81,12 @@ struct uhttp {
 	const char *body;          /* request body for POST */
 	unsigned int body_len;
 	const char *content_type;
+	/* Optional cookie jar: every Set-Cookie (redirects included) is stored
+	 * and matching cookies are sent with each request and redirect hop.
+	 * The jar outlives the connection, so reconnects keep the session. */
+	struct uhttp_jar *jar;
+	const char *accept;        /* Accept header; NULL means star/star */
+	const char *extra_headers; /* verbatim "Name: value\r\n" lines */
 
 	unsigned char buf[UHTTP_READER_MAX];
 	unsigned int len, pos;

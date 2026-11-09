@@ -81,6 +81,8 @@ make test-mujs  # host smoke test for the vendored MuJS engine
 make test-font  # host TrueType parser/rasterizer specimen test
 make test-font-asan  # ASan/UBSan variant
 make test-touchpad  # host tests for the contact gesture engine
+make test-chat  # host tests: JSON parser, cookie jar, chat login parsers (ASan)
+make test-chat-e2e  # QEMU + tools/mock_chat.py chat end-to-end (CHAT_E2E=--totp...)
 make compat-serve  # serve the browser A/B ladder on port 8000
 make fonts      # regenerate fonts/*.ttf with pyftsubset + system fonts
 make clean
@@ -311,6 +313,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   The right-aligned date/time text is itself a click target: `draw_bar()`
   records its rectangle, the pointer highlights it, and a click spawns
   `/ramfs/bin/settime` (the `Clock` launcher still opens the analog clock).
+  The last launcher, `Chat`, spawns `/ramfs/bin/chat`; `WM_BTN_END_X`
+  (`wm_abi.h`) is the launchers' right edge, and the bar notice and the
+  right-aligned status never draw left of it.
   `terminal.c` keeps the privileged kernel command
   registry for the ring-3 terminal (`SYS_SPAWN_KCMD` / `term_kcmd_spawn`),
   but the kernel terminal entry/shell and the cell-window ABI are gone.
@@ -354,7 +359,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   Ctrl+Delete/Ctrl+Backspace word deletion and Ctrl+A select-all; typing or
   Backspace/Delete replaces a selection.  At the
   end of the line Ctrl+Delete removes the word before the caret instead of
-  doing nothing.
+  doing nothing.  A field with `secret` set is measured and painted from a
+  `*` mask (the real text is swapped back only for the edit loop, so caret,
+  selection and clicks follow the mask); Tab returns `NGUI_INPUT_NEXT` with
+  `NGUI_INPUT_CANCEL` so forms move the focus themselves.  `NGUI_INPUT_MAX`
+  is 512 (511 characters).
 - **Graphics**: `vga.c/h`, `vga_copy.S`, `blit.c/h`, `gpu.c`, `ati.c`, `nvidia.c`,
   `nv50.c`, `pci.h` — VESA LFB + shadow buffer.  Drawing goes into a
   `struct surface` render target: `vga_target()` is the screen's shadow buffer
@@ -843,8 +852,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   copy, then `BROWSER` on `root.img`/IDE/SATA fat mounts.  The launcher
   forwards its argument and cwd.
   `uhttp.c/h` is the shared ring-3 HTTP client extracted from curl: URL
-  parsing/resolution, redirects, chunked decoding, timeouts and TLS; curl and
-  the browser both use it.  `browser_html.c/h` is a tolerant HTML tree + the
+  parsing/resolution, redirects, chunked decoding, timeouts and TLS; curl,
+  the browser and chat use it.  `browser_html.c/h` is a tolerant HTML tree + the
   CSS subset: external `<link rel=stylesheet>` sheets (in document order,
   inline `<style>` last), tag/class/id and descendant/child selectors,
   colours/`rgba()`, legacy `bgcolor` attributes, solid backgrounds and
@@ -963,6 +972,43 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   loads FAT ELFs through `kmalloc` now (the old 16 KB `fat_load_buf` is gone)
   and wraps the load in `sys_fs_enter/exit`,
   since the floppy needs IRQ 6.
+- **Chat client**: `ucmd_chat.c` (`chat [config-path]`, top-bar `Chat`
+  button) is a native Cloudron Chat client on ngui: channel/DM sidebar with
+  unread badges, presence dots and previews; a timeline with initial-letter
+  avatars, author grouping, UTC times, day headers, reply snippets and an
+  attachments/thread/reaction line; a composer; browse/join and new-DM
+  pickers.  It talks to the Chat REST API (`/api/me`, `/api/channels`,
+  `/api/dms`, `/api/channels/public`, `/api/users`, messages with
+  `?limit=50`, `&before=` and `&after=`, POST messages with a `clientId`,
+  `/read`, `/join`, `/api/dms`) through one `struct uhttp` with a cookie
+  jar.  No WebSocket: the open conversation is polled every 2 s (5 s
+  unfocused), the directory every 12 s (20 s), polling waits 1 s after
+  input, and errors back off 2/5/10/30 s.  An open TCP socket pauses the
+  netkexec watcher (`tcp_client_count()`), so keep-alive is kept only while
+  the window is focused and the user was active in the last 30 s.  Up to
+  240 messages are held (Latin-1 bodies up to 4 KB via a UTF-8 mapping with
+  ASCII stand-ins for common typography/emoji); the response buffer is
+  512 KB and the JSON pool 16384 nodes, all from the libc heap.
+  `chat_login.c/h` is the native login: `GET /auth/login` (follows to the
+  Cloudron OIDC `/openid/interaction/<uid>` page), the page's
+  `cloudron-config` JSON `submitUrl`, `POST {"username","password",
+  "totpToken"}` (401 / `twoFactorRequired`+`totpRequired` / passkey-only /
+  `redirectTo`), then following `redirectTo` to `/auth/callback` (a consent
+  interaction is auto-confirmed) and validating with `/api/me`.  External
+  SSO and passkey accounts use the pasted-cookie screen.  The password is
+  wiped after each attempt and never stored; the Chat host's cookie header
+  and the server go to `/share/chat.cfg` (or the given path) and are
+  re-saved when the server rolls the cookie.  `uhttp_cookie.c/h` is the jar
+  (24 host-only cookies, Path prefix match, Secure, Max-Age/1970-Expires
+  deletion); uhttp stores every `Set-Cookie` (redirects too), sends matching
+  cookies on each hop, splits requests/bodies into 1024-byte TLS records or
+  MSS-sized TCP sends, takes `accept`/`extra_headers`, follows up to 8
+  redirects with 1 KB paths and 1.5 KB header lines, and treats 1xx/204/304
+  as bodyless.  `ujson.c/h` is the arena JSON DOM parser (caller-owned node
+  and string pools, \uXXXX/surrogates to UTF-8, depth 48).  Host tests:
+  `make test-chat`; `tools/mock_chat.py` mocks Chat + the OIDC provider on
+  two ports and `tools/qmp_chat_test.py` (`make test-chat-e2e`) drives the
+  app in QEMU.
 - **Image library + viewer**: `img.h`, `img.c`, `img_mem.c`, `img_blit.c`,
   `img_png.c`, `img_bmp.c`, `img_gif.c`, `img_jpeg.c`, `img_tga.c`,
   `img_pnm.c`, `img_file.c/h` — freestanding RGB565 decoders with an optional
@@ -1037,7 +1083,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
 `cd [path]`, `ls [path]`, `cat <path>`, `save <path> <text>`, `rm <path>`,
 `mkdir <path>`, `rmdir <path>`, `hello`, `reboot`, `poweroff`,
 `display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb`, `touchpad [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional]`, `lspci [id]`, `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `meminfo`, `top`, `sched`, `format <device> [size]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk), `install <target> [source]` (clone the live image; auto-detects the source, preferring `usb0`),
-`ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `spin [ms]`, `help`, `clear`, `serial test`, `kexec`, `dbg`, `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), and `browser [url|file]` (disk app launcher).
+`ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `spin [ms]`, `help`, `clear`, `serial test`, `kexec`, `dbg`, `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), `browser [url|file]` (disk app launcher), and `chat [config-path]` (Cloudron Chat client).
 
 Network: `netinfo`, `netrecv`, `netsend`, `netip [a.b.c.d]`, `dhcp` (re-run the
 DHCP client), `netdev [name]` (kernel command: show the active NIC driver or
@@ -1068,7 +1114,7 @@ nested). `/` is the read-only VFS root listing the mounted filesystems (the
 filesystem commands operate inside a mount, e.g. `cat /floppy1/HELLO.TXT`).
 
 `cpuinfo`, `ls`, `cat`, `save`, `rm`, `mkdir`, `rmdir`, `meminfo`, `top`, `spin`,
-`clock`, `colors`, `settime`, `date`, `files`, `gallery`, `view`, `sensors`, `powerinfo`, `mouseinfo`, `storage`, `netinfo`, `netip`, `netdns`, `host`, `dhcp`, `ping`,
+`clock`, `colors`, `settime`, `date`, `files`, `gallery`, `chat`, `view`, `sensors`, `powerinfo`, `mouseinfo`, `storage`, `netinfo`, `netip`, `netdns`, `host`, `dhcp`, `ping`,
 `pong`, `netsend`, `netrecv`, `netlog`, `netconsole`, `netregs`, `netloop`,
 `netreset`, `websrv`, `curl`, `solitaire` and `hello` are files in `/ramfs/bin`
 (packed by the Makefile), found through the shell's PATH; the rest are kernel
@@ -1814,3 +1860,17 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     armed bulk-IN transfer, so kexec relies on the next USB controller reset.
     QEMU's `usb-net` is full-speed, so `make run-rndis` exercises full-speed
     bulk on xHCI rather than the phone's high-speed path.
+
+34. Chat client limits (`ucmd_chat.c`): REST polling instead of the
+    WebSocket, so new messages appear within ~2 s, there are no typing
+    indicators, and other clients see the NebOS user as offline (presence is
+    WebSocket-driven).  Native login covers Cloudron username/password +
+    TOTP; passkeys and external SSO need the pasted `connect.sid` cookie.
+    The login depends on Cloudron's `cloudron-config` login API
+    (`chat_login.c` isolates it).  TLS is not verified (the login screen
+    says so), and the saved cookie in `/share/chat.cfg` is a bearer
+    credential (RAM-only unless a FAT path is chosen; concurrent chat
+    windows share the file).  No threads, reactions, polls, search,
+    attachments/images/GIFs, edits or deletes beyond what a reload shows;
+    messages over 4 KB are truncated, history holds 240 messages, times are
+    UTC and text is Latin-1.  Network calls block the UI for their duration.

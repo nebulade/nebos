@@ -63,6 +63,7 @@
 			<li><a href="#abi">sys_net ABI</a></li>
 			<li><a href="#console">Netconsole &amp; netkexec</a></li>
 			<li><a href="#http">HTTP clients</a></li>
+			<li><a href="#chat">Chat client &amp; OIDC login</a></li>
 			<li><a href="#security">Security posture</a></li>
 			<li><a href="#sources">Source map</a></li>
 		</ul>
@@ -335,7 +336,8 @@
 		<h2>HTTP clients</h2>
 		<ul>
 			<li><strong>curl</strong> — <code>http://</code> or <code>https://</code> GET with DNS, ARP, redirects (up to five hops), chunked decoding, status/headers/body dump and a TLS warning.</li>
-			<li><strong>uhttp</strong> — shared ring-3 HTTP/1.1 client used by curl and the browser: URL parsing, redirects, chunked decoding, timeouts and TLS.</li>
+			<li><strong>uhttp</strong> — shared ring-3 HTTP/1.1 client used by curl, the browser and chat: URL parsing, redirects (up to eight hops; 1 KB paths and 1.5 KB header lines, enough for OIDC URLs), chunked decoding, timeouts and TLS.  Requests and bodies of any size are split into pieces the transport accepts (1024-byte TLS records, one peer MSS for plain TCP).  Optional per-request fields set the <code>Accept</code> header, extra header lines and a cookie jar; 1xx/204/304 responses are treated as bodyless so keep-alive does not wait for an idle timeout.</li>
+			<li><strong>uhttp_cookie</strong> — the cookie jar (<span class="file">uhttp_cookie.c</span>, 24 cookies of up to 768 bytes).  Every <code>Set-Cookie</code>, including those on redirect responses, is stored; matching cookies are sent on every request and redirect hop.  Cookies are host-only (<code>Domain</code> is ignored), <code>Path</code> is a prefix match, <code>Secure</code> cookies only go over https, and <code>Max-Age&lt;=0</code> or a 1970 <code>Expires</code> deletes a cookie.  The jar outlives the connection, so a cross-origin redirect that reconnects keeps the session.</li>
 			<li><strong>browser</strong> — runs network fetches in up to three headless <code>curl __serve</code> workers, each with its own request/body/meta files under <code>/share/bf&lt;session&gt;_&lt;slot&gt;*</code>.  The session id comes from the browser pid, so multiple browser windows do not share queue files.  Images are prefetched in parallel and decoded as jobs complete, so the UI keeps drawing and scrolling.  Each worker keeps its own TCP/TLS connection.</li>
 			<li><strong>websrv</strong> — the server side, speaking HTTP/1.1 + WebDAV over the TCP listener; see <a href="filesystems.html#webdav">Filesystems → WebDAV</a>.</li>
 		</ul>
@@ -343,6 +345,47 @@
 			The browser's helper requests identity encoding because inflating
 			multi-megabyte pages in the UI process stalled. If a server still
 			sends gzip, the browser's inflate hook pumps the UI while decoding.
+		</p>
+	</section>
+
+	<section id="chat">
+		<h2>Chat client &amp; OIDC login</h2>
+		<p>
+			<code>chat</code> (<span class="file">ucmd_chat.c</span>) is a native
+			client for Cloudron Chat built on uhttp, the cookie jar, the
+			<span class="file">ujson.c</span> arena JSON parser (fixed node pool,
+			escapes, surrogate pairs) and ngui.  The web login is a Vue
+			ES-module SPA the browser cannot run, so
+			<span class="file">chat_login.c</span> drives the API underneath:
+		</p>
+		<ol>
+			<li><code>GET &lt;server&gt;/auth/login</code> follows the redirect to the Cloudron OIDC provider's <code>/openid/interaction/&lt;uid&gt;</code> page, collecting the PKCE pre-session cookie on the Chat host and the interaction cookies on the provider.</li>
+			<li>The page's <code>&lt;script id="cloudron-config"&gt;</code> JSON names a relative <code>submitUrl</code> (a plain <code>"submitUrl":"…"</code> scan is the fallback).  No config means external SSO: the client offers the cookie screen.</li>
+			<li><code>POST submitUrl {"username","password","totpToken"}</code> answers 401 with a message, <code>{"twoFactorRequired":true,"totpRequired":true}</code> (the client asks for the code and reposts), <code>totpRequired:false</code> (passkey-only: cookie screen) or <code>{"redirectTo"}</code>.</li>
+			<li>Following <code>redirectTo</code> ends at <code>/auth/callback</code> on the Chat host, which sets <code>connect.sid</code>.  A consent interaction on the way is confirmed like the web UI does; an abort page means the account has no access.  <code>GET /api/me</code> validates the session.</li>
+		</ol>
+		<p>
+			The password lives only in the form field and the request buffer;
+			both are wiped after the attempt.  The Chat host's cookie header is
+			saved with the server address in <code>/share/chat.cfg</code>
+			(RAM-only; another path can be given as the argument or on the login
+			screen) and is re-saved when the server rolls the cookie.  The saved
+			cookie is a bearer credential.  Passkey and external-SSO accounts
+			paste a <code>connect.sid</code> cookie from a signed-in browser
+			instead.
+		</p>
+		<p>
+			There is no WebSocket: the open conversation is polled with
+			<code>GET /api/channels/:id/messages?after=&lt;newest&gt;</code> every
+			2 s (5 s while the window is unfocused) and the directory
+			(<code>/api/channels</code>, <code>/api/dms</code>) every 12 s (20 s),
+			and polling waits 1 s after keyboard or pointer input.  Errors back
+			off 2/5/10/30 s.  Sends carry a <code>clientId</code> so a retried
+			POST cannot duplicate a message.  An open TCP socket pauses the
+			board's netkexec watcher, so the client only keeps its keep-alive
+			connection while its window is focused and the user was active in
+			the last 30 s; otherwise it closes it after each poll.  Other
+			clients see the NebOS user as offline (presence is WebSocket-based).
 		</p>
 	</section>
 
@@ -357,6 +400,7 @@
 					<tr><td>TLS certificates</td><td>Not verified</td><td>Encryption without authentication; MITM is undetected.</td></tr>
 					<tr><td>TLS DRBG</td><td>Weak (RDTSC/ticks/MAC)</td><td>Not suitable for high-value secrets.</td></tr>
 					<tr><td>WebDAV</td><td>No authentication</td><td>Anyone on the LAN can read mounts and write <code>/share</code>.</td></tr>
+					<tr><td>Chat session</td><td>Cookie saved in <code>/share/chat.cfg</code></td><td>A bearer credential in RAM until sign-out; the password is sent over unverified TLS and never stored.</td></tr>
 					<tr><td>NTP</td><td>Unauthenticated SNTP</td><td>Anyone who can answer for the server name can set the clock.</td></tr>
 					<tr><td>NIC ownership</td><td>Raw lease for packet commands; shared TCP client table</td><td>Raw commands are mutually exclusive; up to twelve processes can hold one TCP connection each.  A killed owner is force-released.</td></tr>
 					<tr><td>Kernel/user isolation</td><td>None (identity map)</td><td>A ring-3 bug can reach any mapped kernel page.</td></tr>
@@ -378,6 +422,9 @@
 			<li><code>sys_net.c</code> — ring-3 service</li>
 			<li><code>netlog.c</code>, <code>netkexec.c</code></li>
 			<li><code>uhttp.c</code>, <code>ucmd_curl.c</code>, <code>ucmd_websrv.c</code></li>
+			<li><code>uhttp_cookie.c</code>, <code>ujson.c</code> — cookie jar, JSON parser</li>
+			<li><code>chat_login.c</code>, <code>ucmd_chat.c</code> — OIDC login driver, chat client</li>
+			<li><code>tools/mock_chat.py</code>, <code>tools/qmp_chat_test.py</code> — mock server, QEMU end-to-end test</li>
 		</ul>
 	</section>
 </main>

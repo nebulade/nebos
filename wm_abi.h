@@ -42,6 +42,13 @@
 #define WM_BTN_GALLERY_Y WM_BTN_Y
 #define WM_BTN_GALLERY_W 72
 #define WM_BTN_GALLERY_H WM_BTN_H
+#define WM_BTN_CHAT_X (WM_BTN_GALLERY_X + WM_BTN_GALLERY_W + WM_BTN_GAP)
+#define WM_BTN_CHAT_Y WM_BTN_Y
+#define WM_BTN_CHAT_W 56
+#define WM_BTN_CHAT_H WM_BTN_H
+/* Right edge of the launcher buttons: the notice text and the right-aligned
+ * status (clock, sensors, power) never draw left of it. */
+#define WM_BTN_END_X (WM_BTN_CHAT_X + WM_BTN_CHAT_W)
 #define WM_TITLE_H 22
 #define WM_CLOSE_W 16
 

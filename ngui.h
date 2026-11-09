@@ -9,12 +9,13 @@
 #include "syscall.h"
 #include "wm_abi.h"
 
-#define NGUI_INPUT_MAX 128
+#define NGUI_INPUT_MAX 512
 #define NGUI_MOTION_REDRAW_MS 33
 
 #define NGUI_INPUT_CHANGED 1
 #define NGUI_INPUT_SUBMIT  2
 #define NGUI_INPUT_CANCEL  4
+#define NGUI_INPUT_NEXT    8   /* Tab: move to the next field (with CANCEL) */
 
 /* Key codes from io.c.  Arrows are 0x100..; the page/home/end keys are
  * produced by the extended PS/2 path. */
@@ -84,6 +85,7 @@ struct ngui_input {
 	unsigned int anchor;          /* mouse selection anchor (== cursor: none) */
 	int dragging;                 /* a press in the field is extending a selection */
 	int disabled;                 /* ignore input and paint the value dimmed */
+	int secret;                   /* paint '*' per character (passwords) */
 	const char *placeholder;
 	unsigned int last_click_ms;   /* previous press, for double-click select-all */
 };

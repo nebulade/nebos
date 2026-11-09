@@ -25,3 +25,7 @@ setjmp_test
 mujs_test
 third_party/mujs/*.o
 mkrootfs
+ujson_test
+uhttp_cookie_test
+chat_login_test
+chat-test-out/

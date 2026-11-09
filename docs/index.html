@@ -78,7 +78,7 @@
 
 				<rect class="svg-box accent" x="100" y="8" width="720" height="72" rx="9"/>
 				<text class="svg-text" x="124" y="35">Ring 3 · commands &amp; GUI apps</text>
-				<text class="svg-sub" x="124" y="55">ls · cat · edit · view · files · browser · gallery · solitaire</text>
+				<text class="svg-sub" x="124" y="55">ls · cat · edit · view · files · browser · chat · gallery · solitaire</text>
 				<text class="svg-tiny" x="796" y="35" text-anchor="end">0x40000000</text>
 
 				<path class="svg-line" d="M460 80v22"/>
@@ -220,6 +220,11 @@
 				<p>NIC registry, ARP/ICMP/UDP, DHCP, DNS, NTP, TCP client and listener, TLS 1.3, USB tethering, netconsole and netkexec.</p>
 				<span class="card-tag">network.html</span>
 			</a>
+			<a class="card" href="network.html#chat">
+				<h3>Chat client</h3>
+				<p>Native Cloudron Chat app: OIDC username/password/TOTP login without a browser, a uhttp cookie jar, an arena JSON parser and REST polling.</p>
+				<span class="card-tag">network.html#chat</span>
+			</a>
 			<a class="card" href="userland.html">
 				<h3>Userland</h3>
 				<p>Ring-3 address space, ELF loading, syscall groups, the optional libc and malloc, PATH dispatch, the command pack and GUI apps.</p>
@@ -269,7 +274,7 @@
 					</tr>
 					<tr>
 						<td>Userland</td>
-						<td><span class="file">ucmd_*.c</span> <span class="file">ucmd_lib.h</span> <span class="file">libc/</span> <span class="file">third_party/mujs/</span> <span class="file">ngui.c</span> <span class="file">ufont.c</span> <span class="file">ufont_ttf.c</span> <span class="file">fonts/</span> <span class="file">browser.c</span> <span class="file">js_browser.c</span> <span class="file">gallery.c</span></td>
+						<td><span class="file">ucmd_*.c</span> <span class="file">ucmd_lib.h</span> <span class="file">libc/</span> <span class="file">third_party/mujs/</span> <span class="file">ngui.c</span> <span class="file">ufont.c</span> <span class="file">ufont_ttf.c</span> <span class="file">fonts/</span> <span class="file">browser.c</span> <span class="file">js_browser.c</span> <span class="file">gallery.c</span> <span class="file">ucmd_chat.c</span> <span class="file">chat_login.c</span> <span class="file">ujson.c</span> <span class="file">uhttp_cookie.c</span></td>
 					</tr>
 					<tr>
 						<td>Build &amp; pack</td>

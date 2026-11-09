@@ -238,9 +238,11 @@ static void draw_bar(void)
 		   WM_BTN_CARDS_H, "Cards");
 	bar_button(WM_BTN_GALLERY_X, WM_BTN_GALLERY_Y, WM_BTN_GALLERY_W,
 		   WM_BTN_GALLERY_H, "Gallery");
+	bar_button(WM_BTN_CHAT_X, WM_BTN_CHAT_Y, WM_BTN_CHAT_W,
+		   WM_BTN_CHAT_H, "Chat");
 	if (bar_msg_until &&
 	    (int)(u_ticks_ms() - bar_msg_until) < 0)
-		usurf_text(&screen, (int)(WM_BTN_GALLERY_X + WM_BTN_GALLERY_W + 8),
+		usurf_text(&screen, (int)(WM_BTN_END_X + 8),
 			   5, bar_msg, 0xFFD250u, 0, 0, fbw, WM_BAR_H);
 
 	/* Rainbow separator (same y as the kernel's old bar). */
@@ -272,7 +274,7 @@ static void draw_bar(void)
 	} else {
 		unsigned int clock_chars = 0;
 		int right = (int)fbw - 4;
-		int min_x = WM_BTN_GALLERY_X + (int)WM_BTN_GALLERY_W + 4;
+		int min_x = (int)WM_BTN_END_X + 4;
 
 		bar_clock_x = -1;
 		bar_clock_w = 0;
@@ -1055,6 +1057,10 @@ static void handle_mouse(struct wm_status *st)
 			   mx < WM_BTN_GALLERY_X + WM_BTN_GALLERY_W &&
 			   my < WM_BTN_GALLERY_Y + WM_BTN_GALLERY_H) {
 			spawn_app_checked("/ramfs/bin/gallery");
+		} else if (mx >= WM_BTN_CHAT_X && my >= WM_BTN_CHAT_Y &&
+			   mx < WM_BTN_CHAT_X + WM_BTN_CHAT_W &&
+			   my < WM_BTN_CHAT_Y + WM_BTN_CHAT_H) {
+			spawn_app_checked("/ramfs/bin/chat");
 		} else {
 			int idx = window_at((int)mx, (int)my);
 
