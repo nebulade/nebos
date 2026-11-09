@@ -370,6 +370,11 @@ static inline int u_spawn_kcmd(const char *name, const char *arg, int tty)
 	return u_syscall3(SYS_SPAWN_KCMD, (int)name, (int)arg, tty);
 }
 
+static inline int u_getpid(void)
+{
+	return u_syscall0(SYS_GETPID);
+}
+
 static inline int u_alive(unsigned int pid)
 {
 	return u_syscall1(SYS_ALIVE, (int)pid);

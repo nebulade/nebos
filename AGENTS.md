@@ -539,8 +539,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   server from option 6). `netcmd.c` — the
   `netinfo`/`netrecv`/`netsend`/`netip`/`dhcp`/`pong`/`ping`/`netregs`
   commands.  `dns.c/h` — a minimal resolver (one recursive A query over UDP,
-  name-compression aware; `netdns` shows/sets the server, `host <name>`
-  resolves).  `ntp.c/h` — a minimal SNTP client (RFC 4330): one 48-byte
+  name-compression aware, one query in flight plus a five-minute A-record
+  cache for parallel stack callers; `netdns` shows/sets the server,
+  `host <name>` resolves).  `ntp.c/h` — a minimal SNTP client (RFC 4330): one 48-byte
   request to UDP port 123, three one-second tries, origin-timestamp
   validation and the reply's transmit timestamp converted from the 1900
   epoch to UTC.  `SYS_NTP_SYNC` exposes it to the Date & Time app; the
@@ -870,7 +871,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   position is within the viewport plus 160 px; deferred images are loaded as
   the page scrolls.  Network work runs in up to `FETCH_WORKERS` (three)
   headless `curl __serve` helper processes (`ucmd_curl.c`), each with its own
-  `/share/bfreqN`, `bfbodyN`, `bfmetaN` and `bfdoneN` files.  The browser
+  `/share/bf<session>_<slot>*` files (`session` comes from the browser pid, so
+  two browser windows cannot collide).  The browser
   starts jobs, harvests completed ones from its main loop and decodes them,
   so text and scrolling stay responsive while several TCP/TLS connections are
   in flight; page/CSS/script fetches stay ordered.  Each helper keeps its own
@@ -962,7 +964,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   pauses while one owns it, and the reaper force-releases it if that process
   dies (`sys_net_reap`, driven by `netdev_owner()`/`netdev_release_all()`).
   TCP clients do NOT take that lease: `tcp.c` keeps a table of up to
-  `TCP_CLIENT_MAX` (six) connections, one per process, each with its own 4 KB
+  `TCP_CLIENT_MAX` (twelve) connections, one per process, each with its own 4 KB
   receive queue and source port.  `TCP_CONNECT/PEER_MSS/SEND/RECV/CLOSE` keep
   their ABI and look the connection up by calling pid; `NET_NEXT_HOP`/`NET_ARP`
   provide the route to the peer.  Every stack syscall drains the NIC through
@@ -1572,7 +1574,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
 
 21. The TCP backlog's early-request buffers cost 8 KB of kernel BSS
     (8 slots x 1 KB), and the FAT listing cache another 5 KB.  The command
-    pack is out of the kernel now, so `_end` keeps ~100 KB of headroom below
+    pack is out of the kernel now, so `_end` keeps ~70 KB of headroom below
     the `0x90000` wall; the remaining limit is kernel code/buffers only.
 
 22. Browser limits: JavaScript runs inline and external classic scripts on

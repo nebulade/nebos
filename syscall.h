@@ -159,6 +159,9 @@
 /* Chrome OS EC temperature/fan/switch snapshot (see cros_ec.c). */
 #define SYS_CROS_EC_SENSORS 107  /* (struct sys_cros_sensors *out) -> 0/-1 */
 
+/* Current process id (used for per-process temporary paths). */
+#define SYS_GETPID        108  /* () -> pid */
+
 /* Stat one path (the file service has no open handle). */
 #define SYS_FS_STAT        98  /* (path, struct sys_stat *out) -> 0/<0 */
 

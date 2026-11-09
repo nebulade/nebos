@@ -22,7 +22,7 @@
 
 /* Client sockets: one per process, plus a little headroom.  4 KB per queue
  * keeps the kernel BSS cost modest (the old single queue was 8 KB). */
-#define TCP_CLIENT_MAX 6
+#define TCP_CLIENT_MAX 12
 #define TCP_RXQ_SIZE   4096
 
 /* Listening port for the server side (0 = not listening).  Declared here
@@ -491,6 +491,17 @@ int tcp_client_connect(unsigned int pid, const unsigned char mac[6],
 		unsigned int flags;
 		int r;
 
+		/* A SYN-ACK may have arrived just after the previous
+		 * deadline check; do not send a second SYN on an open
+		 * connection. */
+		if (c->state == TCP_STATE_ESTABLISHED)
+			return 0;
+		if (c->state == TCP_STATE_CLOSED) {
+			r = cl->err ? cl->err : -2;
+			client_free(cl);
+			return r;
+		}
+
 		flags = net_irq_enter();
 		r = tcp_send_segment(c, TCP_SYN, c->snd_nxt, 0, 0, 0, 1);
 		net_irq_exit(flags);
@@ -511,6 +522,14 @@ int tcp_client_connect(unsigned int pid, const unsigned char mac[6],
 			process_sleep_ms(1);
 		}
 	}
+	if (c->state == TCP_STATE_ESTABLISHED)
+		return 0;
+	if (c->state == TCP_STATE_CLOSED) {
+		int err = cl->err ? cl->err : -2;
+
+		client_free(cl);
+		return err;
+	}
 	client_free(cl);
 	return -1;
 }
@@ -519,6 +538,7 @@ int tcp_client_send(unsigned int pid, const void *buf, unsigned int len)
 {
 	struct tcp_client *cl = client_find(pid);
 	struct tcp_conn *c;
+	unsigned int seq;
 	unsigned int tries;
 
 	if (!cl)
@@ -529,30 +549,41 @@ int tcp_client_send(unsigned int pid, const void *buf, unsigned int len)
 	if (len > c->peer_mss)
 		return -3;
 
+	seq = c->snd_nxt;
+	c->snd_nxt = seq + len;
+
 	for (tries = 0; tries < TCP_RETRIES; tries++) {
-		unsigned int seq = c->snd_nxt;
 		unsigned int deadline = get_ticks_ms() + TCP_RETRY_MS;
 		unsigned int flags;
 		int r;
+
+		/* An ACK may have arrived just after the previous deadline
+		 * check; never resend the payload at a fresh sequence. */
+		if ((int)(c->snd_una - (seq + len)) >= 0)
+			return 0;
 
 		flags = net_irq_enter();
 		r = tcp_send_segment(c, TCP_PSH | TCP_ACK, seq, c->rcv_nxt,
 				     (const unsigned char *)buf, len, 0);
 		net_irq_exit(flags);
-		if (r != 0)
+		if (r != 0) {
+			c->state = TCP_STATE_CLOSED;
+			cl->err = -3;
 			return -3;
-		c->snd_nxt += len;
+		}
 
 		while ((int)(get_ticks_ms() - deadline) < 0) {
 			net_pump(8);
 			if (c->state == TCP_STATE_CLOSED)
 				return cl->err ? cl->err : -2;
-			if ((int)(c->snd_una - c->snd_nxt) >= 0)
+			if ((int)(c->snd_una - (seq + len)) >= 0)
 				return 0;
 			process_sleep_ms(1);
 		}
-		/* Retransmit the whole segment; a duplicate is harmless. */
+		/* Retransmit the whole segment at the same sequence. */
 	}
+	c->state = TCP_STATE_CLOSED;
+	cl->err = -1;
 	return -1;
 }
 

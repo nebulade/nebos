@@ -1810,6 +1810,7 @@ struct fetch_worker {
 
 static struct fetch_worker fetch_workers[FETCH_WORKERS];
 static int fetch_tty = -2;
+static unsigned int fetch_session;
 static unsigned int fetch_seq;
 static struct fetch_meta fetch_meta;
 
@@ -1866,12 +1867,16 @@ static void worker_wait_ui(void)
 	ngui_end(&ui);
 }
 
-static void fetch_path(char *out, unsigned int cap, const char *base, int slot)
+static void fetch_path(char *out, unsigned int cap, const char *kind,
+		       unsigned int session, int slot)
 {
 	unsigned int n = 0;
 
-	s_append(out, &n, base, cap);
+	s_append(out, &n, "/share/bf", cap);
+	s_append_dec(out, &n, session, cap);
+	s_append(out, &n, "_", cap);
 	s_append_dec(out, &n, (unsigned int)slot, cap);
+	s_append(out, &n, kind, cap);
 }
 
 static void fetch_pool_init(void)
@@ -1882,16 +1887,20 @@ static void fetch_pool_init(void)
 	if (ready)
 		return;
 	ready = 1;
+	fetch_session = ((unsigned int)u_getpid() << 16) ^
+			(u_ticks_ms() & 0xFFFFu);
+	if (!fetch_session)
+		fetch_session = 1;
 	for (i = 0; i < FETCH_WORKERS; i++) {
 		struct fetch_worker *w = &fetch_workers[i];
 
 		w->pid = -1;
 		w->slot = i;
-		fetch_path(w->req, sizeof(w->req), "/share/bfreq", i);
-		fetch_path(w->body, sizeof(w->body), "/share/bfbody", i);
-		fetch_path(w->meta, sizeof(w->meta), "/share/bfmeta", i);
-		fetch_path(w->done, sizeof(w->done), "/share/bfdone", i);
-		fetch_path(w->post, sizeof(w->post), "/share/bfpost", i);
+		fetch_path(w->req, sizeof(w->req), "req", fetch_session, i);
+		fetch_path(w->body, sizeof(w->body), "body", fetch_session, i);
+		fetch_path(w->meta, sizeof(w->meta), "meta", fetch_session, i);
+		fetch_path(w->done, sizeof(w->done), "done", fetch_session, i);
+		fetch_path(w->post, sizeof(w->post), "post", fetch_session, i);
 	}
 }
 
@@ -1929,7 +1938,7 @@ static void fetch_workers_stop_all(void)
 static int fetch_worker_start(struct fetch_worker *w, char *err,
 			      unsigned int errcap)
 {
-	char arg[24];
+	char arg[40];
 	unsigned int n = 0;
 
 	if (w->pid > 0 && u_alive((unsigned int)w->pid))
@@ -1942,6 +1951,8 @@ static int fetch_worker_start(struct fetch_worker *w, char *err,
 		fetch_tty = t > 0 ? t : 0;
 	}
 	s_append(arg, &n, "__serve ", sizeof(arg));
+	s_append_dec(arg, &n, fetch_session, sizeof(arg));
+	s_append(arg, &n, " ", sizeof(arg));
 	s_append_dec(arg, &n, (unsigned int)w->slot, sizeof(arg));
 	w->pid = u_spawn("/ramfs/bin/curl", arg, fetch_tty, "/");
 	if (w->pid <= 0) {

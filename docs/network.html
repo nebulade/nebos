@@ -38,7 +38,7 @@
 			The NIC and the protocol stack live in the kernel; ring-3 commands
 			drive them through <code>SYS_NET_*</code> and <code>SYS_TCP_*</code>.
 			Packet-level commands still take the receiver exclusively through
-			<code>SYS_NET_ACQUIRE</code>, while up to six processes can hold a
+			<code>SYS_NET_ACQUIRE</code>, while up to twelve processes can hold a
 			TCP client connection at the same time.  Every stack syscall drains
 			the NIC through <code>net_pump()</code>, so downloads overlap without
 			sharing one connection or one receive queue.
@@ -197,7 +197,10 @@
 		<h3>DNS</h3>
 		<p>
 			<span class="file">dns.c</span> sends one recursive A query over UDP
-			and handles name compression in the response. <code>netdns</code>
+			and handles name compression in the response.  One query is in
+			flight at a time; parallel stack callers wait for it and then hit a
+			small five-minute A-record cache, so three browser workers asking
+			for the same host cause one DNS query, not three.  <code>netdns</code>
 			shows or sets the server; <code>host &lt;name&gt;</code> resolves.
 			Numeric hosts skip DNS entirely.
 		</p>
@@ -214,9 +217,9 @@
 			to a UTC <code>struct sys_datetime</code> (with the 2036 era wrap
 			handled).  <code>SYS_NTP_SYNC</code> returns that value to ring 3;
 			the Date &amp; Time editor then writes it through
-			<code>SYS_RTC_SET</code>.  The service owns the receiver for the
-			duration, so it reports <code>SYS_NTP_EBUSY</code> while another
-			network command owns the NIC.
+			<code>SYS_RTC_SET</code>.  The service owns the raw receiver for the
+			duration, so it reports <code>SYS_NTP_EBUSY</code> while another raw
+			command or a TCP client is active.
 		</p>
 		<div class="warn">
 			<p><strong>NTP is unauthenticated.</strong> The origin-timestamp
@@ -232,7 +235,7 @@
 		<p>
 			<span class="file">tcp.c</span> implements a small client table, not a
 			general socket layer: each process may hold one connect/send/receive/
-			close connection, and up to <code>TCP_CLIENT_MAX</code> (six)
+			close connection, and up to <code>TCP_CLIENT_MAX</code> (twelve)
 			connections can be active.  Every connection owns a 4 KB receive
 			queue, so one socket's data can never be read or reset by another.
 			The window update is sent whenever the application drains the queue,
@@ -319,7 +322,7 @@
 		<ul>
 			<li><strong>curl</strong> — <code>http://</code> or <code>https://</code> GET with DNS, ARP, redirects (up to five hops), chunked decoding, status/headers/body dump and a TLS warning.</li>
 			<li><strong>uhttp</strong> — shared ring-3 HTTP/1.1 client used by curl and the browser: URL parsing, redirects, chunked decoding, timeouts and TLS.</li>
-			<li><strong>browser</strong> — runs network fetches in up to three headless <code>curl __serve</code> workers, each with its own request/body/meta files under <code>/share</code>.  Images are prefetched in parallel and decoded as jobs complete, so the UI keeps drawing and scrolling.  Each worker keeps its own TCP/TLS connection.</li>
+			<li><strong>browser</strong> — runs network fetches in up to three headless <code>curl __serve</code> workers, each with its own request/body/meta files under <code>/share/bf&lt;session&gt;_&lt;slot&gt;*</code>.  The session id comes from the browser pid, so multiple browser windows do not share queue files.  Images are prefetched in parallel and decoded as jobs complete, so the UI keeps drawing and scrolling.  Each worker keeps its own TCP/TLS connection.</li>
 			<li><strong>websrv</strong> — the server side, speaking HTTP/1.1 + WebDAV over the TCP listener; see <a href="filesystems.html#webdav">Filesystems → WebDAV</a>.</li>
 		</ul>
 		<p>
@@ -341,7 +344,7 @@
 					<tr><td>TLS DRBG</td><td>Weak (RDTSC/ticks/MAC)</td><td>Not suitable for high-value secrets.</td></tr>
 					<tr><td>WebDAV</td><td>No authentication</td><td>Anyone on the LAN can read mounts and write <code>/share</code>.</td></tr>
 					<tr><td>NTP</td><td>Unauthenticated SNTP</td><td>Anyone who can answer for the server name can set the clock.</td></tr>
-					<tr><td>NIC ownership</td><td>Raw lease for packet commands; shared TCP client table</td><td>Raw commands are mutually exclusive; up to six processes can hold one TCP connection each.  A killed owner is force-released.</td></tr>
+					<tr><td>NIC ownership</td><td>Raw lease for packet commands; shared TCP client table</td><td>Raw commands are mutually exclusive; up to twelve processes can hold one TCP connection each.  A killed owner is force-released.</td></tr>
 					<tr><td>Kernel/user isolation</td><td>None (identity map)</td><td>A ring-3 bug can reach any mapped kernel page.</td></tr>
 				</tbody>
 			</table>

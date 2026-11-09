@@ -15,7 +15,7 @@ static unsigned char reply_buf[NETDEV_FRAME_MAX];
 
 /* Stack operations that may sleep between pumps, tracked per process so a
  * killed waiter cannot leave the netkexec/netlog gates stuck. */
-#define NET_STACK_MAX 8
+#define NET_STACK_MAX 16
 static struct {
 	unsigned int pid;
 	unsigned int depth;

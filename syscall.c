@@ -403,6 +403,8 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 			return -1;
 		return term_kcmd_spawn(name, arg, (unsigned int)a3);
 	}
+	case SYS_GETPID:
+		return (int)current_proc()->pid;
 	case SYS_ALIVE:
 		return process_is_alive((unsigned int)a1);
 	case SYS_KILL:
