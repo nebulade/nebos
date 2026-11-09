@@ -1909,8 +1909,9 @@ static void query_walk(struct br_doc *d, unsigned int node,
 {
 	unsigned int c;
 
-	if (match_selector(d, node, sel, len))
-		query_add(out, max, count, node + 1);
+	if (d->nodes[node].type == BR_NODE_ELEM &&
+	    match_selector(d, node, sel, len))
+		query_add(out, max, count, node);
 	for (c = d->nodes[node].first; c; c = d->nodes[c].next)
 		query_walk(d, c, sel, len, out, max, count);
 }
@@ -1965,11 +1966,11 @@ unsigned int br_query_all(struct br_doc *d, unsigned int root,
 				unsigned int n;
 
 				for (n = 1; n < d->nnode; n++)
-					if (!node_detached(d, n) &&
+					if (d->nodes[n].type == BR_NODE_ELEM &&
+					    !node_detached(d, n) &&
 					    match_selector(d, n, selector + start,
 							   i - start))
-						query_add(out, max, &count,
-							  n + 1);
+						query_add(out, max, &count, n);
 			} else if (root <= d->nnode) {
 				unsigned int c;
 
@@ -4549,6 +4550,9 @@ static void parse_decls(struct br_doc *d, const char *s,
 			else if (contains_ci_len(s + vstart, vend - vstart,
 						 "space-around"))
 				j = 4;
+			else if (contains_ci_len(s + vstart, vend - vstart,
+						 "space-evenly"))
+				j = 5;
 			else if (contains_ci_len(s + vstart, vend - vstart,
 						 "center"))
 				j = 1;

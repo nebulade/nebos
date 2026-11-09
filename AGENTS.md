@@ -825,19 +825,22 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `position: relative`/`absolute`/`fixed`/`sticky`, `right`/`bottom`,
   `z-index`, `transform: translate`/`scale`/`rotate` with
   `transform-origin` (paint-time box and inline-image transforms), flex rows
-  with `justify-content`/`align-items`, two-column grids, table colspan and
+  with `justify-content` (including `space-evenly`)/`align-items`, two-column
+  grids, table colspan and
   percentage columns, and basic `float: left/right` columns.
   `@media (min-width/max-width)` blocks are evaluated against the browser
   canvas width when the page is parsed; `@import`/`@keyframes` are skipped.
   `@font-face` loads one regular TTF per family from a local path or HTTP URL
   (the browser fetches remote faces before layout).  The compatibility
   ladder is `testdata/browser/compat/`
-  (`make compat-serve`); pages 010–045 and 030a pass (036a needs the
+  (`make compat-serve`); pages 010–046 and 030a pass (036a needs the
   POST echo server).  Inline
   `<svg>` subtrees and closed `<details>` are skipped (not renderable), and
   `<video>` gets a placeholder box.  The default page canvas follows
-  `ngui_theme_dark` (dark page, light text, `theme.panel` for `<pre>`);
-  a site's own `background-color`/`color` CSS still overrides it.  `browser.c`
+  `ngui_theme_dark` (dark page, light text, `theme.panel` for `<pre>`), but
+  the `html`/`body` background fills the whole page canvas, so a site's white
+  page has no dark side gutters; other `background-color`/`color` CSS still
+  overrides the theme.  `browser.c`
   opens at 1100x700 (960x640 and 780x540 fallbacks on smaller screens), the
   layout/render, URL bar, history, status bar and inline `<img>` decoding.
   A dotted input without a scheme that is not a known local file extension
@@ -1606,11 +1609,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     overhead.  The helper deliberately requests identity encoding, so a page
     that is only small when compressed can exceed the 2 MB page/832 KB CSS
     caps.  Video/audio elements are placeholders.  Bare `&` characters are
-    consumed by the entity decoder instead of looping forever.  Because the
-    default canvas is dark, a page that sets dark text but relies on the
-    browser's default white background can be hard to read; pages with their
-    own background and colour rules are unaffected.  TLS is phase A (no
-    certificate verification); `https` is shown as unverified.  The disk app
+    consumed by the entity decoder instead of looping forever.  A page with
+    no `html`/`body` background still gets the dark default canvas, so dark
+    text can be hard to read; pages with their own background are unaffected.
+    TLS is phase A (no certificate verification); `https` is shown as
+    unverified.  The disk app
     is loaded from FAT at spawn time, so a cold floppy start takes a few
     seconds; the layout state is deliberately static.
 
