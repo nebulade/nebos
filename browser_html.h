@@ -6,11 +6,11 @@
 #ifndef BROWSER_HTML_H
 #define BROWSER_HTML_H
 
-#define BR_MAX_NODES     6144
-#define BR_TEXT_SIZE     65536
-#define BR_ATTR_SIZE     524288
-#define BR_CSS_SIZE      12288
-#define BR_MAX_RULES     4608
+#define BR_MAX_NODES     16384
+#define BR_TEXT_SIZE     524288
+#define BR_ATTR_SIZE     1048576
+#define BR_CSS_SIZE      65536
+#define BR_MAX_RULES     8192
 #define BR_RULE_FALLBACK 256
 #define BR_MAX_FACES     8
 #define BR_FACE_FAMILY   40

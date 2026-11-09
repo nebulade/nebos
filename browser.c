@@ -516,6 +516,11 @@ static void heap_clear(void)
 	memset(font_faces, 0, sizeof(font_faces));
 	ngui_font_detach(&ui);
 	heap_reset();
+	/* The document arenas live in that heap; drop the stale pointers so
+	 * the next br_parse_plain() allocates fresh ones. */
+	doc.nodes = 0;
+	doc.text = 0;
+	doc.attrs = 0;
 	image_io_buf = 0;
 	page_backbuf = 0;
 	pagebuf_w = pagebuf_h = 0;
@@ -3196,7 +3201,6 @@ static void load_page(const char *url, int local, int push)
 	layout_valid = 0;
 	page_scroll.offset = 0;
 	page_scroll.dragging = 0;
-	br_parse_plain(&doc, "", 0);    /* blank while loading */
 	page_title[0] = '\0';
 	page_loading = 1;
 	page_is_local = local;
@@ -3218,6 +3222,7 @@ static void load_page(const char *url, int local, int push)
 		show_error("Out of memory", "Cannot allocate the page buffer");
 		return;
 	}
+	br_parse_plain(&doc, "", 0);    /* blank while loading */
 	ngui_font_attach(&ui);
 	redraw_now();
 	browser_rules_alloc();
@@ -3337,7 +3342,6 @@ static void load_home(int push)
 	layout_valid = 0;
 	page_scroll.offset = 0;
 	page_scroll.dragging = 0;
-	br_parse_plain(&doc, "", 0);
 	page_loading = 1;
 	page_is_local = 0;
 	s_copy(page_url, "about:home", sizeof(page_url));
@@ -3354,6 +3358,7 @@ static void load_home(int push)
 		show_error("Out of memory", "Cannot allocate the browser heap");
 		return;
 	}
+	br_parse_plain(&doc, "", 0);
 	ngui_font_attach(&ui);
 	redraw_now();
 	browser_rules_alloc();
@@ -8150,7 +8155,6 @@ void _start(const char *arg)
 	}
 	ngui_init(&ui, (unsigned short *)wi.fb, (int)wi.width, (int)wi.height);
 	url_in.placeholder = "http://...";
-	br_doc_init(&doc);
 	br_set_theme(ui.theme.text, ui.theme.bg, ui.theme.panel,
 		     ui.theme.accent);
 	br_set_viewport(wi.width);
