@@ -375,11 +375,16 @@ static void rx_handler(const struct iwl_pkt *pkt)
 		rx_mpdu(pkt);
 		break;
 	case TX_CMD:
-		/* struct iwl_mvm_tx_resp_v3: status at byte 32. */
+		/* struct iwl_mvm_tx_resp_v3: frame_count at 0, failure_frame
+		 * at 3, ra_tid at 33, status[0] (agg_tx_status) at 36. */
 		iwl_tx_reclaim((pkt->seq >> 8) & 0x1f, pkt->seq & 0xff);
-		if (n > 33 && (d[32] & 0xff) != 1 && (d[32] & 0xff) != 2) {
-			serial_puts(SERIAL_COM1, "iwl: tx status ");
-			serial_puthex(SERIAL_COM1, get16(d + 32));
+		if (n >= 38 && d[36] != 1 && d[36] != 2) {
+			serial_puts(SERIAL_COM1, "iwl: tx failed q");
+			serial_putdec(SERIAL_COM1, (pkt->seq >> 8) & 0x1f);
+			serial_puts(SERIAL_COM1, " status ");
+			serial_puthex(SERIAL_COM1, get16(d + 36));
+			serial_puts(SERIAL_COM1, " retries ");
+			serial_putdec(SERIAL_COM1, d[3]);
 			serial_puts(SERIAL_COM1, "\n");
 		}
 		break;
@@ -1099,15 +1104,13 @@ int iwl_mvm_set_key(int pairwise, int keyidx, const unsigned char key[16],
 	if (!pairwise)
 		c.key_flags |= 1u << 14;         /* STA_KEY_MULTICAST */
 	iwl_memcpy(c.key, key, 16);
-	if (rsc) {
-		/* API v1: PN bytes 0,1 then a 2-byte hole, then 2..5. */
-		c.rx_secur_seq_cnt[0] = rsc[0];
-		c.rx_secur_seq_cnt[1] = rsc[1];
-		c.rx_secur_seq_cnt[4] = rsc[2];
-		c.rx_secur_seq_cnt[5] = rsc[3];
-		c.rx_secur_seq_cnt[6] = rsc[4];
-		c.rx_secur_seq_cnt[7] = rsc[5];
-	}
+	/* rx_secur_seq_cnt stays zero.  iwlmvm fills it from mac80211's
+	 * big-endian PN (with a 2-byte hole on API v1), while the EAPOL RSC is
+	 * little-endian; copying the RSC as-is made a small group PN look
+	 * huge, and the firmware dropped every broadcast/multicast frame as a
+	 * replay.  Starting from 0 only gives up replay protection for the
+	 * group frames sent before we joined. */
+	(void)rsc;
 	if (cmd_status(ADD_STA_KEY, &c, sizeof(c), &status) < 0 ||
 	    (status & 0xff) != 1) {
 		iwl_loghex("ADD_STA_KEY failed, status", status);
