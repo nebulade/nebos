@@ -116,6 +116,8 @@ static const char *const list_items[LIST_ROWS] = {
 static struct ngui ui;
 static struct ngui_scroll page;
 static struct ngui_scroll list_scroll;
+static struct ngui_rect scroll_pane_rect;
+static int scroll_pane_valid;
 static struct ngui_input name_in;
 static struct ngui_input email_in;
 static struct ngui_input events_in;
@@ -902,6 +904,7 @@ static void draw_scroll(struct ngui *g, struct ngui_rect card)
 	int help_x, help_w;
 	int i;
 
+	scroll_pane_valid = 0;
 	if (pane_w > 520)
 		pane_w = 520;
 	if (pane_w < 260)
@@ -912,6 +915,8 @@ static void draw_scroll(struct ngui *g, struct ngui_rect card)
 		return;
 
 	pane = rect_make(x, card.y + 40, pane_w, pane_h);
+	scroll_pane_rect = pane;
+	scroll_pane_valid = 1;
 	ngui_text_ellipsis(g, rect_make(x, top, card.w - 2 * CARD_PAD, 16),
 			   x, top,
 			   "A nested pane: click a row, drag its scrollbar.",
@@ -920,6 +925,7 @@ static void draw_scroll(struct ngui *g, struct ngui_rect card)
 	list_scroll.content_h = LIST_ROWS * LIST_ROW_H;
 	ngui_fill_rect(g, pane, g->theme.bg);
 	ngui_scroll_begin(g, pane, &list_scroll);
+	ngui_scroll_wheel(g, pane, &list_scroll);
 
 	if (g->pressed && ngui_rect_contains(&pane, g->press_x, g->press_y) &&
 	    g->press_x < pane.x + pane.w - 9) {
@@ -1085,6 +1091,12 @@ static void draw_body(struct ngui *g, struct ngui_rect body)
 	page.content_h = sec_content_h;
 	ngui_fill_rect(g, body, g->theme.bg);
 	ngui_scroll_begin(g, body, &page);
+	/* Leave wheel scroll for the nested pane when the pointer is over it;
+	 * the rect comes from the previous frame, before this one redraws it. */
+	if (!(scroll_pane_valid &&
+	      ngui_rect_contains(&scroll_pane_rect, g->mouse_x, g->mouse_y)))
+		ngui_scroll_wheel(g, body, &page);
+	scroll_pane_valid = 0;
 
 	for (i = 0; i < SEC_COUNT; i++) {
 		int sy = body.y - page.offset + sec_y[i];

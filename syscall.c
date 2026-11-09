@@ -292,6 +292,8 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 		return sys_win_pointer((struct win_pointer *)a1);
 	case SYS_WIN_EVENT:
 		return sys_win_event((struct win_event *)a1);
+	case SYS_WIN_SCROLL:
+		return sys_win_scroll((struct win_scroll *)a1);
 	case SYS_MEM_ALLOC:
 		return sys_mem_alloc((unsigned int)a1);
 	case SYS_MEM_GROW:

@@ -7401,6 +7401,8 @@ static void draw_page(struct ngui_rect page)
 	if (page_backbuf && pagebuf_w == ui.w && pagebuf_h == ui.h &&
 	    page_cache_valid && layout_valid &&
 	    !ui.pressed && !(ui.buttons & 1) && !ui.released &&
+	    !(ui.scroll_y &&
+	      ngui_rect_contains(&page, ui.mouse_x, ui.mouse_y)) &&
 	    page_scroll.offset == page_cache_scroll &&
 	    page_cache_nnode == doc.nnode &&
 	    page_cache_x == page.x && page_cache_y == page.y &&
@@ -7449,6 +7451,7 @@ static void draw_page(struct ngui_rect page)
 	page_scroll.content_h = ch;
 	page_scroll.view_h = page.h;
 	ngui_scroll_begin(&ui, page, &page_scroll);
+	ngui_scroll_wheel(&ui, page, &page_scroll);
 	render_page(left, right, page.y + 4 - page_scroll.offset);
 	old_panel = ui.theme.panel_alt;
 	old_dim = ui.theme.text_dim;

@@ -808,6 +808,7 @@ static void draw_list(struct ngui *g, struct ngui_rect r, unsigned int *action)
 	ngui_fill_rect(g, r, g->theme.bg);
 	list_scroll.content_h = (int)(entry_count * FM_ROW_H);
 	ngui_scroll_begin(g, r, &list_scroll);
+	ngui_scroll_wheel(g, r, &list_scroll);
 	scrolls = list_scroll.content_h > list_scroll.view_h;
 	row_w = r.w - (scrolls ? FM_SCROLL_W : 0);
 

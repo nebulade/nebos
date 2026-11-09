@@ -79,6 +79,7 @@ make test-libc  # host tests for ring-3 malloc, stdio, math, div64 and setjmp
 make test-mujs  # host smoke test for the vendored MuJS engine
 make test-font  # host TrueType parser/rasterizer specimen test
 make test-font-asan  # ASan/UBSan variant
+make test-touchpad  # host tests for the contact gesture engine
 make compat-serve  # serve the browser A/B ladder on port 8000
 make fonts      # regenerate fonts/*.ttf with pyftsubset + system fonts
 make clean
@@ -327,7 +328,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `usurf_pixels`.  The WM writes the last two-second interval to
   `/share/wmstats` (`frames`, `ms`, `max`, `px`) for on-target measurement.
   `SYS_WIN_INFO`, `SYS_WIN_ACK_RESIZE`, `SYS_WIN_POINTER`, `SYS_WIN_EVENT`,
-  `SYS_WIN_KEY_WAIT` and the generic `SYS_KEY_POLL` handle input.  The WM
+  `SYS_WIN_SCROLL`, `SYS_WIN_KEY_WAIT` and the generic `SYS_KEY_POLL` handle
+  input.  `SYS_WIN_SCROLL` returns scroll accumulated for the canvas window
+  under the pointer, in pixels (`+dy` = later content), so every client sees
+  one unit independent of whether it came from the touchpad or a wheel.  The WM
   composites the front canvas; presented frames carry monotonic seq
   counters, so the WM can never lose one.  Closing a window kills its owner;
   the reaper frees the canvas.  `clock`, `colors`, `settime`,
@@ -582,10 +586,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   may have been inside a scheduler critical section when INIT arrived) and then
   jumps; the new kernel starts the APs again from scratch.
 - **Mouse**: `mouse.c/h` — cursor move/draw shared by the PS/2 path
-  (IntelliMouse, Cirrus/Radeon hardware cursor) and the USB backend;
-  `usbhid.c/h` — USB HID boot devices: find + configure a mouse and/or
-  keyboard, arm their interrupt endpoints, decode mouse reports and inject
-  keyboard scancodes, watch for plug/unplug.
+  (IntelliMouse including the 4th-byte wheel, Cirrus/Radeon hardware
+  cursor) and the USB backend.  Scroll from every backend accumulates in
+  `mouse_scroll_y` and `mouse_scroll_take()` hands it to the WM in pixels;
+  one PS/2 wheel notch is 48 px.  `usbhid.c/h` — USB HID boot devices: find
+  + configure a mouse and/or keyboard, arm their interrupt endpoints, decode
+  mouse reports and inject keyboard scancodes, watch for plug/unplug (boot
+  protocol has no wheel field, so the USB wheel output stays 0 for now).
 - **I2C touchpad**: `i2c.c/h` — polled Synopsys DesignWare APB I2C master
   for the Braswell LPSS blocks (fast mode, component-type probe, explicit
   LPSS reset-release so the FIFO drains); `touchpad.c/h` — Elan
@@ -597,19 +604,23 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   native max-X/Y commands (`0x0106`/`0x0107`).  The report line is a GPIO with
   no driver, so `touchpad_poll()` reads the input register every 25 ms
   (back-to-back reads stall the device), parses the Elan `0x5D` vendor
-  report (finger bitmask plus five bytes per finger) and feeds
-  absolute-to-relative deltas and the clickpad bit into the mouse layer.
-  Finger 1 drives the pointer.  A short stationary tap synthesizes a
+  report (finger bitmask plus five bytes per packed finger) and feeds the
+  device-independent `touchpad_gesture.c/h` engine.  The engine owns
+  pointer scaling, taps, the physical-button latch and two-finger
+  scrolling, so another touchpad backend only has to decode its own
+  reports into up to two contacts.  A short stationary tap synthesizes a
   button press: two fingers -> right click, one finger in the bottom-right
   zone (`x >= 75%`, `y <= 25%`) -> right click, one finger elsewhere ->
   left click.  The device's raw Y axis grows upwards, so the bottom is the
   low end.  A physical clickpad press is also latched at its leading edge:
   in the bottom-right zone it becomes the right button, elsewhere the left
-  button, and the latch holds for the whole press.  The synthesized press
-  is held for 120 ms so commands polling `SYS_WIN_POINTER` can sample it.
+  button, and the latch holds for the whole press.  Two fingers that move
+  their centroid by more than ~30 device units scroll; the pointer freezes
+  while two or more fingers are down and re-anchors when one remains.
+  Natural scrolling (two fingers up = later content) is the default.
   `touchpad` prints the probe/status and takes
-  `rightclick off|tap|corner|both` / `tapclick on|off`; `mouseinfo` lists
-  the Elan VID/PID.
+  `rightclick off|tap|corner|both`, `tapclick on|off` and
+  `scroll on|off|natural|traditional`; `mouseinfo` lists the Elan VID/PID.
 - **USB**: `usb.c/h` — controller-agnostic core: device enumeration,
   descriptor parsing, hub recursion, bus scans, per-controller addresses, the
   hotplug watcher and the interrupt-IN consumers (mouse + keyboard).  It keeps
@@ -1012,7 +1023,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
 
 `cd [path]`, `ls [path]`, `cat <path>`, `save <path> <text>`, `rm <path>`,
 `mkdir <path>`, `rmdir <path>`, `hello`, `reboot`, `poweroff`,
-`display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb`, `touchpad [rightclick off|tap|corner|both] [tapclick on|off]`, `lspci [id]`, `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `meminfo`, `top`, `sched`, `format <device> [size]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk), `install <target> [source]` (clone the live image; auto-detects the source, preferring `usb0`),
+`display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb`, `touchpad [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional]`, `lspci [id]`, `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `meminfo`, `top`, `sched`, `format <device> [size]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk), `install <target> [source]` (clone the live image; auto-detects the source, preferring `usb0`),
 `ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `spin [ms]`, `help`, `clear`, `serial test`, `kexec`, `dbg`, `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), and `browser [url|file]` (disk app launcher).
 
 Network: `netinfo`, `netrecv`, `netsend`, `netip [a.b.c.d]`, `dhcp` (re-run the
@@ -1720,17 +1731,17 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     MuJS but are not a complete POSIX libc.
 
 28. The Elan touchpad is polled at 40 Hz because its report GPIO (GPNC bank
-    index 18, level-low on setzer) has no driver.  Only finger 1 moves the
-    pointer; finger 2 is used only for the two-finger right tap.  There is
-    no two-finger scrolling, drag-lock or pressure/size handling, no
-    distinct three-finger gesture (3+ fingers count as a two-finger right
-    tap), and the 1/2 delta scale is fixed (no pointer-acceleration
-    curve).  Tap gestures are software-synthesized
-    (two-finger and bottom-right-corner right click, one-finger left
-    click) and need the contact to last at least two 25 ms samples; the
-    corner zone also remaps a physical clickpad press to the right button
-    and is a compile-time constant together with the tap thresholds in
-    `touchpad.c`.  The device stalls if the input register is read
+    index 18, level-low on setzer) has no driver.  The pointer follows one
+    contact; two-finger scrolling uses the centroid of the first two
+    contacts.  There is no inertia, no horizontal scroll, no drag-lock or
+    pressure/size handling, no distinct three-finger gesture (3+ fingers
+    count as a two-finger right tap), and the 1/2 device-unit delta scale
+    is fixed (no pointer-acceleration curve).  Tap gestures are
+    software-synthesized (two-finger and bottom-right-corner right click,
+    one-finger left click) and need the contact to last at least two 25 ms
+    samples; the corner zone also remaps a physical clickpad press to the
+    right button and the tap/scroll thresholds are in
+    `touchpad_gesture.c`.  The device stalls if the input register is read
     back-to-back, so a GPIO interrupt (or a larger minimum gap) is the
     prerequisite for a higher report rate.
 

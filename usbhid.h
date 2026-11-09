@@ -16,8 +16,9 @@ void usbhid_init(void);
 
 /* Service both endpoints (called once per WM loop iteration from
    mouse_poll_update()).  Returns 1 when a mouse report is available and
-   fills buttons/dx/dy (PS/2 sign convention: dy > 0 = up). */
-int usbhid_poll(unsigned int *buttons, int *dx, int *dy);
+   fills buttons/dx/dy (PS/2 sign convention: dy > 0 = up) plus scroll in
+   pixels (currently always 0: boot-protocol mice have no wheel field). */
+int usbhid_poll(unsigned int *buttons, int *dx, int *dy, int *scroll);
 
 int usbhid_mouse_attached(void);
 int usbhid_keyboard_attached(void);

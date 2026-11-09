@@ -232,9 +232,14 @@
 		<p>
 			<code>SYS_WIN_CREATE</code> creates a generic canvas window. Input is
 			exposed through <code>SYS_WIN_POINTER</code> (content-relative
-			position, button mask, focus) and <code>SYS_WIN_EVENT</code>, which
-			queues press/release edges and a capture window. A click that starts
+			position, button mask, focus), <code>SYS_WIN_EVENT</code>, which
+			queues press/release edges and a capture window, and
+			<code>SYS_WIN_SCROLL</code>, which returns wheel/touchpad scroll
+			accumulated for the window under the pointer in pixels
+			(<code>+dy</code> is later content). A click that starts
 			in a window still receives its release after the pointer leaves.
+			The ngui helper <code>ngui_scroll_wheel()</code> applies the delta
+			to a pane when the pointer is over it.
 			The WM process itself is special: it maps the screen shadow at
 			<code>0x58000000</code> and each front canvas at
 			<code>0x59000000 + index × 4 MB</code>, which is how it composites

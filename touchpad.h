@@ -25,8 +25,9 @@ unsigned short touchpad_product(void);
  * `rightclick off|tap|corner|both` / `tapclick on|off`. */
 void program_touchpad_main(const char *arg);
 
-/* Poll one input report.  Returns 1 when the deltas or buttons changed;
- * values use the mouse layer's PS/2 convention (+dy is up). */
-int touchpad_poll(int *buttons, int *dx, int *dy);
+/* Poll one input report.  Returns 1 when the deltas, scroll or buttons
+ * changed; pointer values use the mouse layer's PS/2 convention (+dy is up),
+ * scroll is in pixels (+ = later content). */
+int touchpad_poll(int *buttons, int *dx, int *dy, int *scroll);
 
 #endif

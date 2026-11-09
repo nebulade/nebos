@@ -24,6 +24,9 @@ unsigned int mouse_get_x(void);
 unsigned int mouse_get_y(void);
 /* Button state bitmask: bit0 = left, bit1 = right, bit2 = middle. */
 unsigned int mouse_buttons_state(void);
+/* Consume accumulated wheel/touchpad scroll in pixels.  Positive dy means
+ * later content (a wheel-down event under natural scrolling). */
+void mouse_scroll_take(int *dx, int *dy);
 /* Restore the saved background under the cursor (erase the cursor). Call
    before a scene redraw so mouse_redraw_cursor() re-saves a clean background. */
 void mouse_cursor_erase(void);

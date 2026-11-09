@@ -85,7 +85,7 @@
 					<tr><td>USB</td><td><span class="file">usb.c</span> + <span class="file">uhci.c</span> <span class="file">ohci.c</span> <span class="file">ehci.c</span> <span class="file">xhci.c</span></td><td>PCI I/O ports or MMIO</td><td>Polled; hotplug watcher in the WM loop</td></tr>
 					<tr><td>Network</td><td><span class="file">e1000e.c</span> <span class="file">r8168.c</span> <span class="file">ne2000.c</span> <span class="file">asix.c</span></td><td>PCI or USB</td><td>Polled, one active receiver</td></tr>
 					<tr><td>PS/2</td><td><span class="file">mouse.c</span>, <span class="file">io.c</span></td><td>i8042</td><td>IRQ 1 keyboard, IRQ 12 mouse; polling fallback</td></tr>
-					<tr><td>Touchpad</td><td><span class="file">i2c.c</span>, <span class="file">touchpad.c</span></td><td>LPSS DesignWare I2C, slave <code>0x15</code></td><td>Polled input register every 25 ms; software tap gestures; no GPIO interrupt driver</td></tr>
+					<tr><td>Touchpad</td><td><span class="file">i2c.c</span>, <span class="file">touchpad.c</span>, <span class="file">touchpad_gesture.c</span></td><td>LPSS DesignWare I2C, slave <code>0x15</code></td><td>Polled input register every 25 ms; software tap and two-finger scroll gestures; no GPIO interrupt driver</td></tr>
 					<tr><td>Serial</td><td><span class="file">serial.c</span></td><td>16550 UART, COM1</td><td>IRQ 4 ring buffer + polled transmitter</td></tr>
 					<tr><td>Thermal</td><td><span class="file">thermal.c</span></td><td>Intel DTS MSR</td><td>Sampled once a second from the scheduler tick</td></tr>
 					<tr><td>Board sensors / EC</td><td><span class="file">it87.c</span>, <span class="file">tpec.c</span>, <span class="file">ec.c</span>, <span class="file">cros_ec.c</span></td><td>Super I/O, ThinkPad H8 EC, Chrome OS EC (temps, fans, battery, AC, switches)</td><td>Polled; EC battery-index/FIFO/page-selector writes only</td></tr>
@@ -361,10 +361,11 @@
 			wake the device (<code>0x0800</code>). Resetting last leaves it
 			silent until the next power cycle.</li>
 			<li><strong>Reports.</strong> The Elan vendor report <code>0x5D</code>
-			carries a finger bitmask and five bytes per active finger (X/Y high
-			bits, X low, Y low, size, pressure). Finger 1 drives the pointer:
-			successive absolute positions become PS/2 deltas, and the clickpad
-			bit becomes the left button. The native max-X/Y commands
+			carries a finger bitmask and five packed bytes per active finger
+			(X/Y high bits, X low, Y low, size, pressure). The decoder feeds the
+			device-independent <span class="file">touchpad_gesture.c</span>
+			engine; a future PS/2 or USB touchpad backend only has to produce
+			the same two-contact frame. The native max-X/Y commands
 			(<code>0x0106</code>/<code>0x0107</code>) give the corner zone a
 			physical coordinate frame.</li>
 			<li><strong>Tap gestures.</strong> A short stationary contact is
@@ -380,15 +381,24 @@
 			bottom-right zone reports the right button, anywhere else reports
 			the left button, and the choice holds until the button is released
 			(so a corner drag stays a right drag).</li>
+			<li><strong>Two-finger scroll.</strong> With exactly two contacts,
+			the pointer freezes and the centroid movement accumulates. After
+			about 30 device units it becomes a scroll and emits movement / 2
+			in pixels; natural direction (two fingers up = later content) is
+			the default, and the two-finger right tap is suppressed once the
+			gesture has scrolled. The pointer re-anchors when one finger
+			remains. The <code>scroll on|off|natural|traditional</code> option
+			tunes it.</li>
 			<li><strong>Polling.</strong> The report GPIO has no driver yet, so
 			the input register is read every 25 ms. Back-to-back reads stall the
 			device, which is why the poll is throttled rather than run flat
 			out.</li>
 			<li><strong>Discovery and tuning.</strong> <code>touchpad</code>
 			prints the probe result, max coordinates, last report and synthesized
-			click counters, and takes <code>rightclick off|tap|corner|both</code>
-			or <code>tapclick on|off</code>; <code>mouseinfo</code> lists the
-			Elan vendor/product ID next to the PS/2 and USB backends.</li>
+			click counters, and takes <code>rightclick off|tap|corner|both</code>,
+			<code>tapclick on|off</code> or
+			<code>scroll on|off|natural|traditional</code>; <code>mouseinfo</code>
+			lists the Elan vendor/product ID next to the PS/2 and USB backends.</li>
 		</ul>
 	</section>
 
@@ -509,6 +519,8 @@
 			<li><code>usbhid.c</code>, <code>mouse.c</code>, <code>io.c</code> — input</li>
 			<li><code>i2c.c</code>, <code>i2c.h</code> — DesignWare/LPSS I2C master</li>
 			<li><code>touchpad.c</code>, <code>touchpad.h</code> — Elan HID-over-I2C touchpad</li>
+			<li><code>touchpad_gesture.c</code>, <code>touchpad_gesture.h</code> — device-independent contact gestures (tap, right-click zones, scroll)</li>
+			<li><code>touchpad_gesture_test.c</code> — host test (<code>make test-touchpad</code>)</li>
 			<li><code>serial.c</code>, <code>serial_ring_buf.c</code></li>
 			<li><code>thermal.c</code>, <code>it87.c</code>, <code>tpec.c</code>, <code>ec.c</code>, <code>cros_ec.c</code>, <code>power_src.c</code>, <code>mtrr.c</code></li>
 			<li><code>rtc.c</code> — CMOS wall clock read/write</li>

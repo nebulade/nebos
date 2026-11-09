@@ -245,6 +245,7 @@ int wm_server_win_create(const struct win_create *in, struct win_info *out)
 	w->pending_back = 0;
 	w->pending_pages = 0;
 	w->resize_pending = 0;
+	w->scroll_x = w->scroll_y = 0;
 	w->canvas_dmg_x = w->canvas_dmg_y = 0;
 	w->canvas_dmg_w = w->canvas_dmg_h = 0;
 	w->pw = cw + 2;
@@ -468,6 +469,20 @@ int wm_server_win_event(struct win_event *out)
 	*out = w->ptr_events[w->ptr_tail];
 	w->ptr_tail = (w->ptr_tail + 1) % 8;
 	return 1;
+}
+
+int wm_server_win_scroll(struct win_scroll *out)
+{
+	int idx = wm_window_for_pid(current_proc()->pid);
+	struct window *w;
+
+	if (!out || idx < 0 || !windows[idx].canvas_window)
+		return -1;
+	w = &windows[idx];
+	out->dx = w->scroll_x;
+	out->dy = w->scroll_y;
+	w->scroll_x = w->scroll_y = 0;
+	return (out->dx || out->dy) ? 1 : 0;
 }
 
 int wm_server_resize(unsigned int index, unsigned int cw, unsigned int ch)
@@ -866,6 +881,40 @@ static void wm_route_pointer(unsigned int mx, unsigned int my,
 	wm_ptr_buttons = buttons;
 }
 
+/* Route wheel/touchpad scroll to the canvas window under the pointer.  The
+ * accumulator is drained by SYS_WIN_SCROLL, so a slow client can catch up. */
+static void wm_route_scroll(unsigned int mx, unsigned int my)
+{
+	int sdx, sdy;
+	int idx = wm_window_at((int)mx, (int)my);
+	struct window *w;
+	int cx, cy;
+
+	mouse_scroll_take(&sdx, &sdy);
+	if ((!sdx && !sdy) || idx < 0)
+		return;
+	w = &windows[idx];
+	if (!w->canvas_window)
+		return;
+	cx = (int)mx - w->x - 1;
+	cy = (int)my - w->y - 1 - WM_TITLE_H;
+	if (cx < 0 || cy < 0 || cx >= (int)w->canvas.w ||
+	    cy >= (int)w->canvas.h)
+		return;
+	w->scroll_x += sdx;
+	w->scroll_y += sdy;
+	if (w->scroll_x > 100000)
+		w->scroll_x = 100000;
+	else if (w->scroll_x < -100000)
+		w->scroll_x = -100000;
+	if (w->scroll_y > 100000)
+		w->scroll_y = 100000;
+	else if (w->scroll_y < -100000)
+		w->scroll_y = -100000;
+	/* Wake clients blocked in SYS_WIN_KEY_WAIT so they drain the scroll. */
+	wait_wake_one(&w->key_wq);
+}
+
 int wm_server_poll(struct wm_status *out)
 {
 	if (!wm_server_is_wm() || !out)
@@ -875,6 +924,7 @@ int wm_server_poll(struct wm_status *out)
 	out->mouse.y = mouse_get_y();
 	out->mouse.buttons = mouse_buttons_state();
 	wm_route_pointer(out->mouse.x, out->mouse.y, out->mouse.buttons);
+	wm_route_scroll(out->mouse.x, out->mouse.y);
 	out->full_redraw = wm_full_redraw ? 1 : 0;
 	out->boot_ready = wm_boot_ready ? 1 : 0;
 	out->kexec_busy = kexec_busy ? 1 : 0;

@@ -23,6 +23,10 @@
 #define MOUSE_CUR_W CURSOR_SHAPE_WIDTH
 #define MOUSE_CUR_H CURSOR_SHAPE_HEIGHT
 
+/* One PS/2 wheel notch in scroll pixels; touchpads emit pixels directly. */
+#define MOUSE_WHEEL_PX 48
+#define MOUSE_SCROLL_MAX 100000
+
 static int mouse_present_flag;
 static int mouse_streaming_flag;
 static int mouse_auto_draw = 1;   /* 0 while a WM frame owns the shadow */
@@ -30,6 +34,7 @@ static unsigned int mouse_id;
 static int mouse_cursor_flag;
 static unsigned int mouse_pkt_size;
 static unsigned int mouse_buttons;  /* bit0=left bit1=right bit2=middle */
+static int mouse_scroll_x, mouse_scroll_y;
 static int mouse_hw_cursor;         /* 1 = Cirrus, 2 = Radeon, 3 = Intel */
 static int mouse_irq_mode;          /* PS/2 AUX IRQ12 owns packet input */
 static int mouse_aux_irq_ok;        /* controller config accepted AUX IRQ */
@@ -428,6 +433,15 @@ static void mouse_move(int dx, int dy)
 	}
 }
 
+static void mouse_scroll_add(int dy)
+{
+	mouse_scroll_y += dy;
+	if (mouse_scroll_y > MOUSE_SCROLL_MAX)
+		mouse_scroll_y = MOUSE_SCROLL_MAX;
+	else if (mouse_scroll_y < -MOUSE_SCROLL_MAX)
+		mouse_scroll_y = -MOUSE_SCROLL_MAX;
+}
+
 /* Decode one complete PS/2 packet from pkt[] (3 or 4 bytes). */
 static void mouse_handle_packet(void)
 {
@@ -443,6 +457,13 @@ static void mouse_handle_packet(void)
 	if ((b0 & 0xC0) != 0)
 		return;
 	mouse_move(dx, dy);
+	if (mouse_pkt_size >= 4) {
+		/* IntelliMouse wheel: +1 is toward the user (later content). */
+		int wheel = (int)(signed char)pkt[3];
+
+		if (wheel)
+			mouse_scroll_add(wheel * MOUSE_WHEEL_PX);
+	}
 }
 
 /* IRQ12: PS/2 AUX data.  With a hardware cursor the position update is just
@@ -479,8 +500,8 @@ void mouse_poll_update(void)
 {
 	unsigned int guard = 0;
 	unsigned int usb_buttons = 0;
-	int usb_dx = 0, usb_dy = 0;
-	int tp_buttons = 0, tp_dx = 0, tp_dy = 0;
+	int usb_dx = 0, usb_dy = 0, usb_scroll = 0;
+	int tp_buttons = 0, tp_dx = 0, tp_dy = 0, tp_scroll = 0;
 
 	/* The cursor is set up for whichever backend shows up first (PS/2
 	   is probed at boot, USB may attach later). */
@@ -490,15 +511,19 @@ void mouse_poll_update(void)
 
 	/* USB HID mouse: reports arrive through the armed interrupt
 	   endpoint; the backend also handles hotplug/detach. */
-	if (usbhid_poll(&usb_buttons, &usb_dx, &usb_dy)) {
+	if (usbhid_poll(&usb_buttons, &usb_dx, &usb_dy, &usb_scroll)) {
 		mouse_buttons = usb_buttons;
 		mouse_move(usb_dx, usb_dy);
+		if (usb_scroll)
+			mouse_scroll_add(usb_scroll);
 	}
 
 	/* Built-in touchpad: absolute positions converted to deltas. */
-	if (touchpad_poll(&tp_buttons, &tp_dx, &tp_dy)) {
+	if (touchpad_poll(&tp_buttons, &tp_dx, &tp_dy, &tp_scroll)) {
 		mouse_buttons = tp_buttons;
 		mouse_move(tp_dx, tp_dy);
+		if (tp_scroll)
+			mouse_scroll_add(tp_scroll);
 	}
 
 	if (mouse_irq_mode)
@@ -586,6 +611,17 @@ unsigned int mouse_get_y(void)
 unsigned int mouse_buttons_state(void)
 {
 	return mouse_buttons;
+}
+
+void mouse_scroll_take(int *dx, int *dy)
+{
+	unsigned int flags = mouse_irq_save();
+
+	*dx = mouse_scroll_x;
+	*dy = mouse_scroll_y;
+	mouse_scroll_x = 0;
+	mouse_scroll_y = 0;
+	mouse_irq_restore(flags);
 }
 
 void mouse_redraw_cursor(void)

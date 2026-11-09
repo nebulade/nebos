@@ -184,6 +184,7 @@ int ngui_begin(struct ngui *ui)
 {
 	struct win_info wi;
 	struct win_pointer wp;
+	struct win_scroll ws;
 	struct win_event ev;
 	unsigned int now;
 	int want = ui->dirty;
@@ -220,6 +221,15 @@ int ngui_begin(struct ngui *ui)
 		ui->buttons = 0;
 		ui->inside = 0;
 		ui->focused = 0;
+	}
+
+	if (u_win_scroll(&ws) == 1) {
+		ui->scroll_x = ws.dx;
+		ui->scroll_y = ws.dy;
+		if (ws.dx || ws.dy)
+			want = 1;
+	} else {
+		ui->scroll_x = ui->scroll_y = 0;
 	}
 
 	for (i = 0; i < 16; i++) {
@@ -1704,6 +1714,17 @@ void ngui_scroll_end(struct ngui *ui, struct ngui_rect r,
 		ngui_fill_rect(ui, thumb, s->dragging ?
 			       ui->theme.accent : ui->theme.text_dim);
 	}
+}
+
+int ngui_scroll_wheel(struct ngui *ui, struct ngui_rect r,
+		      struct ngui_scroll *s)
+{
+	if (!ui->scroll_y ||
+	    !ngui_rect_contains(&r, ui->mouse_x, ui->mouse_y))
+		return 0;
+	ngui_scroll_to(s, s->offset + ui->scroll_y);
+	ui->scroll_y = 0;
+	return 1;
 }
 
 int ngui_scroll_keys(struct ngui *ui, struct ngui_scroll *s)

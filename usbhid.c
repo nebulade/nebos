@@ -375,13 +375,15 @@ static int dev_poll(struct hid_dev *d, unsigned int slot, unsigned char *buf,
 	return n;
 }
 
-int usbhid_poll(unsigned int *buttons, int *dx, int *dy)
+int usbhid_poll(unsigned int *buttons, int *dx, int *dy, int *scroll)
 {
 	unsigned char buf[8];
 	unsigned int now, i, all_busy = 1;
 	unsigned int b = 0;
 	int n, x = 0, y = 0, got = 0;
 
+	if (scroll)
+		*scroll = 0;
 	if (!hcd_ok)
 		return 0;
 

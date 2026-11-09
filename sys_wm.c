@@ -228,6 +228,20 @@ int sys_win_event(struct win_event *out)
 	return r;
 }
 
+int sys_win_scroll(struct win_scroll *out)
+{
+	struct win_scroll s;
+	int r;
+
+	if (!user_ok(out, sizeof(s), 1))
+		return -1;
+	zero_struct(&s, sizeof(s));
+	r = wm_server_win_scroll(&s);
+	if (r >= 0)
+		copy_to_user(out, &s, sizeof(s));
+	return r;
+}
+
 int sys_wm_resize(unsigned int index, const struct wm_size *in)
 {
 	struct wm_size s;

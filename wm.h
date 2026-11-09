@@ -36,6 +36,8 @@ struct window {
 	/* Pointer press/release edges for a generic canvas window. */
 	struct win_event ptr_events[8];
 	unsigned int ptr_head, ptr_tail;
+	/* Scroll accumulated while the pointer is over the content. */
+	int scroll_x, scroll_y;
 	/* Content-relative damage union since the WM last ACKed a present. */
 	unsigned int canvas_dmg_x, canvas_dmg_y;
 	unsigned int canvas_dmg_w, canvas_dmg_h;
@@ -82,6 +84,7 @@ int  wm_server_key_poll(void);
 int  wm_server_key_wait(unsigned int timeout_ms);
 int  wm_server_win_pointer(struct win_pointer *out);
 int  wm_server_win_event(struct win_event *out);
+int  wm_server_win_scroll(struct win_scroll *out);
 void wm_server_boot_ready(void);
 struct window *wm_focused_window(void);
 int  wm_is_focused(const struct window *w);

@@ -116,6 +116,8 @@ struct ngui {
 	unsigned int buttons;
 	int inside;
 	int focused;
+	/* Scroll accumulated since the previous frame, in pixels. */
+	int scroll_x, scroll_y;
 
 	/* Press/release edges collected by ngui_begin(). */
 	unsigned int pressed;
@@ -238,6 +240,10 @@ void ngui_scroll_begin(struct ngui *ui, struct ngui_rect r,
 		       struct ngui_scroll *s);
 void ngui_scroll_end(struct ngui *ui, struct ngui_rect r,
 		     struct ngui_scroll *s);
+/* Apply pending wheel/touchpad scroll to s when the pointer is over r and
+ * consume it.  Call after ngui_scroll_begin() set view_h/content_h. */
+int  ngui_scroll_wheel(struct ngui *ui, struct ngui_rect r,
+		       struct ngui_scroll *s);
 void ngui_scroll_to(struct ngui_scroll *s, int offset);
 void ngui_scroll_ensure_visible(struct ngui_scroll *s, int y, int h);
 int  ngui_scroll_keys(struct ngui *ui, struct ngui_scroll *s);

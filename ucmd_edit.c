@@ -55,6 +55,8 @@ static char path[PATH_MAX];
 static char base_name[BASE_MAX];
 static unsigned int dirty;
 static unsigned int scroll_top;
+static int scroll_acc;
+static int view_locked;
 static unsigned int xoff;
 static int quit_armed;
 static char status_msg[STATUS_MAX];
@@ -481,16 +483,55 @@ static void draw_status(unsigned int line, unsigned int disp)
 	draw_string(x, y, right, rn, col_status_fg);
 }
 
+static unsigned int total_lines(void)
+{
+	unsigned int i, n = 1;
+
+	for (i = 0; i < len; i++)
+		if (text[i] == '\n')
+			n++;
+	return n;
+}
+
+static int handle_scroll(void)
+{
+	struct win_scroll ws;
+	unsigned int total, max_top;
+	int lines, top;
+
+	if (u_win_scroll(&ws) != 1 || !ws.dy)
+		return 0;
+	scroll_acc += ws.dy;
+	lines = scroll_acc / CELL_H;
+	scroll_acc -= lines * CELL_H;
+	if (!lines)
+		return 0;
+	total = total_lines();
+	max_top = total > text_rows ? total - text_rows : 0;
+	top = (int)scroll_top + lines;
+	if (top < 0)
+		top = 0;
+	if ((unsigned int)top > max_top)
+		top = (int)max_top;
+	if ((unsigned int)top == scroll_top)
+		return 0;
+	scroll_top = (unsigned int)top;
+	view_locked = 1;
+	return 1;
+}
+
 static void redraw(void)
 {
 	unsigned int line = cursor_line();
 	unsigned int start = line_start_for(line);
 	unsigned int disp = display_col_at(start, cur);
 
-	if (line < scroll_top)
-		scroll_top = line;
-	else if (line >= scroll_top + text_rows)
-		scroll_top = line - text_rows + 1;
+	if (!view_locked) {
+		if (line < scroll_top)
+			scroll_top = line;
+		else if (line >= scroll_top + text_rows)
+			scroll_top = line - text_rows + 1;
+	}
 	if (disp < xoff)
 		xoff = disp;
 	else if (disp >= xoff + cols)
@@ -507,6 +548,7 @@ static void redraw(void)
 /* 1 = quit, 0 = keep editing */
 static int handle_key(int k)
 {
+	view_locked = 0;
 	if (quit_armed) {
 		if (k == KEY_CTRL_Q)
 			return 1;
@@ -605,6 +647,8 @@ void _start(const char *arg)
 
 	cur = 0;
 	scroll_top = 0;
+	scroll_acc = 0;
+	view_locked = 0;
 	xoff = 0;
 	dirty = 0;
 	quit_armed = 0;
@@ -628,9 +672,12 @@ void _start(const char *arg)
 				cols = fb_w / CELL_W;
 				rows = fb_h / CELL_H;
 				text_rows = (rows > 2) ? rows - 2 : 1;
+				view_locked = 0;
 				got = 1;
 			}
 		}
+		if (handle_scroll())
+			got = 1;
 		while ((k = u_key_poll()) != 0) {
 			got = 1;
 			if (handle_key(k)) {

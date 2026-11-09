@@ -328,6 +328,11 @@ static inline int u_win_event(struct win_event *out)
 	return u_syscall1(SYS_WIN_EVENT, (int)out);
 }
 
+static inline int u_win_scroll(struct win_scroll *out)
+{
+	return u_syscall1(SYS_WIN_SCROLL, (int)out);
+}
+
 static inline int u_wm_resize(unsigned int index, unsigned int cw,
 			      unsigned int ch)
 {

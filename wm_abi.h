@@ -153,6 +153,12 @@ struct win_pointer {
 	unsigned int focused;
 };
 
+/* Scroll accumulated for this window since the previous call, in pixels.
+ * Positive dy means later content (wheel down under natural scrolling). */
+struct win_scroll {
+	int dx, dy;
+};
+
 #define WIN_EV_POINTER_DOWN 1
 #define WIN_EV_POINTER_UP   2
 

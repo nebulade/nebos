@@ -63,6 +63,7 @@ static unsigned int row_cap = MAX_ROWS;
 static unsigned int row_first;    /* ring index of logical row 0 */
 static unsigned int row_count;    /* valid rows (always >= rows) */
 static unsigned int view;         /* rows scrolled back from the bottom */
+static int wheel_acc;             /* sub-row pixel scroll */
 static unsigned int cols = 64, rows = 32;
 static unsigned int cx, cy;
 static char line[LINE_MAX];
@@ -504,6 +505,20 @@ static void handle_pointer(void)
 			mark_full();
 		} else {
 			sb_set_from_y(p.y);
+		}
+	}
+
+	{
+		struct win_scroll ws;
+
+		if (u_win_scroll(&ws) == 1 && ws.dy) {
+			int lines;
+
+			wheel_acc += ws.dy;
+			lines = wheel_acc / 16;
+			wheel_acc -= lines * 16;
+			if (lines)
+				scroll_by(-lines);
 		}
 	}
 }
