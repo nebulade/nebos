@@ -540,7 +540,7 @@ int tcp_client_connect(unsigned int pid, const unsigned char mac[6],
 		}
 
 		while ((int)(get_ticks_ms() - deadline) < 0) {
-			net_pump(8);
+			net_pump_burst(64);
 			if (c->state == TCP_STATE_ESTABLISHED)
 				return 0;
 			if (c->state == TCP_STATE_CLOSED) {
@@ -602,7 +602,7 @@ int tcp_client_send(unsigned int pid, const void *buf, unsigned int len)
 		}
 
 		while ((int)(get_ticks_ms() - deadline) < 0) {
-			net_pump(8);
+			net_pump_burst(64);
 			if (c->state == TCP_STATE_CLOSED)
 				return cl->err ? cl->err : -2;
 			if ((int)(c->snd_una - (seq + len)) >= 0)
@@ -647,7 +647,7 @@ int tcp_client_recv(unsigned int pid, void *vbuf, unsigned int max,
 			return cl->err ? cl->err : -2;
 		if ((int)(get_ticks_ms() - deadline_ms) >= 0)
 			return -1;
-		net_pump(8);
+		net_pump_burst(64);
 		if (!rxq_len(c) && c->state != TCP_STATE_CLOSED)
 			process_sleep_ms(1);
 	}

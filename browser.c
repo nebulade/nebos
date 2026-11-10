@@ -2107,6 +2107,38 @@ static void fetch_workers_cancel_busy(void)
 			fetch_worker_stop(&fetch_workers[i]);
 }
 
+/* A kept-alive worker is only useful for the next page if its last URL was
+ * on the same origin.  Closing the others before a navigation avoids leaving
+ * a pile of idle TLS connections from the previous site. */
+static int worker_same_origin(const struct fetch_worker *w,
+			      const struct uhttp_url *u)
+{
+	struct uhttp_url wu;
+
+	if (w->pid <= 0 || !w->m.final[0])
+		return 0;
+	if (uhttp_parse_url(w->m.final, &wu) != 0)
+		return 0;
+	return wu.secure == u->secure && wu.port == u->port &&
+	       s_eq(wu.host, u->host);
+}
+
+static void fetch_workers_prepare_nav(const char *url)
+{
+	struct uhttp_url u;
+	int have = url && uhttp_parse_url(url, &u) == 0;
+	int i;
+
+	for (i = 0; i < FETCH_WORKERS; i++) {
+		struct fetch_worker *w = &fetch_workers[i];
+
+		if (w->pid <= 0)
+			continue;
+		if (w->busy || !have || !worker_same_origin(w, &u))
+			fetch_worker_stop(w);
+	}
+}
+
 /* The browser is no longer the active window and no fetch is running: give
  * the NIC back so raw commands (ping/netrecv/websrv) can acquire it. */
 static void fetch_workers_stop_if_unfocused(void)
@@ -3487,6 +3519,7 @@ static void load_page(const char *url, int local, int push)
 	unsigned int post_len = pending_post_len;
 	unsigned int page_open_ms = 0, page_first_ms = 0, page_total_ms = 0;
 	int upgraded = nav_https_upgraded;
+	int retried = 0;
 	int rv;
 
 	nav_https_upgraded = 0;
@@ -3495,7 +3528,7 @@ static void load_page(const char *url, int local, int push)
 	cancel_fetch = 0;
 	preload_active = 0;
 	preload_pending = 0;
-	fetch_workers_cancel_busy();
+	fetch_workers_prepare_nav(url);
 
 	js_browser_stop();
 	js_last_status[0] = '\0';
@@ -3534,6 +3567,18 @@ static void load_page(const char *url, int local, int push)
 	rv = read_url(url, BR_PAGE_MAX, &body, &len, &local, ctype,
 		     sizeof(ctype), final, sizeof(final), err, sizeof(err),
 		     &truncated, post, post_len);
+	if (rv != 0 && rv != FETCH_ABORT && !local && !retried &&
+	    fetch_last_error == UHTTP_ERR_DNS) {
+		/* A busy previous page can leave the receiver ring full just
+		 * long enough to lose a DNS reply.  Tear the old helpers down
+		 * and try once more before giving up. */
+		retried = 1;
+		fetch_workers_stop_all();
+		u_sleep_ms(500);
+		rv = read_url(url, BR_PAGE_MAX, &body, &len, &local, ctype,
+			     sizeof(ctype), final, sizeof(final), err,
+			     sizeof(err), &truncated, post, post_len);
+	}
 	if (rv == FETCH_ABORT)
 		return;
 	/* Capture the page timing before CSS/script/image fetches overwrite the

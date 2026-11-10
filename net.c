@@ -426,7 +426,7 @@ static unsigned int arp_build_request(const unsigned char *my_mac,
 /* ---- ARP cache (shared by the stack pump and the raw poll path) ---- */
 
 #define ARP_CACHE_MAX    8
-#define ARP_CACHE_TTL_MS 60000
+#define ARP_CACHE_TTL_MS 300000
 
 struct arp_entry {
 	unsigned char ip[4];
@@ -501,6 +501,9 @@ static int arp_cache_lookup(const unsigned char *ip, unsigned char mac[6])
 			arp_cache[i].used = 0;
 			return 0;
 		}
+		/* An entry that is still being used must not expire during a
+		 * long page load; slide its age on every hit. */
+		arp_cache[i].age_ms = now;
 		for (j = 0; j < 6; j++)
 			mac[j] = arp_cache[i].mac[j];
 		return 1;
@@ -576,7 +579,7 @@ int net_arp_resolve(const unsigned char *dst_ip, unsigned char mac[6])
 					}
 				}
 			} else {
-				net_pump(8);
+				net_pump_burst(64);
 				if (arp_cache_lookup(dst_ip, mac)) {
 					net_stack_leave();
 					return 0;

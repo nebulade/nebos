@@ -18,6 +18,18 @@
  * frames consumed.  No-op while a packet-level command owns the NIC. */
 int net_pump(unsigned int budget);
 
+/* Make several pump passes before a caller sleeps.  A driver returns -1 both
+ * for an empty ring and after an overflow reset, and one pass stops at the
+ * first -1; repeated passes drain the ring and let the link recover. */
+static inline int net_pump_burst(unsigned int budget)
+{
+	int n = 0, i;
+
+	for (i = 0; i < 4; i++)
+		n += net_pump(budget);
+	return n;
+}
+
 /* Save/disable interrupts, then enable them.  Paired with net_irq_exit().
  * Used around driver calls in the cooperative stack paths so a stuck TX
  * descriptor can still time out on the PIT. */

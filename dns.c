@@ -374,7 +374,7 @@ int dns_resolve(const char *name, unsigned char ip[4])
 				net_stack_leave();
 			return -1;
 		}
-		net_pump(8);
+		net_pump_burst(64);
 		process_sleep_ms(1);
 	}
 	dns_busy = 1;
@@ -469,7 +469,7 @@ int dns_resolve(const char *name, unsigned char ip[4])
 				r = 0;
 				goto out;
 			}
-			net_pump(8);
+			net_pump_burst(64);
 			if (dns_pending_result > 0) {
 				for (i = 0; i < 4; i++)
 					ip[i] = dns_pending_ip[i];
