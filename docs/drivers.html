@@ -509,9 +509,12 @@
 			adapter, battery model/manufacturer/serial, capacities, voltage,
 			rate and cycle count through <code>SYS_POWER_INFO</code>;
 			<code>power</code> prints ratios, effective MHz and C-state hints.
-			The WM top bar shows the AC adapter state and the first present
-			battery with a valid percentage next to the CPU temperature on
-			both ThinkPads and Chromebooks; machines without an EC show neither.
+			The WM top bar shows the CPU temperature and, on both ThinkPads
+			and Chromebooks, a status icon at the far right for the first
+			present battery: a plug while the AC adapter is online, a
+			level-filled battery on battery, with a percentage tooltip below
+			the icon on hover.  The tooltip is painted after the windows, so
+			it always stays on top.  Machines without an EC show neither.
 		</p>
 	</section>
 

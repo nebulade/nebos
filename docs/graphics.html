@@ -139,11 +139,14 @@
 		<p>
 			The WM is a process that owns the desktop and a fixed array of eight
 			windows. It draws a system bar with the banner, launcher buttons,
-			clock, the CPU temperature and, on ThinkPads, the AC adapter state
-			and battery percentage, plus draggable
+			clock, the temperature, and, on ThinkPads and Chromebooks, an
+			AC/battery status icon at the far right (a plug on AC, a
+			level-filled battery on battery, with a percentage tooltip below
+			the bar on hover, painted above the windows), plus draggable
 			terminal and canvas windows with a title bar and close button.
 			Click-to-focus, drag-by-title-bar and close are routed through the
-			same pointer path. At the far right, a network status icon shows a
+			same pointer path. To the left of the rightmost AC/battery status
+			icon, a network status icon shows a
 			cable for wired Ethernet, signal bars for a connected WiFi link, a
 			USB mark for RNDIS tethering, or a red X when no link is up;
 			clicking it opens the anchored <code>bin/netmenu</code> window.

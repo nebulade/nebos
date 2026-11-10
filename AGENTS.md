@@ -327,13 +327,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   The right-aligned date/time text is itself a click target: `draw_bar()`
   records its rectangle, the pointer highlights it, and a click spawns
   `/ramfs/bin/settime` (the `Clock` launcher still opens the analog clock).
-  A network status icon is the rightmost bar item (the date/time, temperature
-  and AC/battery cluster sits to its left): a cable for a wired netdev,
-  signal bars for an associated WiFi link, a USB mark for RNDIS tethering,
-  and a red X otherwise.  The WM polls `SYS_NET_INFO` (and
-  `SYS_WIFI_STATUS` only while WiFi is active) at 1 Hz; clicking the icon
-  spawns one `/ramfs/bin/netmenu` window and anchors it under the icon once
-  its window exists (`u_wm_set_geom`).
+  The rightmost bar item is the AC/battery status icon: a plug while the
+  adapter is online and a level-filled battery on battery.  Hovering it paints
+  a percentage tooltip below the bar, above every window.  To its left is the
+  network status icon: a cable for a wired netdev, signal bars for an
+  associated WiFi link, a USB mark for RNDIS tethering, and a red X otherwise.
+  The WM polls `SYS_NET_INFO` (and `SYS_WIFI_STATUS` only while WiFi is active)
+  at 1 Hz; clicking the network icon spawns one `/ramfs/bin/netmenu` window and
+  anchors it under the icon once its window exists (`u_wm_set_geom`).
   The last launcher, `Chat`, spawns `/ramfs/bin/chat`; `WM_BTN_END_X`
   (`wm_abi.h`) is the launchers' right edge, and the bar notice and the
   right-aligned status never draw left of it.
@@ -822,10 +823,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   125 °C, 230 = 100, other Bonnell = 90, otherwise 100).  The 330's 125 °C
   is Linux coretemp's empirical value; Intel only specifies TJ = 90 °C and
   Tcase-max = 85.2 °C, so `sensors` prints the raw delta and the 90/100/125 °C
-  scales as well as the top bar's `CPU 43C` before the clock (with
-  `AC on`/`AC off` and `BAT 87%` to its left on ThinkPads and the HP
-  Chromebook) and `cpuinfo`'s value plus EIST state.  Platforms without DTS
-  (QEMU, Pentium) hide it.
+  scales as well as the top bar's bare `43C` before the clock and, on
+  ThinkPads and the HP Chromebook, the AC/battery icon at the far right (a
+  plug while on AC, a level-filled battery on battery, with a percentage
+  tooltip below it on hover) and `cpuinfo`'s value plus EIST state.  Platforms
+  without DTS (QEMU, Pentium) hide it.
 - **Board sensors**: `it87.c/h` — read-only probe of the IT87xx Super I/O
   (the AT3IONT-I exposes three temperatures and three fan tachometers), used
   by `SYS_SENSORS` and the ring-3 `sensors` command to cross-check the DTS
