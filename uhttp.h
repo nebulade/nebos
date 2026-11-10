@@ -22,7 +22,10 @@
 #define UHTTP_REQ_MAX        4096   /* request line + headers */
 #define UHTTP_MAX_REDIRECTS  8
 #define UHTTP_IDLE_TIMEOUT_MS  10000
-#define UHTTP_TOTAL_TIMEOUT_MS 60000
+/* Backstop only: the idle timeout above catches a stalled peer, so slow but
+ * steady links (a 1.5 MB news page on emulated hardware, a big image over a
+ * poor connection) must not be cut off after a minute. */
+#define UHTTP_TOTAL_TIMEOUT_MS 300000
 
 /* uhttp_open flags. */
 #define UHTTP_GZIP  1   /* send Accept-Encoding: gzip (caller decodes) */

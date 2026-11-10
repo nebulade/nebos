@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>065 transparent borders</title>
+<style>
+  body { background: #ffffff; color: #202020; font-family: sans-serif;
+         margin: 12px; font-size: 18px; }
+  #pill { display: inline-block; border: 1px solid #0000;
+          border-radius: 12px; background: #e4e4e4; padding: 3px 7px; }
+  #solid { display: inline-block; border: 2px solid #112233;
+           padding: 4px 8px; margin-left: 10px; }
+  #result { background: #ffc8c8; color: #000000; padding: 8px;
+            margin-top: 12px; }
+</style>
+</head>
+<body>
+<h1>065 &mdash; transparent borders</h1>
+<p>A pre-allocated transparent border must keep its width but paint no
+   outline; only a visible colour may reach the screen.</p>
+
+<div id="pill">Aigner</div>
+<div id="solid">solid</div>
+<div id="result">checking...</div>
+<script>
+setTimeout(function () {
+  function C(id) { return getComputedStyle(document.getElementById(id)); }
+  var p = C('pill'), s = C('solid');
+  var ok = p.borderTopWidth === '1px' &&
+           p.borderTopColor === 'rgba(0, 0, 0, 0)' &&
+           s.borderTopWidth === '2px' &&
+           s.borderTopColor !== 'rgba(0, 0, 0, 0)';
+
+  var r = document.getElementById('result');
+  if (r) {
+    r.style.background = ok ? '#c8f0c8' : '#ffc8c8';
+    r.textContent = (ok ? 'TRANSPARENT-BORDER-OK ' : 'TRANSPARENT-BORDER-FAIL ') +
+                    'pill=' + p.borderTopWidth + '/' + p.borderTopColor +
+                    ' solid=' + s.borderTopWidth + '/' + s.borderTopColor;
+  }
+}, 300);
+</script>
+</body>
+</html>

@@ -8,7 +8,7 @@
 
 #define BR_MAX_NODES     16384
 #define BR_TEXT_SIZE     524288
-#define BR_ATTR_SIZE     1048576
+#define BR_ATTR_SIZE     4194304
 #define BR_CSS_SIZE      65536
 #define BR_MAX_RULES     8192
 #define BR_RULE_FALLBACK 256
@@ -155,6 +155,7 @@ struct br_style {
 	unsigned char uppercase;    /* text-transform: uppercase (inherited) */
 	unsigned char border_w[4];  /* top, right, bottom, left */
 	unsigned char border_s[4];  /* BR_BORDER_* per side */
+	unsigned char border_t[4];  /* 1 = fully transparent border side */
 	/* border-radius in pixels, one entry per corner: TL, TR, BR, BL.
 	 * Percentages are stored as 255 so they clamp to the box half. */
 	unsigned char radius[4];
