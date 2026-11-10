@@ -163,7 +163,7 @@
 		<ol>
 			<li>Probe the <code>INT 15h</code> E820 memory map into <code>0x1000</code>.</li>
 			<li>Enable A20 and read the <code>NBROOT1</code> rootfs header at the boot sector's <code>pack_lba</code> field.</li>
-			<li>Copy the compressed pack directly to <code>0x900000</code> above the 8 MB VGA-shadow reserve, in 16 KB staging chunks at <code>0x3000</code>, using the BIOS block move <code>INT 15h AH=87h</code>.</li>
+			<li>Copy the compressed pack directly to <code>0x900000</code> above the 8 MB VGA-shadow reserve, in 16 KB staging chunks at <code>0x3000</code>, using a temporary flat protected-mode <code>rep movsb</code>. The X201 BIOS's <code>INT 15h AH=87h</code> block move silently copies zeros to this range, so the CPU copy is used instead.</li>
 			<li>Pick the best VBE mode: at least 16 bpp, a linear framebuffer, it must fit the card's VRAM, and the width must be at most 1280 pixels. Mode information is written to <code>0x600</code>; the 12-dword boot-info block goes to <code>0x500</code>.</li>
 			<li>Enter protected mode and jump to <code>kernel_entry</code>.</li>
 		</ol>
@@ -179,11 +179,13 @@
 
 		<div class="note">
 			<p><strong>BIOS state after the move.</strong> The X201's BIOS
-			leaves translation bits behind after <code>AH=87h</code>;
-			<span class="file">paging.c</span> clears CR4.PAE/PGE/LA57/PCIDE/
-			SMEP/SMAP and EFER.LME before it enables paging. The block move
-			keeps the pack safe until <span class="file">ramfs.c</span> takes a
-			private page-allocated copy and releases the boot region.</p>
+			historically left translation bits behind after
+			<code>AH=87h</code>; <span class="file">paging.c</span> still clears
+			CR4.PAE/PGE/LA57/PCIDE/SMEP/SMAP and EFER.LME before it enables
+			paging, because other BIOS protected-mode calls can do the same.
+			The protected-mode copy keeps the pack safe until
+			<span class="file">ramfs.c</span> takes a private page-allocated
+			copy and releases the boot region.</p>
 		</div>
 	</section>
 

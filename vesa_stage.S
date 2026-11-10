@@ -4,8 +4,11 @@
  * Called by the boot sector in real mode (CS=0, IP=0x7E00).
  * Probes the E820 map, loads the compressed command-pack rootfs in 16 KB
  * chunks through the 0x3000 staging buffer and copies each chunk straight
- * above the 8 MB VGA-shadow reserve (PACK_HIGH_ADDR) with the BIOS block
- * move (INT 15h AH=87h), walks the VBE mode list and picks the best mode (highest resolution,
+ * above the 8 MB VGA-shadow reserve (PACK_HIGH_ADDR) with a temporary
+ * flat protected-mode rep movsb.  The X201 BIOS silently turns the
+ * equivalent INT 15h AH=87h block move into zeros for this range, which
+ * left the kernel with an empty pack.  The stage then walks the VBE mode
+ * list and picks the best mode (highest resolution,
  * >= 16 bpp, LFB, fits in VRAM), writes the mode info to 0x600 and the boot
  * info to 0x500, then enables A20, enters protected mode and jumps to
  * kernel_entry.  Because the pack never occupies the low gap behind the
@@ -194,8 +197,7 @@ load_loop:
 	movl  $PACK_HIGH_ADDR, %eax
 	addl  pack_off, %eax
 	movl  %eax, copy_dst
-	call  bios_copy
-	jc    pack_fail
+	call  pm_copy
 	movl  chunk_sectors, %eax
 	shll  $9, %eax
 	addl  %eax, pack_off
@@ -470,31 +472,48 @@ print_str:
 	popw  %ax
 	ret
 
-/* ---- Copy a chunk to high memory with INT 15h AH=87h ------------------
- * in: copy_dst (24-bit), copy_len; source is 0x3000.
- * Copies in 16-bit words; returns with CF set on failure.  The kernel's
- * paging_prepare_cpu() sanitizes the CR4/EFER state this BIOS call can
- * leave behind on the X201. */
-bios_copy:
-	movl  copy_dst, %eax
-	movw  %ax, bios_gdt + 0x1A      /* dest base 15:0 */
-	shrl  $16, %eax
-	movb  %al, bios_gdt + 0x1C      /* dest base 23:16 */
-	movl  copy_len, %ecx
-	addl  $1, %ecx                  /* round up for an odd final byte */
-	shrl  $1, %ecx                  /* AH=87h counts words */
-	jz    bios_copy_done
-	xorw  %ax, %ax
+/* ---- Flat protected-mode copy -----------------------------------------
+ * The X201 BIOS silently turns INT 15h AH=87h into zeros for this range.
+ * Enter temporary protected mode, copy with a flat rep movsb, then return
+ * to real mode.  SS/ESP are left untouched; only DS/ES are widened. */
+pm_copy:
+	cli
+	lgdt  stage2_gdtr
+	movl  %cr0, %eax
+	orl   $1, %eax
+	movl  %eax, %cr0
+	.byte 0x66, 0xea
+	.long pm_copy32
+	.word 0x08
+.code32
+pm_copy32:
+	movw  $0x10, %ax
+	movw  %ax, %ds
 	movw  %ax, %es
-	movw  $bios_gdt, %si
-	movw  $0x8700, %ax
-	int   $0x15
-	jc    bios_copy_fail
-bios_copy_done:
-	clc
-	ret
-bios_copy_fail:
-	stc
+	cld
+	movl  $0x3000, %esi
+	movl  copy_dst, %edi
+	movl  copy_len, %ecx
+	rep movsb
+	/* Leave through a 16-bit protected-mode code segment before
+	 * clearing PE, then return to real mode. */
+	.byte 0xea
+	.long pm_copy16pm
+	.word 0x18
+.code16
+pm_copy16pm:
+	movl  %cr0, %eax
+	andl  $0xfffffffe, %eax
+	movl  %eax, %cr0
+	.byte 0xea
+	.word pm_copy16
+	.word 0x0000
+pm_copy16:
+	xorw  %ax, %ax
+	movw  %ax, %ds
+	movw  %ax, %es
+	movw  %ax, %fs
+	movw  %ax, %gs
 	ret
 
 /* ---- Hex print (EAX, 8 digits) ----------------------------------------- */
@@ -583,32 +602,13 @@ stage2_gdt:
 	.byte 0x00, 0x9a, 0xcf, 0x00
 	.word 0xffff, 0x0000
 	.byte 0x00, 0x92, 0xcf, 0x00
+	/* 16-bit code: base 0, 4 GB limit, D=0 */
+	.word 0xffff, 0x0000
+	.byte 0x00, 0x9a, 0x8f, 0x00
 stage2_gdt_end:
 stage2_gdtr:
 	.word stage2_gdt_end - stage2_gdt - 1
 	.long stage2_gdt
-
-/* ---- INT 15h AH=87h descriptor table (48 bytes) -----------------------
- * 16 zero bytes, source descriptor at 0x10 (0x3000, 64 KB), destination
- * at 0x18 (patched per chunk), 16 zero bytes. */
-.align 16
-bios_gdt:
-	.quad 0
-	.quad 0
-	/* source: limit 0xFFFF, base 0x3000, access 0x93, 16-bit data */
-	.word 0xFFFF
-	.word 0x3000
-	.byte 0x00
-	.byte 0x93
-	.word 0x0000
-	/* destination: limit 0xFFFF, base patched, access 0x93 */
-	.word 0xFFFF
-	.word 0x0000
-	.byte 0x00
-	.byte 0x93
-	.word 0x0000
-	.quad 0
-	.quad 0
 
 /* ---- Stage variables --------------------------------------------------- */
 .align 4
