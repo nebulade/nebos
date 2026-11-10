@@ -55,6 +55,21 @@ int main(void)
 	ck("fmin", fmin(2.0, 3.0), 2.0);
 	ck("fmax", fmax(2.0, 3.0), 3.0);
 	ck("copysign", copysign(2.0, -1.0), -2.0);
+	ck("hypot", hypot(3.0, 4.0), 5.0);
+	ck("cbrt", cbrt(-27.0), -3.0);
+	ck("log2", log2(8.0), 3.0);
+	ck("log2f", log2(10.0), 3.321928094887362);
+	ck("log1p", log1p(1e-10), 1e-10);
+	ck("expm1", expm1(1.0), 1.718281828459045);
+	ck("sinh", sinh(1.0), 1.1752011936438014);
+	ck("cosh", cosh(1.0), 1.5430806348152437);
+	ck("tanh", tanh(0.5), 0.46211715726000974);
+	ck("asinh", asinh(1.0), 0.881373587019543);
+	ck("acosh", acosh(2.0), 1.3169578969248166);
+	ck("atanh", atanh(0.5), 0.5493061443340549);
+	ck("lrint2.5", (double)lrint(2.5), 2.0);
+	ck("lrint3.5", (double)lrint(3.5), 4.0);
+	ck("lrint-2.5", (double)lrint(-2.5), -2.0);
 
 	if (failures)
 		printf("math test: %d failure(s)\n", failures);

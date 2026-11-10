@@ -1,4 +1,5 @@
-/* Browser bindings for MuJS: the DOM layer (interned node wrappers,
+/* Browser bindings for the page JavaScript engine (QuickJS, driven through
+ * the MuJS-style stack API in js_mu.c): the DOM layer (interned node wrappers,
  * attributes, query selectors, classList/dataset/style, innerHTML, timers)
  * plus document/window/location/navigator globals. */
 
@@ -11,12 +12,12 @@
 #include "ucmd_lib.h"
 #include "browser_html.h"
 #include "js_browser.h"
-#include "mujs.h"
+#include "js_mu.h"
 
-/* Instructions per script/handler.  MuJS consumes the budget globally, so
- * it is reset before every entry; a runaway loop becomes a catchable
- * "script ran too long" exception instead of a frozen browser. */
-#define JS_RUN_LIMIT 8000000
+/* Wall-clock budget per script/handler/timer entry, in milliseconds.  It is
+ * reset before every entry; a runaway loop becomes a catchable
+ * "interrupted" exception instead of a frozen browser. */
+#define JS_RUN_LIMIT 10000
 #define JS_TIMERS 16
 
 struct js_timer {
@@ -85,8 +86,10 @@ static void push_node(js_State *state, unsigned int handle)
 	if (!js_isundefined(state, -1))
 		return;
 	js_pop(state, 1);
-	/* js_newuserdatax() pops a prototype from the top. */
-	js_pushnull(state);
+	/* js_newuserdatax() pops a prototype from the top.  Wrappers inherit
+	 * from Object.prototype like real DOM nodes (toString/hasOwnProperty;
+	 * Angular calls node.toString() to sniff SVG). */
+	js_getregistry(state, "wrapproto");
 	js_newuserdatax(state, "node", (void *)(uintptr_t)handle,
 			node_has, node_put, node_delete, 0);
 	js_copy(state, -1);
@@ -179,7 +182,7 @@ static unsigned int node_name(unsigned int node, char *buf, unsigned int cap)
 /* ---- DOM events ------------------------------------------------------- *
  *
  * Listeners live in a fixed table, one entry per (target, type, callback)
- * registration, and callbacks are retained through the MuJS registry.  The
+ * registration, and callbacks are retained through the engine registry.  The
  * dispatcher walks the parent chain for bubbling and runs one listener at a
  * time so a handler can safely mutate the tree.  `preventDefault` is tracked
  * per dispatch in a small event-state table and mirrored onto the event
@@ -299,7 +302,7 @@ static void event_stopimmediate(js_State *state)
 
 /* Event-object field helpers.  Every dispatch owns a registry key for its
  * event object so preventDefault can update the object without access to
- * `this` (this MuJS has no this accessor). */
+ * `this` (the stack API has no this accessor). */
 static void ev_set_string(js_State *state, int slot, const char *name,
 			  const char *value)
 {
@@ -494,8 +497,8 @@ static void run_inline_handler(js_State *state, unsigned int node,
 	inline_attr_decode(attr, body, sizeof(body));
 	snprintf(src, sizeof(src), "(function(event){ %s\n})", body);
 	if (js_try(state)) {
+		/* The throw already unwound this try frame. */
 		js_pop(state, 1);
-		js_endtry(state);
 		return;
 	}
 	js_loadstring(state, "[inline]", src);
@@ -842,6 +845,7 @@ int js_browser_event(unsigned int node, const char *type, int bubbles,
 	js_setlimit(J, JS_RUN_LIMIT, 0);
 	rv = dispatch_object(J, node, 0, type, bubbles, cancelable);
 	js_pop(J, 1);
+	js_runjobs(J);
 	return rv;
 }
 
@@ -1192,7 +1196,7 @@ static void push_style_object(js_State *state, unsigned int node)
 	if (!js_isundefined(state, -1))
 		return;
 	js_pop(state, 1);
-	js_pushnull(state);
+	js_getregistry(state, "wrapproto");
 	js_newuserdatax(state, "style", (void *)(uintptr_t)(node + 1),
 			style_has, style_put, 0, 0);
 	js_copy(state, -1);
@@ -1255,7 +1259,7 @@ static void push_dataset(js_State *state, unsigned int node)
 	if (!js_isundefined(state, -1))
 		return;
 	js_pop(state, 1);
-	js_pushnull(state);
+	js_getregistry(state, "wrapproto");
 	js_newuserdatax(state, "dataset", (void *)(uintptr_t)(node + 1),
 			dataset_has, dataset_put, dataset_delete, 0);
 	js_copy(state, -1);
@@ -2775,6 +2779,9 @@ static void install_globals(js_State *state)
 {
 	unsigned int h;
 
+	/* Shared prototype of the node/style/dataset wrappers. */
+	js_newobject(state);
+	js_setregistry(state, "wrapproto");
 	js_newobject(state);
 	def_func(state, "getElementById", doc_getelementbyid, 1);
 	def_func(state, "createElement", doc_create_element, 1);
@@ -2951,7 +2958,14 @@ static void report_top(js_State *state)
 
 	js_getproperty(state, -1, "stack");
 	if (js_isstring(state, -1)) {
-		msg = js_tostring(state, -1);
+		/* QuickJS's stack is only the frames: lead with
+		 * "Name: message" like the MuJS reports did. */
+		char buf[768];
+		const char *head = js_trystring(state, -2, "JavaScript error");
+
+		snprintf(buf, sizeof(buf), "%s\n%s", head,
+			 js_tostring(state, -1));
+		msg = buf;
 		if (host.report)
 			host.report(msg);
 		js_pop(state, 1);
@@ -3000,6 +3014,7 @@ void js_browser_tick(void)
 		if (++ran >= 4)
 			break;
 	}
+	js_runjobs(J);
 }
 
 int js_browser_run(const char *source, const char *url)
@@ -3036,6 +3051,7 @@ int js_browser_run(const char *source, const char *url)
 		return -1;
 	}
 	js_pop(J, 1);
+	js_runjobs(J);
 	panic_armed = 0;
 	return 0;
 }

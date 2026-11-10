@@ -1,4 +1,4 @@
-/* Compiler runtime helpers used by MuJS and printf on i386.
+/* Compiler runtime helpers used by QuickJS and printf on i386.
  *
  * GCC emits these for 64-bit division/modulo when no libgcc is linked. */
 

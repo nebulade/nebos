@@ -91,7 +91,7 @@ struct process {
 /* Anonymous per-process heap (SYS_MEM_ALLOC/GROW/FREE): one growable arena
  * above the WM mappings.  Freed by the reaper. */
 #define USER_HEAP_BASE   0x60000000u
-#define USER_HEAP_MAX    (32u * 1024u * 1024u)
+#define USER_HEAP_MAX    (64u * 1024u * 1024u)
 
 /* Stable, sparse process table (see process.c). */
 extern struct process *procs[PROC_MAX];

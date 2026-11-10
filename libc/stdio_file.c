@@ -2,7 +2,7 @@
  *
  * Files are read-only and whole-file: fopen() stats the path, allocates one
  * buffer and reads it through SYS_READ_FILE.  stdout/stderr are console
- * streams.  This is enough for MuJS's js_dofile and default reporter.
+ * streams.  This is enough for the command-line tools that read whole files.
  *
  * TODO(fd-layer): replace whole-file FILE with SYS_OPEN/READ/WRITE/LSEEK/
  * CLOSE and offset-capable fs_ops when a real fd layer lands.

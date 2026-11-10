@@ -39,6 +39,18 @@ void *memset(void *dst, int c, size_t n)
 	return dst;
 }
 
+void *memchr(const void *s, int c, size_t n)
+{
+	const unsigned char *p = (const unsigned char *)s;
+
+	while (n--) {
+		if (*p == (unsigned char)c)
+			return (void *)p;
+		p++;
+	}
+	return 0;
+}
+
 int memcmp(const void *a, const void *b, size_t n)
 {
 	const unsigned char *pa = (const unsigned char *)a;

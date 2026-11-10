@@ -318,3 +318,142 @@ double modf(double x, double *iptr)
 		*iptr = ip;
 	return x - ip;
 }
+
+/* ---- C99 additions used by QuickJS's Math object ---- */
+
+#define M_LN2_D 0.69314718055994530942
+
+double hypot(double x, double y)
+{
+	double a = fabs(x), b = fabs(y), r;
+
+	if (__builtin_isinf(a) || __builtin_isinf(b))
+		return INFINITY;
+	if (__builtin_isnan(a) || __builtin_isnan(b))
+		return NAN;
+	if (a < b) {
+		r = a;
+		a = b;
+		b = r;
+	}
+	if (a == 0.0)
+		return 0.0;
+	r = b / a;
+	return a * sqrt(1.0 + r * r);
+}
+
+double cbrt(double x)
+{
+	double a = fabs(x), y;
+
+	if (a == 0.0 || __builtin_isinf(a) || __builtin_isnan(a))
+		return x;
+	y = pow(a, 1.0 / 3.0);
+	y = y - (y * y * y - a) / (3.0 * y * y);    /* one Newton step */
+	return x < 0 ? -y : y;
+}
+
+double log2(double x)
+{
+	int e;
+	double m;
+
+	if (!(x > 0.0) || __builtin_isinf(x))
+		return log(x) / M_LN2_D;
+	m = frexp(x, &e);           /* x = m * 2^e, m in [0.5, 1) */
+	if (m == 0.5)
+		return (double)(e - 1);
+	return (double)e + log(m) / M_LN2_D;
+}
+
+double log1p(double x)
+{
+	double u;
+
+	if (fabs(x) < 1e-4)
+		return x - x * x / 2.0 + x * x * x / 3.0;
+	u = 1.0 + x;
+	if (u == 1.0)
+		return x;
+	return log(u) - ((u - 1.0) - x) / u;
+}
+
+double expm1(double x)
+{
+	double u, um1;
+
+	if (fabs(x) < 1e-5)
+		return x + x * x / 2.0 + x * x * x / 6.0;
+	u = exp(x);
+	if (u == 1.0)
+		return x;
+	um1 = u - 1.0;
+	if (um1 == -1.0)
+		return -1.0;
+	if (__builtin_isinf(u))
+		return u;
+	return um1 * x / log(u);
+}
+
+double sinh(double x)
+{
+	double t = expm1(fabs(x)), s;
+
+	s = 0.5 * (t + t / (t + 1.0));
+	return x < 0 ? -s : s;
+}
+
+double cosh(double x)
+{
+	double e = exp(fabs(x));
+
+	return 0.5 * (e + 1.0 / e);
+}
+
+double tanh(double x)
+{
+	double a = fabs(x), t, r;
+
+	if (a > 22.0)
+		r = 1.0;
+	else {
+		t = expm1(2.0 * a);
+		r = t / (t + 2.0);
+	}
+	return x < 0 ? -r : r;
+}
+
+double asinh(double x)
+{
+	double a = fabs(x), r;
+
+	r = log1p(a + a * a / (1.0 + sqrt(1.0 + a * a)));
+	return x < 0 ? -r : r;
+}
+
+double acosh(double x)
+{
+	if (x < 1.0)
+		return NAN;
+	return log(x + sqrt(x * x - 1.0));
+}
+
+double atanh(double x)
+{
+	double a = fabs(x), r;
+
+	if (a > 1.0)
+		return NAN;
+	r = 0.5 * log1p(2.0 * a / (1.0 - a));
+	return x < 0 ? -r : r;
+}
+
+/* Round to nearest, ties to even (the default rounding mode). */
+long lrint(double x)
+{
+	double r = round(x);
+
+	if (fabs(x - trunc(x)) == 0.5 && fmod(r, 2.0) != 0.0)
+		r -= x < 0 ? -1.0 : 1.0;
+	return (long)r;
+}

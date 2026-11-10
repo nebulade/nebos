@@ -78,7 +78,7 @@ make flash      # write the dual-boot image (legacy BIOS + UEFI) to a USB stick
 make test-usb   # headless USB mouse/keyboard regression tests (QEMU + python3)
 make test-images  # host image-decoder + blit tests (ASan variant: test-images-asan)
 make test-libc  # host tests for ring-3 malloc, stdio, math, div64 and setjmp
-make test-mujs  # host smoke test for the vendored MuJS engine
+make test-js    # host tests: QuickJS through the js_mu stack API (ASan/UBSan)
 make test-font  # host TrueType parser/rasterizer specimen test
 make test-font-asan  # ASan/UBSan variant
 make test-svg   # host tests for the inline-SVG rasterizer (ASan/UBSan)
@@ -880,7 +880,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   the 4 MB `USER_BASE` (`0x40000000`)..`USER_STACK_TOP` (`0x40400000`)
   window, which is too small for a full-frame image.  `SYS_MEM_ALLOC`/`SYS_MEM_GROW`/`SYS_MEM_FREE`
   (`sys_mem.c/h`) map/grow/delete a single anonymous arena at
-  `USER_HEAP_BASE` (`0x60000000`), capped at 32 MB; the initial allocation is
+  `USER_HEAP_BASE` (`0x60000000`), capped at 64 MB (`USER_HEAP_MAX`; the
+  browser's DOM arenas plus the QuickJS heap need ~30 MB before images); the initial allocation is
   zeroed but pages appended by `SYS_MEM_GROW` are not (decoders initialize
   what they use), which keeps large image arenas fast to map.  The reaper
   frees it with the rest of the process and `top` counts its pages.  Ring-3
@@ -897,7 +898,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   reference it.  `malloc` is a boundary-tag first-fit allocator with
   immediate coalescing: 16-byte aligned, `calloc` zeroes, `realloc` grows in
   place when the next block is free, and the heap maps 64 KB lazily then
-  grows in page-rounded steps with 64 KB slack up to the 32 MB arena cap.
+  grows in page-rounded steps with 64 KB slack up to the 64 MB arena cap.
   `heap_reset()` (`ucmd_heap.h`) discards every allocation and unmaps the
   arena for page-scoped apps such as the browser.  There are no threads, so
   there is no lock; application code uses this heap, and the libc backend is
@@ -906,7 +907,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   (`fopen("rb")`, `fread`, `fseek`, `ftell`, `fclose`; stdout/stderr are
   console streams; stdin is EOF).  `time` uses `SYS_RTC_GET`/`SYS_RTC_SET`
   with UTC-only `gmtime`/`localtime` and 64-bit `time_t`; `math` is the x87
-  double set used by MuJS.  The archive plus
+  double set used by QuickJS (plus the C99 additions `hypot`, `cbrt`,
+  `log2`, `log1p`, `expm1`, the hyperbolic functions and `lrint`, and
+  `memchr`/`malloc_usable_size`).  The archive plus
   `-ffunction-sections`/`--gc-sections` keeps unused code out of the legacy
   pack.  Host tests: `make test-libc` (malloc, format/dtoa, math, div64,
   setjmp).
@@ -962,7 +965,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `/ramfs/bin/solitaire`.
 - **Browser**: the real browser ships in the pack as `bin/browser.app`
   (it links ngui, the full image library, inflate, TLS, uhttp and the
-  vendored MuJS engine in `third_party/mujs/`, but the rootfs is no longer
+  vendored QuickJS engine in `third_party/quickjs/`, but the rootfs is no longer
   constrained by the kernel's low-memory window).
   `ucmd_browser.c` is the tiny `bin/browser` launcher; it prefers
   `/share/BROWSER` (`make browser-dev` uploads it via the board's `websrv`;
@@ -1065,15 +1068,39 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   arenas (6144 nodes, 512 KB attributes, 4608 rules), and page bodies are
   capped at 2 MB with CSS sheets up to 832 KB (six sheets).  Each image gets
   an `img_estimate()`-sized decode arena, freed as soon as the scaled bitmap
-  exists; up to 16 bitmaps (512 KB files / 8 MP decodes) are kept until the
-  page heap is reset.  Navigation calls `heap_reset()` and unmaps the whole
+  exists.  Decoding reuses one scratch arena per page (`decode_arena_get`;
+  above 8 MB it is released after its image), because a per-image
+  malloc/free fragmented the first-fit heap until a page of 200 icons ran
+  out of memory.  A background image is scaled to cover its laid-out box
+  (an icon is decoded at 56 px, not 1000), and up to 256 bitmaps within a
+  4 M-pixel budget (`BR_IMG_PIXEL_BUDGET`; 512 KB files / 8 MP decodes) are
+  kept until the page heap is reset.  Background images load lazily like
+  `<img>` (measure-pass `block_top[]` against the scroll position), an
+  image job holds a fetch helper for at most `BR_IMG_JOB_TIMEOUT_MS` (30 s),
+  in-flight nodes are marked `-3` so rescans skip them, and a script that
+  sets `style`/`class`/`src` later (Angular `ng-style`) re-arms a node the
+  first scan had marked empty; DOM changes from scripts trigger a rescan.
+  Rounded boxes paint their background image inside the corner arcs.  Navigation calls `heap_reset()` and unmaps the whole
   arena, so a large image no longer reserves a fixed 24 MB.  `<script>`
   blocks are collected by `browser_html.c`; inline bodies run directly and
   `<script src>` bodies are fetched through the same local/network path as
-  pages and CSS (512 KB cap), in document order, through the vendored MuJS
-  engine in `third_party/mujs/` (linked only into `browser.elf`);
-  `js_browser.c/h` is the DOM layer on top of the engine: one interned MuJS
-  userdata wrapper per node (so `===` and library expando caches work) with
+  pages and CSS (512 KB cap), in document order, through the vendored QuickJS
+  engine (`third_party/quickjs/`, 2026-06-04, ES2025: classes, arrow
+  functions, `let`/`const`, template literals, destructuring, spread,
+  async/await, Promise, Map/Set, BigInt, optional chaining; linked only
+  into `browser.elf`).  `js_mu.c/h` keeps the MuJS-style value-stack API
+  the DOM layer was written against (C functions see `this` at index 0,
+  userdata has/put/delete hooks become QuickJS exotic-class methods with a
+  backing object for expandos, `js_try`/`js_typeerror` longjmp to the
+  innermost try or C-function boundary, `js_ref` registry keys), so
+  `js_browser.c/h` is unchanged in structure.  Outermost engine entries run
+  on a private 1 MB stack from the page heap (`mu_stack_call`; the ring-3
+  stack is 128 KB and QuickJS recurses on the C stack per call), Promise
+  jobs run after each script/timer/event (never while a script is still
+  on the stack), and every C function has QuickJS's constructor bit so
+  `new Event(...)`/`new CustomEvent(...)` work.  `js_browser.c/h` is the
+  DOM layer on top: one interned userdata wrapper per node, inheriting
+  from `Object.prototype` (Angular calls `node.toString()`), (so `===` and library expando caches work) with
   `getAttribute`/`setAttribute`/`hasAttribute`, `appendChild`/
   `insertBefore`/`removeChild`/`replaceChild`/`cloneNode`/`remove`,
   `querySelector(All)`/`getElementsByTagName`/`getElementsByClassName`,
@@ -1093,16 +1120,21 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `js_browser_tick()` in the browser loop.  `location` carries the split
   protocol/host/hostname/port/pathname/search/hash/origin fields, so
   Angular-style URL code works.  jQuery 1.11, Bootstrap 3.2 tooltips and
-  AngularJS 1.3 with ngRoute/ngSanitize initialize on a local test page.
+  AngularJS 1.3 with ngRoute/ngSanitize run the Cloudron app store
+  (`cloudron.io/store/`: hero carousel, 26 sections, 308 cards from a
+  666 KB inline catalogue and an ES2015 controller).  `element.click()`
+  dispatches a bubbling, cancelable `click` before the default action.
   A state is created after `heap_start()`, shared by the page's scripts and
-  freed before `heap_reset()`.  `js_setlimit()` caps every script at 8M
-  instructions, so a runaway loop reports `script ran too long` instead of
-  freezing the browser.  Math, Date and JSON come from the engine plus the
+  freed before `heap_reset()`.  `js_setlimit()` gives every script, timer
+  and event a 10 s wall-clock budget (QuickJS's interrupt handler), so a
+  runaway loop raises `InternalError: interrupted` instead of freezing the
+  browser; errors are reported as `Name: message` plus the stack.  Math, Date and JSON come from the engine plus the
   libc math/time layers.  The parsed page is painted before scripts are
   fetched and run, and remote `<script src>` bodies are cached under
   `/share/bjs-*` for the current boot.  Classic scripts run sloppy by
-  default; the vendored engine also carries small Annex B parser fixes for
-  regex literals after control parentheses and identity escapes/braces.
+  default (`"use strict"` and private class fields work).  `cloneNode`
+  copies attributes to the clone (it used to stamp them onto the previous
+  node, which broke every `ng-repeat`).
   `addEventListener`/`removeEventListener`/`dispatchEvent` dispatch real DOM
   events (capture/bubble, `preventDefault`, `stopPropagation`, `Event` and
   `document.createEvent`), and element `.click()` runs the default click
@@ -1786,7 +1818,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     orientation is applied but ICC/gamma is ignored; animated GIF frames are
     composited (the viewer plays them), but APNG/WebP remain unsupported.  The
     whole file is read into memory (4 MB cap in the viewer) and very large
-    photos still need DCT-scaled/streamed decode before they fit the 32 MB
+    photos still need DCT-scaled/streamed decode before they fit the 64 MB
     arena.
 15. `img_draw()`'s box-filter downscale runs on the CPU.  It is fine for the
     viewer's static frames, but a browser showing many large inline images
@@ -1824,7 +1856,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     kernel code/buffers only.
 
 22. Browser limits: JavaScript runs inline and external classic scripts on
-    MuJS with the DOM surface described above (creation/mutation/selectors/
+    QuickJS (ES2025) with the DOM surface described above (creation/mutation/selectors/
     attributes/classList/dataset/style/innerHTML/timers/events).  Event
     listeners support capture/bubble, `preventDefault`, `stopPropagation`,
     `Event` and `document.createEvent`; still missing: inline event
@@ -1886,10 +1918,10 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     family (use `font-family`).
     Pages that need multi-row grid templates, `color-mix()` or full
     transforms can still lay out imperfectly.  Images are decoded into a per-image `img_estimate()`-sized
-    arena that is freed after the 1000 px display bitmap is made (16 images,
-    512 KB files / 8 MP decodes); a large image-heavy page can still exhaust
-    the 32 MB heap because the scaled bitmaps live until navigation, and the
-    decode arena itself can transiently be large.  `img_draw` rescales the
+    arena (reused per page) and kept as a box-sized display bitmap (256
+    images within a 4 M-pixel budget, 512 KB files / 8 MP decodes); large
+    screenshots still need a multi-megabyte decode arena that can fail on a
+    fragmented heap, and the scaled bitmaps live until navigation.  `img_draw` rescales the
     cached bitmap on every repaint.  Lazy
     image loading uses the last measured positions; adding an image can
     reflow the content above it, and images below the viewport stay as
@@ -1937,7 +1969,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     the ME/BIOS to have enabled thermal reporting; the EC and DTS readings
     cover the package temperature.
 
-25. Ring-3 libc heap limits: one process owns the single 32 MB `SYS_MEM_*`
+25. Ring-3 libc heap limits: one process owns the single 64 MB `SYS_MEM_*`
     arena, there is no `free()`-to-page unmap (only `heap_reset()`), no
     threads/locking and no double-free recovery beyond the block magic; a
     pointer into the middle of a block or a stale pointer is silently
@@ -1945,7 +1977,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     coalescing, so a pathological small/large lifetime mix can still
     fragment; the terminal, browser, viewer, websrv and curl use it for a
     handful of large buffers.  Commands allocate through `libc.a`; the raw
-    `SYS_MEM_*` calls are backend-only.  Near-32 MB requests fail because the
+    `SYS_MEM_*` calls are backend-only.  Near-64 MB requests fail because the
     block headers are charged to the same cap.  The `libc.a` members are only
     pulled into commands that reference them; the legacy pack still needs
     every added byte checked against `CMDS_GZ_MAX`.
@@ -1973,7 +2005,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     double-rounding implementation, not a full fdlibm; `long double`, `%a`
     and some exact edge cases are not supported.  Float printf supports
     `%f/%e/%g` with a 900-digit precision cap.  These are sufficient for
-    MuJS but are not a complete POSIX libc.
+    QuickJS but are not a complete POSIX libc.
 
 28. The Elan touchpad is polled at 40 Hz because its report GPIO (GPNC bank
     index 18, level-low on setzer) has no driver.  The pointer follows one

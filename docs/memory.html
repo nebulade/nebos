@@ -138,7 +138,7 @@
 					<tr><td><code>0x50000000</code></td><td>Ring-3 window canvas</td><td><code>USER_WIN_BASE</code>, 4 MB slot</td></tr>
 					<tr><td><code>0x58000000</code></td><td>WM shadow mapping</td><td><code>WM_SHADOW_VA</code>; ring-3 WM only</td></tr>
 					<tr><td><code>0x59000000</code></td><td>WM content slots</td><td><code>WM_CONTENT_VA_BASE</code> + index × 4 MB (<code>WM_CONTENT_SLOT</code>)</td></tr>
-					<tr><td><code>0x60000000</code></td><td>Ring-3 anonymous heap</td><td><code>USER_HEAP_BASE</code>, up to 32 MB</td></tr>
+					<tr><td><code>0x60000000</code></td><td>Ring-3 anonymous heap</td><td><code>USER_HEAP_BASE</code>, up to 64 MB</td></tr>
 				</tbody>
 			</table>
 		</div>
@@ -235,27 +235,29 @@
 		</p>
 
 		<figure class="figure">
-			<div class="bars" role="img" aria-label="Ring-3 arena sizes relative to the 32 MB heap cap: image and stack 4 MB, canvas slot 4 MB, heap up to 32 MB.">
+			<div class="bars" role="img" aria-label="Ring-3 arena sizes relative to the 64 MB heap cap: image and stack 4 MB, canvas slot 4 MB, heap up to 64 MB.">
 				<div class="bar-row">
 					<span class="bar-label">image + stack</span>
-					<div class="bar-track"><span class="bar-fill blue" style="--w:12.5%"></span></div>
+					<div class="bar-track"><span class="bar-fill blue" style="--w:6.25%"></span></div>
 					<span class="bar-value">4 MB</span>
 				</div>
 				<div class="bar-row">
 					<span class="bar-label">canvas slot</span>
-					<div class="bar-track"><span class="bar-fill" style="--w:12.5%"></span></div>
+					<div class="bar-track"><span class="bar-fill" style="--w:6.25%"></span></div>
 					<span class="bar-value">4 MB</span>
 				</div>
 				<div class="bar-row">
 					<span class="bar-label">anonymous heap</span>
 					<div class="bar-track"><span class="bar-fill green" style="--w:100%"></span></div>
-					<span class="bar-value">32 MB</span>
+					<span class="bar-value">64 MB</span>
 				</div>
 			</div>
 			<figcaption>
 				<strong>Three separate rings.</strong> The image/stack window is
 				fixed at link time; the canvas slot is one 4 MB mapping; the heap is
-				a growable arena. Bar widths are relative to the 32 MB heap cap.
+				a growable arena. Bar widths are relative to the 64 MB heap cap
+				(<code>USER_HEAP_MAX</code> in <span class="file">process.h</span>; the browser's
+				DOM arenas and QuickJS heap use ~30 MB before images).
 			</figcaption>
 		</figure>
 
@@ -267,7 +269,7 @@
 				<tbody>
 					<tr><td><code>0x40000000</code>–<code>0x40400000</code></td><td>4 MB</td><td>ELF segments, user stack top at <code>0x40400000</code> (32 pages / 128 KB, grows down)</td></tr>
 					<tr><td><code>0x50000000</code>–<code>0x50400000</code></td><td>4 MB</td><td>One window canvas mapping (RW, per window)</td></tr>
-					<tr><td><code>0x60000000</code>–<code>0x62000000</code></td><td>up to 32 MB</td><td>Anonymous heap; initial allocation zeroed, growth pages are not</td></tr>
+					<tr><td><code>0x60000000</code>–<code>0x64000000</code></td><td>up to 64 MB</td><td>Anonymous heap; initial allocation zeroed, growth pages are not</td></tr>
 				</tbody>
 			</table>
 		</div>
@@ -279,7 +281,7 @@
 			coalescing. <code>heap_reset()</code> discards everything and unmaps
 			the arena; the browser calls it on navigation, so page-scoped
 			allocations (body, rules, image bitmaps and decode arenas) go back
-			to the frame allocator. A single allocation near 32 MB fails because
+			to the frame allocator. A single allocation near 64 MB fails because
 			block headers count against the same cap.
 		</p>
 		<p>

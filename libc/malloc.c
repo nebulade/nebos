@@ -3,7 +3,7 @@
  * The heap lives in the process's single SYS_MEM_* arena at USER_HEAP_BASE.
  * It is mapped lazily (64 KB at first use) and grows in page-granular steps
  * with a small slack, so a large image arena does not reserve the whole
- * 32 MB window.  heap_reset() unmaps everything for page-scoped programs.
+ * 64 MB window.  heap_reset() unmaps everything for page-scoped programs.
  *
  * There are no threads in ring 3 and the arena is private to the process, so
  * no locking is needed.  malloc() returns 16-byte aligned memory; calloc()
@@ -27,7 +27,7 @@
 #include <ucmd_heap.h>
 
 #define HEAP_INIT_BYTES  (64u * 1024u)
-#define HEAP_MAX_BYTES   (32u * 1024u * 1024u)
+#define HEAP_MAX_BYTES   (64u * 1024u * 1024u)
 #define HEAP_GROW_SLACK  (64u * 1024u)
 #define HEAP_ALIGN       16u
 #define HDR_SIZE         16u
@@ -342,6 +342,14 @@ void free(void *ptr)
 
 	if (b)
 		free_block(b);
+}
+
+/* Payload bytes of an allocated block (QuickJS's memory accounting). */
+size_t malloc_usable_size(void *ptr)
+{
+	struct blk *b = block_from_ptr(ptr);
+
+	return b ? blk_size(b) - HDR_SIZE : 0;
 }
 
 void *calloc(size_t nmemb, size_t size)

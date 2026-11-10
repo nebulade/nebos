@@ -18,7 +18,9 @@ static int is_ident(char c);
 static struct br_rule rule_fallback[BR_RULE_FALLBACK];
 static char css_store[BR_CSS_SIZE];
 static int root_font_px = 16;
-#define BR_BG_URLS 16
+/* Distinct background-image URLs per page (app stores give every card an
+ * icon through an inline style). */
+#define BR_BG_URLS 512
 static char bg_urls[BR_BG_URLS][192];
 static unsigned int bg_url_count;
 
@@ -1587,6 +1589,14 @@ int br_set_attr(struct br_doc *d, unsigned int node, const char *name,
 	n->extra_len = (unsigned short)(d->attrs_used - start);
 	n->style_valid = 0;
 	attr_note_known(d, n, name, value, len);
+	/* A script that sets a style/class (Angular's ng-style) or a new src
+	 * after the first image scan re-arms the node for the loader; -2
+	 * ("nothing to load") would otherwise be final. */
+	if ((same_string(name, "style") || same_string(name, "class")) &&
+	    n->bg_img_index == -2)
+		n->bg_img_index = -1;
+	if (same_string(name, "src") && n->img_index == -2)
+		n->img_index = -1;
 	return 0;
 }
 
@@ -1677,7 +1687,10 @@ unsigned int br_clone_node(struct br_doc *d, unsigned int node, int deep)
 			av = p;
 			avl = text_len(av);
 			p += avl + 1;
-			br_set_attr(d, h, an, av, avl);
+			/* h is a 1-based handle; br_set_attr takes the
+			 * node index (the old call stamped the copy's
+			 * attributes onto the previous node). */
+			br_set_attr(d, h - 1, an, av, avl);
 		}
 	}
 	if (deep) {

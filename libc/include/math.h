@@ -51,4 +51,18 @@ double ldexp(double x, int exp);
 double frexp(double x, int *exp);
 double modf(double x, double *iptr);
 
+/* C99 additions (QuickJS's Math object). */
+double hypot(double x, double y);
+double cbrt(double x);
+double log2(double x);
+double log1p(double x);
+double expm1(double x);
+double sinh(double x);
+double cosh(double x);
+double tanh(double x);
+double asinh(double x);
+double acosh(double x);
+double atanh(double x);
+long lrint(double x);
+
 #endif

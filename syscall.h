@@ -117,7 +117,7 @@
 #define SYS_WIN_SCROLL     109 /* (struct win_scroll *out) -> 1 delta, 0 none, -1 */
 
 /* Per-process anonymous heap (see sys_mem.c).  One growable arena at
- * USER_HEAP_BASE (0x60000000), at most USER_HEAP_MAX (32 MB), freed when the
+ * USER_HEAP_BASE (0x60000000), at most USER_HEAP_MAX (64 MB), freed when the
  * process exits.  SYS_MEM_ALLOC returns the base address, or <0.  Ring-3
  * commands use malloc/free (libc/malloc.c); these syscalls are the libc
  * backend (libc/ucmd_mem.c) and are not called by application code. */

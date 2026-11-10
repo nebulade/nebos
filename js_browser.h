@@ -1,4 +1,4 @@
-/* Browser bindings for the embedded MuJS interpreter.
+/* Browser bindings for the embedded JavaScript engine (QuickJS via js_mu).
  *
  * The host owns the document and the UI; this layer exposes the DOM surface
  * (elements, attributes, selectors, classList/dataset/style, innerHTML,

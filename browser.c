@@ -1,9 +1,8 @@
 /* browser: a small HTML/CSS browser built on ngui, the image library and the
  * shared uhttp client.
  *
- * Inline JavaScript runs through the vendored MuJS engine (console.log,
- * alert, document.getElementById(...).textContent and location.href); forms
- * are not supported.  External CSS is loaded over uhttp, and images are
+ * Page scripts run on the vendored QuickJS engine (modern ECMAScript) through
+ * the DOM layer in js_browser.c; forms render and submit natively.  External CSS is loaded over uhttp, and images are
  * decoded with img.c and drawn inline.  Page-scoped buffers (page body,
  * rules and image bitmaps) come from the ring-3 libc heap; each image gets an
  * exact-size decode arena that is freed as soon as the scaled bitmap exists.
@@ -27,6 +26,8 @@
 #include "svg_raster.h"
 
 static void svg_cache_clear(void);
+static unsigned char *decode_arena;      /* see decode_arena_get() */
+static unsigned int decode_arena_size;
 
 /* Start wide enough for the desktop nav; smaller screens fall back to
  * 960x640 and 780x540, which still fit a 1024x768 panel. */
@@ -38,9 +39,16 @@ static void svg_cache_clear(void);
 #define BR_PAGE_MAX     (2u * 1024u * 1024u)
 #define BR_IMG_FILE_MAX (512u * 1024u)
 #define BR_IMG_PIX_MAX  (8u * 1024u * 1024u)
-#define BR_MAX_IMAGES   16
+#define BR_MAX_IMAGES   256
+/* Decoded display bitmaps share the page heap: cap their total pixels
+ * (RGB565 plus an optional alpha plane) instead of their count. */
+#define BR_IMG_PIXEL_BUDGET (4u * 1024u * 1024u)
 #define BR_IMG_ARENA_MAX (24u * 1024u * 1024u)
 #define BR_IMG_LAYOUT_W 1000
+/* An image job may hold a fetch helper this long.  The page/script
+ * deadline (UHTTP_TOTAL_TIMEOUT_MS) is minutes; one unreachable image host
+ * must not starve the other images of all four helpers that long. */
+#define BR_IMG_JOB_TIMEOUT_MS 30000u
 #define BR_CSS_MAX      (832u * 1024u)
 #define BR_CSS_COMP_MAX (192u * 1024u)
 #define BR_SCRIPT_MAX   (512u * 1024u)
@@ -94,6 +102,7 @@ static struct ngui_scroll page_scroll;
 static struct br_doc doc;
 static struct br_image images[BR_MAX_IMAGES];
 static int image_count;
+static unsigned int image_pixels;
 
 /* Painted border boxes, in page/screen coordinates (layout starts at
  * page_rect.y + 4 - scroll).  getBoundingClientRect() subtracts page_rect. */
@@ -113,6 +122,7 @@ static int preload_wait;
 static unsigned int preload_node;
 static int preload_loaded;
 static int preload_scroll;
+static int preload_rescan;
 static char post_status_text[BR_STATUS_MAX];
 static int post_status_error;
 static unsigned int post_status_ttl;
@@ -398,6 +408,10 @@ static struct hit hits[HIT_MAX];
 static int nhits;
 
 static unsigned short block_h[BR_MAX_NODES];
+/* Measure-pass top of each block, in the same document coordinates as
+ * img_top[] (layout_boxes[] is rewritten in screen coordinates by every
+ * paint, so it cannot drive the lazy background loader). */
+static unsigned short block_top[BR_MAX_NODES];
 static char li_marker[BR_MAX_NODES][12];
 
 /* one connection object; the browser fetches one resource at a time */
@@ -522,6 +536,8 @@ static void heap_clear(void)
 	memset(font_faces, 0, sizeof(font_faces));
 	ngui_font_detach(&ui);
 	svg_cache_clear();
+	decode_arena = 0;        /* lives in the page heap too */
+	decode_arena_size = 0;
 	heap_reset();
 	/* The document arenas live in that heap; drop the stale pointers so
 	 * the next br_parse_plain() allocates fresh ones. */
@@ -597,6 +613,9 @@ static void js_host_changed(void)
 	 * text: drop the per-node style cache before the next layout. */
 	br_reset_styles(&doc);
 	layout_valid = 0;
+	/* Script-built content (Angular's ng-repeat cards) brings new images
+	 * and inline background styles: rescan once the main loop is idle. */
+	preload_rescan = 1;
 	ngui_invalidate(&ui);
 }
 
@@ -1105,9 +1124,13 @@ static int js_host_click(unsigned int node)
 	if (node >= doc.nnode)
 		return 0;
 	if (form_is_control(node)) {
-		form_click(node);
+		form_click(node);       /* dispatches its own click event */
 		return 1;
 	}
+	/* element.click() fires a bubbling, cancelable click before the
+	 * default action, like a real click (delegated list handlers). */
+	if (!js_browser_event(node, "click", 1, 1))
+		return 1;
 	href = br_href(&doc, node);
 	if (resolve_link(page_url, href, url, sizeof(url)) != 0)
 		return 0;
@@ -1199,7 +1222,7 @@ static void script_submit_window(unsigned int *next, char *err,
 
 /* Run the page's scripts in document order.  External bodies are prefetched
  * in parallel so downloading script N+1 overlaps executing script N; inline
- * bodies are copied because MuJS needs NUL-terminated text. */
+ * bodies are copied because the engine needs NUL-terminated text. */
 static void run_page_scripts(void)
 {
 	struct js_browser_host host;
@@ -1384,6 +1407,7 @@ static void image_reset(void)
 		images[i].err[0] = '\0';
 	}
 	image_count = 0;
+	image_pixels = 0;
 	preload_active = 0;
 	preload_pending = 0;
 	preload_wait = 0;
@@ -1395,8 +1419,38 @@ static void image_reset(void)
  * bitmap of at most BR_IMG_LAYOUT_W pixels wide.  The arena is reused by the
  * next image, so the per-image cost is its scaled bitmap, not full 4K RGBA
  * pixels.  Transparent edges are composited over white. */
+/* One decode scratch arena per page, reused across images.  Allocating and
+ * freeing a multi-megabyte arena per image fragmented the first-fit heap:
+ * each small display bitmap landed in the hole the previous arena left, so
+ * the next arena no longer fit and the heap ratcheted up until an app
+ * store's 200 icons ran out of memory.  Arenas above DECODE_ARENA_KEEP are
+ * still released right after their one image. */
+#define DECODE_ARENA_KEEP (8u * 1024u * 1024u)
+
+static unsigned char *decode_arena_get(unsigned int bytes)
+{
+	if (decode_arena && decode_arena_size >= bytes)
+		return decode_arena;
+	free(decode_arena);
+	decode_arena = (unsigned char *)malloc(bytes);
+	decode_arena_size = decode_arena ? bytes : 0;
+	return decode_arena;
+}
+
+static void decode_arena_put(void)
+{
+	if (decode_arena_size > DECODE_ARENA_KEEP) {
+		free(decode_arena);
+		decode_arena = 0;
+		decode_arena_size = 0;
+	}
+}
+
+/* box_w/box_h: the laid-out box a background image paints, or 0.  The
+ * bitmap then only needs to cover that box (an app-store icon is 48 px), not
+ * BR_IMG_LAYOUT_W, which keeps hundreds of small images inside the budget. */
 static int decode_image_data(const unsigned char *data, unsigned int len,
-			     struct br_image *bi)
+			     struct br_image *bi, int box_w, int box_h)
 {
 	struct img_info info;
 	struct img_options opt;
@@ -1417,7 +1471,7 @@ static int decode_image_data(const unsigned char *data, unsigned int len,
 		s_copy(bi->err, "image too large", sizeof(bi->err));
 		return -1;
 	}
-	arena = (unsigned char *)malloc(est);
+	arena = decode_arena_get(est);
 	if (!arena) {
 		s_copy(bi->err, "out of memory", sizeof(bi->err));
 		return -1;
@@ -1438,15 +1492,30 @@ static int decode_image_data(const unsigned char *data, unsigned int len,
 
 	dw = (int)decoded.w;
 	dh = (int)decoded.h;
+	if (box_w > 0 && box_h > 0) {
+		/* cover: scale so both box sides are filled, never up */
+		unsigned int sw = ((unsigned int)box_w << 16) / decoded.w;
+		unsigned int sh = ((unsigned int)box_h << 16) / decoded.h;
+		unsigned int sc = sw > sh ? sw : sh;
+
+		if (sc < 0x10000u) {
+			dw = (int)((decoded.w * sc + 0xFFFFu) >> 16);
+			dh = (int)((decoded.h * sc + 0xFFFFu) >> 16);
+		}
+	}
 	if (dw > BR_IMG_LAYOUT_W) {
-		dh = (int)((unsigned int)decoded.h * BR_IMG_LAYOUT_W /
-			   decoded.w);
+		dh = (int)((unsigned int)dh * BR_IMG_LAYOUT_W / (unsigned int)dw);
 		dw = BR_IMG_LAYOUT_W;
 	}
 	if (dh < 1)
 		dh = 1;
 	if (dw < 1)
 		dw = 1;
+	if (image_pixels + (unsigned int)dw * (unsigned int)dh >
+	    BR_IMG_PIXEL_BUDGET) {
+		s_copy(bi->err, "image budget exhausted", sizeof(bi->err));
+		goto fail;
+	}
 	bytes = (unsigned int)dw * (unsigned int)dh * 2u;
 	px = (unsigned short *)malloc(bytes);
 	if (!px) {
@@ -1465,8 +1534,12 @@ static int decode_image_data(const unsigned char *data, unsigned int len,
 				alpha[i] = 255;
 		}
 	}
+	/* With an alpha plane the colour under transparent pixels only shows
+	 * through partially covered edge pixels of the downscale: use white,
+	 * as documented above, not the dark browser theme (which left a dark
+	 * fringe around scaled app icons). */
 	for (i = 0; i < (unsigned int)dw * (unsigned int)dh; i++)
-		px[i] = ui.theme.bg;
+		px[i] = alpha ? 0xFFFF : ui.theme.bg;
 
 	{
 		struct img_blit b;
@@ -1481,8 +1554,8 @@ static int decode_image_data(const unsigned char *data, unsigned int len,
 		b.x = 0;
 		b.y = 0;
 		b.scale = ((unsigned int)dw << 16) / decoded.w;
-		b.bg = ui.theme.bg;
-		b.bg2 = ui.theme.bg;
+		b.bg = alpha ? 0xFFFF : ui.theme.bg;
+		b.bg2 = b.bg;
 		b.dst_a = alpha;
 		b.flags = alpha ? IMG_BLIT_SAVE_ALPHA : IMG_BLIT_OVER_DST;
 		img_draw(&decoded, &b);
@@ -1495,11 +1568,12 @@ static int decode_image_data(const unsigned char *data, unsigned int len,
 	bi->img.alpha = alpha;
 	bi->img.flags = 0;
 	bi->state = 1;
-	free(arena);
+	image_pixels += (unsigned int)dw * (unsigned int)dh;
+	decode_arena_put();
 	return 0;
 
 fail:
-	free(arena);
+	decode_arena_put();
 	return -1;
 }
 
@@ -2090,6 +2164,14 @@ static void fetch_pool_init(void)
 static void fetch_worker_stop(struct fetch_worker *w)
 {
 	int i;
+
+	/* An abandoned image job leaves its node loadable again. */
+	if (w->busy && w->image_job && w->node < doc.nnode) {
+		if (w->bg && doc.nodes[w->node].bg_img_index == -3)
+			doc.nodes[w->node].bg_img_index = -1;
+		else if (!w->bg && doc.nodes[w->node].img_index == -3)
+			doc.nodes[w->node].img_index = -1;
+	}
 
 	if (w->pid > 0) {
 		u_kill((unsigned int)w->pid);
@@ -3001,7 +3083,7 @@ static int decode_direct_image(const unsigned char *data, unsigned int len,
 {
 	if (image_count >= BR_MAX_IMAGES)
 		return -1;
-	if (decode_image_data(data, len, &images[0]) != 0)
+	if (decode_image_data(data, len, &images[0], 0, 0) != 0)
 		return -1;
 	doc.nodes[node].img_index = 0;
 	image_count = 1;
@@ -3257,7 +3339,11 @@ static void preload_decode(unsigned int node, int bg,
 			doc.nodes[node].img_index = -2;
 		return;
 	}
-	if (decode_image_data(data, len, &images[image_count]) == 0) {
+	if (decode_image_data(data, len, &images[image_count],
+			      bg && node < BR_MAX_NODES &&
+			      layout_boxes[node].valid ? layout_boxes[node].w : 0,
+			      bg && node < BR_MAX_NODES &&
+			      layout_boxes[node].valid ? layout_boxes[node].h : 0) == 0) {
 		if (bg)
 			doc.nodes[node].bg_img_index = (short)image_count;
 		else
@@ -3333,6 +3419,18 @@ static int preload_fill_jobs(void)
 					const char *bsrc =
 						br_bg_image_url(bs.bg_image - 1);
 
+					/* Lazy like <img>: a background box
+					 * below the viewport (or not laid
+					 * out yet) waits for the next scan. */
+					if (bsrc[0] &&
+					    (!layout_boxes[i].valid ||
+					     block_top[i] >
+					     (unsigned int)(page_scroll.offset +
+							    page_rect.h + 160))) {
+						preload_pending = 1;
+						preload_node++;
+						continue;
+					}
 					if (bsrc[0] &&
 					    !contains_ci(bsrc, ".svg") &&
 					    !starts_with(bsrc, "data:") &&
@@ -3373,6 +3471,10 @@ static int preload_fill_jobs(void)
 							continue;
 						}
 						w->image_job = 1;
+						w->deadline = u_ticks_ms() +
+							BR_IMG_JOB_TIMEOUT_MS;
+						/* in flight: rescans skip it */
+						nd->bg_img_index = -3;
 						started++;
 						continue;
 					}
@@ -3450,6 +3552,8 @@ static int preload_fill_jobs(void)
 			continue;
 		}
 		w->image_job = 1;
+		w->deadline = u_ticks_ms() + BR_IMG_JOB_TIMEOUT_MS;
+		nd->img_index = -3;     /* in flight: rescans skip it */
 		started++;
 	}
 	return started;
@@ -4334,6 +4438,69 @@ static void draw_image_transformed(struct ngui *gui,
 				blend_rgb565(gui->px[py * gui->w + px],
 					     src, a);
 		}
+	}
+}
+
+static void draw_bg_image(struct lay *l, struct ngui_rect box,
+			  unsigned int node, const struct br_style *st);
+
+/* draw_bg_image() clipped to rounded corners: the corner squares are saved
+ * first and every pixel outside a corner's arc is restored afterwards. */
+#define BG_ROUND_MAX 64
+static unsigned short bg_round_save[4][BG_ROUND_MAX * BG_ROUND_MAX];
+
+static void draw_bg_image_round(struct lay *l, struct ngui_rect box,
+				unsigned int node, const struct br_style *st,
+				int rtl, int rtr, int rbr, int rbl)
+{
+	struct ngui *ui = l->ui;
+	struct ngui_rect clip = { 0, 0, ui->w, ui->h };
+	int r[4] = { rtl, rtr, rbr, rbl }, c, dx, dy;
+
+	if (ui->nclip > 0)
+		clip = ui->clip[ui->nclip - 1];
+	for (c = 0; c < 4; c++) {
+		if (r[c] > BG_ROUND_MAX)
+			r[c] = BG_ROUND_MAX;
+		if (r[c] > box.w / 2)
+			r[c] = box.w / 2;
+		if (r[c] > box.h / 2)
+			r[c] = box.h / 2;
+	}
+	for (c = 0; c < 4; c++) {
+		int ox = (c == 1 || c == 2) ? box.x + box.w - r[c] : box.x;
+		int oy = (c >= 2) ? box.y + box.h - r[c] : box.y;
+
+		for (dy = 0; dy < r[c]; dy++)
+			for (dx = 0; dx < r[c]; dx++) {
+				int px = ox + dx, py = oy + dy;
+
+				if (px >= clip.x && py >= clip.y &&
+				    px < clip.x + clip.w && py < clip.y + clip.h)
+					bg_round_save[c][dy * BG_ROUND_MAX + dx] =
+						ui->px[py * ui->w + px];
+			}
+	}
+	draw_bg_image(l, box, node, st);
+	for (c = 0; c < 4; c++) {
+		int ox = (c == 1 || c == 2) ? box.x + box.w - r[c] : box.x;
+		int oy = (c >= 2) ? box.y + box.h - r[c] : box.y;
+		/* arc centre, in corner-square coordinates */
+		int cx = (c == 1 || c == 2) ? 0 : r[c];
+		int cy = (c >= 2) ? 0 : r[c];
+
+		for (dy = 0; dy < r[c]; dy++)
+			for (dx = 0; dx < r[c]; dx++) {
+				int px = ox + dx, py = oy + dy;
+				int ex = 2 * dx + 1 - 2 * cx, ey = 2 * dy + 1 - 2 * cy;
+
+				if (ex * ex + ey * ey <= 4 * r[c] * r[c])
+					continue;
+				if (px >= clip.x && py >= clip.y &&
+				    px < clip.x + clip.w && py < clip.y + clip.h)
+					ui->px[py * ui->w + px] =
+						bg_round_save[c][dy * BG_ROUND_MAX + dx];
+			}
 	}
 }
 
@@ -6447,6 +6614,12 @@ static void layout_block(struct lay *l, unsigned int node,
 						 rbl, st->border_w[0],
 						 st->border_c[0]);
 			}
+			/* Rounded boxes paint their background image too
+			 * (app icons are rounded squares), kept inside the
+			 * corner arcs. */
+			if (st->bg_image)
+				draw_bg_image_round(l, box, node, st, rtl, rtr,
+						    rbr, rbl);
 		} else {
 			if (st->has_bg)
 				ngui_fill_rect(l->ui, box, st->bg);
@@ -6628,6 +6801,8 @@ static void layout_block(struct lay *l, unsigned int node,
 		if (box_h > 65535)
 			box_h = 65535;
 		block_h[node] = (unsigned short)box_h;
+		block_top[node] = (unsigned short)(top < 0 ? 0 :
+						   top > 65535 ? 65535 : top);
 	}
 	if (positioned) {
 		l->y = flow_y;
@@ -8387,6 +8562,7 @@ static int measure_page(int left, int right)
 	for (i = 0; i < BR_MAX_NODES; i++) {
 		block_h[i] = 0;
 		img_top[i] = 0;
+		block_top[i] = 0;
 		img_h[i] = 0;
 		layout_boxes[i].valid = 0;
 	}
@@ -9354,9 +9530,11 @@ void _start(const char *arg)
 				preload_wait = 0;
 			else
 				preload_step();
-		} else if (preload_pending &&
-			   page_scroll.offset != preload_scroll) {
+		} else if ((preload_pending &&
+			    page_scroll.offset != preload_scroll) ||
+			   (preload_rescan && layout_valid)) {
 			preload_scroll = page_scroll.offset;
+			preload_rescan = 0;
 			preload_pending = 0;
 			preload_node = 0;
 			preload_active = 1;

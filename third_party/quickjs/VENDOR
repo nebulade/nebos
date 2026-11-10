@@ -1,0 +1,17 @@
+QuickJS 2026-06-04 (Fabrice Bellard / Charlie Gordon)
+=====================================================
+
+Upstream: https://bellard.org/quickjs/quickjs-2026-06-04.tar.xz
+License:  MIT (see LICENSE)
+
+Only the engine sources are vendored: quickjs.c/h with its atom/opcode
+tables, cutils, dtoa, libregexp and libunicode.  quickjs-libc, qjs/qjsc,
+the tests and docs are not part of this copy.
+
+Build: the browser compiles these with the ring-3 freestanding flags plus
+-D__nebos__ -U__linux__ -U__unix__ -DNDEBUG, against libc/include
+(see QJS_CFLAGS in the top-level Makefile).
+
+Local patches (all guarded by __nebos__):
+- quickjs.c: no CONFIG_ATOMICS (no threads/pthreads on NebOS), no
+  <fenv.h>, <alloca.h> instead of <malloc.h>, and the Date timezone offset is 0 because the RTC holds UTC.
