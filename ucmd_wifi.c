@@ -625,7 +625,7 @@ static int cmd_connect_file(const char *args)
 }
 
 /* Boot-time helper: reconnect to the network saved in /data/WIFI.CFG.  A
- * wired link that already has an address wins; an existing WiFi link is left
+ * wired link that is physically up wins; an existing WiFi link is left
  * alone. */
 static int cmd_autoconnect(void)
 {
@@ -638,6 +638,14 @@ static int cmd_autoconnect(void)
 
 	if (load_wifi_cred(&cfg) != 0)
 		return 0;
+	/* A wired link that is physically up wins: do not even probe the WiFi
+	 * card in that case.  Only fall back to WiFi when no cable is
+	 * connected. */
+	if (u_net_info(&ni) == 1 && ni.present && ni.link &&
+	    !name_eq(ni.name, "wifi")) {
+		wipe_cfg(&cfg);
+		return 0;
+	}
 	if (u_wifi(SYS_WIFI_STATUS, (int)&ws, 0) != 0 || !ws.present) {
 		wipe_cfg(&cfg);
 		return 0;
@@ -645,17 +653,6 @@ static int cmd_autoconnect(void)
 	if (ws.state >= SYS_WIFI_ST_LINK) {
 		wipe_cfg(&cfg);
 		return 0;
-	}
-	if (u_net_info(&ni) == 1 && ni.present && !name_eq(ni.name, "wifi")) {
-		unsigned char srv[4];
-		unsigned int lease = 0;
-
-		/* Only a real wired DHCP lease keeps the boot-time wired link;
-		 * the static fallback address does not mean the cable is up. */
-		if (u_syscall2(SYS_DHCP_INFO, (int)srv, (int)&lease) == 1) {
-			wipe_cfg(&cfg);
-			return 0;
-		}
 	}
 	for (i = 0; i < cfg.ssid_len; i++)
 		ssid[i] = (char)cfg.ssid[i];

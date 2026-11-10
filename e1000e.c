@@ -1743,6 +1743,15 @@ static void e1000e_get_mac(unsigned char out[6])
 		out[i] = mac[i];
 }
 
+/* Physical link state: kernel_main and `wifi autoconnect` prefer a wired
+ * link over the saved WiFi network. */
+static int e1000e_link_up(void)
+{
+	if (!present || !mmio)
+		return 0;
+	return (r32(REG_STATUS) & STATUS_LU) ? 1 : 0;
+}
+
 /* Give a descriptor back to the hardware.  The buffer address is rewritten
  * every time: the extended descriptor write-back overwrites the first 8
  * bytes with RSS/checksum data, so restoring it makes the ring survive even
@@ -2293,5 +2302,5 @@ const struct netdev e1000e_netdev = {
 	e1000e_dump_regs, 0, e1000e_reset, e1000e_set_speed, e1000e_set_mac,
 	e1000e_default_ip, e1000e_default_mask, e1000e_dump_rx,
 	e1000e_stop,
-	0,
+	e1000e_link_up,
 };

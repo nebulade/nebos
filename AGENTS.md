@@ -595,8 +595,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   BSSIDs that share an SSID/security collapse to the strongest entry (the
   active BSSID wins while connected).  `wifi.c` (the Intel
   7265D/3165 netdev, see the WiFi bullet) is
-  last in the table; `struct netdev` has an optional `link_up()` hook, and
-  the boot DHCP is skipped while it returns 0.  `net.c` — ARP + ICMP echo, IPv4/UDP
+  last in the table; `struct netdev` has an optional `link_up()` hook
+  (e1000e `STATUS.LU`, r8168 `PHYstatus`, ASIX probe-time `BMSR`, WiFi
+  association state), the boot DHCP is skipped while it returns 0, and a
+  physically linked wired NIC keeps `wifi autoconnect` from overriding it.
+  `net.c` — ARP + ICMP echo, IPv4/UDP
   send + parse helpers,
   shared ARP resolution (`net_arp_resolve`) and routing (`net_next_hop`), frame
   decode, `net_checksum()`/`net_checksum_tcp()`.  ARP entries expire after five
@@ -680,9 +683,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   A successful menu/CLI connect also writes the SSID and passphrase to
   `/data/WIFI.CFG` (8.3, plaintext, BSSID zeroed so a mesh/repeater AP works);
   after the boot DHCP attempt `kernel_main` spawns
-  `/ramfs/bin/wifi autoconnect` when that file exists.  Autoconnect skips a
-  wired link that got a DHCP lease and leaves an already-linked WiFi card
-  alone; `/data` is the persistent FAT volume from the installer.
+  `/ramfs/bin/wifi autoconnect` when that file exists.  Autoconnect leaves a
+  wired link that is physically up alone and only tries WiFi when no wired
+  link is present; an already-linked WiFi card is also left alone.  `/data`
+  is the persistent FAT volume from the installer.
   `wifi forget` removes the saved record.  A FAT read may write a final
   partial sector past the requested length, so the credential reader keeps
   512 bytes of slack on the stack.

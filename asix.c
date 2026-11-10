@@ -334,10 +334,18 @@ static void net_print_info(void)
 	put_mac();
 	io_putstr("\n");
 	st = dev.phy ? mdio_read(MII_BMSR) : -1;
-	if (st >= 0 && (st & BMSR_LSTATUS))
+	dev.link = st >= 0 && (st & BMSR_LSTATUS);
+	if (dev.link)
 		io_putstr("  link up, 100 Mbit capable\n");
 	else
 		io_putstr("  link down\n");
+}
+
+/* Probe-time link state (chip_init waits for auto-negotiation): the boot
+ * network policy prefers this link over the saved WiFi network. */
+static int net_link_up(void)
+{
+	return dev.present && dev.chip_ready && dev.link;
 }
 
 static void net_reset(void)
@@ -369,7 +377,7 @@ const struct netdev asix_netdev = {
 	asix_default_mask,
 	0,
 	0,
-	0,
+	net_link_up,
 };
 
 /* Read and parse the configuration descriptor.  The AX88772 has one

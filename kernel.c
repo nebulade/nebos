@@ -568,17 +568,25 @@ void kernel_main(void)
 	boot_trace("terminal off");
 #endif
 
-	/* With a NIC present, try DHCP; on failure the static default stays.
-	 * Deliberately after the WM: a missing cable or DHCP server must not
-	 * delay the first frame. */
-	if (netdev_active() && !net_kept &&
-	    (!netdev_active()->link_up || netdev_active()->link_up()))
-		dhcp_run(4000);
-	boot_trace(net_kept ? "dhcp skipped" : "dhcp");
+	/* With a linked NIC present, try DHCP; on failure the static default
+	 * stays.  A wired NIC without a cable is skipped so the WiFi fallback
+	 * below does not have to wait out the 4 s timeout first.  Deliberately
+	 * after the WM: a missing cable or DHCP server must not delay the first
+	 * frame. */
+	{
+		const struct netdev *nd = netdev_active();
+		int linked = nd && netdev_link(nd);
+
+		if (linked && !net_kept)
+			dhcp_run(4000);
+		boot_trace(net_kept ? "dhcp skipped" :
+			   (linked ? "dhcp" : "dhcp no link"));
+	}
 
 	/* If the writable /data volume has saved WiFi credentials, let the
-	 * normal supplicant reconnect in the background.  It skips a working
-	 * wired link, and a missing /data or wifi helper is harmless. */
+	 * normal supplicant reconnect in the background.  It leaves a wired
+	 * link that is physically up alone, and a missing /data or wifi
+	 * helper is harmless. */
 	{
 		unsigned int sz = 0;
 		int is_dir = 0;

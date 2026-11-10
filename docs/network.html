@@ -172,9 +172,11 @@
 			<span class="file">wifi.c</span> is the built-in WiFi of the
 			Chromebook (Intel 7265D/3165, see the
 			<a href="drivers.html#wifi">driver page</a>). It is last in the
-			registry, so it only becomes active when nothing wired probes, and
-			it reports <code>link_up() = 0</code> until it is connected: the boot
-			DHCP checks that optional hook and skips the 4 s attempt. The
+			registry, so the boot probe only makes it active when nothing
+			wired is present (a later <code>wifi connect</code> can still select
+			it over a wired NIC whose cable is unplugged), and it reports
+			<code>link_up() = 0</code> until it is connected: the boot DHCP
+			checks that optional hook and skips the 4 s attempt. The
 			<code>wifi</code> command scans, associates, runs the WPA2-PSK
 			handshake in ring 3 and then calls <code>SYS_WIFI_AUTHORIZE</code>,
 			which opens the data port and selects the <code>wifi</code> netdev.
@@ -193,9 +195,11 @@
 			the SSID and passphrase to <code>/data/WIFI.CFG</code> on the
 			persistent <code>NEBOSDATA</code> partition. After the boot DHCP
 			attempt <code>kernel_main</code> spawns
-			<code>wifi autoconnect</code> when that file exists; it skips a
-			wired link that already has a DHCP lease and leaves an existing
-			WiFi link alone. <code>wifi forget</code> removes the saved record.
+			<code>wifi autoconnect</code> when that file exists. It samples the
+			active NIC's <code>link_up()</code> state: a wired cable that is
+			physically up keeps the Ethernet path, while no wired link lets
+			WiFi associate and run DHCP. An existing WiFi link is left alone.
+			<code>wifi forget</code> removes the saved record.
 			The file is a plaintext 8.3 FAT file with the BSSID zeroed so the
 			strongest AP advertising that SSID is used.
 		</p>
@@ -235,9 +239,11 @@
 		</ul>
 		<p>
 			The static default address is <code>192.168.178.240</code>. At boot,
-			with a NIC present, a DHCP client runs with a 4-second budget
-			(requesting the current address); if no server answers, the static
-			address stays. The idle WM loop answers ARP/ICMP for the board's IP
+			when the active NIC reports a physical link, a DHCP client runs with
+			a 4-second budget (requesting the current address); if no server
+			answers, the static address stays, and a cable that is not plugged
+			in skips the wait so the saved WiFi network can be tried. The idle
+			WM loop answers ARP/ICMP for the board's IP
 			even when no command is running, so the board is reachable and
 			MAC-resolvable.
 		</p>
