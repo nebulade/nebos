@@ -1005,15 +1005,18 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   so later visits to a bare domain go straight to its canonical scheme/host.
   Remote stylesheets are cached under `/share/bcss-*` for the current boot, so
   a reload or a fresh browser launch does not fetch the same CSS sheets again.
-  Images are prefetched up to three at a time and only when their measured
+  Images are prefetched up to four at a time and only when their measured
   position is within the viewport plus 160 px; deferred images are loaded as
-  the page scrolls.  Network work runs in up to `FETCH_WORKERS` (three)
+  the page scrolls.  Network work runs in up to `FETCH_WORKERS` (four)
   headless `curl __serve` helper processes (`ucmd_curl.c`), each with its own
   `/share/bf<session>_<slot>*` files (`session` comes from the browser pid, so
   two browser windows cannot collide).  The browser
   starts jobs, harvests completed ones from its main loop and decodes them,
   so text and scrolling stay responsive while several TCP/TLS connections are
-  in flight; page/CSS/script fetches stay ordered.  Each helper keeps its own
+  in flight.  Stylesheet and external-script bodies are downloaded in parallel
+  but parsed/executed in document order; one above-fold image starts downloading
+  before the script phase so it overlaps the script fetches and execution.
+  Each helper keeps its own
   TCP/TLS connection (TLS stays per-process).  Idle helpers stay warm across
   navigations so a second page on the same origin reuses the TCP/TLS
   connection instead of paying a spawn and handshake; they exit after ten
@@ -1847,10 +1850,12 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     cached bitmap on every repaint.  Lazy
     image loading uses the last measured positions; adding an image can
     reflow the content above it, and images below the viewport stay as
-    `[image]` until scrolled into range.  The browser keeps up to three
+    `[image]` until scrolled into range.  The browser keeps up to four
     `curl __serve` workers, each with its own TCP/TLS keep-alive connection
     and private `/share/bf*N` files; images are prefetched in parallel and
-    decoded as jobs complete.  Page/CSS/script fetches stay ordered.  Idle
+    decoded as jobs complete.  Stylesheet and external-script bodies are
+    downloaded in parallel but parsed/executed in document order, and one
+    image starts before the script phase.  Idle
     helpers stay warm across navigations and are stopped when the browser
     loses focus (or after ten idle seconds) so their sockets do not block raw
     commands.  The helper requests gzip; a page
