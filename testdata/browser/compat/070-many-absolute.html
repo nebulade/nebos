@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>070 many absolute boxes</title>
+<style>
+  body { background: #ffffff; color: #202020; font-family: sans-serif;
+         margin: 12px; font-size: 18px; }
+  .box { position: relative; float: left; width: 60px; height: 0;
+         padding-top: 40px; margin: 0 8px 8px 0; background: #eeeeee; }
+  .abs { position: absolute; top: 0; left: 0; width: 100%; height: 40px;
+         background: #2060c0; }
+  #result { clear: both; background: #ffc8c8; color: #000000; padding: 8px;
+            margin-top: 12px; }
+</style>
+</head>
+<body>
+<h1>070 &mdash; many absolute boxes</h1>
+<p>Thirty padding-top aspect boxes, each covered by an absolutely positioned
+   child at <code>top: 0</code>.  Every box must be solid blue (news front
+   pages have one such poster per teaser).</p>
+<div class="box"><div class="abs" id="a0"></div></div>
+<div class="box"><div class="abs" id="a1"></div></div>
+<div class="box"><div class="abs" id="a2"></div></div>
+<div class="box"><div class="abs" id="a3"></div></div>
+<div class="box"><div class="abs" id="a4"></div></div>
+<div class="box"><div class="abs" id="a5"></div></div>
+<div class="box"><div class="abs" id="a6"></div></div>
+<div class="box"><div class="abs" id="a7"></div></div>
+<div class="box"><div class="abs" id="a8"></div></div>
+<div class="box"><div class="abs" id="a9"></div></div>
+<div class="box"><div class="abs" id="a10"></div></div>
+<div class="box"><div class="abs" id="a11"></div></div>
+<div class="box"><div class="abs" id="a12"></div></div>
+<div class="box"><div class="abs" id="a13"></div></div>
+<div class="box"><div class="abs" id="a14"></div></div>
+<div class="box"><div class="abs" id="a15"></div></div>
+<div class="box"><div class="abs" id="a16"></div></div>
+<div class="box"><div class="abs" id="a17"></div></div>
+<div class="box"><div class="abs" id="a18"></div></div>
+<div class="box"><div class="abs" id="a19"></div></div>
+<div class="box"><div class="abs" id="a20"></div></div>
+<div class="box"><div class="abs" id="a21"></div></div>
+<div class="box"><div class="abs" id="a22"></div></div>
+<div class="box"><div class="abs" id="a23"></div></div>
+<div class="box"><div class="abs" id="a24"></div></div>
+<div class="box"><div class="abs" id="a25"></div></div>
+<div class="box"><div class="abs" id="a26"></div></div>
+<div class="box"><div class="abs" id="a27"></div></div>
+<div class="box"><div class="abs" id="a28"></div></div>
+<div class="box"><div class="abs" id="a29"></div></div>
+<div id="result">checking...</div>
+<script>
+setTimeout(function () {
+  function R(el) { return el.getBoundingClientRect(); }
+  var bad = 0, i;
+  for (i = 0; i < 30; i++) {
+    var a = document.getElementById('a' + i);
+    if (Math.abs(R(a).top - R(a.parentNode).top) > 2)
+      bad++;
+  }
+  var r = document.getElementById('result');
+  if (r) {
+    r.style.background = bad ? '#ffc8c8' : '#c8f0c8';
+    r.textContent = (bad ? 'ABS30-FAIL ' : 'ABS30-OK ') + bad + ' misplaced';
+  }
+}, 300);
+</script>
+</body>
+</html>

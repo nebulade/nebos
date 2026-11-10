@@ -24,6 +24,9 @@
 #include "img.h"
 #include "inflate.h"
 #include "ufont.h"
+#include "svg_raster.h"
+
+static void svg_cache_clear(void);
 
 /* Start wide enough for the desktop nav; smaller screens fall back to
  * 960x640 and 780x540, which still fit a 1024x768 panel. */
@@ -518,6 +521,7 @@ static void heap_clear(void)
 {
 	memset(font_faces, 0, sizeof(font_faces));
 	ngui_font_detach(&ui);
+	svg_cache_clear();
 	heap_reset();
 	/* The document arenas live in that heap; drop the stale pointers so
 	 * the next br_parse_plain() allocates fresh ones. */
@@ -896,6 +900,20 @@ static int js_host_computed(unsigned int node, const char *property,
 			snprintf(buf, cap, "rgba(0, 0, 0, 0)");
 		else
 			css_rgb(name[0] == 'c' ? st.color : st.bg, buf, cap);
+	} else if (!strcmp(name, "fill") || !strcmp(name, "stroke")) {
+		int is_fill = name[0] == 'f';
+		int mode = is_fill ? st.fill_mode : st.stroke_mode;
+
+		if (mode == BR_PAINT_COLOR)
+			css_rgb(is_fill ? st.fill : st.stroke, buf, cap);
+		else if (mode == BR_PAINT_CURRENT)
+			css_rgb(st.color, buf, cap);
+		else if (mode == BR_PAINT_UNSET && is_fill)
+			snprintf(buf, cap, "rgb(0, 0, 0)");
+		else if (mode == BR_PAINT_URL)
+			snprintf(buf, cap, "url()");
+		else
+			snprintf(buf, cap, "none");
 	} else if (!strcmp(name, "font-size")) {
 		snprintf(buf, cap, "%dpx", st.font_px);
 	} else if (!strcmp(name, "font-weight")) {
@@ -5365,224 +5383,714 @@ static int css_radius(const struct br_style *st, int corner,
 	return r;
 }
 
-static void svg_viewbox(unsigned node, int *vw, int *vh)
-{
-	struct br_node *nd = &doc.nodes[node];
+/* ---- inline SVG ----
+ *
+ * An inline <svg> is rendered once per size into an RGB565 + alpha layer by
+ * svg_raster.c (filled/stroked geometry: every path command, rect, circle,
+ * ellipse, line, polyline, polygon, <g>/<a>/<use>/<symbol>, transforms,
+ * opacity and solid paint; a gradient paints the average of its stops) and
+ * the layer is blitted on every repaint.  <text> is drawn per frame on top. */
 
-	if (nd->width_attr && nd->height_attr) {
-		*vw = nd->width_attr;
-		*vh = nd->height_attr;
-	} else {
-		*vw = 300;
-		*vh = 150;
-	}
-	if (*vw < 1)
-		*vw = 1;
-	if (*vh < 1)
-		*vh = 1;
+#define SVG_CACHE_MAX 48
+#define SVG_CACHE_PIXELS (640 * 1024)
+#define SVG_MAX_POINTS 24576
+
+struct svg_cache_ent {
+	unsigned int node;
+	int w, h;
+	unsigned short *px;
+	unsigned char *a;
+	unsigned int stamp;
+};
+
+static struct svg_cache_ent svg_cache[SVG_CACHE_MAX];
+static unsigned int svg_cache_pixels, svg_cache_clock;
+static struct svgr svg_geom;
+static void *svg_geom_buf;
+/* Current viewport in user units: percentage lengths resolve against it
+ * (the viewBox size, not the device pixels). */
+static double svg_vp_w = 300, svg_vp_h = 150;
+
+/* The layers live in the page heap: forget them before heap_reset(). */
+static void svg_cache_clear(void)
+{
+	memset(svg_cache, 0, sizeof(svg_cache));
+	svg_cache_pixels = 0;
+	svg_geom_buf = 0;
 }
 
-static int svg_num(const char **pp)
+static int svg_name_is(const char *a, const char *b)
 {
-	const char *p = *pp;
-	int neg = 0, v = 0, frac = 0, scale = 1;
+	while (*a && *b) {
+		char x = *a, y = *b;
 
-	while (*p == ' ' || *p == ',' || *p == '\t' ||
-	       *p == '\n' || *p == '\r')
-		p++;
-	if (*p == '-') {
-		neg = 1;
-		p++;
-	} else if (*p == '+') {
-		p++;
+		if (x >= 'A' && x <= 'Z')
+			x = (char)(x - 'A' + 'a');
+		if (x != y)
+			return 0;
+		a++;
+		b++;
 	}
-	while (*p >= '0' && *p <= '9') {
-		v = v * 10 + (*p - '0');
-		p++;
+	return *a == *b;
+}
+
+static const char *svg_elem_name(unsigned int node)
+{
+	const struct br_node *nd = &doc.nodes[node];
+
+	if (nd->name_off)
+		return doc.attrs + nd->name_off;
+	return br_tag_name(nd->tag);
+}
+
+/* A numeric attribute; a percentage resolves against `base`. */
+static double svg_attr_num(unsigned int node, const char *name, double def,
+			   double base)
+{
+	const char *v = br_find_attr(&doc, node, name);
+	const char *p = v;
+	int ok = 0;
+	double x;
+
+	if (!v)
+		return def;
+	x = svgr_num(&p, &ok);
+	if (!ok)
+		return def;
+	if (*p == '%')
+		x = x * base / 100.0;
+	return x;
+}
+
+/* viewBox="minx miny w h"; 0 when absent or invalid. */
+static int svg_viewbox4(unsigned int node, double vb[4])
+{
+	const char *v = br_find_attr(&doc, node, "viewbox");
+	const char *p = v;
+	int i, ok = 1;
+
+	if (!v)
+		return 0;
+	for (i = 0; i < 4 && ok; i++)
+		vb[i] = svgr_num(&p, &ok);
+	return ok && vb[2] > 0 && vb[3] > 0;
+}
+
+/* Map a viewBox into a w x h viewport (preserveAspectRatio: default
+ * xMidYMid meet, "none" stretches, xMin/xMax and slice are honoured). */
+static void svg_viewport_matrix(unsigned int node, const double vb[4],
+				double w, double h, double m[6])
+{
+	const char *par = br_find_attr(&doc, node, "preserveaspectratio");
+	double sx = w / vb[2], sy = h / vb[3], s, tx, ty;
+	int ax = 1, ay = 1;
+
+	if (par && contains_ci(par, "none")) {
+		m[0] = sx; m[1] = 0; m[2] = 0; m[3] = sy;
+		m[4] = -vb[0] * sx;
+		m[5] = -vb[1] * sy;
+		return;
 	}
-	if (*p == '.') {
-		p++;
-		while (*p >= '0' && *p <= '9' && scale < 1000) {
-			frac = frac * 10 + (*p - '0');
-			scale *= 10;
-			p++;
+	if (par) {
+		if (contains_ci(par, "xmin"))
+			ax = 0;
+		else if (contains_ci(par, "xmax"))
+			ax = 2;
+		if (contains_ci(par, "ymin"))
+			ay = 0;
+		else if (contains_ci(par, "ymax"))
+			ay = 2;
+	}
+	s = (par && contains_ci(par, "slice")) ? (sx > sy ? sx : sy) :
+	    (sx < sy ? sx : sy);
+	tx = (w - vb[2] * s) * ax / 2.0;
+	ty = (h - vb[3] * s) * ay / 2.0;
+	m[0] = s; m[1] = 0; m[2] = 0; m[3] = s;
+	m[4] = tx - vb[0] * s;
+	m[5] = ty - vb[1] * s;
+}
+
+/* Resolve url(#id) on the nearest element (self or an ancestor) carrying
+ * the paint attribute, then average the gradient's stops. */
+static int svg_url_paint(unsigned int node, const char *attr,
+			 unsigned short *color, unsigned int *alpha)
+{
+	const char *v = 0, *h;
+	char id[64];
+	unsigned int k, n = 0, g, c, sr = 0, sg = 0, sb = 0, sa = 0, cnt = 0;
+
+	for (k = 0; node && k < 32 && !v; k++) {
+		v = br_find_attr(&doc, node, attr);
+		if (!v) {
+			const char *style = br_find_attr(&doc, node, "style");
+
+			if (style && contains_ci(style, "url(#"))
+				v = strstr(style, "url(#");
 		}
+		if (v && !contains_ci(v, "url("))
+			v = 0;
+		node = doc.nodes[node].parent;
 	}
-	v += frac / scale;
-	*pp = p;
-	return neg ? -v : v;
-}
+	if (!v || !(h = strstr(v, "#")))
+		return 0;
+	h++;
+	while (*h && *h != ')' && *h != '"' && *h != '\'' && n + 1 < sizeof(id))
+		id[n++] = *h++;
+	id[n] = '\0';
+	g = br_find_id(&doc, id);
+	/* Follow href chains (a gradient that only references another one's
+	 * stops), at most a few hops. */
+	for (k = 0; g && k < 4; k++) {
+		unsigned int gi = g - 1;
+		const char *ref;
 
-static void svg_path(struct ngui *ui, const char *d,
-		     int ox, int oy, int dw, int dh, int vw, int vh,
-		     unsigned short color)
-{
-	int cx = 0, cy = 0, sx = 0, sy = 0;
-	char cmd = 0;
-	const char *p = d;
+		for (c = doc.nodes[gi].first; c; c = doc.nodes[c].next) {
+			const char *nm, *sc, *so;
+			unsigned short col = 0;
+			double op = 1;
 
-	while (p && *p) {
-		int rel, nx, ny;
-		char c;
+			if (doc.nodes[c].type != BR_NODE_ELEM)
+				continue;
+			nm = svg_elem_name(c);
+			if (!svg_name_is(nm, "stop"))
+				continue;
+			sc = br_find_attr(&doc, c, "stop-color");
+			so = br_find_attr(&doc, c, "stop-opacity");
+			{
+				const char *st = br_find_attr(&doc, c, "style");
+				const char *q;
 
-		while (*p == ' ' || *p == ',' || *p == '\t' ||
-		       *p == '\n' || *p == '\r')
-			p++;
-		if (!*p)
+				if (st && (q = strstr(st, "stop-color:")) != 0)
+					sc = q + 11;
+				if (st && (q = strstr(st, "stop-opacity:")) != 0)
+					so = q + 13;
+			}
+			if (sc) {
+				unsigned int L = 0;
+
+				while (sc[L] && sc[L] != ';' && sc[L] != '"')
+					L++;
+				if (!br_parse_color(sc, L, &col))
+					col = 0;
+			}
+			if (so) {
+				const char *p = so;
+				int ok = 0;
+				double x = svgr_num(&p, &ok);
+
+				if (ok)
+					op = x < 0 ? 0 : x > 1 ? 1 : x;
+			}
+			sr += (col >> 11) & 31;
+			sg += (col >> 5) & 63;
+			sb += col & 31;
+			sa += (unsigned int)(op * 255);
+			cnt++;
+		}
+		if (cnt)
 			break;
-		if ((*p >= 'A' && *p <= 'Z') ||
-		    (*p >= 'a' && *p <= 'z'))
-			cmd = *p++;
-		else if (!cmd) {
-			p++;
-			continue;
-		}
-		rel = cmd >= 'a' && cmd <= 'z';
-		c = rel ? (char)(cmd - 'a' + 'A') : cmd;
-		if (c == 'Z') {
-			ngui_line(ui, ox + cx * dw / vw, oy + cy * dh / vh,
-				  ox + sx * dw / vw, oy + sy * dh / vh,
-				  color);
-			cx = sx;
-			cy = sy;
-			cmd = 0;
-			continue;
-		}
-		if (c == 'H' || c == 'V') {
-			const char *save = p;
-			int a = svg_num(&p);
-
-			if (p == save) {
-				p++;
-				continue;
-			}
-			nx = cx;
-			ny = cy;
-			if (c == 'H')
-				nx = rel ? cx + a : a;
-			else
-				ny = rel ? cy + a : a;
-		} else {
-			const char *save = p;
-			int a = svg_num(&p);
-			int b = svg_num(&p);
-
-			if (p == save) {
-				p++;
-				continue;
-			}
-			if (c == 'M') {
-				nx = rel ? cx + a : a;
-				ny = rel ? cy + b : b;
-				cx = sx = nx;
-				cy = sy = ny;
-				cmd = rel ? 'l' : 'L';
-				continue;
-			}
-			if (c != 'L')
-				break;
-			nx = rel ? cx + a : a;
-			ny = rel ? cy + b : b;
-		}
-		ngui_line(ui, ox + cx * dw / vw, oy + cy * dh / vh,
-			  ox + nx * dw / vw, oy + ny * dh / vh, color);
-		cx = nx;
-		cy = ny;
+		ref = br_find_attr(&doc, gi, "href");
+		if (!ref)
+			ref = br_find_attr(&doc, gi, "xlink:href");
+		if (!ref || ref[0] != '#')
+			break;
+		g = br_find_id(&doc, ref + 1);
 	}
+	if (!cnt)
+		return 0;
+	*color = (unsigned short)(((sr / cnt) << 11) | ((sg / cnt) << 5) |
+				  (sb / cnt));
+	*alpha = sa / cnt;
+	return 1;
 }
 
-static void draw_svg(struct ngui *ui, unsigned node,
-		     int ox, int oy, int dw, int dh, int vw, int vh,
-		     const struct br_style *pst)
+static int svg_paint(unsigned int node, const struct br_style *st, int fill,
+		     unsigned short *color, unsigned int *alpha)
+{
+	int mode = fill ? st->fill_mode : st->stroke_mode;
+	const char *op = br_find_attr(&doc, node,
+				      fill ? "fill-opacity" : "stroke-opacity");
+
+	*alpha = 255;
+	switch (mode) {
+	case BR_PAINT_UNSET:
+		if (!fill)
+			return 0;
+		*color = 0;
+		break;
+	case BR_PAINT_COLOR:
+		*color = fill ? st->fill : st->stroke;
+		break;
+	case BR_PAINT_CURRENT:
+		*color = st->color;
+		break;
+	case BR_PAINT_URL:
+		if (!svg_url_paint(node, fill ? "fill" : "stroke", color,
+				   alpha))
+			return 0;
+		break;
+	default:
+		return 0;
+	}
+	if (op) {
+		const char *p = op;
+		int ok = 0;
+		double x = svgr_num(&p, &ok);
+
+		if (ok)
+			*alpha = (unsigned int)(*alpha *
+						(x < 0 ? 0 : x > 1 ? 1 : x));
+	}
+	return *alpha > 0;
+}
+
+static void svg_draw_node(struct svgr_layer *L, unsigned int node,
+			  const double m[6], const struct br_style *pst,
+			  unsigned int alpha, int depth);
+
+static void svg_draw_children(struct svgr_layer *L, unsigned int node,
+			      const double m[6], const struct br_style *st,
+			      unsigned int alpha, int depth)
 {
 	unsigned int c;
 
+	for (c = doc.nodes[node].first; c; c = doc.nodes[c].next)
+		if (doc.nodes[c].type == BR_NODE_ELEM)
+			svg_draw_node(L, c, m, st, alpha, depth + 1);
+}
+
+static void svg_draw_node(struct svgr_layer *L, unsigned int node,
+			  const double pm[6], const struct br_style *pst,
+			  unsigned int alpha, int depth)
+{
+	struct br_style st;
+	const char *nm = svg_elem_name(node);
+	const char *tf;
+	double m[6];
+	unsigned short color;
+	unsigned int pa;
+	int shape = 0, fillable = 1;
+
+	if (depth > 24 || !nm)
+		return;
+	if (svg_name_is(nm, "defs") || svg_name_is(nm, "clippath") ||
+	    svg_name_is(nm, "mask") || svg_name_is(nm, "symbol") ||
+	    svg_name_is(nm, "lineargradient") ||
+	    svg_name_is(nm, "radialgradient") || svg_name_is(nm, "pattern") ||
+	    svg_name_is(nm, "filter") || svg_name_is(nm, "marker") ||
+	    svg_name_is(nm, "style") || svg_name_is(nm, "script") ||
+	    svg_name_is(nm, "title") || svg_name_is(nm, "desc") ||
+	    svg_name_is(nm, "metadata") || svg_name_is(nm, "text") ||
+	    svg_name_is(nm, "foreignobject"))
+		return;
+	br_style_for(&doc, node, pst, &st);
+	if (st.display == BR_DISPLAY_NONE)
+		return;
+	memcpy(m, pm, sizeof(m));
+	tf = br_find_attr(&doc, node, "transform");
+	if (tf)
+		svgr_transform(m, tf);
+	{
+		const char *op = br_find_attr(&doc, node, "opacity");
+
+		if (op) {
+			const char *p = op;
+			int ok = 0;
+			double x = svgr_num(&p, &ok);
+
+			if (ok)
+				alpha = (unsigned int)(alpha *
+						       (x < 0 ? 0 :
+							x > 1 ? 1 : x));
+		}
+	}
+	if (!alpha)
+		return;
+	if (svg_name_is(nm, "g") || svg_name_is(nm, "a") ||
+	    svg_name_is(nm, "switch")) {
+		svg_draw_children(L, node, m, &st, alpha, depth);
+		return;
+	}
+	if (svg_name_is(nm, "svg")) {
+		double vb[4], x = svg_attr_num(node, "x", 0, 0),
+		       y = svg_attr_num(node, "y", 0, 0);
+		double t[6] = { 1, 0, 0, 1, 0, 0 };
+
+		t[4] = x;
+		t[5] = y;
+		svgr_mat_mul(m, m, t);
+		double ow = svg_vp_w, oh = svg_vp_h;
+
+		if (svg_viewbox4(node, vb)) {
+			double w = svg_attr_num(node, "width", vb[2], ow);
+			double h = svg_attr_num(node, "height", vb[3], oh);
+			double vm[6];
+
+			svg_viewport_matrix(node, vb, w, h, vm);
+			svgr_mat_mul(m, m, vm);
+			svg_vp_w = vb[2];
+			svg_vp_h = vb[3];
+		}
+		svg_draw_children(L, node, m, &st, alpha, depth);
+		svg_vp_w = ow;
+		svg_vp_h = oh;
+		return;
+	}
+	if (svg_name_is(nm, "use")) {
+		const char *ref = br_find_attr(&doc, node, "href");
+		unsigned int tgt;
+		double t[6] = { 1, 0, 0, 1, 0, 0 };
+
+		if (!ref)
+			ref = br_find_attr(&doc, node, "xlink:href");
+		if (!ref || ref[0] != '#')
+			return;
+		tgt = br_find_id(&doc, ref + 1);
+		if (!tgt || tgt - 1 == node)
+			return;
+		tgt--;
+		t[4] = svg_attr_num(node, "x", 0, 0);
+		t[5] = svg_attr_num(node, "y", 0, 0);
+		svgr_mat_mul(m, m, t);
+		if (svg_name_is(svg_elem_name(tgt), "symbol")) {
+			double vb[4];
+
+			double ow = svg_vp_w, oh = svg_vp_h;
+
+			if (svg_viewbox4(tgt, vb)) {
+				double w = svg_attr_num(node, "width", vb[2],
+							ow);
+				double h = svg_attr_num(node, "height", vb[3],
+							oh);
+				double vm[6];
+
+				svg_viewport_matrix(tgt, vb, w, h, vm);
+				svgr_mat_mul(m, m, vm);
+				svg_vp_w = vb[2];
+				svg_vp_h = vb[3];
+			}
+			svg_draw_children(L, tgt, m, &st, alpha, depth);
+			svg_vp_w = ow;
+			svg_vp_h = oh;
+		} else {
+			svg_draw_node(L, tgt, m, &st, alpha, depth + 1);
+		}
+		return;
+	}
+
+	svgr_reset(&svg_geom, m);
+	if (svg_name_is(nm, "path")) {
+		const char *d = br_find_attr(&doc, node, "d");
+
+		if (d) {
+			svgr_path(&svg_geom, d);
+			shape = 1;
+		}
+	} else if (svg_name_is(nm, "rect")) {
+		double w = svg_attr_num(node, "width", 0, svg_vp_w);
+		double h = svg_attr_num(node, "height", 0, svg_vp_h);
+		double rx = svg_attr_num(node, "rx", -1, w);
+		double ry = svg_attr_num(node, "ry", -1, h);
+
+		if (rx < 0)
+			rx = ry < 0 ? 0 : ry;
+		if (ry < 0)
+			ry = rx;
+		svgr_rect(&svg_geom, svg_attr_num(node, "x", 0, svg_vp_w),
+			  svg_attr_num(node, "y", 0, svg_vp_h), w, h, rx, ry);
+		shape = 1;
+	} else if (svg_name_is(nm, "circle")) {
+		double r = svg_attr_num(node, "r", 0, svg_vp_w);
+
+		svgr_ellipse(&svg_geom, svg_attr_num(node, "cx", 0, svg_vp_w),
+			     svg_attr_num(node, "cy", 0, svg_vp_h), r, r);
+		shape = 1;
+	} else if (svg_name_is(nm, "ellipse")) {
+		svgr_ellipse(&svg_geom, svg_attr_num(node, "cx", 0, svg_vp_w),
+			     svg_attr_num(node, "cy", 0, svg_vp_h),
+			     svg_attr_num(node, "rx", 0, svg_vp_w),
+			     svg_attr_num(node, "ry", 0, svg_vp_h));
+		shape = 1;
+	} else if (svg_name_is(nm, "line")) {
+		svgr_move(&svg_geom, svg_attr_num(node, "x1", 0, svg_vp_w),
+			  svg_attr_num(node, "y1", 0, svg_vp_h));
+		svgr_line(&svg_geom, svg_attr_num(node, "x2", 0, svg_vp_w),
+			  svg_attr_num(node, "y2", 0, svg_vp_h));
+		shape = 1;
+		fillable = 0;
+	} else if (svg_name_is(nm, "polyline") ||
+		   svg_name_is(nm, "polygon")) {
+		const char *pts = br_find_attr(&doc, node, "points");
+
+		if (pts) {
+			svgr_points(&svg_geom, pts,
+				    svg_name_is(nm, "polygon"));
+			shape = 1;
+		}
+	}
+	if (!shape)
+		return;
+	if (fillable && svg_paint(node, &st, 1, &color, &pa))
+		svgr_fill(&svg_geom, L, color, pa * alpha / 255,
+			  st.fill_evenodd);
+	if (svg_paint(node, &st, 0, &color, &pa)) {
+		double sw = st.stroke_w ? st.stroke_w / 16.0 : 1.0;
+		double sc = sqrt(fabs(m[0] * m[3] - m[1] * m[2]));
+
+		svgr_stroke(&svg_geom, L, sw * sc, color, pa * alpha / 255);
+	}
+}
+
+/* <text> elements: drawn straight onto the page every frame (the glyph
+ * renderer targets the ngui canvas, not a layer).  x/y map through the
+ * accumulated transform; the font size scales with it. */
+static void svg_draw_text(struct ngui *ui, unsigned int node,
+			  const double pm[6], const struct br_style *pst,
+			  int ox, int oy, int depth)
+{
+	unsigned int c;
+
+	if (depth > 24)
+		return;
 	for (c = doc.nodes[node].first; c; c = doc.nodes[c].next) {
-		struct br_node *nd = &doc.nodes[c];
 		struct br_style st;
-		const char *nm;
+		const char *nm, *tf;
+		double m[6];
 
-		if (nd->type != BR_NODE_ELEM || !nd->name_off)
+		if (doc.nodes[c].type != BR_NODE_ELEM)
 			continue;
-		nm = doc.attrs + nd->name_off;
+		nm = svg_elem_name(c);
+		if (!nm || svg_name_is(nm, "defs") ||
+		    svg_name_is(nm, "symbol") || svg_name_is(nm, "mask") ||
+		    svg_name_is(nm, "clippath"))
+			continue;
 		br_style_for(&doc, c, pst, &st);
-		if (s_eq(nm, "rect")) {
-			struct ngui_rect r;
-			int rx = (int)nd->svg_rx * dw / vw;
-
-			r.x = ox + (int)nd->svg_x * dw / vw;
-			r.y = oy + (int)nd->svg_y * dh / vh;
-			r.w = nd->width_pct ? dw * nd->width_attr / 100 :
-			      (int)nd->width_attr * dw / vw;
-			r.h = nd->height_pct ? dh * nd->height_attr / 100 :
-			      (int)nd->height_attr * dh / vh;
-			if (r.w < 1)
-				r.w = 1;
-			if (r.h < 1)
-				r.h = 1;
-			if (rx > r.w / 2)
-				rx = r.w / 2;
-			if (rx > r.h / 2)
-				rx = r.h / 2;
-			if (st.has_bg) {
-				if (rx)
-					ngui_fill_round_rect(ui, r, rx, rx,
-							     rx, rx, st.bg);
-				else
-					ngui_fill_rect(ui, r, st.bg);
-			}
-			if (st.border_w[0]) {
-				if (rx)
-					ngui_frame_round(ui, r, rx, rx, rx, rx,
-							 st.border_w[0],
-							 st.border_c[0]);
-				else
-					draw_border_box(ui, r, &st);
-			}
-		} else if (s_eq(nm, "line")) {
-			if (st.border_w[0])
-				ngui_line(ui,
-					  ox + (int)nd->svg_x * dw / vw,
-					  oy + (int)nd->svg_y * dh / vh,
-					  ox + (int)nd->width_attr * dw / vw,
-					  oy + (int)nd->height_attr * dh / vh,
-					  st.border_c[0]);
-		} else if (s_eq(nm, "path")) {
-			unsigned short pc = st.has_bg ? st.bg : st.border_c[0];
-
-			if ((st.has_bg || st.border_w[0]) && nd->src_off)
-				svg_path(ui, doc.attrs + nd->src_off,
-					 ox, oy, dw, dh, vw, vh, pc);
-		} else if (s_eq(nm, "text")) {
-			unsigned int t = nd->first;
+		if (st.display == BR_DISPLAY_NONE)
+			continue;
+		memcpy(m, pm, sizeof(m));
+		tf = br_find_attr(&doc, c, "transform");
+		if (tf)
+			svgr_transform(m, tf);
+		if (svg_name_is(nm, "text")) {
+			unsigned int t = doc.nodes[c].first;
 			const char *s;
 			unsigned int n, tw;
-			int px = st.font_px ? st.font_px : 16;
+			double x = svg_attr_num(c, "x", 0, 0),
+			       y = svg_attr_num(c, "y", 0, 0);
+			double sc = sqrt(fabs(m[0] * m[3] - m[1] * m[2]));
+			int px = (int)((st.font_px ? st.font_px : 16) * sc + 0.5);
 			int tx, ty, anchor;
+			unsigned short col;
+			unsigned int pa;
 
 			if (!t || doc.nodes[t].type != BR_NODE_TEXT)
 				continue;
+			if (px < 6)
+				px = 6;
+			if (px > 72)
+				px = 72;
+			if (!svg_paint(c, &st, 1, &col, &pa))
+				continue;
 			s = doc.text + doc.nodes[t].text_off;
 			n = doc.nodes[t].text_len;
+			st.font_px = (unsigned char)px;
 			tw = face_text_width(ui, &st, s, n);
-			tx = ox + (int)nd->svg_x * dw / vw;
-			ty = oy + (int)nd->svg_y * dh / vh -
+			tx = ox + (int)(m[0] * x + m[2] * y + m[4]);
+			ty = oy + (int)(m[1] * x + m[3] * y + m[5]) -
 			     ngui_text_ascent_face(ui, style_face(&st), px,
 						   st.mono);
 			anchor = st.align;
-			if (nd->attr_flags & BR_ATTR_ANCHOR_MIDDLE)
+			if (doc.nodes[c].attr_flags & BR_ATTR_ANCHOR_MIDDLE)
 				anchor = BR_ALIGN_CENTER;
-			else if (nd->attr_flags & BR_ATTR_ANCHOR_END)
+			else if (doc.nodes[c].attr_flags & BR_ATTR_ANCHOR_END)
 				anchor = BR_ALIGN_RIGHT;
 			if (anchor == BR_ALIGN_CENTER)
 				tx -= (int)tw / 2;
 			else if (anchor == BR_ALIGN_RIGHT)
 				tx -= (int)tw;
 			ngui_text_px_face(ui, style_face(&st), tx, ty, s, n,
-					  st.color, px, st.bold, st.italic,
+					  col, px, st.bold, st.italic,
 					  st.mono);
+		} else {
+			svg_draw_text(ui, c, m, &st, ox, oy, depth + 1);
 		}
 	}
+}
+
+static void svg_root_matrix(unsigned int node, int w, int h, double m[6])
+{
+	double vb[4];
+
+	if (svg_viewbox4(node, vb)) {
+		svg_viewport_matrix(node, vb, w, h, m);
+	} else {
+		m[0] = 1; m[1] = 0; m[2] = 0; m[3] = 1; m[4] = 0; m[5] = 0;
+	}
+}
+
+static struct svg_cache_ent *svg_layer(unsigned int node, int w, int h,
+				       const struct br_style *st)
+{
+	struct svg_cache_ent *e = 0;
+	struct svgr_layer L;
+	double m[6];
+	unsigned int i, need = (unsigned int)w * (unsigned int)h;
+
+	svg_cache_clock++;
+	for (i = 0; i < SVG_CACHE_MAX; i++)
+		if (svg_cache[i].px && svg_cache[i].node == node &&
+		    svg_cache[i].w == w && svg_cache[i].h == h) {
+			svg_cache[i].stamp = svg_cache_clock;
+			return &svg_cache[i];
+		}
+	if (need > SVG_CACHE_PIXELS)
+		return 0;
+	/* Evict least recently used layers until this one fits. */
+	for (;;) {
+		struct svg_cache_ent *lru = 0, *free_slot = 0;
+
+		for (i = 0; i < SVG_CACHE_MAX; i++) {
+			if (!svg_cache[i].px) {
+				if (!free_slot)
+					free_slot = &svg_cache[i];
+			} else if (!lru || svg_cache[i].stamp < lru->stamp) {
+				lru = &svg_cache[i];
+			}
+		}
+		if (free_slot && svg_cache_pixels + need <= SVG_CACHE_PIXELS) {
+			e = free_slot;
+			break;
+		}
+		if (!lru)
+			return 0;
+		svg_cache_pixels -= (unsigned int)(lru->w * lru->h);
+		free(lru->px);
+		free(lru->a);
+		memset(lru, 0, sizeof(*lru));
+	}
+	if (!svg_geom_buf) {
+		svg_geom_buf = malloc(SVG_MAX_POINTS * (2 * sizeof(float) + 1));
+		if (!svg_geom_buf)
+			return 0;
+	}
+	svgr_init(&svg_geom, svg_geom_buf, SVG_MAX_POINTS);
+	e->px = (unsigned short *)malloc(need * sizeof(unsigned short));
+	e->a = (unsigned char *)calloc(need, 1);
+	if (!e->px || !e->a) {
+		free(e->px);
+		free(e->a);
+		memset(e, 0, sizeof(*e));
+		return 0;
+	}
+	e->node = node;
+	e->w = w;
+	e->h = h;
+	e->stamp = svg_cache_clock;
+	svg_cache_pixels += need;
+	L.px = e->px;
+	L.a = e->a;
+	L.w = w;
+	L.h = h;
+	svg_root_matrix(node, w, h, m);
+	{
+		double vb[4];
+
+		if (svg_viewbox4(node, vb)) {
+			svg_vp_w = vb[2];
+			svg_vp_h = vb[3];
+		} else {
+			svg_vp_w = w;
+			svg_vp_h = h;
+		}
+	}
+	svg_draw_children(&L, node, m, st, 255, 0);
+	return e;
+}
+
+/* Intrinsic size of an inline <svg> in a w-wide containing box. */
+static void svg_size(unsigned int node, const struct br_style *st, int cw,
+		     int *out_w, int *out_h)
+{
+	double vb[4];
+	int has_vb = svg_viewbox4(node, vb);
+	double aw = svg_attr_num(node, "width", -1, cw);
+	double ah = svg_attr_num(node, "height", -1, 0);
+	int w, h;
+
+	if (st->width_kind)
+		w = cw;
+	else if (aw > 0)
+		w = (int)(aw + 0.5);
+	else if (st->height_kind == 1 && has_vb)
+		w = (int)(st->height * vb[2] / vb[3] + 0.5);
+	else if (ah > 0 && has_vb)
+		w = (int)(ah * vb[2] / vb[3] + 0.5);
+	else if (has_vb)
+		w = cw;
+	else
+		w = 300;
+	if (st->max_width_kind == 1 && w > st->max_width)
+		w = st->max_width;
+	if (w > cw && cw > 0 && !(aw > 0))
+		w = cw;
+	if (w < 1)
+		w = 1;
+	if (w > 2000)
+		w = 2000;
+	if (st->height_kind == 1)
+		h = st->height;
+	else if (ah > 0)
+		h = (int)(ah + 0.5);
+	else if (has_vb)
+		h = (int)(w * vb[3] / vb[2] + 0.5);
+	else
+		h = 150;
+	if (h < 1)
+		h = 1;
+	if (h > 1400)
+		h = 1400;
+	*out_w = w;
+	*out_h = h;
+}
+
+static void svg_paint_box(struct ngui *ui, unsigned int node,
+			  const struct br_style *st, int x, int y, int w, int h)
+{
+	struct svg_cache_ent *e;
+	struct ngui_rect clip = { 0, 0, ui->w, ui->h }, r = { x, y, w, h };
+	int cx0, cy0, cx1, cy1, px, py;
+	double m[6];
+
+	if (ui->nclip > 0)
+		clip = ui->clip[ui->nclip - 1];
+	cx0 = r.x > clip.x ? r.x : clip.x;
+	cy0 = r.y > clip.y ? r.y : clip.y;
+	cx1 = r.x + r.w < clip.x + clip.w ? r.x + r.w : clip.x + clip.w;
+	cy1 = r.y + r.h < clip.y + clip.h ? r.y + r.h : clip.y + clip.h;
+	if (cx0 >= cx1 || cy0 >= cy1)
+		return;
+	e = svg_layer(node, w, h, st);
+	if (e) {
+		for (py = cy0; py < cy1; py++) {
+			unsigned int srow = (unsigned int)(py - y) *
+					    (unsigned int)w;
+			unsigned short *dst = ui->px + py * ui->w;
+
+			for (px = cx0; px < cx1; px++) {
+				unsigned int si = srow + (unsigned int)(px - x);
+				unsigned int a = e->a[si];
+
+				if (!a)
+					continue;
+				dst[px] = a >= 255 ? e->px[si] :
+					  blend_rgb565(dst[px], e->px[si], a);
+			}
+		}
+	}
+	svg_root_matrix(node, w, h, m);
+	ngui_push_clip(ui, r);
+	svg_draw_text(ui, node, m, st, x, y, 0);
+	ngui_pop_clip(ui);
 }
 
 /* Size and paint a block-level/absolutely positioned <img>.  Inline images
@@ -6004,25 +6512,12 @@ static void layout_block(struct lay *l, unsigned int node,
 		}
 		l->y += vh + 4;
 	} else if (doc.nodes[node].tag == BR_TAG_SVG) {
-		int vw, vh, dw = l->right - l->left;
-		int dh;
+		int dw, dh, cw = l->right - l->left;
 
-		svg_viewbox(node, &vw, &vh);
-		if (dw < 8)
-			dw = 8;
-		dh = dw * vh / vw;
-		if (dh < 8)
-			dh = 8;
-		if (dh > 1400)
-			dh = 1400;
-		if (l->draw) {
-			struct ngui_rect clip = {l->left, l->y, dw, dh};
-
-			ngui_push_clip(l->ui, clip);
-			draw_svg(l->ui, node, l->left, l->y, dw, dh,
-				 vw, vh, st);
-			ngui_pop_clip(l->ui);
-		}
+		svg_size(node, st, cw > 8 ? cw : 8, &dw, &dh);
+		if (l->draw && l->y < page_rect.y + page_rect.h &&
+		    l->y + dh > page_rect.y)
+			svg_paint_box(l->ui, node, st, l->left, l->y, dw, dh);
 		l->y += dh;
 	} else {
 		if (doc.nodes[node].tag == BR_TAG_LI && st->list_item &&
@@ -7702,7 +8197,12 @@ struct br_deferred {
 	unsigned char z_set;
 	unsigned int order;
 };
-static struct br_deferred deferred[16];
+/* Positioned boxes painted after the flow.  News front pages have one or two
+ * per teaser (an absolute poster wrapper and its absolute <img>); with the
+ * old 16 entries the rest fell back into the flow, so a hero image landed
+ * below its padding-top aspect box instead of on top of it. */
+#define BR_MAX_DEFERRED 256
+static struct br_deferred deferred[BR_MAX_DEFERRED];
 static int ndeferred;
 
 static void layout_children(struct lay *l, unsigned int parent,
@@ -7748,7 +8248,8 @@ static void layout_children(struct lay *l, unsigned int parent,
 			lk = (unsigned short)n;
 		if (cs.pos == 1 || cs.pos == 2 ||
 		    (cs.pos == 3 && cs.z_set)) {
-			if (cs.pos == 3 && l->draw && ndeferred < 16) {
+			if (cs.pos == 3 && l->draw &&
+			    ndeferred < BR_MAX_DEFERRED) {
 				/* Relative z-index: measure and advance the flow
 				 * without painting, then paint it in the
 				 * deferred (stacked) pass. */
@@ -7767,7 +8268,7 @@ static void layout_children(struct lay *l, unsigned int parent,
 				deferred[ndeferred].z_set = cs.z_set;
 				deferred[ndeferred].order = (unsigned int)ndeferred;
 				ndeferred++;
-			} else if (l->draw && ndeferred < 16) {
+			} else if (l->draw && ndeferred < BR_MAX_DEFERRED) {
 				deferred[ndeferred].node = n;
 				deferred[ndeferred].flow_y =
 					cs.pos == 1 ? l->cb_top : l->y;
@@ -7780,6 +8281,18 @@ static void layout_children(struct lay *l, unsigned int parent,
 				deferred[ndeferred].z_set = cs.z_set;
 				deferred[ndeferred].order = (unsigned int)ndeferred;
 				ndeferred++;
+			} else if (l->draw && cs.pos == 1) {
+				/* Deferred list full: paint in place, but still
+				 * against the containing block, not the flow. */
+				int fy = l->y, fl = l->left, fr = l->right;
+
+				l->y = l->cb_top;
+				l->left = l->cb_left;
+				l->right = l->cb_right;
+				layout_block(l, n, &cs, depth + 1, lk);
+				l->y = fy;
+				l->left = fl;
+				l->right = fr;
 			} else {
 				layout_block(l, n, &cs, depth + 1, lk);
 			}
@@ -7842,7 +8355,13 @@ static void layout_children(struct lay *l, unsigned int parent,
 		 * display:flex is common on news sites).  Without the block box
 		 * its children were laid out in the parent flow with a 0x0 box
 		 * of their own. */
-		if (cs.display == BR_DISPLAY_BLOCK ||
+		/* inline-flex around inline content only ("| mehr" link
+		 * tails, icon+label pills) stays in the text line. */
+		if (cs.display == BR_DISPLAY_FLEX && cs.inline_flex &&
+		    !br_tag_is_block(nd->tag) && !cs.width_kind &&
+		    !flex_wants_row(n, &cs)) {
+			layout_children(l, n, &cs, depth + 1, lk);
+		} else if (cs.display == BR_DISPLAY_BLOCK ||
 		    cs.display == BR_DISPLAY_FLEX ||
 		    br_tag_is_block(nd->tag))
 			layout_block(l, n, &cs, depth + 1, lk);

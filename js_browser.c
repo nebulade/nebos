@@ -2690,6 +2690,7 @@ static const struct computed_prop computed_props[] = {
 	{ "display", "display" }, { "position", "position" },
 	{ "width", "width" }, { "height", "height" },
 	{ "color", "color" }, { "backgroundColor", "background-color" },
+	{ "fill", "fill" }, { "stroke", "stroke" },
 	{ "fontSize", "font-size" }, { "fontWeight", "font-weight" },
 	{ "fontStyle", "font-style" }, { "fontFamily", "font-family" },
 	{ "textAlign", "text-align" }, { "float", "float" },

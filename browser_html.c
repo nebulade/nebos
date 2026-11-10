@@ -2316,6 +2316,83 @@ static int str_eq(const char *a, const char *b)
 
 /* ---- CSS ---- */
 
+static int parse_color(const char *s, unsigned int len, unsigned short *out);
+
+int br_parse_color(const char *s, unsigned int len, unsigned short *out)
+{
+	return parse_color(s, len, out);
+}
+
+/* SVG paint value -> BR_PAINT_* (0 when unrecognised). */
+static int paint_mode(const char *s, unsigned int len, unsigned short *c)
+{
+	while (len && is_space(*s)) {
+		s++;
+		len--;
+	}
+	while (len && is_space(s[len - 1]))
+		len--;
+	if (!len)
+		return 0;
+	if (len == 4 && ci_eq_n(s, "none", 4))
+		return BR_PAINT_NONE;
+	if (len == 12 && ci_eq_n(s, "currentcolor", 12))
+		return BR_PAINT_CURRENT;
+	if (len > 4 && ci_eq_n(s, "url(", 4))
+		return BR_PAINT_URL;
+	if (len == 11 && ci_eq_n(s, "transparent", 11))
+		return BR_PAINT_NONE;
+	if (parse_color(s, len, c))
+		return BR_PAINT_COLOR;
+	return 0;
+}
+
+/* A plain SVG length ("1.5", "2px") in 1/16 units; -1 when not a number. */
+static int svg_len16(const char *s, unsigned int len)
+{
+	unsigned int i = 0;
+	int v = 0, frac = 0, digits = 0;
+
+	while (i < len && is_space(s[i]))
+		i++;
+	while (i < len && s[i] >= '0' && s[i] <= '9') {
+		if (v < 4000)
+			v = v * 10 + (s[i] - '0');
+		i++;
+		digits++;
+	}
+	if (i < len && s[i] == '.') {
+		int scale = 1;
+
+		i++;
+		while (i < len && s[i] >= '0' && s[i] <= '9') {
+			if (scale < 10000) {
+				frac = frac * 10 + (s[i] - '0');
+				scale *= 10;
+			}
+			i++;
+			digits++;
+		}
+		frac = frac * 16 / scale;
+	}
+	if (!digits)
+		return -1;
+	return v * 16 + frac;
+}
+
+/* Inside an <svg> subtree (including the <svg> element itself). */
+static int in_svg(const struct br_doc *d, unsigned int node)
+{
+	unsigned int k;
+
+	for (k = 0; node && node < d->nnode && k < 64; k++) {
+		if (d->nodes[node].tag == BR_TAG_SVG)
+			return 1;
+		node = d->nodes[node].parent;
+	}
+	return 0;
+}
+
 enum {
 	PROP_COLOR, PROP_BG, PROP_BG_IMAGE, PROP_BG_REPEAT,
 	PROP_BG_POS_X_KIND, PROP_BG_POS_X, PROP_BG_POS_Y_KIND, PROP_BG_POS_Y,
@@ -2356,6 +2433,8 @@ enum {
 	PROP_TRANSFORM_PAINT, PROP_SCALE_X, PROP_SCALE_Y, PROP_ROTATE,
 	PROP_ORIGIN_X_KIND, PROP_ORIGIN_X, PROP_ORIGIN_Y_KIND, PROP_ORIGIN_Y,
 	PROP_VIS_HIDDEN, PROP_OPACITY_HIDDEN, PROP_OVERFLOW_HIDDEN,
+	PROP_FILL_MODE, PROP_FILL, PROP_STROKE_MODE, PROP_STROKE,
+	PROP_STROKE_W, PROP_FILL_RULE,
 	PROP_COUNT
 };
 
@@ -3103,6 +3182,12 @@ static int parse_line_height(const char *s, unsigned int len,
 	else if (i < len && s[i] == '%')
 		is_pct = 1;
 	v1000 = whole * 1000 + frac * 1000 / fscale;
+	/* rem is an absolute length (the root font is known by the time
+	 * rules are parsed, as for font-size); em behaves like a multiplier. */
+	if (i + 3 <= len && ci_eq_n(s + i, "rem", 3)) {
+		v1000 = v1000 * root_font_px;
+		is_px = 1;
+	}
 	if (is_px) {
 		int v = v1000 / 1000;
 
@@ -3118,8 +3203,8 @@ static int parse_line_height(const char *s, unsigned int len,
 			v = v1000 / 1000;
 		if (v < 50)
 			v = 50;
-		if (v > 400)
-			v = 400;
+		if (v > 255)            /* stored in an unsigned char */
+			v = 255;
 		*pct = (unsigned char)v;
 	}
 	return 1;
@@ -3199,7 +3284,7 @@ static int parse_display(const char *s, unsigned int len)
 	if (i == 4 && ci_eq_n(s, "flex", 4))
 		return BR_DISPLAY_FLEX;
 	if (i == 11 && ci_eq_n(s, "inline-flex", 11))
-		return BR_DISPLAY_FLEX;
+		return BR_DISPLAY_FLEX | BR_DISPLAY_INLINE_FLAG;
 	/* Legacy -webkit-box is the line-clamp idiom; render it as a normal
 	 * block instead of an inline box. */
 	if (i == 11 && ci_eq_n(s, "-webkit-box", 11))
@@ -4497,34 +4582,32 @@ static void parse_decls(struct br_doc *d, const char *s,
 			unsigned short c;
 			if (parse_color(s + vstart, vend - vstart, &c))
 				decl_add(out, nout, PROP_COLOR, c, important);
-		} else if (str_eq(prop, "fill")) {
+		} else if (str_eq(prop, "fill") || str_eq(prop, "stroke")) {
+			/* SVG paint only: an HTML element's fill never paints
+			 * its background (tagesschau sets fill on buttons). */
+			int is_fill = prop[0] == 'f';
 			unsigned short c;
+			int mode = paint_mode(s + vstart, vend - vstart, &c);
 
-			if (parse_color(s + vstart, vend - vstart, &c)) {
-				decl_add(out, nout, PROP_BG, c, important);
-				decl_add(out, nout, PROP_COLOR, c, important);
-			}
-		} else if (str_eq(prop, "stroke")) {
-			unsigned short c;
-
-			if (parse_color(s + vstart, vend - vstart, &c)) {
-				decl_add(out, nout, PROP_BORDER_COLOR, c,
-					 important);
-				decl_add(out, nout, PROP_BORDER_W, 1, important);
+			if (mode) {
+				decl_add(out, nout, is_fill ? PROP_FILL_MODE :
+					 PROP_STROKE_MODE, mode, important);
+				if (mode == BR_PAINT_COLOR)
+					decl_add(out, nout, is_fill ? PROP_FILL :
+						 PROP_STROKE, (short)c,
+						 important);
 			}
 		} else if (str_eq(prop, "stroke-width")) {
-			unsigned int j = vstart;
-			int sw = 0;
+			int sw = svg_len16(s + vstart, vend - vstart);
 
-			while (j < vend && s[j] >= '0' && s[j] <= '9') {
-				sw = sw * 10 + (s[j] - '0');
-				j++;
-			}
-			if (sw < 1)
-				sw = 1;
-			if (sw > 3)
-				sw = 3;
-			decl_add(out, nout, PROP_BORDER_W, sw, important);
+			if (sw >= 0)
+				decl_add(out, nout, PROP_STROKE_W, sw,
+					 important);
+		} else if (str_eq(prop, "fill-rule")) {
+			decl_add(out, nout, PROP_FILL_RULE,
+				 contains_ci_len(s + vstart, vend - vstart,
+						 "evenodd") ? 1 : 0,
+				 important);
 		} else if (str_eq(prop, "text-anchor")) {
 			int a = BR_ALIGN_LEFT;
 
@@ -6753,7 +6836,9 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 		st->overline = (unsigned char)(dcl->val != 0);
 		break;
 	case PROP_DISPLAY:
-		st->display = (unsigned char)dcl->val;
+		st->display = (unsigned char)(dcl->val &
+					      ~BR_DISPLAY_INLINE_FLAG);
+		st->inline_flex = (dcl->val & BR_DISPLAY_INLINE_FLAG) != 0;
 		st->list_item = 0;
 		break;
 	case PROP_VIS_HIDDEN:
@@ -6761,6 +6846,24 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 		break;
 	case PROP_OPACITY_HIDDEN:
 		st->opacity_hidden = (unsigned char)(dcl->val != 0);
+		break;
+	case PROP_FILL_MODE:
+		st->fill_mode = (unsigned char)dcl->val;
+		break;
+	case PROP_FILL:
+		st->fill = (unsigned short)dcl->val;
+		break;
+	case PROP_STROKE_MODE:
+		st->stroke_mode = (unsigned char)dcl->val;
+		break;
+	case PROP_STROKE:
+		st->stroke = (unsigned short)dcl->val;
+		break;
+	case PROP_STROKE_W:
+		st->stroke_w = (unsigned short)dcl->val;
+		break;
+	case PROP_FILL_RULE:
+		st->fill_evenodd = (unsigned char)(dcl->val != 0);
 		break;
 	case PROP_OVERFLOW_HIDDEN:
 		st->overflow_hidden = (unsigned char)(dcl->val != 0);
@@ -7107,6 +7210,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	out->origin_x = out->origin_y = 50;
 	out->origin_x_kind = out->origin_y_kind = 1;
 	out->vis_hidden = out->opacity_hidden = 0;
+	out->inline_flex = 0;
 	out->overflow_hidden = 0;
 	tag = d->nodes[node].tag;
 	out->display = br_tag_is_block(tag) ? BR_DISPLAY_BLOCK :
@@ -7243,21 +7347,36 @@ void br_style_for(struct br_doc *d, unsigned int node,
 		if (parse_color(v, s_len(v), &c))
 			out->color = c;
 	}
-	/* SVG fill/stroke attributes; CSS declarations still win below. */
-	{
+	/* SVG presentation attributes; CSS declarations still win below. */
+	if (in_svg(d, node)) {
 		const char *fa = br_find_attr(d, node, "fill");
 		const char *sa = br_find_attr(d, node, "stroke");
+		const char *wa = br_find_attr(d, node, "stroke-width");
+		const char *ra = br_find_attr(d, node, "fill-rule");
+		const char *ca = br_find_attr(d, node, "color");
 		unsigned short c;
+		int mode;
 
-		if (fa && parse_color(fa, s_len(fa), &c)) {
-			out->bg = c;
-			out->has_bg = 1;
+		if (ca && parse_color(ca, s_len(ca), &c))
 			out->color = c;
+		if (fa && (mode = paint_mode(fa, s_len(fa), &c)) != 0) {
+			out->fill_mode = (unsigned char)mode;
+			if (mode == BR_PAINT_COLOR)
+				out->fill = c;
 		}
-		if (sa && parse_color(sa, s_len(sa), &c)) {
-			out->border_c[0] = c;
-			out->border_w[0] = 1;
+		if (sa && (mode = paint_mode(sa, s_len(sa), &c)) != 0) {
+			out->stroke_mode = (unsigned char)mode;
+			if (mode == BR_PAINT_COLOR)
+				out->stroke = c;
 		}
+		if (wa) {
+			int sw = svg_len16(wa, s_len(wa));
+
+			if (sw >= 0)
+				out->stroke_w = (unsigned short)sw;
+		}
+		if (ra)
+			out->fill_evenodd = same_string(ra, "evenodd");
 	}
 
 	/* UA behaviour for a closed <details>: only its <summary> is shown.

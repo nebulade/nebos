@@ -16,6 +16,7 @@ text_canvas_test
 ufont_test
 ufont_test_asan
 touchpad_gesture_test
+svg_test
 libc.a
 malloc_test
 format_test

@@ -81,6 +81,7 @@ make test-libc  # host tests for ring-3 malloc, stdio, math, div64 and setjmp
 make test-mujs  # host smoke test for the vendored MuJS engine
 make test-font  # host TrueType parser/rasterizer specimen test
 make test-font-asan  # ASan/UBSan variant
+make test-svg   # host tests for the inline-SVG rasterizer (ASan/UBSan)
 make test-touchpad  # host tests for the contact gesture engine
 make test-wpa   # host tests for the WPA2-PSK supplicant (SHA-1/PBKDF2/PRF/AES, 4-way)
 make test-chat  # host tests: JSON parser, cookie jar, chat login parsers (ASan)
@@ -991,10 +992,26 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `@font-face` loads one regular TTF per family from a local path or HTTP URL
   (the browser fetches remote faces before layout).  The compatibility
   ladder is `testdata/browser/compat/`
-  (`make compat-serve`); pages 010–046 and 030a pass (036a needs the
-  POST echo server).  Inline
-  `<svg>` subtrees and closed `<details>` are skipped (not renderable), and
-  `<video>` gets a placeholder box.  The default page canvas follows
+  (`make compat-serve`); pages 010–070 and 030a pass (036a needs the
+  POST echo server).  Closed `<details>` are skipped and `<video>` gets a
+  placeholder box.  Inline `<svg>` is rendered by `svg_raster.c/h`
+  (freestanding, host test `make test-svg`): every path command including
+  curves and elliptical arcs, `rect`/`circle`/`ellipse`/`line`/`polyline`/
+  `polygon`, `<g>`/`<a>`/nested `<svg>`/`<use>` of a `<symbol>`, `transform`
+  lists, viewBox + `preserveAspectRatio`, nonzero/even-odd fill, strokes,
+  `opacity`/`fill-opacity`, `currentColor`, and a gradient `url(#id)` painted
+  as the average of its stops.  Coverage is antialiased (4 vertical
+  subsamples, exact horizontal spans) into an RGB565 + alpha layer that is
+  cached per node and size (`SVG_CACHE_PIXELS`, page heap, dropped before
+  `heap_reset()`) and blitted on repaint; `<text>` is drawn on top each
+  frame.  SVG paint is its own inherited style state (`fill_mode`/`fill`/
+  `stroke_mode`/`stroke`/`stroke_w`, `BR_PAINT_*`): CSS `fill`/`stroke` on an
+  HTML element no longer paint its background or border, and
+  `getComputedStyle` exposes `fill`/`stroke`.  `line-height` in `rem` is an
+  absolute length, and an `inline-flex` box with only inline content stays in
+  the text line.  Up to `BR_MAX_DEFERRED` (256) absolute/fixed boxes are
+  painted after the flow; past that a box is painted in place against its
+  containing block.  The default page canvas follows
   `ngui_theme_dark` (dark page, light text, `theme.panel` for `<pre>`), but
   the `html`/`body` background fills the whole page canvas, so a site's white
   page has no dark side gutters; other `background-color`/`color` CSS still
@@ -1828,8 +1845,10 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     CSS custom properties (`var()`), flex rows with wrap/grow/gap/justify/
     align, two-track and `repeat(auto-fit, minmax(...))` grids, inline-block
     runs, basic proportional table columns, table rowspan/colspan/percentage
-    columns and inline SVG (`rect`, `line`, `path` with M/L/H/V, and `text`) are
-    supported.
+    columns and inline SVG (filled/stroked geometry, `use`/`symbol`,
+    transforms; gradients, patterns, clip paths, masks, filters, markers and
+    `textPath` are not rendered, a gradient paints its average stop colour)
+    are supported.
     `position:fixed`/`absolute` boxes are deferred and painted above the
     flow; `z-index` sorts that deferred list; `position:relative` shifts
     painting without moving flow (and joins the deferred stack when it has a

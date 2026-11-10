@@ -27,19 +27,22 @@
     <rect id="rect2" width="100%" height="100%" fill="#B00020"></rect>
   </svg>
 </div>
+<p><span id="c1" style="color:#005AB4">blue</span>
+   <span id="c2" style="color:#B00020">red</span></p>
 <div id="result">checking...</div>
 <script>
 setTimeout(function () {
   function R(id) { return document.getElementById(id).getBoundingClientRect(); }
-  function B(id) { return getComputedStyle(document.getElementById(id)).backgroundColor; }
+  /* SVG paint is `fill`, never the element's background. */
+  function B(id) { return getComputedStyle(document.getElementById(id)).fill; }
   var s1 = R('svg1'), s2 = R('svg2');
   var r1 = B('rect1'), r2 = B('rect2');
   var ok = Math.abs(s1.width - 60) <= 2 &&
            Math.abs(s1.height - 60) <= 2 &&
            Math.abs(s2.width - 150) <= 2 &&
            Math.abs(s2.height - 30) <= 2 &&
-           r1 === 'rgb(0, 90, 189)' &&
-           r2 === 'rgb(176, 0, 32)';
+           r1 === getComputedStyle(document.getElementById('c1')).color &&
+           r2 === getComputedStyle(document.getElementById('c2')).color;
 
   var r = document.getElementById('result');
   if (r) {

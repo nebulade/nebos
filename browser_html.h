@@ -56,6 +56,8 @@
 #define BR_DISPLAY_FLEX   3
 #define BR_DISPLAY_GRID   4
 #define BR_DISPLAY_INLINE_BLOCK 5
+/* Decl-only bit: display:inline-flex is FLEX plus st->inline_flex. */
+#define BR_DISPLAY_INLINE_FLAG 0x40
 
 /* Text alignment. */
 #define BR_ALIGN_LEFT   0
@@ -188,7 +190,19 @@ struct br_style {
 	 * 5 calc (the raw value is the percent, mp_calc_px the px part) */
 	unsigned char mp_unit[8];
 	signed short mp_calc_px[8];
+	/* SVG paint (inherited, like CSS fill/stroke): BR_PAINT_* modes.
+	 * stroke_w is in 1/16 user units; 0 means the default 1. */
+	unsigned char fill_mode, stroke_mode, fill_evenodd;
+	unsigned short fill, stroke;
+	unsigned short stroke_w;
+	unsigned char inline_flex;  /* display:inline-flex (not inherited) */
 };
+
+#define BR_PAINT_UNSET   0    /* fill: black, stroke: none */
+#define BR_PAINT_COLOR   1
+#define BR_PAINT_NONE    2
+#define BR_PAINT_CURRENT 3    /* currentColor -> style color */
+#define BR_PAINT_URL     4    /* url(#id): resolved from the attribute */
 
 struct br_node {
 	unsigned char type;
@@ -295,6 +309,8 @@ void br_set_viewport(unsigned int width);
 void br_set_theme(unsigned short text, unsigned short bg,
 		  unsigned short panel, unsigned short link);
 void br_parse_css_text(struct br_doc *d, const char *css, unsigned int len);
+/* CSS colour value (names, #hex, rgb()/rgba()) -> RGB565; 1 on success. */
+int  br_parse_color(const char *s, unsigned int len, unsigned short *out);
 void br_parse_inline_css(struct br_doc *d);
 void br_reset_styles(struct br_doc *d);
 
