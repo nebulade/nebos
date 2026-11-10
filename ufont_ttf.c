@@ -96,7 +96,7 @@ int ufont_ttf_load(struct ufont_face *f, const unsigned char *data,
 	const unsigned char *head, *maxp, *hhea, *hmtx, *loca, *glyf, *cmap;
 	unsigned int head_len, maxp_len, hhea_len, hmtx_len, loca_len;
 	unsigned int glyf_len, cmap_len, i, nrec;
-	unsigned int cmap4_off = 0;
+	unsigned int cmap4_off = 0, cmap12_off = 0;
 
 	if (len < 12)
 		return -1;
@@ -139,7 +139,8 @@ int ufont_ttf_load(struct ufont_face *f, const unsigned char *data,
 	if (hmtx_len < (unsigned int)f->num_hmetrics * 4u)
 		return -1;
 
-	/* Pick a format 4 Unicode cmap. */
+	/* Pick a format 4 Unicode cmap and/or a format 12 cmap for emoji and
+	 * other supplementary-plane codepoints. */
 	if (cmap_len < 4)
 		return -1;
 	nrec = be16(cmap + 2);
@@ -150,38 +151,59 @@ int ufont_ttf_load(struct ufont_face *f, const unsigned char *data,
 		unsigned int off = be32(r + 4);
 		unsigned int plat = be16(r);
 		unsigned int enc = be16(r + 2);
+		unsigned int fmt;
 
 		if (off + 2 > cmap_len)
 			continue;
-		if (be16(cmap + off) != 4)
-			continue;
-		if (plat == 3 && (enc == 0 || enc == 1)) {
-			cmap4_off = off;
-			break;
+		fmt = be16(cmap + off);
+		if (fmt == 4) {
+			if (!cmap4_off ||
+			    (plat == 3 && (enc == 0 || enc == 1)))
+				cmap4_off = off;
+		} else if (fmt == 12) {
+			if (!cmap12_off ||
+			    (plat == 3 && enc == 10) ||
+			    (plat == 0 && enc == 4))
+				cmap12_off = off;
 		}
-		if (plat == 0 && enc == 3 && !cmap4_off)
-			cmap4_off = off;
 	}
-	if (!cmap4_off || cmap4_off + 16 > cmap_len)
+	if (!cmap4_off && !cmap12_off)
 		return -1;
-	if (be16(cmap + cmap4_off + 2) > cmap_len - cmap4_off)
-		return -1;
+	if (cmap4_off) {
+		if (cmap4_off + 16 > cmap_len ||
+		    be16(cmap + cmap4_off + 2) > cmap_len - cmap4_off)
+			return -1;
+	}
+	if (cmap12_off) {
+		unsigned int groups;
+
+		if (cmap12_off + 16 > cmap_len ||
+		    be32(cmap + cmap12_off + 4) > cmap_len - cmap12_off)
+			return -1;
+		groups = be32(cmap + cmap12_off + 12);
+		if (groups > 65535u ||
+		    16u + groups * 12u > cmap_len - cmap12_off)
+			return -1;
+		f->cmap12 = cmap + cmap12_off;
+		f->cmap12_len = be32(cmap + cmap12_off + 4);
+		f->cmap12_groups = groups;
+	}
 
 	f->loca = loca;
 	f->glyf = glyf;
 	f->glyf_len = glyf_len;
 	f->hmtx = hmtx;
-	f->cmap4 = cmap + cmap4_off;
-	f->cmap4_len = be16(cmap + cmap4_off + 2);
+	f->cmap4 = cmap4_off ? cmap + cmap4_off : 0;
+	f->cmap4_len = cmap4_off ? be16(cmap + cmap4_off + 2) : 0;
 	return 0;
 }
 
-int ufont_ttf_glyph_index(const struct ufont_face *f, unsigned int cp)
+static int cmap4_lookup(const struct ufont_face *f, unsigned int cp)
 {
 	const unsigned char *c = f->cmap4;
 	unsigned int seg, i, end, start, delta, range;
 
-	if (cp > 0xFFFFu || !c || f->cmap4_len < 16)
+	if (!c || f->cmap4_len < 16 || cp > 0xFFFFu)
 		return 0;
 	seg = be16(c + 6) / 2u;
 	if (seg == 0 || 16u + seg * 8u > f->cmap4_len)
@@ -211,6 +233,48 @@ int ufont_ttf_glyph_index(const struct ufont_face *f, unsigned int cp)
 		}
 	}
 	return 0;
+}
+
+static int cmap12_lookup(const struct ufont_face *f, unsigned int cp)
+{
+	const unsigned char *c = f->cmap12;
+	unsigned int lo = 0, hi;
+
+	if (!c || f->cmap12_len < 16)
+		return 0;
+	hi = f->cmap12_groups;
+	while (lo < hi) {
+		unsigned int mid = lo + (hi - lo) / 2;
+		const unsigned char *g = c + 16u + mid * 12u;
+		unsigned int start = be32(g);
+		unsigned int end = be32(g + 4);
+		unsigned int glyph = be32(g + 8);
+
+		if (cp < start) {
+			hi = mid;
+		} else if (cp > end) {
+			lo = mid + 1;
+		} else {
+			unsigned int id = glyph + (cp - start);
+
+			return id <= 0xFFFFu ? (int)id : 0;
+		}
+	}
+	return 0;
+}
+
+int ufont_ttf_glyph_index(const struct ufont_face *f, unsigned int cp)
+{
+	int g;
+
+	if (!f)
+		return 0;
+	if (cp <= 0xFFFFu) {
+		g = cmap4_lookup(f, cp);
+		if (g)
+			return g;
+	}
+	return cmap12_lookup(f, cp);
 }
 
 static const unsigned char *glyph_data(const struct ufont_face *f, int glyph,

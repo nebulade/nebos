@@ -188,6 +188,17 @@
 			<code>VFS_PATH_MAX</code> (64) bytes. The helper removes the file
 			after reading it.
 		</p>
+		<p>
+			A successful <code>wifi connect</code> (from the CLI or the menu) also saves
+			the SSID and passphrase to <code>/data/WIFI.CFG</code> on the
+			persistent <code>NEBOSDATA</code> partition. After the boot DHCP
+			attempt <code>kernel_main</code> spawns
+			<code>wifi autoconnect</code> when that file exists; it skips a
+			wired link that already has a DHCP lease and leaves an existing
+			WiFi link alone. <code>wifi forget</code> removes the saved record.
+			The file is a plaintext 8.3 FAT file with the BSSID zeroed so the
+			strongest AP advertising that SSID is used.
+		</p>
 		<div class="table-wrap">
 			<table>
 				<thead>
@@ -436,6 +447,7 @@
 					<tr><td>WebDAV</td><td>No authentication</td><td>Anyone on the LAN can read mounts and write <code>/share</code>.</td></tr>
 					<tr><td>Chat session</td><td>Cookie saved in <code>/share/chat.cfg</code></td><td>A bearer credential in RAM until sign-out; the password is sent over unverified TLS and never stored.</td></tr>
 					<tr><td>WiFi WPA2</td><td>PSK/CCMP, handshake in ring 3</td><td>The SNonce comes from the weak TLS DRBG. The PTK/replay are kept in the kernel (<code>SYS_WIFI_SET_PTK</code>/<code>SYS_WIFI_GET_PTK</code>) and fetched by the <code>wifi __keep</code> helper by connection ID for group rekeys; no WPA3/PMF.</td></tr>
+					<tr><td>Saved WiFi credentials</td><td>Plaintext <code>/data/WIFI.CFG</code></td><td>The SSID and passphrase are stored in an 8.3 FAT file so <code>wifi autoconnect</code> can reconnect at boot; anyone who can read the disk can read the passphrase. <code>wifi forget</code> removes it.</td></tr>
 					<tr><td>NTP</td><td>Unauthenticated SNTP</td><td>Anyone who can answer for the server name can set the clock.</td></tr>
 					<tr><td>NIC ownership</td><td>Raw lease for packet commands; shared TCP client table</td><td>Raw commands are mutually exclusive; up to twelve processes can hold one TCP connection each.  A killed owner is force-released.</td></tr>
 					<tr><td>Kernel/user isolation</td><td>None (identity map)</td><td>A ring-3 bug can reach any mapped kernel page.</td></tr>

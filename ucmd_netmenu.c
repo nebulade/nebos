@@ -141,9 +141,10 @@ static void ssid_name(const struct sys_wifi_bss *b, char out[33])
 
 	if (n > 32)
 		n = 32;
+	/* Keep the raw UTF-8 bytes; ngui's UTF-8 renderer handles them and the
+	 * connection path needs the exact SSID. */
 	for (i = 0; i < n; i++)
-		out[i] = (b->ssid[i] >= 32 && b->ssid[i] < 127) ?
-			 (char)b->ssid[i] : '?';
+		out[i] = (char)b->ssid[i];
 	out[n] = '\0';
 	if (!n) {
 		out[0] = '(';
@@ -385,7 +386,7 @@ static int write_wifi_cfg(const struct sys_wifi_bss *b, const char *pass)
 		cfg.ssid[i] = b->ssid[i];
 	for (i = 0; i < cfg.pass_len; i++)
 		cfg.pass[i] = pass[i];
-	r = u_syscall3(SYS_WRITE_FILE, (int)"/share/netmenu.wifi",
+	r = u_syscall3(SYS_WRITE_FILE, (int)WIFI_CFG_STAGED,
 		       (int)&cfg, (int)sizeof(cfg));
 	for (i = 0; i < sizeof(cfg); i++)
 		((unsigned char *)&cfg)[i] = 0;
@@ -633,7 +634,7 @@ static void draw_status(void)
 {
 	if (status[0] && status_until &&
 	    (int)(u_ticks_ms() - status_until) < 0)
-		ngui_text(&ui, 10, ui.h - 22, status,
+		ngui_text_utf8(&ui, 10, ui.h - 22, status,
 			  status_error ? ui.theme.error : ui.theme.accent);
 }
 
@@ -682,7 +683,7 @@ static void draw_wifi_list(struct ngui_rect area)
 		ssid_name(b, ssid);
 		sput(label, ssid);
 		sput(shortcut, security_name(b->security));
-		clicked = ngui_menu_item(&ui, ID_BSS_BASE + i, rr, label,
+		clicked = ngui_menu_item_utf8(&ui, ID_BSS_BASE + i, rr, label,
 					 shortcut, bss_is_active(b));
 
 		sw = (int)ngui_text_width_ui(&ui, shortcut);
@@ -721,15 +722,14 @@ static void draw_main(void)
 		if (seq(net.name, "wifi") && wst.state >= SYS_WIFI_ST_ASSOC) {
 			p = sput(p, "  ");
 			for (i = 0; i < wst.ssid_len && i < 32; i++)
-				*p++ = (wst.ssid[i] >= 32 && wst.ssid[i] < 127) ?
-				       (char)wst.ssid[i] : '?';
+				*p++ = (char)wst.ssid[i];
 			p = sput(p, " ");
 			p = put_signed(p, wst.rssi);
 			p = sput(p, " dBm");
 		}
 	}
 	*p = '\0';
-	ngui_text_ellipsis(&ui, r, r.x, r.y, line, ui.theme.text);
+	ngui_text_ellipsis_utf8(&ui, r, r.x, r.y, line, ui.theme.text);
 
 	r = ngui_cut_top(&body, 20);
 	p = line;
@@ -748,7 +748,7 @@ static void draw_main(void)
 		p = sput(p, "Plug in Ethernet or USB tethering, then Refresh");
 	}
 	*p = '\0';
-	ngui_text_ellipsis(&ui, r, r.x, r.y, line, ui.theme.text_dim);
+	ngui_text_ellipsis_utf8(&ui, r, r.x, r.y, line, ui.theme.text_dim);
 	body.y += 4;
 	body.h -= 4;
 
@@ -824,7 +824,7 @@ static void draw_pass(void)
 	p = sput(p, sel_ssid);
 	p = sput(p, "\"");
 	*p = '\0';
-	ngui_text_ellipsis(&ui, r, r.x, r.y, line, ui.theme.text);
+	ngui_text_ellipsis_utf8(&ui, r, r.x, r.y, line, ui.theme.text);
 
 	r = ngui_cut_top(&body, 22);
 	ngui_text(&ui, r.x, r.y, "WPA2-PSK passphrase", ui.theme.text_dim);
@@ -876,11 +876,11 @@ static void draw_connect(void)
 		p = sput(p, "\"");
 	}
 	*p = '\0';
-	ngui_text_ellipsis(&ui, r, r.x, r.y, line, ui.theme.text);
+	ngui_text_ellipsis_utf8(&ui, r, r.x, r.y, line, ui.theme.text);
 
 	r = ngui_cut_top(&body, 22);
 	if (status[0])
-		ngui_text(&ui, r.x, r.y, status,
+		ngui_text_utf8(&ui, r.x, r.y, status,
 			  status_error ? ui.theme.error : ui.theme.accent);
 	body.y += 4;
 	body.h -= 4;
@@ -901,17 +901,17 @@ static void draw_connect(void)
 			continue;
 		if (c == '\n') {
 			line[line_y] = '\0';
-			ngui_text(&ui, body.x, y, line, ui.theme.text_dim);
+			ngui_text_utf8(&ui, body.x, y, line, ui.theme.text_dim);
 			y += 16;
 			line_y = 0;
 			continue;
 		}
 		if ((unsigned int)line_y + 1 < sizeof(line))
-			line[line_y++] = (c >= 32 && c < 127) ? c : '.';
+			line[line_y++] = c;
 	}
 	if (line_y) {
 		line[line_y] = '\0';
-		ngui_text(&ui, body.x, y, line, ui.theme.text_dim);
+		ngui_text_utf8(&ui, body.x, y, line, ui.theme.text_dim);
 	}
 
 	/* Cancel at the bottom. */

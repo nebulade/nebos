@@ -10,6 +10,8 @@
  *   wifi connectfile <path>      join using an SSID/passphrase/BSSID record
  *                                staged by the network menu (SYS_SPAWN's
  *                                argument buffer is only 64 bytes)
+ *   wifi autoconnect            reconnect from /data/WIFI.CFG (boot helper)
+ *   wifi forget                 remove the saved credentials
  *   wifi disconnect
  *
  * The WPA2 handshake (wpa.c) runs here; a small background copy of this
@@ -28,6 +30,97 @@ static struct sys_wifi_bss bss[MAX_BSS];
 static int wifi(int op, int a2, int a3)
 {
 	return u_syscall3(SYS_WIFI, op, a2, a3);
+}
+
+static int name_eq(const char *a, const char *b)
+{
+	while (*a && *b) {
+		if (*a != *b)
+			return 0;
+		a++;
+		b++;
+	}
+	return *a == *b;
+}
+
+static int bssid_zero(const unsigned char b[6])
+{
+	unsigned int i;
+
+	for (i = 0; i < 6; i++)
+		if (b[i])
+			return 0;
+	return 1;
+}
+
+static void wipe_cfg(struct wifi_cfg *cfg)
+{
+	unsigned int i;
+
+	for (i = 0; i < sizeof(*cfg); i++)
+		((volatile unsigned char *)cfg)[i] = 0;
+}
+
+/* Save the network for the next boot.  The BSSID is deliberately left zero
+ * so a mesh/repeater AP with the same SSID still works; /data is a plain FAT
+ * partition, so WIFI.CFG is 8.3 and the password is stored in clear. */
+static int save_wifi_cred(const unsigned char *ssid, unsigned int ssid_len,
+			  const char *pass, unsigned int pass_len)
+{
+	/* FAT writes may read a final partial sector past the source length;
+	 * keep slack after the record as well. */
+	unsigned char buf[sizeof(struct wifi_cfg) + 512];
+	struct wifi_cfg *cfg = (struct wifi_cfg *)buf;
+	unsigned int i;
+	int r;
+
+	if (ssid_len > 32)
+		ssid_len = 32;
+	if (pass_len > 64)
+		pass_len = 64;
+	for (i = 0; i < sizeof(buf); i++)
+		buf[i] = 0;
+	cfg->magic = WIFI_CFG_MAGIC;
+	cfg->ssid_len = (unsigned char)ssid_len;
+	cfg->pass_len = (unsigned char)pass_len;
+	for (i = 0; i < ssid_len; i++)
+		cfg->ssid[i] = ssid[i];
+	for (i = 0; i < pass_len; i++)
+		cfg->pass[i] = pass[i];
+	r = u_syscall3(SYS_WRITE_FILE, (int)WIFI_CRED_PATH,
+		       (int)cfg, (int)sizeof(*cfg));
+	for (i = 0; i < sizeof(buf); i++)
+		buf[i] = 0;
+	return r;
+}
+
+static int load_wifi_cred(struct wifi_cfg *cfg)
+{
+	/* FAT reads can write a final partial sector past the requested
+	 * length; keep 512 bytes of slack so the stack top is never touched. */
+	unsigned char buf[sizeof(struct wifi_cfg) + 512];
+	unsigned int i;
+	int r;
+
+	wipe_cfg(cfg);
+	r = u_syscall3(SYS_READ_FILE, (int)WIFI_CRED_PATH,
+		       (int)buf, (int)sizeof(*cfg));
+	if (r < (int)sizeof(*cfg) || ((struct wifi_cfg *)buf)->magic !=
+	    WIFI_CFG_MAGIC) {
+		for (i = 0; i < sizeof(buf); i++)
+			buf[i] = 0;
+		return -1;
+	}
+	for (i = 0; i < sizeof(*cfg); i++)
+		((unsigned char *)cfg)[i] = buf[i];
+	for (i = 0; i < sizeof(buf); i++)
+		buf[i] = 0;
+	if (cfg->ssid_len == 0 || cfg->ssid_len > 32 ||
+	    cfg->pass_len > 64) {
+		wipe_cfg(cfg);
+		return -1;
+	}
+	return 0;
 }
 
 static void put_ssid(const unsigned char *s, unsigned int n)
@@ -453,7 +546,7 @@ static int connect_bss(const char *ssid, const char *pass,
 		spawn_keeper(&sm, st.conn_id);
 	if (r == 0 && u_syscall1(SYS_DHCP_RUN, 6000) != 0)
 		u_puts("wifi: DHCP failed; set an address with netip\n");
-	return 0;
+	return r == 0 ? 0 : 1;
 }
 
 static int cmd_connect(const char *args)
@@ -461,6 +554,7 @@ static int cmd_connect(const char *args)
 	char ssid[33], pass[80], bssid_s[13];
 	unsigned char want_bssid[6];
 	int have_bssid = 0;
+	int r;
 
 	args = word(args, ssid, sizeof(ssid));
 	args = word(args, pass, sizeof(pass));
@@ -473,7 +567,16 @@ static int cmd_connect(const char *args)
 		}
 		have_bssid = 1;
 	}
-	return connect_bss(ssid, pass, have_bssid ? want_bssid : 0);
+	r = connect_bss(ssid, pass, have_bssid ? want_bssid : 0);
+	if (r == 0) {
+		if (save_wifi_cred((const unsigned char *)ssid,
+				   (unsigned int)slen(ssid), pass,
+				   (unsigned int)slen(pass)) == 0)
+			u_puts("wifi: saved for auto-connect\n");
+		else
+			u_puts("wifi: note: could not save credentials to /data\n");
+	}
+	return r;
 }
 
 /* `wifi connectfile <path>`: the network menu stages an SSID + passphrase +
@@ -507,11 +610,81 @@ static int cmd_connect_file(const char *args)
 		pass[i] = cfg.pass[i];
 	pass[cfg.pass_len] = '\0';
 	r = connect_bss(ssid, pass, cfg.bssid);
+	if (r == 0) {
+		if (save_wifi_cred(cfg.ssid, cfg.ssid_len, cfg.pass,
+				   cfg.pass_len) == 0)
+			u_puts("wifi: saved for auto-connect\n");
+		else
+			u_puts("wifi: note: credentials not saved (no writable /data)\n");
+	}
 	for (i = 0; i < sizeof(cfg); i++)
 		((unsigned char *)&cfg)[i] = 0;
 	for (i = 0; i < sizeof(pass); i++)
 		((volatile char *)pass)[i] = 0;
 	return r;
+}
+
+/* Boot-time helper: reconnect to the network saved in /data/WIFI.CFG.  A
+ * wired link that already has an address wins; an existing WiFi link is left
+ * alone. */
+static int cmd_autoconnect(void)
+{
+	struct wifi_cfg cfg;
+	struct sys_wifi_status ws;
+	struct sys_netinfo ni;
+	char ssid[33], pass[65];
+	unsigned int i;
+	int attempt, r = 1;
+
+	if (load_wifi_cred(&cfg) != 0)
+		return 0;
+	if (u_wifi(SYS_WIFI_STATUS, (int)&ws, 0) != 0 || !ws.present) {
+		wipe_cfg(&cfg);
+		return 0;
+	}
+	if (ws.state >= SYS_WIFI_ST_LINK) {
+		wipe_cfg(&cfg);
+		return 0;
+	}
+	if (u_net_info(&ni) == 1 && ni.present && !name_eq(ni.name, "wifi")) {
+		unsigned char srv[4];
+		unsigned int lease = 0;
+
+		/* Only a real wired DHCP lease keeps the boot-time wired link;
+		 * the static fallback address does not mean the cable is up. */
+		if (u_syscall2(SYS_DHCP_INFO, (int)srv, (int)&lease) == 1) {
+			wipe_cfg(&cfg);
+			return 0;
+		}
+	}
+	for (i = 0; i < cfg.ssid_len; i++)
+		ssid[i] = (char)cfg.ssid[i];
+	ssid[cfg.ssid_len] = '\0';
+	for (i = 0; i < cfg.pass_len; i++)
+		pass[i] = cfg.pass[i];
+	pass[cfg.pass_len] = '\0';
+	for (attempt = 0; attempt < 2; attempt++) {
+		r = connect_bss(ssid, pass,
+				bssid_zero(cfg.bssid) ? 0 : cfg.bssid);
+		if (r == 0)
+			break;
+		if (attempt == 0)
+			u_sleep_ms(3000);
+	}
+	for (i = 0; i < sizeof(cfg); i++)
+		((unsigned char *)&cfg)[i] = 0;
+	for (i = 0; i < sizeof(pass); i++)
+		((volatile char *)pass)[i] = 0;
+	return r;
+}
+
+static int cmd_forget(void)
+{
+	if (u_syscall1(SYS_UNLINK, (int)WIFI_CRED_PATH) == 0)
+		u_puts("wifi: saved credentials removed\n");
+	else
+		u_puts("wifi: no saved credentials\n");
+	return 0;
 }
 
 /* Background: answer group-key rekeys until the connection changes. */
@@ -593,11 +766,15 @@ void _start(const char *arg)
 		r = cmd_connect(a + 8);
 	else if (starts(a, "connectfile "))
 		r = cmd_connect_file(a + 12);
+	else if (starts(a, "autoconnect"))
+		r = cmd_autoconnect();
+	else if (starts(a, "forget"))
+		r = cmd_forget();
 	else if (starts(a, "disconnect")) {
 		wifi(SYS_WIFI_DISCONNECT, 0, 0);
 		u_puts("wifi: disconnected\n");
 	} else {
-		u_puts("usage: wifi [up|scan|connect <ssid> [pass] [bssid]|connectfile <path>|disconnect]\n");
+		u_puts("usage: wifi [up|scan|connect <ssid> [pass] [bssid]|connectfile <path>|autoconnect|forget|disconnect]\n");
 		r = 1;
 	}
 	u_exit(r);

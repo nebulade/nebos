@@ -51,6 +51,16 @@ int ufont_text_width(const struct ufont_face *face, int px,
 const struct ufont_glyph *ufont_glyph(const struct ufont_face *face, int px,
 				      unsigned int cp);
 
+/* Whether the face has a real glyph for the codepoint, and its advance.
+ * Used by the ngui fallback stack before opening/rasterizing a mask. */
+int ufont_has_glyph(const struct ufont_face *face, unsigned int cp);
+int ufont_advance_cp(const struct ufont_face *face, int px,
+		     unsigned int cp);
+
+/* Decode one UTF-8 codepoint.  Advances *i; returns U+FFFD for invalid
+ * sequences.  n < 0 means NUL-terminated. */
+unsigned int ufont_utf8_next(const char *s, int *i, int n);
+
 /* Alpha blend one glyph.  The mask is positioned at
  * (x + g->xoff, baseline + g->yoff).  Returns the number of touched pixels. */
 int ufont_blit_rgb565(unsigned short *px, int w, int h,

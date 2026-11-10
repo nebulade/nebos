@@ -210,6 +210,25 @@ int ufont_text_width(const struct ufont_face *f, int px,
 	return (total + 32) >> 6;
 }
 
+int ufont_has_glyph(const struct ufont_face *f, unsigned int cp)
+{
+	return f && ufont_ttf_glyph_index(f, cp) != 0;
+}
+
+int ufont_advance_cp(const struct ufont_face *f, int px, unsigned int cp)
+{
+	if (!f)
+		return 0;
+	return ufont_ttf_advance(f, ufont_ttf_glyph_index(f, cp), px);
+}
+
+unsigned int ufont_utf8_next(const char *s, int *i, int n)
+{
+	if (!s || !i)
+		return 0xFFFD;
+	return next_cp(s, i, n, 1);
+}
+
 static struct ufont_cache_ent *cache_lookup(const struct ufont_face *f,
 					    int px, unsigned int cp)
 {

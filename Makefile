@@ -73,7 +73,7 @@ all: floppy.img usb.img final.bin root.img image.bin
 boot.o: boot.S
 	$(AS) $(ASFLAGS) -o $@ $<
 
-kernel.o: kernel.c acpi.h cpu.h cros_ec.h idle.h io.h lapic.h mouse.h panic.h phys.h process.h sched.h smp.h terminal.h timer.h serial.h tss.h usbhid.h version.h vga.h
+kernel.o: kernel.c acpi.h cpu.h cros_ec.h idle.h io.h lapic.h mouse.h panic.h phys.h process.h sched.h smp.h terminal.h timer.h serial.h tss.h usbhid.h version.h vga.h wifi_cfg.h
 	$(CC) $(CFLAGS) -o $@ $<
 
 screen.o: screen.c screen.h
@@ -649,7 +649,7 @@ ufont_file.o: ufont_file.c ufont.h ucmd_lib.h syscall.h $(LIBC_HEADERS)
 	$(CC) $(CFLAGS) -Os $(SECTION_CFLAGS) -Ilibc/include -o $@ $<
 
 UFONT_TEST_SRCS = ufont_test.c ufont.c ufont_ttf.c ufont_draw.c
-ufont_test: $(UFONT_TEST_SRCS) ufont.h ufont_internal.h
+ufont_test: $(UFONT_TEST_SRCS) ufont.h ufont_internal.h fonts/emoji.ttf
 	gcc -O2 -Wall -Wextra -I. -o $@ $(UFONT_TEST_SRCS)
 
 test-font: ufont_test
@@ -661,7 +661,7 @@ test-touchpad: touchpad_gesture_test
 touchpad_gesture_test: touchpad_gesture_test.c touchpad_gesture.c touchpad_gesture.h
 	gcc -O2 -Wall -Wextra -I. -o $@ touchpad_gesture_test.c touchpad_gesture.c
 
-test-font-asan: $(UFONT_TEST_SRCS) ufont.h ufont_internal.h
+test-font-asan: $(UFONT_TEST_SRCS) ufont.h ufont_internal.h fonts/emoji.ttf
 	gcc -O1 -g -fsanitize=address,undefined -I. -o ufont_test_asan $(UFONT_TEST_SRCS)
 	./ufont_test_asan
 
@@ -997,7 +997,7 @@ mkpack: mkpack.c
 # browser/gallery apps, packed into bin/<name>.  See mkpack.c, rootfs.h and
 # ramfs.h.
 FONT_FILES = fonts/sans.ttf fonts/sans-b.ttf fonts/sans-i.ttf \
-             fonts/sans-bi.ttf fonts/mono.ttf
+             fonts/sans-bi.ttf fonts/mono.ttf fonts/emoji.ttf
 
 PACK_FILES = $(foreach f,$(UCMDS),bin/$(patsubst ucmd_%,%,$(f))=$(f).elf) \
              bin/hello=hello.elf \

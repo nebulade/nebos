@@ -27,6 +27,9 @@ struct ufont_face {
 	const unsigned char *hmtx;
 	const unsigned char *cmap4;
 	unsigned int cmap4_len;
+	const unsigned char *cmap12;
+	unsigned int cmap12_len;
+	unsigned int cmap12_groups;
 };
 
 /* Parse the sfnt directory and fill the face; 0 on success. */

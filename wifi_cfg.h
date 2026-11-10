@@ -9,6 +9,8 @@
 #define WIFI_CFG_H
 
 #define WIFI_CFG_MAGIC 0x4E425746u   /* "NBWF" */
+#define WIFI_CFG_STAGED "/share/netmenu.wifi"
+#define WIFI_CRED_PATH  "/data/WIFI.CFG"
 
 struct wifi_cfg {
 	unsigned int magic;

@@ -17,3 +17,14 @@ SUB=${PYFTSUBSET:-pyftsubset}
 	--layout-features='' --output-file=fonts/sans-bi.ttf
 "$SUB" /usr/share/fonts/liberation/LiberationMono-Regular.ttf --unicodes="$U" \
 	--layout-features='' --output-file=fonts/mono.ttf
+
+# Monochrome Noto Emoji subset for ngui's UTF-8 fallback face.  The checked-in
+# emoji-unicodes.txt is curated to glyphs that fit ufont's 256-point / 16-
+# contour rasterizer.  Point NOTO_EMOJI_TTF at a monochrome Noto Emoji TTF.
+EMOJI=${NOTO_EMOJI_TTF:-}
+if [ -n "$EMOJI" ] && [ -f "$EMOJI" ]; then
+	"$SUB" "$EMOJI" --unicodes-file=fonts/emoji-unicodes.txt \
+		--layout-features='' --output-file=fonts/emoji.ttf
+else
+	echo "note: set NOTO_EMOJI_TTF to regenerate fonts/emoji.ttf"
+fi

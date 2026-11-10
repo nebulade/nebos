@@ -111,6 +111,8 @@ struct ngui {
 	struct ufont_face *font_italic;
 	struct ufont_face *font_bold_italic;
 	struct ufont_face *font_mono;
+	struct ufont_face *font_emoji;      /* lazy fallback face */
+	int emoji_loaded;
 	int font_px;
 
 	/* Current pointer state, content-relative. */
@@ -192,6 +194,15 @@ void ngui_text(struct ngui *ui, int x, int y, const char *s,
 	       unsigned short color);
 void ngui_text_n(struct ngui *ui, int x, int y, const char *s,
 		 unsigned int n, unsigned short color);
+/* UTF-8 variants with the primary face -> emoji fallback stack. */
+void ngui_text_utf8(struct ngui *ui, int x, int y, const char *s,
+		    unsigned short color);
+void ngui_text_n_utf8(struct ngui *ui, int x, int y, const char *s,
+		      unsigned int n, unsigned short color);
+unsigned int ngui_text_width_utf8(struct ngui *ui, const char *s);
+void ngui_text_ellipsis_utf8(struct ngui *ui, struct ngui_rect r,
+			     int x, int y, const char *s,
+			     unsigned short color);
 void ngui_text_styled(struct ngui *ui, int x, int y, const char *s,
 		      unsigned int n, unsigned short color, int scale, int bold);
 /* Browser-oriented style: arbitrary pixel size, optional italic and mono. */
@@ -231,6 +242,8 @@ int ngui_button(struct ngui *ui, unsigned int id, struct ngui_rect r,
 		const char *label);
 int ngui_menu_item(struct ngui *ui, unsigned int id, struct ngui_rect r,
 		   const char *label, const char *shortcut, int checked);
+int ngui_menu_item_utf8(struct ngui *ui, unsigned int id, struct ngui_rect r,
+			const char *label, const char *shortcut, int checked);
 int ngui_icon_button(struct ngui *ui, unsigned int id, struct ngui_rect r,
 		     enum ngui_icon icon);
 int ngui_text_input(struct ngui *ui, unsigned int id, struct ngui_rect r,

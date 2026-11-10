@@ -35,6 +35,7 @@
 #include "version.h"
 #include "vga.h"
 #include "vfs.h"
+#include "wifi_cfg.h"
 
 static inline void outb(unsigned short port, unsigned char v)
 {
@@ -127,12 +128,20 @@ void exc_handler(struct exc_state *st)
 	/* A fault from ring 3 is a bug in a user command (or its ELF): kill that
 	 * process and keep the kernel running.  Kernel faults still halt. */
 	if ((st->cs & 3) == 3) {
+		struct process *p = current_proc();
+
 		serial_puts(SERIAL_COM1, "\n*** user fault vec ");
 		serial_puthex(SERIAL_COM1, vector);
 		serial_puts(SERIAL_COM1, " eip=");
 		serial_puthex(SERIAL_COM1, st->eip);
 		serial_puts(SERIAL_COM1, " cr2=");
 		serial_puthex(SERIAL_COM1, cr2);
+		if (p) {
+			serial_puts(SERIAL_COM1, " pid=");
+			serial_putdec(SERIAL_COM1, p->pid);
+			serial_puts(SERIAL_COM1, " ");
+			serial_puts(SERIAL_COM1, p->name);
+		}
 		serial_puts(SERIAL_COM1, " -- process killed\n");
 		io_putstr("\n*** fault: ");
 		io_putstr(vector < 20 ? names[vector] : "unknown vector");
@@ -549,6 +558,29 @@ void kernel_main(void)
 	    (!netdev_active()->link_up || netdev_active()->link_up()))
 		dhcp_run(4000);
 	boot_trace(net_kept ? "dhcp skipped" : "dhcp");
+
+	/* If the writable /data volume has saved WiFi credentials, let the
+	 * normal supplicant reconnect in the background.  It skips a working
+	 * wired link, and a missing /data or wifi helper is harmless. */
+	{
+		unsigned int sz = 0;
+		int is_dir = 0;
+
+		if (vfs_stat(WIFI_CRED_PATH, &sz, &is_dir) == 0 &&
+		    !is_dir && sz > 0) {
+			struct vfs_file f;
+			struct vfs_mount *m = 0;
+
+			if (vfs_load_file("/ramfs/bin/wifi", &f, &m) == 0) {
+				if (process_create_user("wifi", f.data, f.size,
+							"autoconnect", "/") > 0)
+					serial_puts(SERIAL_COM1,
+						    "wifi: autoconnect started\n");
+				vfs_release_file(m, &f);
+			}
+		}
+	}
+	boot_trace("wifi auto");
 
 	/* Dump the active NIC's counters after the boot DHCP attempt.  With
 	 * the ASIX as the management link this appears in netmon even when

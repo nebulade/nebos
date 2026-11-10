@@ -445,11 +445,17 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   subset.
 - **Fonts**: `ufont.c/h`, `ufont_ttf.c`, `ufont_draw.c`, `ufont_file.c` — a
   fixed-point (26.6, no FPU) TrueType parser and antialiased rasterizer for
-  ring-3 text.  Latin-1 only for now; the faces are the Arimo regular/bold/
-  italic/bold-italic and Liberation Mono subsets in `fonts/`, packed into
-  `/ramfs/fonts`.  `ufont` owns one 512 KB `malloc` arena for face data and
-  glyph masks; the five built-in faces plus up to 11 `@font-face` faces share
-  it.  `ngui_font_attach/detach` (ngui) and `usurf_font_attach`
+  ring-3 text.  The byte/Latin-1 path remains the default; cmap format 4 and
+  format 12 are supported, and the new UTF-8 `ngui_text_utf8*`/
+  `ngui_menu_item_utf8` APIs fall back per codepoint to the monochrome
+  `fonts/emoji.ttf` subset (`ngui_font_attach` loads it lazily).  The
+  existing faces are the Arimo regular/bold/italic/bold-italic and Liberation
+  Mono subsets plus Noto Emoji in `fonts/`, packed into `/ramfs/fonts`.  The
+  emoji subset is limited to common single-codepoint glyphs that fit the
+  rasterizer (256 points / 16 contours); ZWJ sequences, flags, color glyphs
+  and shaping are not supported.  `ufont` owns one 512 KB `malloc` arena for
+  face data and glyph masks; the built-in faces plus up to 11 `@font-face`
+  faces share it.  `ngui_font_attach/detach` (ngui) and `usurf_font_attach`
   (`uwm_lib`) load faces and leave the 8×16 bitmap fallback when they are
   absent.  The **browser calls `ngui_font_detach` before `heap_reset()` and
   reattaches after `heap_start()`**, because its page heap is reset on every
@@ -639,12 +645,21 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   ring would keep writing into reused pages).  The ring-3 side is
   `ucmd_wifi.c` (`wifi`, `wifi up|scan|connect <ssid> [pass]|disconnect`,
   `wifi connectfile <path>` for the network menu's staged SSID/pass/BSSID
-  record),
+  record, `wifi autoconnect` for the boot helper and `wifi forget`),
   `wpa.c/h` (4-way + group handshake, key descriptor v2) and
   `wpa_crypto.c/h` (SHA-1, HMAC, PBKDF2, PRF, AES-128, RFC 3394 unwrap; host
   test `make test-wpa`).  After the handshake `wifi connect` installs the
   TK/GTK, calls `SYS_WIFI_AUTHORIZE` (data port open + `netdev_select
   ("wifi")`), runs DHCP and leaves `wifi __keep` running for group rekeys.
+  A successful menu/CLI connect also writes the SSID and passphrase to
+  `/data/WIFI.CFG` (8.3, plaintext, BSSID zeroed so a mesh/repeater AP works);
+  after the boot DHCP attempt `kernel_main` spawns
+  `/ramfs/bin/wifi autoconnect` when that file exists.  Autoconnect skips a
+  wired link that got a DHCP lease and leaves an already-linked WiFi card
+  alone; `/data` is the persistent FAT volume from the installer.
+  `wifi forget` removes the saved record.  A FAT read may write a final
+  partial sector past the requested length, so the credential reader keeps
+  512 bytes of slack on the stack.
   The helper's PTK and EAPOL replay counter are kept in the kernel
   (`SYS_WIFI_SET_PTK`/`SYS_WIFI_GET_PTK`) and fetched by connection ID, so
   the 64-byte `SYS_SPAWN` argument limit cannot truncate the rekey state.
@@ -1842,12 +1857,17 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     pulled into commands that reference them; the legacy pack still needs
     every added byte checked against `CMDS_GZ_MAX`.
 
-26. Fonts: `ufont` is a Latin-1-only, unhinted fixed-point TrueType subset;
-    there is no shaping/bidi/kerning, CFF or variable-font support, and no
-    full-Unicode fallback.  Small sizes (below ~12 px) are softer than the
-    bitmap font.  The 512 KB arena is shared by five built-in faces, up to
-    11 `@font-face` faces and glyph masks; a very text-heavy page can exhaust
-    it and fall back to re-rasterizing evicted glyphs.  The browser must detach/re-attach its font arena around
+26. Fonts: `ufont` remains a fixed-point TrueType implementation with no
+    shaping/bidi/kerning, CFF or variable-font support.  UTF-8 rendering is
+    opt-in through `ngui_text_utf8*`; the browser/terminal and other byte
+    paths stay Latin-1.  The emoji face is a curated monochrome Noto Emoji
+    subset and only covers single-codepoint glyphs that fit the 256-point /
+    16-contour rasterizer: ZWJ sequences, flags, skin-tone sequences and
+    color glyphs fall back to a tofu/`?`.  Small sizes (below ~12 px) are
+    softer than the bitmap font.  The 512 KB arena is shared by the built-in
+    faces (including emoji), up to 11 `@font-face` faces and glyph masks; a
+    very text-heavy page can exhaust it and fall back to re-rasterizing
+    evicted glyphs.  The browser must detach/re-attach its font arena around
     `heap_reset()`; terminal/editor cell grids stay on the 8×16 bitmap font,
     while ngui text fields use the proportional face.
 
@@ -1980,4 +2000,6 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `wifi` helper reads and unlinks it; the path is fixed, so two concurrent
     netmenu instances (e.g. one launched from a terminal) would overwrite
     each other.  The `wifi` helper is asynchronous: closing the menu does not
-    cancel a connection attempt.
+    cancel a connection attempt.  Saved credentials live in plaintext
+    `/data/WIFI.CFG` (8.3), hold one network, and are retried at boot; use
+    `wifi forget` to remove them.  There is no menu button for forgetting yet.
