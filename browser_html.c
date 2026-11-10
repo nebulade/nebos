@@ -2058,6 +2058,15 @@ static int parse_svg_viewbox(const char *s, unsigned int len,
 			i++;
 			any = 1;
 		}
+		/* viewBox values are commonly fractional ("0 0 340.16
+		 * 340.16").  Consume the fraction so it is not mistaken for
+		 * the next number; the integer part is enough for the aspect
+		 * ratio used by the renderer. */
+		if (i < len && s[i] == '.') {
+			i++;
+			while (i < len && s[i] >= '0' && s[i] <= '9')
+				i++;
+		}
 		if (!any) {
 			if (i < len)
 				i++;
@@ -7021,6 +7030,12 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	case BR_TAG_VIDEO:
 		out->display = BR_DISPLAY_BLOCK;
 		break;
+	case BR_TAG_SVG:
+		/* The renderer treats an SVG as one replaced box; keeping it
+		 * block-level also gives it a usable intrinsic width inside
+		 * flex items such as a header logo. */
+		out->display = BR_DISPLAY_BLOCK;
+		break;
 	default:
 		break;
 	}
@@ -7053,6 +7068,32 @@ void br_style_for(struct br_doc *d, unsigned int node,
 		const char *v = attr_ptr(d, d->nodes[node].color_off);
 		if (parse_color(v, s_len(v), &c))
 			out->color = c;
+	}
+	/* SVG fill/stroke attributes; CSS declarations still win below. */
+	{
+		const char *fa = br_find_attr(d, node, "fill");
+		const char *sa = br_find_attr(d, node, "stroke");
+		unsigned short c;
+
+		if (fa && parse_color(fa, s_len(fa), &c)) {
+			out->bg = c;
+			out->has_bg = 1;
+			out->color = c;
+		}
+		if (sa && parse_color(sa, s_len(sa), &c)) {
+			out->border_c[0] = c;
+			out->border_w[0] = 1;
+		}
+	}
+
+	/* UA behaviour for a closed <details>: only its <summary> is shown.
+	 * Author CSS below can still override this. */
+	if (tag != BR_TAG_SUMMARY && d->nodes[node].parent) {
+		unsigned int p = d->nodes[node].parent;
+
+		if (p < d->nnode && d->nodes[p].tag == BR_TAG_DETAILS &&
+		    !br_find_attr(d, p, "open"))
+			out->display = BR_DISPLAY_NONE;
 	}
 
 	rule_collect(d, node);
@@ -7484,16 +7525,10 @@ int br_parse(struct br_doc *d, const char *html, unsigned int len)
 				i = skip_element(html, len, i, name, n);
 				continue;
 			}
-			if (tag == BR_TAG_DETAILS && !selfclose &&
-			    !has_attr_token(html + attr_start,
-					    attr_end - attr_start, "open")) {
-				/* Closed <details> is collapsed (and this browser has
-				 * no script to open it); skipping the subtree keeps
-				 * mobile mega-menus out of the node arena. */
-				int p = find_ci(html, len, "</details>", 10, i);
-				i = p >= 0 ? (unsigned int)p + 10 : len;
-				continue;
-			}
+			/* A closed <details> is collapsed at style time, not
+			 * parse time: the <summary> (the hamburger button on
+			 * tagesschau and many mobile menus) must stay in the
+			 * DOM. */
 			if (tag == BR_TAG_STYLE) {
 				int p = find_ci(html, len, "</style", 7, i);
 				unsigned int end = p >= 0 ? (unsigned int)p : len;
