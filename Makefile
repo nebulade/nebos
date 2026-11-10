@@ -272,7 +272,7 @@ dns.o: dns.c dns.h io.h timer.h netcore.h netdev.h net.h process.h
 ntp.o: ntp.c ntp.h dns.h net.h netdev.h timer.h syscall.h
 	$(CC) $(CFLAGS) -o $@ $<
 
-tcp.o: tcp.c tcp.h io.h timer.h netcore.h netdev.h net.h process.h
+tcp.o: tcp.c tcp.h io.h timer.h mm.h netcore.h netdev.h net.h process.h
 	$(CC) $(CFLAGS) -o $@ $<
 
 netdev.o: netdev.c netdev.h ne2000.h r8168.h e1000e.h tcp.h

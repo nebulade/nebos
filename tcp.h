@@ -2,9 +2,10 @@
  * single WebDAV listener.
  *
  * Client side: a small table of per-process connections.  Each connection has
- * its own in-order receive queue; every stack entry point drains the NIC
- * through net_pump(), so several processes can download at the same time.
- * There is no out-of-order reassembly, window scaling or congestion control.
+ * its own in-order receive queue (64 KB preferred, 32/16 KB when the frame
+ * allocator is fragmented); every stack entry point drains the NIC through
+ * net_pump(), so several processes can download at the same time.  There is no
+ * out-of-order reassembly, window scaling or congestion control.
  *
  * Server side: one listening port, one active connection and a small SYN
  * backlog (see the WebDAV command); the caller owns the raw NIC lease.

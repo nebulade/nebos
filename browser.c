@@ -1779,6 +1779,9 @@ struct fetch_meta {
 	int error;
 	int trunc;
 	unsigned int len;
+	unsigned int open_ms;
+	unsigned int first_ms;
+	unsigned int total_ms;
 	char encoding[16];
 	char ctype[64];
 	char final[BR_URL_MAX];
@@ -1944,6 +1947,33 @@ static void fetch_workers_stop_all(void)
 		fetch_worker_stop(&fetch_workers[i]);
 }
 
+/* Abandon the transfers of the current page but keep idle helpers and their
+ * TCP/TLS connections warm for the next navigation.  A busy helper is killed
+ * because its response would otherwise land in a reused /share slot. */
+static void fetch_workers_cancel_busy(void)
+{
+	int i;
+
+	for (i = 0; i < FETCH_WORKERS; i++)
+		if (fetch_workers[i].busy)
+			fetch_worker_stop(&fetch_workers[i]);
+}
+
+/* The browser is no longer the active window and no fetch is running: give
+ * the NIC back so raw commands (ping/netrecv/websrv) can acquire it. */
+static void fetch_workers_stop_if_unfocused(void)
+{
+	int i;
+
+	if (ui.focused || page_loading || preload_active)
+		return;
+	for (i = 0; i < FETCH_WORKERS; i++)
+		if (fetch_workers[i].pid > 0) {
+			fetch_workers_stop_all();
+			return;
+		}
+}
+
 static int fetch_worker_start(struct fetch_worker *w, char *err,
 			      unsigned int errcap)
 {
@@ -2060,6 +2090,14 @@ static int fetch_worker_read_meta(struct fetch_worker *w, char *err,
 	meta_str(&p, w->m.ctype, sizeof(w->m.ctype));
 	meta_str(&p, w->m.final, sizeof(w->m.final));
 	w->m.len = meta_uint(&p);
+	w->m.open_ms = 0;
+	w->m.first_ms = 0;
+	w->m.total_ms = 0;
+	if (*p) {
+		w->m.open_ms = meta_uint(&p);
+		w->m.first_ms = meta_uint(&p);
+		w->m.total_ms = meta_uint(&p);
+	}
 	if (w->m.error) {
 		s_copy(err, uhttp_error_string(w->m.error), errcap);
 		return -1;
@@ -2182,13 +2220,13 @@ static int fetch_worker_wait(struct fetch_worker *w, char *err,
 
 		worker_wait_ui();
 		if (cancel_fetch || pending_action) {
-			fetch_workers_stop_all();
+			fetch_workers_cancel_busy();
 			return FETCH_ABORT;
 		}
 		rv = fetch_worker_poll(w, err, errcap);
 		if (rv != 0)
 			return rv == 1 ? 0 : -1;
-		u_sleep_ms(20);
+		u_sleep_ms(10);
 	}
 }
 
@@ -2716,7 +2754,7 @@ static void show_error(const char *title, const char *detail)
 	preload_active = 0;
 	preload_pending = 0;
 	preload_wait = 0;
-	fetch_workers_stop_all();
+	fetch_workers_cancel_busy();
 	s_copy(page_title, title, sizeof(page_title));
 	page_loading = 0;
 	set_status(title, 1, 0);
@@ -3098,7 +3136,7 @@ static void preload_step(void)
 	if (cancel_fetch || pending_action) {
 		preload_active = 0;
 		preload_pending = 0;
-		fetch_workers_stop_all();
+		fetch_workers_cancel_busy();
 		return;
 	}
 
@@ -3129,7 +3167,9 @@ static void preload_step(void)
 			preload_scroll = page_scroll.offset;
 		else
 			preload_pending = 0;
-		fetch_workers_stop_all();
+		/* Keep the now idle helpers and their connections; a later
+		 * navigation reuses them.  They exit after ten idle seconds,
+		 * and losing window focus stops them at once. */
 		set_status(post_status_text, post_status_error, post_status_ttl);
 		ngui_invalidate(&ui);
 	}
@@ -3182,6 +3222,7 @@ static void load_page(const char *url, int local, int push)
 	const char *detail = 0;
 	const char *post = pending_post_len ? pending_post : 0;
 	unsigned int post_len = pending_post_len;
+	unsigned int page_open_ms = 0, page_first_ms = 0, page_total_ms = 0;
 	int upgraded = nav_https_upgraded;
 	int rv;
 
@@ -3191,7 +3232,7 @@ static void load_page(const char *url, int local, int push)
 	cancel_fetch = 0;
 	preload_active = 0;
 	preload_pending = 0;
-	fetch_workers_stop_all();
+	fetch_workers_cancel_busy();
 
 	js_browser_stop();
 	js_last_status[0] = '\0';
@@ -3232,6 +3273,13 @@ static void load_page(const char *url, int local, int push)
 		     &truncated, post, post_len);
 	if (rv == FETCH_ABORT)
 		return;
+	/* Capture the page timing before CSS/script/image fetches overwrite the
+	 * shared fetch_meta block. */
+	if (rv == 0 && !local) {
+		page_open_ms = fetch_meta.open_ms;
+		page_first_ms = fetch_meta.first_ms;
+		page_total_ms = fetch_meta.total_ms;
+	}
 	if (rv != 0 && upgraded && !local && starts_with(url, "https://") &&
 	    https_fallback_error(fetch_last_error)) {
 		char http_url[BR_URL_MAX];
@@ -3318,6 +3366,33 @@ static void load_page(const char *url, int local, int push)
 	} else if (doc.truncated) {
 		s_copy(post_status_text, "Page truncated by the parser",
 		       sizeof(post_status_text));
+		post_status_ttl = 6000;
+	} else if (page_total_ms) {
+		unsigned int n = 0;
+
+		if (starts_with(page_url, "https://"))
+			s_append(post_status_text, &n,
+				 "HTTPS (not verified), ",
+				 sizeof(post_status_text));
+		else
+			s_append(post_status_text, &n, "Loaded in ",
+				 sizeof(post_status_text));
+		s_append_dec(post_status_text, &n, page_total_ms,
+			     sizeof(post_status_text));
+		s_append(post_status_text, &n, " ms (headers ",
+			 sizeof(post_status_text));
+		s_append_dec(post_status_text, &n, page_open_ms,
+			     sizeof(post_status_text));
+		s_append(post_status_text, &n, " ms", sizeof(post_status_text));
+		if (page_first_ms) {
+			s_append(post_status_text, &n, ", first byte ",
+				 sizeof(post_status_text));
+			s_append_dec(post_status_text, &n, page_first_ms,
+				     sizeof(post_status_text));
+			s_append(post_status_text, &n, " ms",
+				 sizeof(post_status_text));
+		}
+		s_append(post_status_text, &n, ")", sizeof(post_status_text));
 		post_status_ttl = 6000;
 	} else if (starts_with(page_url, "https://")) {
 		s_copy(post_status_text, "HTTPS: certificate NOT verified",
@@ -8316,6 +8391,7 @@ void _start(const char *arg)
 			 * a slow fetch) must be handled even when this frame
 			 * needs no redraw. */
 			if (!action) {
+				fetch_workers_stop_if_unfocused();
 				u_sleep_ms(10);
 				continue;
 			}
@@ -8359,6 +8435,7 @@ void _start(const char *arg)
 			break;
 		if (pending_action)
 			continue;
+		fetch_workers_stop_if_unfocused();
 		u_sleep_ms(10);
 	}
 	fetch_workers_stop_all();

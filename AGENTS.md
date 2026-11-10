@@ -615,8 +615,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   the duration and is refused with `SYS_NTP_EBUSY` while another raw command
   or a TCP client is active.  `tcp.c/h` — a minimal TCP *client table*
   (connect/send/recv/close, one connection per process, in-order receive with
-  a 4 KB queue per connection so data arriving during a send is never lost,
-  one segment of retransmit; `net_pump()` dispatches frames to every client).
+  a per-connection receive queue (64 KB from the frame allocator when it can
+  find a contiguous run, 32/16 KB fallbacks) so data arriving during a send is
+  never lost, one segment of retransmit; `net_pump()` dispatches frames to
+  every client).
   `tcp_client_close()` sends FIN and frees the slot at once (all sends are
   synchronous, so nothing is unacknowledged); the peer's late FIN matches no
   client and is dropped.
@@ -1012,11 +1014,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   starts jobs, harvests completed ones from its main loop and decodes them,
   so text and scrolling stay responsive while several TCP/TLS connections are
   in flight; page/CSS/script fetches stay ordered.  Each helper keeps its own
-  TCP/TLS connection (TLS stays per-process), and workers are stopped when a
-  page finishes loading so raw commands can acquire the NIC.  The helper asks
-  for identity encoding because inflating multi-MB pages in the browser process
-  stalled the UI; if a server still sends gzip, the browser's inflate has a
-  progress hook that pumps the UI.  Page, CSS and
+  TCP/TLS connection (TLS stays per-process).  Idle helpers stay warm across
+  navigations so a second page on the same origin reuses the TCP/TLS
+  connection instead of paying a spawn and handshake; they exit after ten
+  idle seconds and the browser stops them at once when its window loses
+  focus, so raw commands can acquire the NIC.  The helper sends
+  `Accept-Encoding: gzip`; the browser inflates with a
+  progress hook that pumps the UI.  The status bar reports the page fetch
+  (headers and first-byte milliseconds).  Page, CSS and
   image buffers come from the ring-3 libc heap; the DOM uses fixed static
   arenas (6144 nodes, 512 KB attributes, 4608 rules), and page bodies are
   capped at 2 MB with CSS sheets up to 832 KB (six sheets).  Each image gets
@@ -1138,8 +1143,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   pauses while one owns it, and the reaper force-releases it if that process
   dies (`sys_net_reap`, driven by `netdev_owner()`/`netdev_release_all()`).
   TCP clients do NOT take that lease: `tcp.c` keeps a table of up to
-  `TCP_CLIENT_MAX` (twelve) connections, one per process, each with its own 4 KB
-  receive queue and source port.  `TCP_CONNECT/PEER_MSS/SEND/RECV/CLOSE` keep
+  `TCP_CLIENT_MAX` (twelve) connections, one per process, each with its own
+  receive queue (64 KB preferred, 32/16 KB fallback) and source port.
+  `TCP_CONNECT/PEER_MSS/SEND/RECV/CLOSE` keep
   their ABI and look the connection up by calling pid; `NET_NEXT_HOP`/`NET_ARP`
   provide the route to the peer.  Every stack syscall drains the NIC through
   `net_pump()` (`netcore.c/h`), which dispatches each frame to the client
@@ -1768,8 +1774,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
 
 21. The TCP backlog's early-request buffers cost 8 KB of kernel BSS
     (8 slots x 1 KB), and the FAT listing cache another 5 KB.  The command
-    pack is out of the kernel now; after the WiFi/netmenu/install code `_end`
-    is ~0x8c000, ~16 KB below the `0x90000` wall, and the remaining limit is
+    pack is out of the kernel now; after the WiFi/netmenu/install code and the
+    per-connection TCP queues moved to the frame allocator, `_end` is
+    ~0x80180, ~64 KB below the `0x90000` wall, and the remaining limit is
     kernel code/buffers only.
 
 22. Browser limits: JavaScript runs inline and external classic scripts on
@@ -1843,9 +1850,10 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `[image]` until scrolled into range.  The browser keeps up to three
     `curl __serve` workers, each with its own TCP/TLS keep-alive connection
     and private `/share/bf*N` files; images are prefetched in parallel and
-    decoded as jobs complete.  Page/CSS/script fetches stay ordered, and the
-    workers are stopped when a page finishes loading so their sockets do not
-    block raw commands.  The helper deliberately requests identity encoding, so a page
+    decoded as jobs complete.  Page/CSS/script fetches stay ordered.  Idle
+    helpers stay warm across navigations and are stopped when the browser
+    loses focus (or after ten idle seconds) so their sockets do not block raw
+    commands.  The helper requests gzip; a page
     that is only small when compressed can exceed the 2 MB page/832 KB CSS
     caps.  Video/audio elements are placeholders.  Bare `&` characters are
     consumed by the entity decoder instead of looping forever.  A page with
@@ -2029,7 +2037,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     throughput is CPU-bound.  The driver was written against the Linux iwlwifi
     sources without hardware in the loop; expect bring-up debugging on the
     Chromebook.  The kernel budget is tight: WiFi added ~20 KB, `_end` is
-    ~0x8c000 (~16 KB below the `0x90000` wall).
+    ~0x80180 (~64 KB below the `0x90000` wall).
 
 36. Network menu limits (`ucmd_netmenu.c`): building the device list probes
     every driver, so opening the menu on a machine with an unconfigured USB

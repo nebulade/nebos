@@ -2,6 +2,7 @@
 
 #include "io.h"
 #include "timer.h"
+#include "mm.h"
 #include "netcore.h"
 #include "netdev.h"
 #include "net.h"
@@ -16,14 +17,18 @@
 #define TCP_ACK 0x10
 
 #define TCP_MSS_OURS  1460
-#define TCP_WINDOW    4096
+#define TCP_WINDOW    4096          /* fallback only; clients use rxq_mask */
 #define TCP_RETRY_MS  500
 #define TCP_RETRIES   3
 
-/* Client sockets: one per process, plus a little headroom.  4 KB per queue
- * keeps the kernel BSS cost modest (the old single queue was 8 KB). */
-#define TCP_CLIENT_MAX 12
-#define TCP_RXQ_SIZE   4096
+/* Client sockets: one per process, plus a little headroom.  Each connection
+ * gets a 64 KB receive queue from the frame allocator, which fills the
+ * unscaled 16-bit window.  Less is used when the allocator cannot find a
+ * contiguous run.  64 KB / RTT instead of 4 KB / RTT is the difference
+ * between ~130 KB/s and ~2 MB/s at a 30 ms round trip. */
+#define TCP_CLIENT_MAX  12
+#define TCP_RXQ_PAGES   16
+#define TCP_SRV_RXQ_SIZE 4096
 
 /* Listening port for the server side (0 = not listening).  Declared here
  * because the shared receive loop feeds non-matching frames to the listener. */
@@ -170,7 +175,11 @@ static int tcp_send_segment(struct tcp_conn *c, unsigned char flags,
 			    const unsigned char *payload, unsigned int len,
 			    int with_mss)
 {
-	unsigned int wnd = with_mss ? TCP_WINDOW : rxq_space(c);
+	/* The SYN advertises the receive queue size; ACKs advertise the space
+	 * currently left in it.  Both fit the 16-bit field because the queue
+	 * is at most 64 KB. */
+	unsigned int wnd = with_mss ? (c->rxq_mask ? c->rxq_mask : TCP_WINDOW)
+				    : rxq_space(c);
 
 	return tcp_send_segment_wnd(c, flags, seq, ack, payload, len,
 				    with_mss, wnd);
@@ -305,7 +314,6 @@ struct tcp_client {
 	unsigned int owner;
 	int used;
 	int err;              /* last reset reason while a connect waits */
-	unsigned char rxq[TCP_RXQ_SIZE];
 };
 
 static struct tcp_client clients[TCP_CLIENT_MAX];
@@ -365,21 +373,43 @@ static unsigned int alloc_sport(const unsigned char *dst_ip,
 
 static struct tcp_client *client_alloc(unsigned int pid)
 {
-	unsigned int i;
+	static const unsigned int pages[] = {
+		TCP_RXQ_PAGES, TCP_RXQ_PAGES / 2, TCP_RXQ_PAGES / 4
+	};
+	unsigned int i, j;
 
 	for (i = 0; i < TCP_CLIENT_MAX; i++) {
-		if (clients[i].used)
+		struct tcp_client *cl = &clients[i];
+		unsigned char *q = 0;
+		unsigned int bytes = 0;
+
+		if (cl->used)
 			continue;
-		clients[i].used = 1;
-		clients[i].owner = pid;
-		clients[i].err = 0;
-		return &clients[i];
+		for (j = 0; j < sizeof(pages) / sizeof(pages[0]); j++) {
+			q = (unsigned char *)mm_alloc_pages(pages[j]);
+			if (q) {
+				bytes = pages[j] * PAGE_SIZE;
+				break;
+			}
+		}
+		if (!q)
+			return 0;
+		tcp_conn_init(&cl->c, q, bytes);
+		cl->used = 1;
+		cl->owner = pid;
+		cl->err = 0;
+		return cl;
 	}
 	return 0;
 }
 
 static void client_free(struct tcp_client *cl)
 {
+	if (cl->c.rxq) {
+		mm_free_range((unsigned int)cl->c.rxq, cl->c.rxq_mask + 1);
+		cl->c.rxq = 0;
+		cl->c.rxq_mask = 0;
+	}
 	cl->used = 0;
 	cl->owner = 0;
 	cl->err = 0;
@@ -469,7 +499,6 @@ int tcp_client_connect(unsigned int pid, const unsigned char mac[6],
 	if (!cl)
 		return -4;
 	c = &cl->c;
-	tcp_conn_init(c, cl->rxq, sizeof(cl->rxq));
 	for (i = 0; i < 6; i++)
 		c->dst_mac[i] = mac[i];
 	for (i = 0; i < 4; i++)
@@ -765,7 +794,7 @@ static struct tcp_srv srv[TCP_SRV_SLOTS];
 static int srv_active = -1;
 /* Only one server connection is active at a time, so the listener shares one
  * receive queue instead of embedding a 4 KB buffer in every slot. */
-static unsigned char srv_rxq[TCP_RXQ_SIZE];
+static unsigned char srv_rxq[TCP_SRV_RXQ_SIZE];
 
 struct tcp_rx {
 	unsigned int seq, ack;
