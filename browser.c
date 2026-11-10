@@ -2112,34 +2112,23 @@ static void fetch_workers_cancel_busy(void)
 			fetch_worker_stop(&fetch_workers[i]);
 }
 
-/* A kept-alive worker is only useful for the next page if its last URL was
- * on the same origin.  Closing the others before a navigation avoids leaving
- * a pile of idle TLS connections from the previous site. */
-static int worker_same_origin(const struct fetch_worker *w,
-			      const struct uhttp_url *u)
-{
-	struct uhttp_url wu;
-
-	if (w->pid <= 0 || !w->m.final[0])
-		return 0;
-	if (uhttp_parse_url(w->m.final, &wu) != 0)
-		return 0;
-	return wu.secure == u->secure && wu.port == u->port &&
-	       s_eq(wu.host, u->host);
-}
-
 static void fetch_workers_prepare_nav(const char *url)
 {
-	struct uhttp_url u;
-	int have = url && uhttp_parse_url(url, &u) == 0;
 	int i;
 
+	(void)url;
 	for (i = 0; i < FETCH_WORKERS; i++) {
 		struct fetch_worker *w = &fetch_workers[i];
 
 		if (w->pid <= 0)
 			continue;
-		if (w->busy || !have || !worker_same_origin(w, &u))
+		/* Only an in-flight transfer must be aborted.  Idle helpers
+		 * stay warm across origins: there are just FETCH_WORKERS of
+		 * them, and uhttp_open drops the old connection when the
+		 * next job is for another host.  Killing and respawning all
+		 * four on every navigation churned processes and sockets
+		 * while images were still loading. */
+		if (w->busy)
 			fetch_worker_stop(w);
 	}
 }
@@ -3429,7 +3418,7 @@ static int preload_fill_jobs(void)
 
 static void preload_step(void)
 {
-	unsigned int batch = 0;
+	int i;
 
 	if (!preload_active)
 		return;
@@ -3440,24 +3429,18 @@ static void preload_step(void)
 		return;
 	}
 
-	for (;;) {
-		int started = preload_fill_jobs();
-		int done = 0;
-		int i;
+	preload_fill_jobs();
 
-		for (i = 0; i < FETCH_WORKERS; i++) {
-			if (!fetch_workers[i].busy)
-				continue;
-			if (preload_finish_worker(&fetch_workers[i]))
-				done++;
-			if (batch + done >= 4)
-				break;
-		}
-		batch += (unsigned int)done;
-		if (batch >= 4)
+	/* Decode at most one completed image per main-loop pass.  A full-size
+	 * JPEG decode blocks this single-threaded UI for a long time, and
+	 * harvesting a batch back-to-back starved the TCP pump (and therefore
+	 * every other image download) on slow CPUs: requests looked stuck
+	 * while four decodes ran in a row. */
+	for (i = 0; i < FETCH_WORKERS; i++) {
+		if (!fetch_workers[i].busy)
+			continue;
+		if (preload_finish_worker(&fetch_workers[i]))
 			return;
-		if (!started && !done)
-			break;
 	}
 
 	if (preload_active && preload_node >= doc.nnode &&
