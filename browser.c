@@ -1971,6 +1971,7 @@ struct fetch_worker {
 
 static struct fetch_worker fetch_workers[FETCH_WORKERS];
 static int fetch_tty = -2;
+static void fetch_tty_drain(void);
 static unsigned int fetch_session;
 static unsigned int fetch_seq;
 static struct fetch_meta fetch_meta;
@@ -2139,6 +2140,7 @@ static void fetch_workers_stop_if_unfocused(void)
 {
 	int i;
 
+	fetch_tty_drain();
 	if (ui.focused || page_loading || preload_active)
 		return;
 	for (i = 0; i < FETCH_WORKERS; i++)
@@ -2146,6 +2148,24 @@ static void fetch_workers_stop_if_unfocused(void)
 			fetch_workers_stop_all();
 			return;
 		}
+}
+
+/* The helpers (and this process, since u_tty_create() rebinds our own
+ * output) write their DNS/TLS/[js] log lines to fetch_tty.  Nobody renders
+ * it, and a full 4 KB tty ring blocks its writers: after a page that opened
+ * a dozen TLS connections every helper hung in its next log line, so the
+ * following cross-origin navigation sat at "Loading..." until it timed out.
+ * Drain and discard it from every wait/poll loop. */
+static void fetch_tty_drain(void)
+{
+	char sink[512];
+	int i;
+
+	if (fetch_tty <= 0)
+		return;
+	for (i = 0; i < 16; i++)
+		if (u_tty_read(fetch_tty, sink, sizeof(sink)) <= 0)
+			break;
 }
 
 static int fetch_worker_start(struct fetch_worker *w, char *err,
@@ -2289,6 +2309,7 @@ static int fetch_worker_poll(struct fetch_worker *w, char *err,
 	char *p;
 	int rn, mseq;
 
+	fetch_tty_drain();
 	if (!w->busy)
 		return -1;
 	if (w->ready)

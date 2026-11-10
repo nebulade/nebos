@@ -115,7 +115,14 @@ int tty_write(int id, const char *buf, unsigned int len)
 		unsigned int next = (t->head + 1) % TTY_BUF;
 
 		if (next == t->tail) {
+			struct process *cur = current_proc();
+
 			if (!process_is_alive(t->owner))
+				return -1;
+			/* The owner is the only reader: sleeping on its own
+			 * full ring can never make progress.  Drop instead
+			 * (the browser rebinds itself to its helpers' tty). */
+			if (cur && cur->pid == t->owner)
 				return -1;
 			process_sleep_ms(1);
 			continue;
