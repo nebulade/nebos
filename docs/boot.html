@@ -197,15 +197,18 @@
 		<ol>
 			<li>Selects a GOP mode with BGRX or RGBX 32bpp, width at most 1280, <code>pitch × height</code> at most 8 MB, and a framebuffer below 4 GB.</li>
 			<li>Calls <code>GetMemoryMap</code> and converts the firmware map into the kernel's E820 format at <code>0x1000</code>.</li>
-			<li>Stages the kernel image below 4 GB and writes the boot-info and framebuffer blocks.</li>
-			<li>Allocates the rootfs pack buffer as loader data below the 512 MB identity window while boot services are still live, copies the embedded pack into it, calls <code>ExitBootServices</code>, then copies a 192-byte trampoline to <code>0x800</code>.</li>
+			<li>Locates the parent whole-disk Block I/O handle from the ESP device path, reads the P1 boot sector and P2 <code>NBROOT1</code> header, and stages the kernel below 4 GB and the gzip pack below the 512 MB identity window. The kernel/pack embedded in <code>BOOTX64.EFI</code> are a fallback only.</li>
+			<li>Writes the boot-info and framebuffer blocks, calls <code>ExitBootServices</code>, then copies a 192-byte trampoline to <code>0x800</code>.</li>
 			<li>Leaves IA-32e mode (clears <code>CR0.PG</code>, <code>EFER.LME</code>, <code>CR4.PAE/PGE/PCIDE/SMEP/SMAP/LA57</code>), copies the kernel to <code>0x7E00</code>, and jumps to <code>kernel_entry</code>.</li>
 		</ol>
 		<p>
-			<span class="file">efi/payload.S</span> embeds the compressed
-			kernel, the gzip rootfs pack and the trampoline inside
-			<code>BOOTX64.EFI</code>, so the ESP is self-contained. Secure Boot
-			must be off; the loader is unsigned.
+			<span class="file">efi/payload.S</span> still embeds the kernel,
+			the gzip rootfs pack and the trampoline inside
+			<code>BOOTX64.EFI</code>, but the installed P1/P2 image wins when it
+			is valid. That makes the ESP a one-time artifact: later
+			<code>install</code>/<code>net-install</code>/<code>install self</code>
+			updates touch only P1/P2, and UEFI and legacy boots run the same
+			build. Secure Boot must be off; the loader is unsigned.
 		</p>
 		<div class="warn">
 			<p><strong>No GOP, no video.</strong> If the loader cannot satisfy the
@@ -283,7 +286,7 @@
 			and rootfs. The floppy images append the <em>lite</em> pack
 			(<code>rootfs.bin</code> from <code>cmds-lite.pack</code>, everything
 			but <code>firmware/*</code>) so they still fit 1.44 MB. The USB
-			rootfs partition carries the full pack (about 1 MB gzip with the
+			rootfs partition carries the full pack (about 1.3 MB gzip with the
 			WiFi firmware), which now ends past the first 1.44 MB: a BIOS that
 			boots the stick as a CHS-only floppy can no longer read all of it.
 		</p>
@@ -330,10 +333,9 @@
 				<text class="svg-tiny" x="160" y="334">Schematic, not to scale. Floppy images carry the lite pack (no firmware); the USB rootfs carries the full pack.</text>
 			</svg>
 			<figcaption>
-				<strong>Three images, one source tree.</strong> The dual-boot image
-				clears one BPB byte in the fake FAT16 header of partition 1 so UEFI
-				firmware does not mount the raw kernel blob as a volume and overwrite
-				it.
+				<strong>Three images, one source tree.</strong> Partition 1 has
+				an empty BPB, so neither UEFI firmware nor VFS mounts the raw
+				kernel blob as a FAT volume and overwrites it.
 			</figcaption>
 		</figure>
 
@@ -355,17 +357,25 @@
 		<h3>Installing to a disk</h3>
 		<p>
 			The live system's <code>install &lt;target&gt; [source]</code>
-			command clones the image's used sectors (MBR through the end of the
-			last partition) onto a target disk. It finds the source by the MBR
-			plus the LBA-63 boot-sector signature and prefers <code>usb0</code>,
-			the USB mass-storage view of the live stick. It reads the whole
-			source image into RAM first (the unused LBA 1..62 gap is synthesized
-			as zeros), then writes the target from RAM, writes the MBR last,
-			flushes and verifies it. A source-read failure leaves the target
-			untouched. A clone of <code>usb-efi.img</code> keeps the legacy MBR
-			chain and the ESP/UEFI chain; a clone of <code>usb.img</code> is
-			BIOS-only. The rest of the target stays unpartitioned, and runtime
-			<code>cmds-dev</code> pack updates are not part of the cloned image.
+			command clones P1..P3 (MBR through the end of the ESP) onto a target
+			disk. It finds the source by the MBR plus the LBA-63 boot-sector
+			signature and prefers <code>usb0</code>, the USB mass-storage view
+			of the live stick. It reads the whole source image into RAM first
+			(the unused LBA 1..62 gap is synthesized as zeros), prepares or
+			keeps partition 4, writes the target from RAM, merges the data
+			entry into the source MBR, writes the MBR last, flushes and verifies
+			it. A source-read failure leaves the target untouched.
+		</p>
+		<p>
+			Partition 4 starts at LBA 34816 and fills the rest of the disk as a
+			writable FAT volume labelled <code>NEBOSDATA</code>, mounted at
+			<code>/data</code>. A first install creates and formats it; a later
+			install or <code>install &lt;target&gt; self</code> keeps it. The
+			data volume is not part of the flashed image, so <code>usb.img</code>
+			and <code>usb-efi.img</code> remain 9 MB and 17 MB. A clone of
+			<code>usb-efi.img</code> keeps the legacy MBR chain and the ESP/UEFI
+			chain; a clone of <code>usb.img</code> is BIOS-only. Runtime
+			<code>cmds-dev</code> pack updates are not part of the clone.
 		</p>
 	</section>
 
@@ -405,7 +415,7 @@
 		<h2>Failure modes to know</h2>
 		<ul>
 			<li><strong>No VBE mode.</strong> The legacy stage cannot produce a framebuffer; the kernel may start headless or the boot stops in the stage.</li>
-			<li><strong>Pack larger than the cap.</strong> The legacy BIOS path caps the compressed pack at 2 MB <code>PACK_MAX</code> (<code>CMDS_GZ_MAX</code> in the Makefile); UEFI and kexec can carry larger packs up to the 8 MB ramfs cap. The WiFi firmware makes the full pack about 1 MB, and inflating it adds roughly half a second to the boot.</li>
+			<li><strong>Pack larger than the cap.</strong> The legacy BIOS path caps the compressed pack at 2 MB <code>PACK_MAX</code> (<code>CMDS_GZ_MAX</code> in the Makefile); UEFI and kexec can carry larger packs up to the 8 MB ramfs cap. The WiFi firmware and the bundled install kernel make the full pack about 1.3 MB, and inflating it adds roughly half a second to the boot.</li>
 			<li><strong>PIT not ticking.</strong> <code>kernel_main</code> prints <code>*** PIT NOT TICKING ***</code> and halts; no process scheduling is possible.</li>
 			<li><strong>UEFI Secure Boot.</strong> The unsigned <code>BOOTX64.EFI</code> is rejected before any NebOS code runs.</li>
 			<li><strong>Stale boot info.</strong> The checksum makes an invalid <code>0x500</code> block read as absent rather than as a bogus pack or RSDP.</li>
@@ -426,7 +436,8 @@
 			<li><code>kexec.c</code>, <code>kexec_tramp.S</code> — serial reload</li>
 			<li><code>netkexec.c</code> — network reload</li>
 			<li><code>kernel.c</code> — init order</li>
-			<li><code>install.c</code> — live-image clone installer</li>
+			<li><code>install.c</code>, <code>install.h</code> — clone, self-update and net-install writer</li>
+			<li><code>rootfs.h</code> — installed image geometry</li>
 			<li><code>kernel.ld</code> — image limits</li>
 			<li><code>Makefile</code> — image sizes and layout rules</li>
 		</ul>

@@ -9,8 +9,8 @@
 int netkexec_pending(void);
 
 /* Feed one frame received by another poller (the WebDAV server).  Returns 1
- * when it was a KXN2/KXNP header; netkexec_pending() then reports it without
- * polling the NIC again. */
+ * when it was a KXN2/KXNP/KXI2 header; netkexec_pending() then reports it
+ * without polling the NIC again. */
 int netkexec_capture_frame(const unsigned char *frame, unsigned int len);
 
 /* Process entry: receive the pending image into the kexec staging buffer,

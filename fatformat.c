@@ -163,10 +163,26 @@ static void build_boot_sector(unsigned char *s, unsigned int type, unsigned int 
 			      unsigned int reserved, unsigned int num_fats,
 			      unsigned int root_entries, unsigned int sec_per_fat,
 			      unsigned int fs_sectors, unsigned int hidden,
-			      unsigned int media)
+			      unsigned int media, const char *label)
 {
 	unsigned int i;
 	zero_sector(s);
+
+	/* Volume label: an 11-byte, space-padded field (no dot).  A NULL label
+	 * keeps the old blank behaviour used by the `format` command. */
+	{
+		unsigned int off = (type == 32) ? 0x47 : 0x2B;
+
+		for (i = 0; i < 11; i++) {
+			char c = label ? label[i] : '\0';
+
+			if (c == '\0')
+				break;
+			s[off + i] = (unsigned char)c;
+		}
+		for (; i < 11; i++)
+			s[off + i] = ' ';
+	}
 
 	s[0] = 0xEB;
 	s[1] = (type == 32) ? 0x58 : 0x3C;
@@ -197,14 +213,12 @@ static void build_boot_sector(unsigned char *s, unsigned int type, unsigned int 
 		s[0x40] = 0x80;                         /* drive number */
 		s[0x42] = 0x29;                         /* boot signature */
 		put32(s + 0x43, 0x12345678);            /* volume id */
-		for (i = 0; i < 11; i++) s[0x47 + i] = ' ';
 		s[0x52] = 'F'; s[0x53] = 'A'; s[0x54] = 'T'; s[0x55] = '3';
 		s[0x56] = '2'; s[0x57] = ' '; s[0x58] = ' '; s[0x59] = ' ';
 	} else {
 		s[0x24] = (hidden == 0) ? 0x00 : 0x80;  /* drive number */
 		s[0x26] = 0x29;                         /* boot signature */
 		put32(s + 0x27, 0x12345678);            /* volume id */
-		for (i = 0; i < 11; i++) s[0x2B + i] = ' ';
 		s[0x36] = 'F'; s[0x37] = 'A'; s[0x38] = 'T'; s[0x39] = '1';
 		s[0x3A] = (type == 12) ? '2' : '6';
 		s[0x3B] = ' '; s[0x3C] = ' '; s[0x3D] = ' ';
@@ -243,19 +257,23 @@ static void build_fsinfo_sector(unsigned char *s)
 	put32(s + 0x1FC, 0xAA550000u);   /* TrailSig */
 }
 
-int fat_format_limited(blk_dev_t *d, unsigned int limit_sectors)
+/* Format one FAT region.  `write_mbr` is set only for whole-disk formats;
+ * partition formats leave the MBR to the caller (the installer merges a
+ * preserved partition-4 entry). */
+static int fat_format_region(blk_dev_t *d, unsigned int part_start,
+			     unsigned int fs_sectors, int write_mbr,
+			     int is_floppy, const char *label,
+			     unsigned int *type_out)
 {
 	static unsigned char sec[SEC_SIZE];
 	static unsigned char fat_sec[SEC_SIZE];
 	static unsigned char zero[SEC_SIZE];
 	unsigned char *zbuf;
 	unsigned int zchunk, zpages;
-	unsigned int fs_sectors, part_start;
 	unsigned int type, spc, root_entries;
 	unsigned int reserved, num_fats = 2, sec_per_fat, root_dir_sectors;
 	unsigned int clusters, fat_start, root_start, data_start;
 	unsigned int media;
-	int is_floppy;
 	unsigned int i;
 	int rc = -1;
 
@@ -266,45 +284,7 @@ int fat_format_limited(blk_dev_t *d, unsigned int limit_sectors)
 		format_puts("format: no device\n");
 		return -1;
 	}
-	is_floppy = (d->kind == BLK_FLOPPY);
-
-	if (is_floppy) {
-		if (limit_sectors) {
-			format_puts("format: a floppy is always the full 1440 KiB\n");
-			return -1;
-		}
-		fs_sectors = 2880;
-		part_start = 0;
-		media = 0xF0;
-	} else {
-		unsigned int avail;
-
-		if (d->total_sectors < (2048 + 64)) {
-			format_puts("format: disk too small (");
-			format_putdec(d->total_sectors);
-			format_puts(" sectors)\n");
-			return -1;
-		}
-		part_start = 2048;
-		avail = d->total_sectors - part_start;
-		fs_sectors = avail;
-		if (limit_sectors) {
-			if (limit_sectors > avail) {
-				format_puts("format: size exceeds device (");
-				format_putdec(avail / 2048);
-				format_puts(" MiB available)\n");
-				return -1;
-			}
-			fs_sectors = limit_sectors;
-		}
-		if (fs_sectors < 64) {
-			format_puts("format: partition too small (");
-			format_putdec(fs_sectors);
-			format_puts(" sectors)\n");
-			return -1;
-		}
-		media = 0xF8;
-	}
+	media = is_floppy ? 0xF0 : 0xF8;
 
 	choose_layout(fs_sectors, &type, &spc, &root_entries);
 	reserved = (type == 32) ? 32 : 1;
@@ -333,13 +313,13 @@ int fat_format_limited(blk_dev_t *d, unsigned int limit_sectors)
 	format_puts("format: ");
 	format_puts(d->name);
 	format_puts(": ");
-	format_putdec(d->total_sectors);
+	format_putdec(fs_sectors);
 	format_puts(" sectors");
 	if (is_floppy) {
 		format_puts(" (1440 KiB)");
-	} else if (d->total_sectors >= 2048) {
+	} else if (fs_sectors >= 2048) {
 		format_puts(" (");
-		format_putdec(d->total_sectors / 2048);
+		format_putdec(fs_sectors / 2048);
 		format_puts(" MiB)");
 	}
 	format_puts(", FAT");
@@ -384,8 +364,8 @@ int fat_format_limited(blk_dev_t *d, unsigned int limit_sectors)
 		}
 	}
 
-	/* 1. MBR (IDE/SATA only). */
-	if (!is_floppy) {
+	/* 1. MBR (whole-disk formats only). */
+	if (write_mbr) {
 		unsigned char *e;
 		fmt_stage = "mbr";
 		zero_sector(sec);
@@ -405,7 +385,7 @@ int fat_format_limited(blk_dev_t *d, unsigned int limit_sectors)
 	/* 2. Reserved area + boot sector (+ FSInfo/backup for FAT32). */
 	fmt_stage = "reserved";
 	build_boot_sector(sec, type, spc, reserved, num_fats, root_entries,
-			  sec_per_fat, fs_sectors, part_start, media);
+			  sec_per_fat, fs_sectors, part_start, media, label);
 	if (write_zeros(d, part_start, reserved, zbuf, zchunk) != 0)
 		goto out;
 	fmt_stage = "boot sector";
@@ -447,6 +427,8 @@ int fat_format_limited(blk_dev_t *d, unsigned int limit_sectors)
 	}
 
 	rc = 0;
+	if (type_out)
+		*type_out = type;
 
 out:
 	if (zpages) {
@@ -458,6 +440,82 @@ out:
 		bkl_unlock();
 	}
 	return rc;
+}
+
+int fat_format_limited(blk_dev_t *d, unsigned int limit_sectors)
+{
+	unsigned int fs_sectors, part_start;
+	int is_floppy;
+
+	if (!d) {
+		format_puts("format: no device\n");
+		return -1;
+	}
+	is_floppy = (d->kind == BLK_FLOPPY);
+
+	if (is_floppy) {
+		if (limit_sectors) {
+			format_puts("format: a floppy is always the full 1440 KiB\n");
+			return -1;
+		}
+		fs_sectors = 2880;
+		part_start = 0;
+	} else {
+		unsigned int avail;
+
+		if (d->total_sectors < (2048 + 64)) {
+			format_puts("format: disk too small (");
+			format_putdec(d->total_sectors);
+			format_puts(" sectors)\n");
+			return -1;
+		}
+		part_start = 2048;
+		avail = d->total_sectors - part_start;
+		fs_sectors = avail;
+		if (limit_sectors) {
+			if (limit_sectors > avail) {
+				format_puts("format: size exceeds device (");
+				format_putdec(avail / 2048);
+				format_puts(" MiB available)\n");
+				return -1;
+			}
+			fs_sectors = limit_sectors;
+		}
+		if (fs_sectors < 64) {
+			format_puts("format: partition too small (");
+			format_putdec(fs_sectors);
+			format_puts(" sectors)\n");
+			return -1;
+		}
+	}
+
+	return fat_format_region(d, part_start, fs_sectors, !is_floppy,
+				 is_floppy, 0, 0);
+}
+
+int fat_format_partition(blk_dev_t *d, unsigned int part_lba,
+			 unsigned int sectors, const char *label,
+			 unsigned int *type_out)
+{
+	if (!d) {
+		format_puts("format: no device\n");
+		return -1;
+	}
+	if (d->kind == BLK_FLOPPY) {
+		format_puts("format: cannot format a floppy partition\n");
+		return -1;
+	}
+	if (part_lba == 0 || sectors < 64 ||
+	    part_lba > d->total_sectors ||
+	    sectors > d->total_sectors - part_lba) {
+		format_puts("format: partition range invalid (");
+		format_putdec(part_lba);
+		format_puts("+");
+		format_putdec(sectors);
+		format_puts(")\n");
+		return -1;
+	}
+	return fat_format_region(d, part_lba, sectors, 0, 0, label, type_out);
 }
 
 int fat_format(blk_dev_t *d)

@@ -23,9 +23,12 @@
 #define DATA_MAX   1400
 #define MAGIC_HDR  0x324E584Bu   /* "KXN2" (kernel + rootfs) */
 #define MAGIC_PAY  0x504E584Bu   /* "KXNP" (runtime pack replacement) */
+#define MAGIC_INST 0x3249584Bu   /* "KXI2" (persist kernel + rootfs) */
 #define MAGIC_DATA 0x444E584Bu   /* "KXND" */
 #define MAGIC_ACK  0x414E584Bu   /* "KXNA" */
-#define ACK_DONE   1
+#define ACK_DONE          1
+#define ACK_INSTALLED     3
+#define ACK_INSTALL_FAIL  4
 
 static uint32_t rd32(const unsigned char *p)
 {
@@ -108,7 +111,8 @@ int main(int argc, char **argv)
 	long ksize, psize = 0, size;
 	unsigned int offset = 0, sum = 0;
 	int fd, i, fails = 0;
-	int payload = 0;
+	int payload = 0, install = 0, installed = 0, install_failed = 0;
+	const char *install_target = 0;
 	struct sockaddr_in dst;
 
 	/* --payload: replace the command pack (/ramfs) instead of the kernel. */
@@ -123,6 +127,22 @@ int main(int argc, char **argv)
 		port = (unsigned int)strtoul(argv[3], NULL, 0);
 		kernel_path = argv[4];
 		entry = 0;
+	} else if (argc > 1 && strcmp(argv[1], "--install") == 0) {
+		/* Persist kernel + NBROOT1 rootfs image to a NebOS disk. */
+		if (argc != 8) {
+			fprintf(stderr,
+				"usage: %s --install <target|auto> <board-ip> "
+				"<port> <entry-hex> <kernel> <rootfs-image>\n",
+				argv[0]);
+			return 2;
+		}
+		install = 1;
+		install_target = argv[2];
+		ip = argv[3];
+		port = (unsigned int)strtoul(argv[4], NULL, 0);
+		entry = (unsigned int)strtoul(argv[5], NULL, 16);
+		kernel_path = argv[6];
+		pack_path = argv[7];
 	} else {
 		if (argc != 5 && argc != 6) {
 			fprintf(stderr,
@@ -178,16 +198,20 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	pkt = malloc(20 + DATA_MAX);
+	pkt = malloc(36 + DATA_MAX);
 	if (payload)
 		printf("netkexec: %s:%u, %ld bytes, command pack for /ramfs\n",
 		       ip, port, size);
+	else if (install)
+		printf("netkexec: %s:%u, persist to %s: kernel %ld + "
+		       "rootfs %ld bytes\n", ip, port, install_target,
+		       ksize, psize);
 	else
 		printf("netkexec: %s:%u, kernel %ld + rootfs %ld bytes, "
 		       "entry 0x%08x\n", ip, port, ksize, psize, entry);
 
 	/* Header first: the board answers with the first expected offset. */
-	wr32(pkt, payload ? MAGIC_PAY : MAGIC_HDR);
+	wr32(pkt, payload ? MAGIC_PAY : (install ? MAGIC_INST : MAGIC_HDR));
 	wr32(pkt + 4, entry);
 	if (payload) {
 		wr32(pkt + 8, (uint32_t)size);
@@ -196,12 +220,21 @@ int main(int argc, char **argv)
 		wr32(pkt + 8, (uint32_t)ksize);
 		wr32(pkt + 12, (uint32_t)psize);
 		wr32(pkt + 16, (uint32_t)sum);
+		if (install) {
+			size_t tl = strlen(install_target);
+
+			if (tl > 15)
+				tl = 15;
+			memset(pkt + 20, 0, 16);
+			memcpy(pkt + 20, install_target, tl);
+		}
 	}
 	for (i = 0; i < 20; i++) {
 		uint32_t status;
 		long ack;
 
-		if (send_packet(fd, &dst, pkt, payload ? 16 : 20) != 0) {
+		if (send_packet(fd, &dst, pkt,
+				payload ? 16 : (install ? 36 : 20)) != 0) {
 			perror("sendto");
 			return 1;
 		}
@@ -244,6 +277,17 @@ int main(int argc, char **argv)
 			continue;                  /* retransmit */
 		}
 		fails = 0;
+		if ((unsigned int)ack == (unsigned int)size &&
+		    status == ACK_INSTALLED) {
+			offset = (unsigned int)ack;
+			installed = 1;
+			break;
+		}
+		if ((unsigned int)ack == (unsigned int)size &&
+		    status == ACK_INSTALL_FAIL) {
+			install_failed = 1;
+			break;
+		}
 		if (status == ACK_DONE && (unsigned int)ack == (unsigned int)size) {
 			offset = (unsigned int)ack;
 			break;
@@ -257,7 +301,43 @@ int main(int argc, char **argv)
 	if (payload)
 		printf("\rnetkexec: 100%% (%ld bytes) - pack accepted, /ramfs replaced\n",
 		       size);
-	else
+	else if (install) {
+		uint32_t status = 0;
+		long ack;
+		int tries;
+
+		if (install_failed) {
+			fprintf(stderr, "netkexec: board reported install failure\n");
+			return 1;
+		}
+		printf("\rnetkexec: 100%% (%ld bytes) - board is writing the disk...\n",
+		       size);
+		fflush(stdout);
+		/* The board may still have an ACK_CONTINUE/ACK_DONE in flight
+		 * from the receive loop; drain those and wait for the final
+		 * install status. */
+		for (tries = 0; !installed && tries < 6; tries++) {
+			ack = wait_ack(fd, 10000, &status);
+			if (ack < 0)
+				break;
+			if (status == ACK_INSTALLED) {
+				installed = 1;
+				break;
+			}
+			if (status == ACK_INSTALL_FAIL) {
+				fprintf(stderr,
+					"netkexec: board reported install failure\n");
+				return 1;
+			}
+			/* ACK_CONTINUE, ACK_DONE or ACK_BADSUM: keep draining. */
+		}
+		if (!installed) {
+			fprintf(stderr, "netkexec: no install status from the board\n");
+			return 1;
+		}
+		printf("netkexec: installed to %s; board is jumping\n",
+		       install_target);
+	} else
 		printf("\rnetkexec: 100%% (%ld bytes) - kernel+rootfs accepted, board is jumping\n",
 		       size);
 	close(fd);

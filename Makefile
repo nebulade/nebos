@@ -66,7 +66,7 @@ EFI_LDFLAGS = -nostdlib -Wl,--subsystem,10 -Wl,-e,efi_main \
               -Wl,--image-base,0x0 -Wl,--dynamicbase \
               -Wl,--enable-reloc-section -Wl,--no-insert-timestamp
 
-.PHONY: all clean run run-smp run-floppy run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-ahci test-usb test-install run-serial floppy usb uefi run-uefi test-uefi flash dev net-dev cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-font test-font-asan test-touchpad test-chat test-chat-e2e fonts kernel-dev kernel-net-dev rootfs
+.PHONY: all clean run run-smp run-floppy run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-ahci test-usb test-install run-serial floppy usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-font test-font-asan test-touchpad test-chat test-chat-e2e fonts kernel-dev kernel-net-dev rootfs
 
 all: floppy.img usb.img final.bin root.img image.bin
 
@@ -257,7 +257,7 @@ r8168.o: r8168.c r8168.h netdev.h io.h mm.h paging.h pci.h process.h serial.h ti
 e1000e.o: e1000e.c e1000e.h io.h mm.h netdev.h paging.h pci.h process.h serial.h timer.h
 	$(CC) $(CFLAGS) -Oz -o $@ $<
 
-netkexec.o: netkexec.c netkexec.h io.h kexec.h net.h netcore.h netdev.h tcp.h timer.h
+netkexec.o: netkexec.c netkexec.h install.h io.h kexec.h net.h netcore.h netdev.h rootfs.h tcp.h timer.h
 	$(CC) $(CFLAGS) -o $@ $<
 
 netlog.o: netlog.c netlog.h net.h netcore.h netdev.h tcp.h timer.h
@@ -305,7 +305,7 @@ fatformat.o: fatformat.c fatformat.h blkdev.h io.h mm.h sched.h
 format.o: format.c blkdev.h disk.h fatformat.h io.h process.h sched.h vga.h vfs.h
 	$(CC) $(CFLAGS) -Os -o $@ $<
 
-install.o: install.c blkdev.h fatformat.h io.h mm.h process.h sched.h serial.h vga.h vfs.h
+install.o: install.c install.h blkdev.h fatdetect.h fatformat.h io.h mm.h process.h ramfs.h rootfs.h sched.h serial.h vga.h vfs.h
 	$(CC) $(CFLAGS) -Os -o $@ $<
 
 usbmsc.o: usbmsc.c usbmsc.h blkdev.h io.h serial.h timer.h usb.h
@@ -445,14 +445,9 @@ kernel.bin: kernel.elf
 # 62 = kernel_sectors field (0x3E)
 # 64 = kernel_lba field (0x40, word; LBA 64 fits in the low byte)
 # 66 = pack_lba field (0x42, dword; rootfs image LBA)
-# 26/28/32 = BPB: heads (0x1A, word), hidden sectors (0x1C, dword),
-#            total sectors 32-bit (0x20, dword)
 KERNEL_SECTORS_OFFSET = 62
 BOOT_SECTOR_START_OFFSET = 64
 PACK_LBA_OFFSET = 66
-BPB_HEADS_OFFSET = 26
-BPB_HIDDEN_OFFSET = 28
-BPB_TOTAL_OFFSET = 32
 
 # USB rootfs partition (type 0x7F) and UEFI ESP (type 0xEF).  Partition 1
 # has room for a 512 KB kernel; the rootfs starts after it at LBA 1088.
@@ -496,9 +491,6 @@ usb.img: mbr.bin boot.bin kernel.bin cmds.img
 	$(call patch16,$@.boot.tmp,$$SECTORS,$(KERNEL_SECTORS_OFFSET)); \
 	printf '\x40' | dd of=$@.boot.tmp bs=1 seek=$(BOOT_SECTOR_START_OFFSET) conv=notrunc 2>/dev/null; \
 	$(call patch32,$@.boot.tmp,$(ROOTFS_LBA),$(PACK_LBA_OFFSET)); \
-	printf '\xff\x00' | dd of=$@.boot.tmp bs=1 seek=$(BPB_HEADS_OFFSET) conv=notrunc 2>/dev/null; \
-	printf '\x3f\x00\x00\x00' | dd of=$@.boot.tmp bs=1 seek=$(BPB_HIDDEN_OFFSET) conv=notrunc 2>/dev/null; \
-	printf '\x00\x04\x00\x00' | dd of=$@.boot.tmp bs=1 seek=$(BPB_TOTAL_OFFSET) conv=notrunc 2>/dev/null; \
 	cat mbr.bin > $@; \
 	dd if=/dev/zero bs=512 count=62 2>/dev/null >> $@; \
 	cat $@.boot.tmp kernel.bin >> $@; \
@@ -564,12 +556,8 @@ esp.img: BOOTX64.EFI
 
 usb-efi.img: usb.img esp.img
 	cp usb.img $@
-	# The legacy partition is a raw kernel blob with a FAT16-looking BPB (the
-	# BIOS only needs the boot sector and LBA 64).  UEFI firmware scans FAT
-	# partitions and would mount it as a volume, writing FAT/root pages over
-	# the kernel at LBA 64.  Clear BPB FATSize16 so the firmware rejects the
-	# fake volume; boot.S and the BIOS never read that field.
-	printf '\x00\x00' | dd of=$@ bs=1 seek=$$((63 * 512 + 0x16)) conv=notrunc 2>/dev/null
+	# The legacy partition is a raw kernel blob with a deliberately empty
+	# BPB (boot.S), so neither UEFI firmware nor VFS mistakes it for FAT.
 	# Partition 3: ESP at LBA 18432, type 0xEF, 8 MB (partition 2 is the
 	# rootfs at LBA 1088 written by usb.img).
 	printf '\x00\xfe\xff\xff\xef\xfe\xff\xff\x00\x48\x00\x00\x00\x40\x00\x00' | \
@@ -1005,6 +993,10 @@ PACK_FILES = $(foreach f,$(UCMDS),bin/$(patsubst ucmd_%,%,$(f))=$(f).elf) \
              bin/gallery.app=gallery.elf \
              $(foreach f,$(FONT_FILES),$(f)=$(f))
 
+# `install self` reads the flat kernel from the full pack.  The lite/floppy
+# pack deliberately omits it (no room on a 1.44 MB disk).
+PACK_INSTALL_FILES = install/kernel.bin=kernel.bin
+
 # WiFi firmware for the Intel 7265D/3165 (iwl_trans.c).  Taken from the
 # host's linux-firmware; a machine without it still builds, the pack then
 # simply has no firmware/ entry and `wifi` reports it missing.
@@ -1028,8 +1020,8 @@ $(info note: $(WIFI_FW_NAME) not found; building the pack without WiFi firmware)
 endif
 
 cmds.pack: $(addsuffix .elf,$(UCMDS)) hello.elf browser.elf gallery.elf \
-           $(FONT_FILES) $(WIFI_FW_FILE) mkpack
-	./mkpack $@ $(PACK_FILES) $(PACK_FW_FILES)
+           $(FONT_FILES) $(WIFI_FW_FILE) kernel.bin mkpack
+	./mkpack $@ $(PACK_FILES) $(PACK_INSTALL_FILES) $(PACK_FW_FILES)
 
 # The floppy images cannot hold the ~1 MB firmware: they get the same pack
 # without firmware/*.
@@ -1064,6 +1056,11 @@ mkrootfs: mkrootfs.c rootfs.h
 # cmds.img is the 8 MB image flashed into the USB rootfs partition.
 rootfs.bin: cmds_lite_gz.bin mkrootfs
 	./mkrootfs $@ cmds_lite_gz.bin
+
+# Full NBROOT1 image (header + gzip pack, no partition padding) for the
+# network install path.  `install self` uses the retained boot image instead.
+rootfs-full.bin: cmds_pack_gz.bin mkrootfs
+	./mkrootfs $@ cmds_pack_gz.bin
 
 rootfs: cmds.img
 
@@ -1334,5 +1331,15 @@ kernel-net-dev: kernel.bin netkexec_send
 	echo "Sending kernel.bin only (entry 0x$$entry) to $(BOARD_IP):$(NETKEXEC_PORT)..."; \
 	./netkexec_send $(BOARD_IP) $(NETKEXEC_PORT) 0x$$entry kernel.bin
 
+# Persistent update: write P1/P2 on the target disk (P4/data is untouched),
+# then jump into the new kernel.  TARGET=auto picks the only non-USB NebOS
+# disk; use NETINSTALL_TARGET=mmc0/sata0/... to override.
+NETINSTALL_TARGET ?= auto
+net-install: kernel.bin rootfs-full.bin netkexec_send
+	@entry=$$(nm kernel.elf | awk '/ T kernel_entry$$/{print $$1}'); \
+	if [ -z "$$entry" ]; then echo "error: kernel_entry symbol not found"; exit 1; fi; \
+	echo "Persisting kernel.bin + rootfs-full.bin to $(NETINSTALL_TARGET) on $(BOARD_IP):$(NETKEXEC_PORT)..."; \
+	./netkexec_send --install $(NETINSTALL_TARGET) $(BOARD_IP) $(NETKEXEC_PORT) 0x$$entry kernel.bin rootfs-full.bin
+
 clean:
-	rm -f boot.o vesa_stage.o entry.o kernel.o timer.o switch.o sched.o process.o mm.o kmalloc.o paging.o elf.o tss.o syscall.o sys_wm.o syscall_stub.o screen.o io.o tty.o rtc.o terminal.o wm.o hello.o reboot.o poweroff.o fat.o disk.o serial.o serial_ring_buf.o serial_loop.o vga.o blit.o cpu.o thermal.o it87.o tpec.o ec.o cros_ec.o power_src.o power.o vga_copy.o gfxbench.o gpu.o ati.o cirrus.o intel.o nvidia.o nv50.o radeon.o mtrr.o font_8x8.o font_8x16.o fbtext.o gfx.o display.o mouse.o i2c.o touchpad.o touchpad_gesture.o uhci.o ohci.o ehci.o xhci.o asix.o rndis.o usb.o usbmsc.o usbhid.o lsusb.o panic.o bootcon.o blkdev.o sdhci.o ata.o ahci.o fatdetect.o fatformat.o format.o install.o vfs.o sys_fs.o sys_info.o sys_mem.o inflate.o idle.o kexec.o kexec_tramp.o dbg.o lspci.o peek.o ne2000.o r8168.o e1000e.o netdev.o net.o netcore.o netkexec.o netlog.o dhcp.o dns.o ntp.o tcp.o acpi.o lapic.o smp.o ap_tramp.o ap_tramp.elf ap_tramp.bin ap_tramp_embed.o mbr.o boot.elf kernel.elf mbr.elf boot.bin mbr.bin kernel.bin boot.bin.tmp boot.bin.patched image.bin floppy.img usb.img final.bin root.img hello.elf cmds.pack cmds_pack_gz.bin cmds-lite.pack cmds_lite_gz.bin firmware/*.ucode cmds_pack.o rootfs.bin cmds.img mkrootfs ramfs.o share.o payload.o mkpack uwm_lib.o ngui.o img.o img_mem.o img_blit.o img_png.o img_bmp.o img_gif.o img_jpeg.o img_tga.o img_pnm.o img_ico.o img_pam.o img_gif_anim.o img_file.o browser.o browser_html.o uhttp.o browser.elf img_test img_test_asan *.boot.tmp $(addsuffix .o,$(UCMDS)) $(addsuffix .elf,$(UCMDS)) gallery.o gallery.elf $(TLSLIB_OBJS) tls_test kexec_send netkexec_send netmonitor BOOTX64.EFI esp.img usb-efi.img efi/main.o efi/payload.o efi/tramp.o efi/tramp.elf efi/tramp.bin efi/efi_entry.h libc.a libc/*.o malloc_test format_test math_test div64_test setjmp_test mujs_test js_browser.o $(MUJS_DIR)/mujs.o ufont.o ufont_ttf.o ufont_draw.o ufont_file.o ufont_test ufont_test_asan touchpad_gesture_test ujson_test uhttp_cookie_test chat_login_test chat_login.o ujson.o uhttp_cookie.o iwl_trans.o iwl_mvm.o wifi.o ccmp.o ccmp_test wpa.o wpa_crypto.o wpa_test
+	rm -f boot.o vesa_stage.o entry.o kernel.o timer.o switch.o sched.o process.o mm.o kmalloc.o paging.o elf.o tss.o syscall.o sys_wm.o syscall_stub.o screen.o io.o tty.o rtc.o terminal.o wm.o hello.o reboot.o poweroff.o fat.o disk.o serial.o serial_ring_buf.o serial_loop.o vga.o blit.o cpu.o thermal.o it87.o tpec.o ec.o cros_ec.o power_src.o power.o vga_copy.o gfxbench.o gpu.o ati.o cirrus.o intel.o nvidia.o nv50.o radeon.o mtrr.o font_8x8.o font_8x16.o fbtext.o gfx.o display.o mouse.o i2c.o touchpad.o touchpad_gesture.o uhci.o ohci.o ehci.o xhci.o asix.o rndis.o usb.o usbmsc.o usbhid.o lsusb.o panic.o bootcon.o blkdev.o sdhci.o ata.o ahci.o fatdetect.o fatformat.o format.o install.o vfs.o sys_fs.o sys_info.o sys_mem.o inflate.o idle.o kexec.o kexec_tramp.o dbg.o lspci.o peek.o ne2000.o r8168.o e1000e.o netdev.o net.o netcore.o netkexec.o netlog.o dhcp.o dns.o ntp.o tcp.o acpi.o lapic.o smp.o ap_tramp.o ap_tramp.elf ap_tramp.bin ap_tramp_embed.o mbr.o boot.elf kernel.elf mbr.elf boot.bin mbr.bin kernel.bin boot.bin.tmp boot.bin.patched image.bin floppy.img usb.img final.bin root.img hello.elf cmds.pack cmds_pack_gz.bin cmds-lite.pack cmds_lite_gz.bin firmware/*.ucode cmds_pack.o rootfs.bin rootfs-full.bin cmds.img mkrootfs ramfs.o share.o payload.o mkpack uwm_lib.o ngui.o img.o img_mem.o img_blit.o img_png.o img_bmp.o img_gif.o img_jpeg.o img_tga.o img_pnm.o img_ico.o img_pam.o img_gif_anim.o img_file.o browser.o browser_html.o uhttp.o browser.elf img_test img_test_asan *.boot.tmp $(addsuffix .o,$(UCMDS)) $(addsuffix .elf,$(UCMDS)) gallery.o gallery.elf $(TLSLIB_OBJS) tls_test kexec_send netkexec_send netmonitor BOOTX64.EFI esp.img usb-efi.img efi/main.o efi/payload.o efi/tramp.o efi/tramp.elf efi/tramp.bin efi/efi_entry.h libc.a libc/*.o malloc_test format_test math_test div64_test setjmp_test mujs_test js_browser.o $(MUJS_DIR)/mujs.o ufont.o ufont_ttf.o ufont_draw.o ufont_file.o ufont_test ufont_test_asan touchpad_gesture_test ujson_test uhttp_cookie_test chat_login_test chat_login.o ujson.o uhttp_cookie.o iwl_trans.o iwl_mvm.o wifi.o ccmp.o ccmp_test wpa.o wpa_crypto.o wpa_test

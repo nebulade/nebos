@@ -526,6 +526,136 @@ static void copy_trampoline(void)
 	com1_puts("\n");
 }
 
+/* ---- disk boot image ---------------------------------------------------- */
+
+static UINT8 io_buf[512] __attribute__((aligned(4096)));
+
+static UINT32 rd16(const UINT8 *p)
+{
+	return (UINT32)p[0] | ((UINT32)p[1] << 8);
+}
+
+static UINT32 rd32(const UINT8 *p)
+{
+	return (UINT32)p[0] | ((UINT32)p[1] << 8) |
+	       ((UINT32)p[2] << 16) | ((UINT32)p[3] << 24);
+}
+
+static int disk_read(EFI_BLOCK_IO_PROTOCOL *bio, UINT64 lba, void *buf,
+		     UINT32 bytes)
+{
+	if (!bio || !bio->Media || !bytes || (bytes & 511u))
+		return -1;
+	if (bio->Media->BlockSize != 512)
+		return -1;
+	if (lba > bio->Media->LastBlock)
+		return -1;
+	if ((UINT64)(bytes / 512u) > bio->Media->LastBlock - lba + 1)
+		return -1;
+	if (bio->ReadBlocks(bio, bio->Media->MediaId, lba, bytes, buf))
+		return -1;
+	return 0;
+}
+
+/* The ESP is a partition; the kernel and rootfs live at absolute disk LBAs,
+ * so strip the HD node and locate the parent whole-disk Block I/O handle. */
+static EFI_BLOCK_IO_PROTOCOL *disk_block_io(EFI_HANDLE image,
+					    EFI_BOOT_SERVICES *bs)
+{
+	static UINT8 path[512];
+	EFI_LOADED_IMAGE_PROTOCOL *li = 0;
+	EFI_DEVICE_PATH_PROTOCOL *dp = 0, *p, *last = 0, *tp;
+	EFI_BLOCK_IO_PROTOCOL *bio = 0;
+	EFI_HANDLE handle = 0;
+	UINTN len = 0, total = 0;
+	UINT32 i;
+	EFI_STATUS st;
+
+	if (bs->HandleProtocol(image, (EFI_GUID *)&efi_loaded_image_guid,
+			       (void **)&li) || !li || !li->DeviceHandle)
+		return 0;
+	if (bs->HandleProtocol(li->DeviceHandle,
+			       (EFI_GUID *)&efi_device_path_guid,
+			       (void **)&dp) || !dp)
+		return 0;
+
+	p = dp;
+	for (;;) {
+		UINTN nl = (UINTN)p->Length[0] | ((UINTN)p->Length[1] << 8);
+
+		if (p->Type == 0x7F && p->SubType == 0xFF)
+			break;
+		if (nl < 4 || total + nl > sizeof(path))
+			return 0;
+		last = p;
+		total += nl;
+		p = (EFI_DEVICE_PATH_PROTOCOL *)((UINT8 *)p + nl);
+	}
+	if (!last || last->Type != 0x04 || last->SubType != 0x01)
+		return 0;
+
+	len = (UINTN)((UINT8 *)last - (UINT8 *)dp);
+	if (len + 4 > sizeof(path))
+		return 0;
+	for (i = 0; i < len; i++)
+		path[i] = ((UINT8 *)dp)[i];
+	path[len] = 0x7F;
+	path[len + 1] = 0xFF;
+	path[len + 2] = 4;
+	path[len + 3] = 0;
+
+	tp = (EFI_DEVICE_PATH_PROTOCOL *)path;
+	st = bs->LocateDevicePath((EFI_GUID *)&efi_block_io_guid, &tp, &handle);
+	if (st || !handle)
+		return 0;
+	if (bs->HandleProtocol(handle, (EFI_GUID *)&efi_block_io_guid,
+			       (void **)&bio) || !bio || !bio->Media)
+		return 0;
+	if (bio->Media->LogicalPartition || bio->Media->BlockSize != 512)
+		return 0;
+	return bio;
+}
+
+/* Read P1's boot sector and P2's NBROOT1 header.  Returns the kernel size in
+ * bytes and the pack size, or 0 when this is not a NebOS layout. */
+static int disk_sizes(EFI_BLOCK_IO_PROTOCOL *bio, UINT32 *kernel_lba,
+		      UINT32 *kernel_bytes, UINT32 *pack_lba,
+		      UINT32 *pack_bytes)
+{
+	UINT32 ks, kl, pl, pb;
+
+	if (disk_read(bio, 63, io_buf, 512) != 0)
+		return 0;
+	if (io_buf[510] != 0x55 || io_buf[511] != 0xAA)
+		return 0;
+	if (io_buf[3] != 'N' || io_buf[4] != 'E' || io_buf[5] != 'B' ||
+	    io_buf[6] != 'O' || io_buf[7] != 'S')
+		return 0;
+	ks = rd16(io_buf + 0x3E);
+	kl = rd16(io_buf + 0x40);
+	pl = rd32(io_buf + 0x42);
+	if (!ks || kl < 1 || pl <= kl || kl + ks > pl)
+		return 0;
+	if ((UINT64)ks * 512u > KERNEL_MAX)
+		return 0;
+
+	if (disk_read(bio, pl, io_buf, 512) != 0)
+		return 0;
+	if (io_buf[0] != 'N' || io_buf[1] != 'B' || io_buf[2] != 'R' ||
+	    io_buf[3] != 'O' || io_buf[4] != 'O' || io_buf[5] != 'T' ||
+	    io_buf[6] != '1' || rd32(io_buf + 8) != 1)
+		return 0;
+	pb = rd32(io_buf + 12);
+	if (!pb || pb > 0x800000u || !(rd32(io_buf + 20) & 0x1u))
+		return 0;
+
+	*kernel_lba = kl;
+	*kernel_bytes = ks * 512u;
+	*pack_lba = pl;
+	*pack_bytes = pb;
+	return 1;
+}
+
 /* ---- entry ------------------------------------------------------------- */
 
 EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
@@ -539,8 +669,12 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	UINTN map_size, map_key = 0, desc_size = 0;
 	UINT32 desc_ver = 0;
 	UINT32 rsdp;
-	UINT32 kernel_size;
-	UINT32 pack_addr = 0, pack_size;
+	EFI_BLOCK_IO_PROTOCOL *bio;
+	UINT32 kernel_size, pack_size;
+	UINT32 embed_ksize, embed_psize, disk_ksize = 0, disk_psize = 0;
+	UINT32 disk_kl = 0, disk_pl = 0, alloc_ksize, alloc_psize;
+	UINT32 pack_addr = 0;
+	int disk_ok = 0, from_disk = 0;
 	UINTN pages, i, tries;
 	EFI_STATUS status;
 
@@ -553,16 +687,20 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 
 	bs->SetWatchdogTimer(0, 0, 0, 0);
 
-	kernel_size = (UINT32)(kernel_image_end - kernel_image_start);
-	if (kernel_size == 0 || kernel_size > KERNEL_MAX)
+	embed_ksize = (UINT32)(kernel_image_end - kernel_image_start);
+	embed_psize = (UINT32)(pack_image_end - pack_image_start);
+	if (embed_ksize == 0 || embed_ksize > KERNEL_MAX)
 		fail_before(st, "kernel image size invalid");
-	pack_size = (UINT32)(pack_image_end - pack_image_start);
-	com1_puts("nebos-efi: kernel ");
-	com1_dec(kernel_size);
+	if (embed_psize == 0 || embed_psize > 0x400000u)
+		fail_before(st, "rootfs image size invalid");
+	kernel_size = embed_ksize;
+	pack_size = embed_psize;
+	com1_puts("nebos-efi: embedded kernel ");
+	com1_dec(embed_ksize);
 	com1_puts(" bytes, entry 0x");
 	com1_hex((UINT64)KERNEL_ENTRY, 8);
 	com1_puts(", rootfs ");
-	com1_dec(pack_size);
+	com1_dec(embed_psize);
 	com1_puts(" bytes\n");
 
 	/* Video: prefer BGRX (the byte order the kernel's shadow buffer uses);
@@ -599,38 +737,82 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		com1_puts("\n");
 	}
 
+	/* Prefer the installed P1/P2 image so persistent updates and `install`
+	 * take effect for both boot paths.  A missing/corrupt disk image falls
+	 * back to the kernel/rootfs embedded in BOOTX64.EFI. */
+	bio = disk_block_io(image, bs);
+	if (bio && disk_sizes(bio, &disk_kl, &disk_ksize, &disk_pl,
+			      &disk_psize)) {
+		disk_ok = 1;
+		com1_puts("nebos-efi: disk image: kernel ");
+		com1_dec(disk_ksize);
+		com1_puts(" bytes at lba ");
+		com1_dec(disk_kl);
+		com1_puts(", rootfs ");
+		com1_dec(disk_psize);
+		com1_puts(" bytes at lba ");
+		com1_dec(disk_pl);
+		com1_puts("\n");
+	} else {
+		com1_puts("nebos-efi: no usable disk image; using embedded\n");
+	}
+
+	alloc_ksize = disk_ok && disk_ksize > embed_ksize ?
+		      disk_ksize : embed_ksize;
+	alloc_psize = disk_ok && disk_psize > embed_psize ?
+		      disk_psize : embed_psize;
+	alloc_psize = (alloc_psize + 511u) & ~511u;
+
 	/* Stage the kernel below 4 GB; the low-memory trampoline copies it to
 	 * 0x7E00 after ExitBootServices, when low memory is ours. */
-	pages = (kernel_size + PAGE_SIZE_ - 1) / PAGE_SIZE_;
+	pages = (alloc_ksize + PAGE_SIZE_ - 1) / PAGE_SIZE_;
 	status = bs->AllocatePages(EFI_ALLOCATE_MAX_ADDRESS, EFI_LOADER_DATA,
 				   pages, &staging);
 	if (status || staging > 0xFFFFFFFFull || staging < 0x100000ull ||
-	    staging + kernel_size > 0x100000000ull)
+	    staging + alloc_ksize > 0x100000000ull)
 		fail_before(st, "cannot allocate kernel staging buffer");
-	for (i = 0; i < kernel_size; i++)
-		((UINT8 *)(UINTN)staging)[i] = kernel_image_start[i];
-	com1_puts("nebos-efi: staged at 0x");
-	com1_hex(staging, 8);
-	com1_puts("\n");
 
 	/* Rootfs pack: allocate a writable loader-data buffer below the
 	 * kernel's 512 MB identity window (and above the low 1 MB it
-	 * reserves) and copy the embedded image into it while boot services
-	 * are still available.  It must be below MAX_PHYS: the kernel only
+	 * reserves).  It must be below MAX_PHYS: the kernel only
 	 * identity-maps that much and ramfs_init() reads it after paging is
 	 * enabled. */
-	if (pack_size == 0 || pack_size > 0x400000u)
-		fail_before(st, "rootfs image size invalid");
-	pages = (pack_size + PAGE_SIZE_ - 1) / PAGE_SIZE_;
+	pages = (alloc_psize + PAGE_SIZE_ - 1) / PAGE_SIZE_;
 	pack_buf = MAX_PHYS;
 	status = bs->AllocatePages(EFI_ALLOCATE_MAX_ADDRESS, EFI_LOADER_DATA,
 				   pages, &pack_buf);
 	if (status || pack_buf < 0x100000ull ||
-	    pack_buf + pack_size > MAX_PHYS)
+	    pack_buf + alloc_psize > MAX_PHYS)
 		fail_before(st, "cannot allocate rootfs buffer");
-	for (i = 0; i < pack_size; i++)
-		((UINT8 *)(UINTN)pack_buf)[i] = pack_image_start[i];
-	com1_puts("nebos-efi: rootfs staged at 0x");
+
+	if (disk_ok) {
+		UINT32 pread = (disk_psize + 511u) & ~511u;
+
+		if (disk_read(bio, disk_kl, (void *)(UINTN)staging,
+			      disk_ksize) == 0 &&
+		    pread <= alloc_psize &&
+		    disk_read(bio, disk_pl + 1u, (void *)(UINTN)pack_buf,
+			      pread) == 0) {
+			kernel_size = disk_ksize;
+			pack_size = disk_psize;
+			from_disk = 1;
+			com1_puts("nebos-efi: kernel + rootfs loaded from disk\n");
+		} else {
+			com1_puts("nebos-efi: disk read failed; using embedded\n");
+		}
+	}
+	if (!from_disk) {
+		for (i = 0; i < embed_ksize; i++)
+			((UINT8 *)(UINTN)staging)[i] = kernel_image_start[i];
+		for (i = 0; i < embed_psize; i++)
+			((UINT8 *)(UINTN)pack_buf)[i] = pack_image_start[i];
+		kernel_size = embed_ksize;
+		pack_size = embed_psize;
+		com1_puts("nebos-efi: using embedded kernel + rootfs\n");
+	}
+	com1_puts("nebos-efi: staged at 0x");
+	com1_hex(staging, 8);
+	com1_puts(", rootfs at 0x");
 	com1_hex(pack_buf, 8);
 	com1_puts("\n");
 

@@ -172,7 +172,8 @@
 					<tr><td><code>make rootfs</code></td><td>Rebuild <code>cmds.img</code> only.</td></tr>
 					<tr><td><code>make nowm</code></td><td>Diagnostic kernel with the WM disabled; the boot console stays visible.</td></tr>
 					<tr><td><code>make dev</code> / <code>kernel-dev</code></td><td>Serial reload of kernel + rootfs, or kernel only (keep the running rootfs).</td></tr>
-					<tr><td><code>make net-dev</code> / <code>kernel-net-dev</code></td><td>Network reload of kernel + rootfs, or kernel only.</td></tr>
+					<tr><td><code>make net-dev</code> / <code>kernel-net-dev</code></td><td>RAM-only network reload of kernel + rootfs, or kernel only.</td></tr>
+					<tr><td><code>make net-install</code></td><td>Persist kernel + full rootfs to P1/P2 over UDP, keeping <code>/data</code>; <code>NETINSTALL_TARGET=auto</code> selects the internal NebOS disk.</td></tr>
 					<tr><td><code>make cmds-dev</code> / <code>net-cmds</code></td><td>Replace <code>/ramfs</code> at runtime over serial or UDP.</td></tr>
 					<tr><td><code>make monitor</code> / <code>netmon</code></td><td>Open the serial console, or listen to the UDP console mirror.</td></tr>
 					<tr><td><code>make flash</code></td><td>Write the dual-boot image to a USB stick (needs mingw and prompts for the device).</td></tr>
@@ -231,9 +232,22 @@
 			every datagram with the next expected offset and verifies a 32-bit
 			checksum before jumping.
 		</p>
-		<pre><code>make net-dev                    # kernel + rootfs to 192.168.178.240
+		<p>
+			<code>make net-install</code> uses <code>KXI2</code> instead. It
+			sends the kernel plus a full <code>NBROOT1</code> rootfs image
+			(<code>rootfs-full.bin</code>) and a 16-byte target name; the board
+			writes P2, the P1 kernel, patches the exact
+			<code>kernel_sectors</code>, verifies the result, acks
+			<code>ACK_INSTALLED</code> and jumps. It never touches P4
+			(<code>/data</code>) or the MBR, so it is the persistent counterpart
+			to the RAM-only <code>net-dev</code>. <code>NETINSTALL_TARGET=auto</code>
+			selects the only non-USB NebOS disk.
+		</p>
+		<pre><code>make net-dev                    # RAM-only kernel + rootfs to 192.168.178.240
 make net-dev BOARD_IP=192.168.178.42
 make kernel-net-dev             # kernel only; keep the rootfs
+make net-install                # persist kernel + full rootfs, keep /data
+make net-install NETINSTALL_TARGET=sata0
 make net-cmds                   # replace /ramfs only</code></pre>
 		<p>
 			The board must be idle at a shell prompt. The WM loop answers

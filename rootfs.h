@@ -22,6 +22,13 @@
 #define ROOTFS_HDR_SIZE      512u
 #define ROOTFS_PACK_OFFSET   512u
 
+/* Installed image geometry (sector numbers are absolute disk LBAs). */
+#define NEBOS_BOOT_LBA       63u
+#define NEBOS_KERNEL_LBA     64u
+#define ROOTFS_LBA           1088u
+#define ROOTFS_SECTORS       16384u
+#define NEBOS_DATA_LBA       34816u
+
 struct rootfs_hdr {
 	char magic[8];
 	unsigned int version;

@@ -14,27 +14,13 @@ _start:
 	.byte 0xEB
 	.byte loader_start - _start - 2
 	.byte 0x90
-	/* ---- BPB (BIOS Parameter Block) ---- */
+	/* OEM name, then a deliberately empty BPB.  This sector is not a FAT
+	 * volume: the old FAT-shaped BPB made VFS mount the raw kernel
+	 * partition as a fake FAT32 volume, and UEFI firmware tried to mount
+	 * it.  The BIOS only needs the fields below (kernel_sectors at 0x3E,
+	 * kernel_lba, pack_lba), so bytes 0x0B..0x3D stay zero. */
 	.ascii "NEBOS   "        /* OEM name */
-	.word 512                /* bytes per sector */
-	.byte 4                  /* sectors per cluster */
-	.word 1                  /* reserved sectors */
-	.byte 2                  /* number of FATs */
-	.word 512                /* root entries */
-	.word 0                  /* total sectors 16-bit (use 32-bit) */
-	.byte 0xF8               /* media descriptor (hard disk) */
-	.word 128                /* sectors per FAT */
-	.word 63                 /* sectors per track */
-	.word 128                /* number of heads */
-	.long 0                  /* hidden sectors */
-	.long 131072             /* total sectors 32-bit */
-	/* ---- Extended BPB ---- */
-	.byte 0x80               /* drive number */
-	.byte 0x00               /* reserved */
-	.byte 0x29               /* boot signature */
-	.long 0x12345678         /* volume ID */
-	.ascii "NEBOS      "     /* volume label */
-	.ascii "FAT16   "        /* filesystem type */
+	.space 0x3E - 0x0B, 0
 
 	.org 0x3E
 kernel_sectors:

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Storage &amp; Filesystems | NebOS Architecture</title>
-<meta name="description" content="NebOS filesystems: the VFS fs_ops layer, FAT12/16/32, the command-pack ramfs pipeline, the writable /share filesystem and the WebDAV view of the VFS.">
+<meta name="description" content="NebOS filesystems: the VFS fs_ops layer, FAT12/16/32, the command-pack ramfs pipeline, the writable /share and persistent /data filesystems, and the WebDAV view of the VFS.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -38,12 +38,15 @@
 			The kernel keeps filesystem policy thin: a mount table and an
 			<code>fs_ops</code> vtable. FAT provides persistent read/write storage,
 			the command-pack ramfs is a read-only system image, and
-			<code>/share</code> is a writable RAM filesystem for network uploads.
+			<code>/share</code> is a writable RAM filesystem for network uploads;
+			an installed disk adds a persistent FAT data volume at
+			<code>/data</code>.
 		</p>
 		<div class="meta">
 			<span class="pill">FAT12/16/32</span>
 			<span class="pill">read-only ramfs</span>
 			<span class="pill">/share · 16 MB</span>
+			<span class="pill">/data · persistent</span>
 			<span class="pill">WebDAV</span>
 		</div>
 	</div>
@@ -55,6 +58,7 @@
 			<li><a href="#fat">FAT</a></li>
 			<li><a href="#ramfs">ramfs &amp; the command pack</a></li>
 			<li><a href="#share">/share</a></li>
+			<li><a href="#data">/data</a></li>
 			<li><a href="#sysfs">File service ABI</a></li>
 			<li><a href="#webdav">WebDAV</a></li>
 			<li><a href="#capacity">Capacity chart</a></li>
@@ -255,7 +259,9 @@
 					<tr><td><code>cmds_pack_gz.bin</code></td><td>gzip</td><td>Compressed pack; <code>libdeflate-gzip -12</code> when available.</td></tr>
 					<tr><td><code>rootfs.bin</code></td><td><code>NBROOT1</code> + gzip</td><td>Floppy append (header + pack).</td></tr>
 					<tr><td><code>cmds.img</code></td><td><code>NBROOT1</code> padded to 8 MB</td><td>USB rootfs partition image.</td></tr>
+					<tr><td><code>rootfs-full.bin</code></td><td><code>NBROOT1</code> + full gzip</td><td>Network persistent-install payload.</td></tr>
 					<tr><td><code>/share</code></td><td>RAM entries</td><td>Writable upload target; not part of the pack.</td></tr>
+					<tr><td><code>/data</code></td><td>FAT32/16, label <code>NEBOSDATA</code></td><td>Partition 4 on the installed disk; persistent user files.</td></tr>
 				</tbody>
 			</table>
 		</div>
@@ -283,6 +289,26 @@
 			<li><strong>Volatile.</strong> A reboot or kexec starts empty.</li>
 			<li><strong>Mount point.</strong> <code>/share</code>, listed by <code>ls /</code> and visible in <code>files</code>.</li>
 			<li><strong>Writable by anyone on the LAN.</strong> The WebDAV server has no authentication.</li>
+		</ul>
+	</section>
+
+	<section id="data">
+		<h2>/data</h2>
+		<p>
+			The installer creates a fourth partition after the 8 MB ESP and
+			formats it as FAT with the label <code>NEBOSDATA</code>. It fills
+			the rest of the disk and is mounted at <code>/data</code>; the VFS
+			recognises the label in the FAT boot sector, not the device name, so
+			the path is stable on <code>mmc0</code>, <code>sata0</code> or
+			<code>ide0</code>.
+		</p>
+		<ul>
+			<li><strong>Persistent.</strong> A reinstall or <code>install &lt;target&gt; self</code> replaces the OS partitions (P1 kernel, P2 rootfs pack, P3 ESP) and keeps P4. <code>net-install</code> writes only P1/P2.</li>
+			<li><strong>First install is destructive.</strong> Creating P4 formats the rest of the target disk; an existing <code>NEBOSDATA</code> volume is detected and left untouched.</li>
+			<li><strong>8.3 names.</strong> The FAT driver creates and reads short names only; long names need VFAT LFN write support.</li>
+			<li><strong>WiFi credentials.</strong> A successful WiFi connect stores the SSID/passphrase in <code>WIFI.CFG</code>; the boot-time <code>wifi autoconnect</code> helper reads it. The file is plaintext and 8.3, like the rest of the volume.</li>
+			<li><strong>Fixed start.</strong> P4 starts at LBA 34816. A BIOS-only install leaves the space between P2 and P4 unpartitioned, and a later disk clone does not resize P4.</li>
+			<li><strong>No fsck.</strong> Like the other FAT mounts, the volume has no journal, repair tool or permissions; it is writable by every process.</li>
 		</ul>
 	</section>
 
@@ -318,7 +344,8 @@
 			built on the kernel TCP listener. It serves the VFS:
 			<code>/</code> lists mounts, <code>/ramfs</code> is read-only, FAT
 			mounts accept only names that round-trip to 8.3, and
-			<code>/share</code> is the writable target.
+			<code>/share</code> and <code>/data</code> are the writable
+			targets (RAM and persistent respectively).
 		</p>
 		<ul>
 			<li><strong>Concurrency.</strong> One active connection plus a small backlog (three backlog/closing slots in the current TCP server). Parallel clients queue with a zero window until the active request finishes.</li>
@@ -338,7 +365,7 @@
 	<section id="capacity">
 		<h2>Capacity chart</h2>
 		<figure class="figure">
-			<div class="bars" role="img" aria-label="Capacity limits: /share 16 MB, ramfs decompressed pack 8 MB, USB rootfs image 8 MB, legacy compressed pack 1 MB. Bar widths are relative to 16 MB.">
+			<div class="bars" role="img" aria-label="Capacity limits: /share 16 MB, ramfs decompressed pack 8 MB, USB rootfs image 8 MB, current legacy compressed pack about 1.3 MB. Bar widths are relative to 16 MB.">
 				<div class="bar-row">
 					<span class="bar-label">/share</span>
 					<div class="bar-track"><span class="bar-fill green" style="--w:100%"></span></div>
@@ -356,8 +383,8 @@
 				</div>
 				<div class="bar-row">
 					<span class="bar-label">legacy pack</span>
-					<div class="bar-track"><span class="bar-fill" style="--w:6.25%"></span></div>
-					<span class="bar-value">1 MB</span>
+					<div class="bar-track"><span class="bar-fill" style="--w:8.1%"></span></div>
+					<span class="bar-value">~1.3 MB</span>
 				</div>
 			</div>
 			<figcaption>
@@ -373,7 +400,7 @@
 		<ul>
 			<li><strong>Whole-file service.</strong> Commands read a complete file into memory; there is no stream API for general files.</li>
 			<li><strong>FAT names.</strong> No long filename creation or lookup. WebDAV refuses names that cannot be represented exactly in 8.3.</li>
-			<li><strong>ramfs is read-only.</strong> Writes return <code>SYS_EROFS</code>; use <code>/share</code> for mutable data.</li>
+			<li><strong>ramfs is read-only.</strong> Writes return <code>SYS_EROFS</code>; use <code>/share</code> for volatile data and <code>/data</code> for persistent files.</li>
 			<li><strong>Pack volatile at runtime.</strong> Runtime pack replacement is RAM only; a cold boot uses the flashed rootfs.</li>
 			<li><strong>Directory listing cache.</strong> Only the first 64 entries of the last FAT directory are cached; a very large directory still costs a walk.</li>
 		</ul>
@@ -392,7 +419,8 @@
 			<li><code>ucmd_websrv.c</code> — HTTP/WebDAV</li>
 			<li><code>fatdetect.c</code>, <code>fatformat.c</code> — format</li>
 			<li><code>usbmsc.c</code>, <code>usbmsc.h</code> — USB mass-storage block devices</li>
-			<li><code>install.c</code> — live-image clone installer</li>
+			<li><code>install.c</code>, <code>install.h</code> — clone, self-update and net-install writer</li>
+			<li><code>rootfs.h</code> — installed image geometry and NBROOT1 header</li>
 		</ul>
 	</section>
 </main>

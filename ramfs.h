@@ -41,4 +41,11 @@ unsigned int ramfs_pack_size(void);
 /* Owned pack base (NULL when there is no pack), for kexec handoff. */
 const void *ramfs_pack_base(void);
 
+/* The rootfs image the kernel booted from.  A gzip image is retained in its
+ * boot region for `install self`; a raw image points at the ramfs copy after
+ * ramfs_init().  ramfs_replace() invalidates it because the runtime pack no
+ * longer matches the boot image. */
+void ramfs_set_boot_image(const void *base, unsigned int size, int gzip);
+int ramfs_boot_image(const void **base, unsigned int *size, int *gzip);
+
 #endif

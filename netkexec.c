@@ -9,9 +9,15 @@
  *   host -> board  data     "KXND" offset len payload...    (12 + len)
  *   board -> host  ack      "KXNA" next_offset status       (12 bytes)
  *                           status 0 = keep going, 1 = done, 2 = bad checksum
+ *                           status 3 = persisted, 4 = persist failed
  *
  * The runtime pack replacement keeps the old 16-byte "KXNP" header
  * (magic, entry, size, csum) with the raw NBPAK1 pack as data.
+ *
+ * The persistent install uses "KXI2": the KXN2 header plus a 16-byte target
+ * name, and a full NBROOT1 rootfs image (header + gzip pack) instead of the
+ * raw gzip payload.  After the receive the board writes P2/P1, acks
+ * ACK_INSTALLED/ACK_INSTALL_FAIL and then jumps with the gzip part.
  *
  * The board auto-detects the header from the WM loop (netkexec_pending());
  * program_netkexec_main() then runs stop-and-wait: every datagram is acked
@@ -20,6 +26,7 @@
  * the host can push without knowing whether the board is up yet.
  */
 
+#include "install.h"
 #include "io.h"
 #include "kexec.h"
 #include "net.h"
@@ -32,6 +39,7 @@
 #include "netkexec.h"
 #include "mm.h"
 #include "ramfs.h"
+#include "rootfs.h"
 #include "vfs.h"
 
 #define NETKEXEC_PORT       19288
@@ -39,12 +47,15 @@
 
 #define X_MAGIC_HDR   0x324E584Bu   /* "KXN2": kernel + rootfs */
 #define X_MAGIC_PAY   0x504E584Bu   /* "KXNP": a command pack for /ramfs */
+#define X_MAGIC_INST  0x3249584Bu   /* "KXI2": persist kernel + rootfs */
 #define X_MAGIC_DATA  0x444E584Bu   /* "KXND" */
 #define X_MAGIC_ACK   0x414E584Bu   /* "KXNA" */
 
-#define ACK_CONTINUE  0
-#define ACK_DONE      1
-#define ACK_BADSUM    2
+#define ACK_CONTINUE     0
+#define ACK_DONE         1
+#define ACK_BADSUM       2
+#define ACK_INSTALLED    3
+#define ACK_INSTALL_FAIL 4
 
 static unsigned char rxbuf[1520];       /* one full Ethernet frame */
 static unsigned char replybuf[1520];
@@ -73,6 +84,8 @@ static void net_payload_free(void)
 /* Pending transfer (filled by netkexec_pending). */
 static int have_header;
 static int payload_mode;         /* header was KXNP: replace the ramfs instead */
+static int install_mode;         /* header was KXI2: persist to a block device */
+static char x_install_target[16];
 static unsigned int x_entry, x_size, x_csum;
 static unsigned int x_kernel_size, x_pack_size;
 static unsigned char peer_mac[6], peer_ip[4];
@@ -205,10 +218,13 @@ int netkexec_capture_frame(const unsigned char *frame, unsigned int len)
 		return 0;
 
 	magic = rd32(payload);
-	if (magic != X_MAGIC_HDR && magic != X_MAGIC_PAY)
+	if (magic != X_MAGIC_HDR && magic != X_MAGIC_PAY &&
+	    magic != X_MAGIC_INST)
 		return 0;
 
 	x_entry = rd32(payload + 4);
+	payload_mode = 0;
+	install_mode = 0;
 	if (magic == X_MAGIC_PAY) {
 		x_size = rd32(payload + 8);
 		x_csum = rd32(payload + 12);
@@ -216,7 +232,7 @@ int netkexec_capture_frame(const unsigned char *frame, unsigned int len)
 		x_pack_size = 0;
 		payload_mode = 1;
 	} else {
-		if (plen < 20)
+		if (plen < (magic == X_MAGIC_INST ? 36u : 20u))
 			return 0;
 		x_kernel_size = rd32(payload + 8);
 		x_pack_size = rd32(payload + 12);
@@ -225,7 +241,21 @@ int netkexec_capture_frame(const unsigned char *frame, unsigned int len)
 		if (x_kernel_size == 0 || x_pack_size > KEXEC_MAX ||
 		    x_size < x_kernel_size || x_size > KEXEC_MAX)
 			return 0;
-		payload_mode = 0;
+		if (magic == X_MAGIC_INST) {
+			unsigned int t;
+
+			for (t = 0; t < sizeof(x_install_target) - 1; t++) {
+				char c = (char)payload[20 + t];
+
+				if (c == '\0')
+					break;
+				x_install_target[t] = c;
+			}
+			x_install_target[t] = '\0';
+			if (!x_install_target[0])
+				return 0;
+			install_mode = 1;
+		}
 	}
 	if (x_size == 0 || x_size > KEXEC_MAX)
 		return 0;
@@ -324,7 +354,8 @@ static int netkexec_recv(unsigned int stage_base)
 			if ((offset & 0x3FFF) == 0)
 				io_putchar('.');
 		}
-		send_ack(offset, ACK_CONTINUE);   /* also acks duplicates */
+		if (offset < x_size)
+			send_ack(offset, ACK_CONTINUE);  /* also acks duplicates */
 	}
 
 	if (sum != x_csum) {
@@ -413,8 +444,43 @@ void program_netkexec_main(void)
 	io_puthex(x_pack_size);
 	io_putstr(" bytes, entry ");
 	io_puthex(x_entry);
-	io_putstr(" -> jumping\n");
+	io_putchar('\n');
 
+	if (install_mode) {
+		const struct rootfs_hdr *rh =
+			(const struct rootfs_hdr *)(kexec_stage + x_kernel_size);
+		int r;
+
+		if (x_pack_size < ROOTFS_HDR_SIZE ||
+		    rh->pack_bytes > x_pack_size - ROOTFS_HDR_SIZE) {
+			io_putstr("netinstall: bad rootfs image\n");
+			send_ack(x_size, ACK_INSTALL_FAIL);
+			kexec_stage_free();
+			netdev_release();
+			kexec_busy = 0;
+			return;
+		}
+		r = install_ram_image(x_install_target,
+				      (const void *)kexec_stage, x_kernel_size,
+				      rh, x_pack_size);
+		if (r != 0) {
+			io_putstr("netinstall: failed; disk not updated\n");
+			send_ack(x_size, ACK_INSTALL_FAIL);
+			kexec_stage_free();
+			netdev_release();
+			kexec_busy = 0;
+			return;
+		}
+		send_ack(x_size, ACK_INSTALLED);
+		io_putstr("netinstall: persisted to ");
+		io_putstr(x_install_target);
+		io_putstr(" -> jumping\n");
+		kexec_jump(x_entry, x_kernel_size,
+			   (unsigned int)rh + ROOTFS_HDR_SIZE,
+			   rh->pack_bytes);
+	}
+
+	io_putstr(" -> jumping\n");
 	kexec_jump(x_entry, x_kernel_size, kexec_stage + x_kernel_size,
 		   x_pack_size);          /* never returns */
 }

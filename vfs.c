@@ -8,6 +8,7 @@
 #include "kmalloc.h"
 #include "process.h"
 #include "ramfs.h"
+#include "rootfs.h"
 #include "serial.h"
 #include "share.h"
 #include "timer.h"
@@ -540,7 +541,7 @@ static const struct fs_ops ramfs_ops = {
 
 /* ---- mounts ---- */
 
-static vfs_mount_t *mount_slot(const char *name)
+static vfs_mount_t *mount_slot(const char *name, const char *dev)
 {
 	unsigned int i;
 
@@ -552,15 +553,54 @@ static vfs_mount_t *mount_slot(const char *name)
 		for (i = 0; name[i] && i < sizeof(m->name) - 1; i++)
 			m->name[i] = name[i];
 		m->name[i] = '\0';
+		m->dev[0] = '\0';
+		if (dev) {
+			for (i = 0; dev[i] && i < sizeof(m->dev) - 1; i++)
+				m->dev[i] = dev[i];
+			m->dev[i] = '\0';
+		}
 		m->mounted = 1;
 		return m;
 	}
+}
+
+static int name_eq(const char *a, const char *b)
+{
+	unsigned int i = 0;
+
+	while (a[i] && b[i] && a[i] == b[i])
+		i++;
+	return a[i] == '\0' && b[i] == '\0';
+}
+
+/* The P1 boot sector keeps only the NebOS header fields; a real FAT volume
+ * never carries these values.  Older installed media still has the original
+ * FAT-looking BPB (before boot.S was changed), so skip it explicitly instead
+ * of mounting the raw kernel partition as a fake filesystem. */
+static int is_nebos_boot_partition(blk_dev_t *d, unsigned int start_lba)
+{
+	unsigned char s[512];
+	unsigned int i;
+
+	if (blk_read(d, start_lba, s, 1) != 0)
+		return 0;
+	if (s[510] != 0x55 || s[511] != 0xAA)
+		return 0;
+	if (s[3] != 'N' || s[4] != 'E' || s[5] != 'B' || s[6] != 'O' ||
+	    s[7] != 'S')
+		return 0;
+	if ((s[0x40] | (s[0x41] << 8)) != NEBOS_KERNEL_LBA)
+		return 0;
+	i = s[0x42] | (s[0x43] << 8) | (s[0x44] << 16) |
+	    ((unsigned int)s[0x45] << 24);
+	return i == ROOTFS_LBA;
 }
 
 static void mount_one(blk_dev_t *dev, unsigned int part_lba, const char *name)
 {
 	fat_fs_t fs;
 	vfs_mount_t *m;
+	const char *use_name = name;
 	int r;
 
 	fat_cache_clear();
@@ -572,7 +612,11 @@ static void mount_one(blk_dev_t *dev, unsigned int part_lba, const char *name)
 		serial_puts(SERIAL_COM1, " no FAT\n");
 		return;
 	}
-	m = mount_slot(name);
+	/* The labelled data partition has a stable path independent of the
+	 * device name.  Only the first NEBOSDATA volume becomes /data. */
+	if (name_eq(fs.label, "NEBOSDATA") && !vfs_find("data"))
+		use_name = "data";
+	m = mount_slot(use_name, dev->name);
 	if (!m)
 		return;
 	m->ops = &fat_ops;
@@ -583,7 +627,7 @@ static void mount_one(blk_dev_t *dev, unsigned int part_lba, const char *name)
 	copy_bounded(m->label, fs.label, sizeof(m->label));
 	vfs_mount_count++;
 	serial_puts(SERIAL_COM1, "vfs: ");
-	serial_puts(SERIAL_COM1, name);
+	serial_puts(SERIAL_COM1, use_name);
 	serial_puts(SERIAL_COM1, " ");
 	serial_puts(SERIAL_COM1, fat_name(fs.type));
 	serial_puts(SERIAL_COM1, "\n");
@@ -595,7 +639,7 @@ void vfs_mount_ramfs(void)
 
 	/* Mount even when the pack is empty: the runtime `cmds-dev` path can
 	 * install a pack later and vfs_refresh_ramfs() then updates the mount. */
-	m = mount_slot("ramfs");
+	m = mount_slot("ramfs", 0);
 	if (!m)
 		return;
 	m->ops = &ramfs_ops;
@@ -622,7 +666,7 @@ void vfs_mount_share(void)
 
 	if (share_init() != 0)
 		return;
-	m = mount_slot("share");
+	m = mount_slot("share", 0);
 	if (!m)
 		return;
 	m->ops = &share_ops;
@@ -667,6 +711,10 @@ static void mount_device(blk_dev_t *d, unsigned char *buf)
 		if (!parts[j].is_fat || parts[j].start_lba == 0 ||
 		    parts[j].sectors == 0)
 			continue;
+		/* The active NebOS partition holds the raw boot sector and
+		 * kernel, not a filesystem (old images still look like FAT). */
+		if (is_nebos_boot_partition(d, parts[j].start_lba))
+			continue;
 		any_fat = 1;
 		part_name(pname, d->name, parts[j].index);
 		mount_one(d, parts[j].start_lba, pname);
@@ -675,16 +723,11 @@ static void mount_device(blk_dev_t *d, unsigned char *buf)
 		mount_one(d, 0, d->name);
 }
 
-/* Mount names for a device are the device itself or "<device>pN". */
-static int mount_belongs_to(const char *mount, const char *dev)
+/* Mounts remember their source device, so /data can be named independently
+ * of <device>pN and still be found by a remount. */
+static int mount_belongs_to(const vfs_mount_t *m, const char *dev)
 {
-	unsigned int i = 0;
-
-	while (dev[i] && mount[i] == dev[i])
-		i++;
-	if (dev[i] != '\0')
-		return 0;
-	return mount[i] == '\0' || mount[i] == 'p';
+	return m->dev[0] != '\0' && name_eq(m->dev, dev);
 }
 
 static void unmount_device(const char *dev)
@@ -692,7 +735,7 @@ static void unmount_device(const char *dev)
 	unsigned int i, j;
 
 	for (i = 0; i < vfs_mount_count; ) {
-		if (mount_belongs_to(vfs_mounts[i].name, dev)) {
+		if (mount_belongs_to(&vfs_mounts[i], dev)) {
 			for (j = i + 1; j < vfs_mount_count; j++)
 				vfs_mounts[j - 1] = vfs_mounts[j];
 			vfs_mount_count--;
@@ -745,7 +788,7 @@ static int device_is_mounted(const char *dev)
 	unsigned int i;
 
 	for (i = 0; i < vfs_mount_count; i++)
-		if (mount_belongs_to(vfs_mounts[i].name, dev))
+		if (mount_belongs_to(&vfs_mounts[i], dev))
 			return 1;
 	return 0;
 }

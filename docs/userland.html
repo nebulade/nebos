@@ -283,13 +283,18 @@
 		</div>
 		<p>
 			<code>format &lt;device&gt; [size]</code> creates a FAT filesystem.
-			<code>install &lt;target&gt; [source]</code> clones the live NebOS
-			image to a target disk: it auto-detects a source whose MBR and LBA-63
-			boot sector carry the NebOS signature (preferring <code>usb0</code>),
-			reads the source image into RAM, then writes the target from RAM,
-			writes the MBR last and verifies the result. A source-read failure
-			leaves the target untouched. It installs the flashed image, so both
-			the BIOS and UEFI boot paths are cloned as-is.
+			<code>install &lt;target&gt; [source|self]</code> installs NebOS.
+			With a source it auto-detects a disk whose MBR and LBA-63 boot
+			sector carry the NebOS signature (preferring <code>usb0</code>),
+			reads P1..P3 into RAM, creates or keeps the <code>NEBOSDATA</code>
+			partition at LBA 34816, writes the target from RAM, merges the data
+			entry into the MBR, writes the MBR last and verifies the result. A
+			source-read failure leaves the target untouched. <code>self</code>
+			writes the running gzip pack and its bundled kernel without a USB
+			stick; <code>auto</code> picks the only non-USB NebOS disk. The
+			data partition survives both forms, while the P1..P3 OS image and
+			the app pack are replaced. Both the BIOS and UEFI paths are cloned
+			on a full install; a later self-update leaves the ESP alone.
 		</p>
 	</section>
 

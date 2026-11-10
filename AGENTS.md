@@ -66,12 +66,13 @@ make run-ahci   # like `make run` + an ICH9 AHCI controller and a 512 MB SATA di
 make uefi       # build BOOTX64.EFI and the dual-boot usb-efi.img
 make run-uefi   # boot usb-efi.img under OVMF (x86-64 UEFI; serial log in /tmp/opencode)
 make test-uefi  # headless OVMF boot test (greps the serial log for the boot line)
-make test-install # USB-storage installer test: clone + BIOS/UEFI target boot
+make test-install # installer test: clone, reinstall, install self, /data, BIOS/UEFI boot
 make rootfs     # build cmds.img (the 8 MB rootfs partition image)
 make nowm       # diagnostic kernel with no WM; the boot console stays visible
 make dev        # serial kernel + rootfs reload (KXE2)
 make kernel-dev # serial kernel-only reload (keeps the running rootfs)
-make net-dev    # network kernel + rootfs reload (KXN2)
+make net-dev    # network kernel + rootfs reload (KXN2, RAM only)
+make net-install # persist kernel + full rootfs to P1/P2 (KXI2, keeps /data)
 make kernel-net-dev
 make flash      # write the dual-boot image (legacy BIOS + UEFI) to a USB stick
 make test-usb   # headless USB mouse/keyboard regression tests (QEMU + python3)
@@ -114,7 +115,7 @@ make clean
 - `usb.img` is 9 MB: partition 1 (type `0x06`, LBA 63, 1024 sectors) is the
   boot sector + kernel and partition 2 (type `0x7F`, LBA 1088) is the 8 MB
   rootfs image (`cmds.img`), 512 KB behind the boot sector.  With the WiFi
-  firmware the gzip pack is ~1 MB, so it now ends past the first 1.44 MB: a
+  firmware the gzip pack is ~1.3 MB, so it now ends past the first 1.44 MB: a
   BIOS that boots the stick as a CHS-only floppy can no longer read all of
   it (fixed-disk LBA boots are fine).  The boot sector's `pack_lba` field points the
   VESA stage at partition 2.  `usb-efi.img` (17 MB) adds an 8 MB FAT16 ESP
@@ -270,7 +271,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `efi/efi.h` (minimal UEFI types and table/protocol layouts), `efi/main.c`
   (GOP mode choice, `GetMemoryMap` → E820, kernel staging below 4 GB and
   rootfs pack in loader-data pages below 512 MB, boot-info/framebuffer
-  blocks, `ExitBootServices`), `efi/tramp.S` +
+  blocks, `ExitBootServices`).  The loader prefers the raw installed image:
+  it locates the parent whole-disk Block I/O handle from the ESP device path,
+  reads the P1 boot sector (kernel_lba/kernel_sectors/pack_lba), then reads
+  the kernel from P1 and the NBROOT1 gzip pack from P2.  The kernel and pack
+  embedded in `BOOTX64.EFI` are only a fallback when the disk image is
+  missing or invalid, so `install`/`net-install` update both boot paths
+  without rewriting the ESP.  `efi/tramp.S` +
   `efi/tramp.ld` (the `0x800` long-mode exit, kernel copy and jump) and
   `efi/payload.S` (embeds `kernel.bin`, `cmds_pack_gz.bin` and the trampoline
   in `BOOTX64.EFI`).  The legacy `vesa_stage.S` writes the same v2 boot info
@@ -503,21 +510,27 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   64 entries of the last FAT directory (`fat_cache` in `vfs.c`), so the
   WebDAV server's index 0..N-1 sequence is one directory walk instead of N;
   any write/mkdir/rmdir/unlink invalidates it.
-- **Installer**: `install.c` — the privileged `install <target> [source]`
-  command clones the live NebOS image.  It detects a source by the MBR plus
-  the LBA-63 boot-sector signature (`NEBOS` OEM string, `kernel_lba` 64,
-  `pack_lba` 1088), computes the used length from the highest partition end,
-  allocates a page buffer for the whole image and reads the source into RAM
-  first (LBA 1..62 are synthesized as zeros instead of read).  It then writes
-  the target from RAM in chunks with the source no longer active, writes the
-  MBR **last**, flushes and verifies by checksum before remounting the
-  target.  A source-read failure therefore leaves the target untouched.  The
-  source read keeps the BKL (a USB3 stick must stay active across chunks);
-  the target writes release it per chunk so the WM/terminal stay responsive.
-  It reuses `format_busy`.  The source can be `usb0` (USB mass storage), IDE,
-  SATA or eMMC; the target is any non-floppy block device with enough
-  sectors.  It installs the flashed image, not runtime `cmds-dev` pack
-  updates.
+- **Installer**: `install.c/h` — the privileged `install <target> [source|self]`
+  command clones the live NebOS image or writes the running image.  A clone
+  detects a source by the MBR plus the LBA-63 boot-sector signature (`NEBOS`
+  OEM string, `kernel_lba` 64, `pack_lba` 1088), computes the used length from
+  the end of P1..P3 (P4 is the data volume and is never cloned), allocates a
+  page buffer for the whole image and reads the source into RAM first (LBA
+  1..62 are synthesized as zeros instead of read).  It prepares/keeps P4,
+  writes the target from RAM in chunks with the source no longer active,
+  merges the target's P4 entry into the source MBR, writes the MBR **last**,
+  flushes and verifies by checksum before remounting the target.  A
+  source-read failure therefore leaves the target untouched.  The source read
+  keeps the BKL (a USB3 stick must stay active across chunks); the target
+  writes release it per chunk so the WM/terminal stay responsive.  It reuses
+  `format_busy`.  The source can be `usb0` (USB mass storage), IDE, SATA or
+  eMMC; the target is any non-floppy block device with enough sectors.
+  `install <target> self` writes the retained gzip boot image and the
+  kernel bundled at `/ramfs/install/kernel.bin` to P1/P2, patches the boot
+  sector's exact `kernel_sectors`, keeps an existing P4 and creates/formats
+  it when absent.  It refuses a raw runtime pack (`cmds-dev`/`net-cmds`/
+  `kernel-dev`); use `net-install` for that.  `target=auto` picks the only
+  non-USB NebOS disk.
 - **`/share`**: `share.c/h` — writable, page-backed in-memory filesystem for
   network uploads (the netbooted board may have no writable disk).  Entries
   are full relative paths (like the pack ramfs) plus explicit directory
@@ -528,6 +541,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `files` GUI.  `SYS_FS_STAT` exposes size/dir/read-only, and `sys_dirent`
   carries a display name (64 bytes) plus `raw_83` so FAT's space-padded
   fields and the name-string filesystems share one ABI.
+- **`/data`**: the installed disk's partition 4 is a writable FAT volume with
+  the label `NEBOSDATA`, created by `install`/`install self` at LBA 34816
+  (after P1 kernel, P2 rootfs pack and P3 ESP) and filling the rest of the
+  disk.  `vfs.c` mounts the first volume with that label as `/data` (not as
+  `<dev>p4`); the mount table records its source device so remount/unmount
+  works.  Files are 8.3 only until FAT LFN write support exists.  A reinstall
+  replaces P1..P3 and keeps P4; `net-install` never touches it.  The data
+  volume is not available on the live USB unless that stick was installed.
 - **SATA/AHCI**: `ahci.c/h` — polled AHCI driver (first controller only, PCI
   class `01:06:01`, no IRQs, no NCQ): port bring-up with COMRESET, IDENTIFY
   (shared `ata_identify_parse()` with `ata.c`) and READ/WRITE DMA EXT through
@@ -1165,7 +1186,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
 
 `cd [path]`, `ls [path]`, `cat <path>`, `save <path> <text>`, `rm <path>`,
 `mkdir <path>`, `rmdir <path>`, `hello`, `reboot`, `poweroff`,
-`display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb`, `touchpad [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional]`, `lspci [id]`, `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `meminfo`, `top`, `sched`, `format <device> [size]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk), `install <target> [source]` (clone the live image; auto-detects the source, preferring `usb0`),
+`display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb`, `touchpad [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional]`, `lspci [id]`, `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `meminfo`, `top`, `sched`, `format <device> [size]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk), `install <target> [source|self]` (clone the live image, or write the running image; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
 `ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `spin [ms]`, `help`, `clear`, `serial test`, `kexec`, `dbg`, `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), `browser [url|file]` (disk app launcher), and `chat [config-path]` (Cloudron Chat client).
 
 Network: `netinfo`, `netrecv`, `netsend`, `netip [a.b.c.d]`, `dhcp` (re-run the
@@ -1260,10 +1281,13 @@ inflates it into page-allocated memory and mounts it read-only at `/ramfs`.
 The kernel image no longer contains it, so the pack no longer moves `_end`;
 the high-memory legacy path supports up to 2 MB (known issue 8).  The UI
 font subsets live in the pack under `fonts/`, the WiFi firmware under
-`firmware/`.  The floppy images use `cmds-lite.pack` (no firmware).
+`firmware/`, and the flat kernel at `install/kernel.bin` (full pack only;
+`install self` reads it).  The floppy images use `cmds-lite.pack` (no
+firmware and no `install/kernel.bin`, to stay inside 1.44 MB).
 
-`rootfs.bin` is the floppy append (header + pack); `cmds.img` is the 8 MB
-rootfs partition image written to USB partition 2.  `cmds-dev`/`net-cmds`
+`rootfs.bin` is the floppy append (header + lite pack); `rootfs-full.bin`
+is the header + full gzip pack used by `make net-install`; `cmds.img` is the
+8 MB rootfs partition image written to USB partition 2.  `cmds-dev`/`net-cmds`
 send the *raw* `cmds.pack`, which `ramfs_replace()` validates and installs
 directly in the running kernel.  A running board can replace the pack without
 a kernel reload:
@@ -1306,9 +1330,21 @@ couple of seconds on a wired LAN.  While a raw command owns the receiver
 (`netrecv`/`ping`/`netloop`), a TCP client or stack DNS/ARP wait is active,
 or a kexec is in progress, the auto-detect pauses.
 
+The persistent variant uses a `"KXI2"` header:
+`magic, entry, kernel_size, pack_size, checksum, target[16]`, with the kernel
+followed by a full `NBROOT1` rootfs image (`rootfs-full.bin`).  The board
+writes P2, then the P1 kernel, patches the P1 boot sector's exact
+`kernel_sectors`, verifies the result, acks `ACK_INSTALLED`, and jumps into
+the new kernel.  It never touches P4 or the MBR.  `NETINSTALL_TARGET ?= auto`
+picks the only non-USB NebOS disk; override it with `mmc0`, `sata0`, etc.
+`install self` refuses a raw runtime pack, so after `cmds-dev`/`net-cmds`/
+`kernel-dev` use `make net-install` to persist.
+The UEFI loader reads the same P1/P2 image, so no ESP rewrite is needed after
+the first full install of this layout.
+
 The old `KXNU`/`KXEC` magics are deliberately not understood by this kernel
-(and it uses `KXN2`/`KXE2`), so a board still running a pre-rootfs build must
-be flashed once; the new `make net-dev` is then atomic.
+(and it uses `KXN2`/`KXE2`/`KXI2`), so a board still running a pre-rootfs
+build must be flashed once; the new `make net-dev` is then atomic.
 
 The board's address comes from DHCP when a server is present (the DHCP client
 runs at boot; `netinfo` shows ip/mask/gateway and the lease), so use
@@ -1670,12 +1706,13 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    compressed pack directly to `0x900000` with INT 15h AH=87h, so the cap is
    `PACK_MAX` 2 MB (raised from 1 MB for the WiFi firmware).  The browser and
    its ring-3 dependencies are compiled with function sections and linked
-   with `--gc-sections`; the current full pack with the UI fonts and the
-   1,036,312-byte WiFi firmware is ~982 KiB gzip (1005719 bytes), inflating
-   to ~2 MB, which adds roughly half a second to the boot; the floppy lite
-   pack is ~540 KiB.  `libdeflate-gzip -12` is still preferred.  Over
-   115200 serial a raw `cmds-dev` pack now takes about three minutes; use
-   `net-cmds`.
+   with `--gc-sections`; the current full pack with the UI fonts, the
+   1,036,312-byte WiFi firmware and `install/kernel.bin` is ~1.26 MiB gzip
+   (~1.33 MB), inflating to ~2.6 MB, which adds about half a second to the
+   boot; the floppy lite pack is ~680 KiB gzip and deliberately omits
+   `install/kernel.bin`.  `libdeflate-gzip -12` is still preferred.  Over
+   115200 serial a raw `cmds-dev` pack (2.6 MB) now takes about three
+   minutes; use `net-cmds`.
 9. SMP is **ACPI/MADT only**: no Intel MP-table fallback, so a Pentium II SMP
     board that exposes only MP tables stays UP (deliberate; there is no test
     hardware).
@@ -1731,9 +1768,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
 
 21. The TCP backlog's early-request buffers cost 8 KB of kernel BSS
     (8 slots x 1 KB), and the FAT listing cache another 5 KB.  The command
-    pack is out of the kernel now; after the WiFi driver `_end` is ~0x88750,
-    ~31 KB below the `0x90000` wall, and the remaining limit is kernel
-    code/buffers only.
+    pack is out of the kernel now; after the WiFi/netmenu/install code `_end`
+    is ~0x8c000, ~16 KB below the `0x90000` wall, and the remaining limit is
+    kernel code/buffers only.
 
 22. Browser limits: JavaScript runs inline and external classic scripts on
     MuJS with the DOM surface described above (creation/mutation/selectors/
@@ -1927,17 +1964,21 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     The eMMC contains the stock ChromeOS image, so `format mmc0` is
     destructive; the board boots from USB.
 
-32. Installer limits: `install` clones the live image's used sectors (~17 MB
-    for `usb-efi.img`, ~8.5 MB for `usb.img`), so the rest of the target stays
-    unpartitioned and runtime `cmds-dev` pack updates are not part of the
-    clone.  The source must be visible as a `blkdev`: USB mass storage is
-    BOT/SCSI on EHCI and xHCI bulk, including direct USB3 root-port devices
-    (no UHCI/OHCI bulk path, no USB3 hubs, no UAS or 4Kn), so an unsupported
-    stick or controller leaves no source.  The installer needs ~17 MB of
-    free RAM for the source image (less for `usb.img`); a source-read failure
-    leaves the target untouched, while a target-write failure can leave it
-    incomplete (the MBR is written last).  IDE, SATA and eMMC sources work
-    without USB, but a target smaller than the image is refused.
+32. Installer limits: `install` clones P1..P3 from the live image (~17 MB
+    for `usb-efi.img`, ~8.5 MB for `usb.img`); the rest of the target becomes
+    the `/data` partition and is not part of the clone.  The source must be
+    visible as a `blkdev`: USB mass storage is BOT/SCSI on EHCI and xHCI bulk,
+    including direct USB3 root-port devices (no UHCI/OHCI bulk path, no USB3
+    hubs, no UAS or 4Kn), so an unsupported stick or controller leaves no
+    source.  The installer needs ~17 MB of free RAM for the source image
+    (less for `usb.img`); a source-read failure leaves the target untouched,
+    while a target-write failure can leave it incomplete (the MBR is written
+    last).  IDE, SATA and eMMC sources work without USB, but a target smaller
+    than the image (plus a 1 MiB data partition) is refused.
+    `install self` requires the full pack's `/ramfs/install/kernel.bin` and a
+    gzip boot image; it refuses a raw runtime pack (use `net-install`).
+    `net-install` needs an already-installed target (it does not create the
+    boot sector/ESP) and a host that can reach the board.
 
 33. USB tethering is RNDIS only (`rndis.c`): Android phones and QEMU
     `usb-net` work, but CDC-ECM/CDC-NCM (many iPhones and some Android
@@ -1988,7 +2029,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     throughput is CPU-bound.  The driver was written against the Linux iwlwifi
     sources without hardware in the loop; expect bring-up debugging on the
     Chromebook.  The kernel budget is tight: WiFi added ~20 KB, `_end` is
-    ~0x89710 (27 KB below the `0x90000` wall).
+    ~0x8c000 (~16 KB below the `0x90000` wall).
 
 36. Network menu limits (`ucmd_netmenu.c`): building the device list probes
     every driver, so opening the menu on a machine with an unconfigured USB
@@ -2003,3 +2044,23 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     cancel a connection attempt.  Saved credentials live in plaintext
     `/data/WIFI.CFG` (8.3), hold one network, and are retried at boot; use
     `wifi forget` to remove them.  There is no menu button for forgetting yet.
+
+37. `/data` limits: the data partition is a plain FAT volume, so file names
+    are 8.3 until `fat.c` gains LFN write support; there is no fsck, resize or
+    format-preserving migration.  It starts at the fixed LBA 34816 (after the
+    8 MB ESP), so a BIOS-only install leaves an unpartitioned ~8.5 MB gap and
+    the volume is not resized if the disk is later cloned to a larger one.
+    The first install formats the rest of the disk and is destructive; old
+    ChromeOS/other partitions are overwritten.  An existing `NEBOSDATA`
+    volume is identified by its label and fixed start LBA, so changing the
+    label makes the installer treat it as foreign and reformat it.  The
+    partition is mounted read/write by every user, like the rest of this
+    single-user OS.  `install self` writes the gzip image the system booted
+    from; a runtime raw pack replacement (`cmds-dev`/`net-cmds`/`kernel-dev`)
+    is not retained for self-update, and `net-install` must be used instead.
+    The initial install of this layout must still come from USB so the ESP
+    gets the disk-reading `BOOTX64.EFI`; later updates do not touch the ESP.
+    A power loss during `install self`/`net-install` can leave P1/P2 in an
+    intermediate state: P2 is written first, then the kernel, then the boot
+    sector; there is no A/B slot or journal.  A later full `install` repairs
+    it, and P4 is never touched by these updates.

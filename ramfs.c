@@ -29,6 +29,33 @@ static unsigned int pack_size;
 static const struct ramfs_hdr *pack_hdr;
 static unsigned int pack_pages;   /* heap pages, when not embedded */
 
+/* Boot-time rootfs image, retained for `install self`. */
+static const unsigned char *boot_base;
+static unsigned int boot_size;
+static int boot_gzip;
+static int boot_owned;
+
+void ramfs_set_boot_image(const void *base, unsigned int size, int gzip)
+{
+	boot_base = (const unsigned char *)base;
+	boot_size = size;
+	boot_gzip = gzip;
+	boot_owned = gzip ? 1 : 0;
+}
+
+int ramfs_boot_image(const void **base, unsigned int *size, int *gzip)
+{
+	if (!boot_base || !boot_size)
+		return 0;
+	if (base)
+		*base = boot_base;
+	if (size)
+		*size = boot_size;
+	if (gzip)
+		*gzip = boot_gzip;
+	return 1;
+}
+
 static int str_eq(const char *a, const char *b)
 {
 	unsigned int i = 0;
@@ -237,6 +264,16 @@ int ramfs_replace(const void *pack, unsigned int size)
 	pack_size = size;
 	pack_hdr = h;
 	pack_pages = (size + 0xFFFu) >> 12;
+
+	/* A runtime pack replacement no longer matches the boot image that
+	 * `install self` would write, so drop (and, for a gzip boot image,
+	 * release) it. */
+	if (boot_owned && boot_base && boot_base != (const unsigned char *)pack)
+		mm_free_range((unsigned int)boot_base, boot_size);
+	boot_base = 0;
+	boot_size = 0;
+	boot_gzip = 0;
+	boot_owned = 0;
 
 	/* Free a previously received pack. */
 	for (i = 0; i < old_pages; i++)

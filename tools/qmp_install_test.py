@@ -4,16 +4,16 @@
 Boots the live USB image as an IDE disk, attaches a copy of the same image as
 a USB mass-storage device (the installer's source), adds a blank target disk,
 types `install ide1` on the terminal through QMP and confirms it.  The test
-then checks that the target is a byte-identical clone of the image's used
-sectors and boots the target in BIOS (and UEFI when the image has an ESP and
-OVMF is available).
+then checks the cloned P1..P3, the new /data partition (partition 4), writes a
+file into /data, runs a second install (which must keep it), and boots the
+target in BIOS and UEFI.
 
 Options:
   --xhci      put the USB source on an xHCI controller instead of EHCI/UHCI
   --keep      keep the temporary directory (target image and logs)
 
-Requires: usb-efi.img (or usb.img), python3, QEMU, and for the UEFI boot an
-OVMF firmware (OVMF=/path or the usual distribution paths).
+Requires: usb-efi.img (or usb.img), python3, QEMU, mtools, and for the UEFI
+boot an OVMF firmware (OVMF=/path or the usual distribution paths).
 Exit code 0 = pass.
 """
 import json
@@ -31,6 +31,9 @@ OVMF_CANDIDATES = [
     "/usr/share/ovmf/x64/OVMF.4m.fd",
     "/usr/share/OVMF/OVMF.4m.fd",
 ]
+
+DATA_LBA = 34816
+DATA_OFF = DATA_LBA * 512
 
 
 def qmp_recv(s):
@@ -145,28 +148,7 @@ def run_boot(image, out_log, uefi=False, timeout=45):
     return serial_has(out_log, "booted")
 
 
-def main():
-    xhci = "--xhci" in sys.argv
-    keep = "--keep" in sys.argv
-
-    dual = os.path.join(ROOT, "usb-efi.img")
-    legacy = os.path.join(ROOT, "usb.img")
-    image = dual if os.path.exists(dual) else legacy
-    if not os.path.exists(image):
-        print("usb.img/usb-efi.img missing - run `make all`/`make uefi` first")
-        return 1
-
-    work = tempfile.mkdtemp(prefix="nebos-install-")
-    src = os.path.join(work, "source.img")
-    target = os.path.join(work, "target.img")
-    live_log = os.path.join(work, "live.log")
-    bios_log = os.path.join(work, "bios.log")
-    uefi_log = os.path.join(work, "uefi.log")
-    sock = os.path.join(work, "qmp.sock")
-    shutil.copyfile(image, src)
-    with open(target, "wb") as f:
-        f.truncate(32 * 1024 * 1024)
-
+def live_qemu(image, src, target, xhci, sock, log):
     if xhci:
         # qemu-xhci's first port is SuperSpeed: this exercises the USB3
         # path used by the Chromebook's USB 3.0 ports.  The HID devices
@@ -180,71 +162,206 @@ def main():
                "-device", "usb-storage,bus=ehci0.0,drive=src",
                "-device", "usb-mouse,bus=uhci0.0",
                "-device", "usb-kbd,bus=uhci0.0"]
-    qemu = ["qemu-system-i386", "-M", "pc", "-m", "512M", "-boot", "c"] + usb + [
+    return ["qemu-system-i386", "-M", "pc", "-m", "512M", "-boot", "c"] + usb + [
         "-drive", "if=none,id=src,file=%s,format=raw,readonly=on" % src,
         "-drive", "file=%s,format=raw,if=ide" % image,
         "-drive", "file=%s,format=raw,if=ide" % target,
         "-display", "none", "-qmp", "unix:%s,server,nowait" % sock,
-        "-serial", "file:%s" % live_log, "-no-reboot"]
+        "-serial", "file:%s" % log, "-no-reboot"]
 
-    proc = subprocess.Popen(qemu, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
-    ok = False
+
+def run_live_install(image, src, target, xhci, sock, log, timeout=300,
+                     cmd="install ide1"):
+    """Boot the live image, run one install command, confirm, and return."""
+    qemu = live_qemu(image, src, target, xhci, sock, log)
+    qemu_log = log + ".qemu"
+    qerr = open(qemu_log, "wb")
+    proc = subprocess.Popen(qemu, stdout=qerr, stderr=subprocess.STDOUT)
     try:
         for _ in range(100):
-            if os.path.exists(sock):
+            if os.path.exists(sock) or proc.poll() is not None:
                 break
             time.sleep(0.1)
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.connect(sock)
+        try:
+            s.connect(sock)
+        except OSError:
+            qerr.flush()
+            print("QEMU failed to start (see %s):" % qemu_log)
+            print(open(qemu_log, "rb").read().decode("latin-1", "replace"))
+            raise
         qmp_recv(s)                  # greeting
         qmp_cmd(s, "qmp_capabilities")
         time.sleep(10.0)             # boot the live system
 
-        send_text(s, "install ide1\n")
+        send_text(s, cmd + "\n")
         time.sleep(1.5)
         for _ in range(4):           # the prompt may not be in raw mode yet
             send_key(s, "y")
             time.sleep(0.7)
 
-        result = wait_serial(live_log, ["install: done", "install: failed"], 120)
-        qmp_cmd(s, "quit")
+        result = wait_serial(log, ["install: done", "install: self done",
+                                   "install: failed"], timeout)
+        s.settimeout(2)
+        try:
+            qmp_cmd(s, "quit")
+        except Exception:
+            pass
+        s.close()
         try:
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
-            pass
-
-        msc = serial_has(live_log, "usbmsc:")
-        used_line = serial_has(live_log, "install: usb0 -> ide1")
-        print("usbmsc source:", "ok" if msc else "MISSING")
-        print("installer used usb0:", "ok" if used_line else "NO")
-        print("install result:", result or "TIMEOUT")
-
-        src_data = open(src, "rb").read()
-        used = image_used(src_data)
-        tgt_data = open(target, "rb").read()
-        clone = used and tgt_data[:used * 512] == src_data[:used * 512]
-        print("image used: %d sectors, clone: %s" %
-              (used, "ok" if clone else "MISMATCH"))
-
-        bios = run_boot(target, bios_log, uefi=False)
-        print("target BIOS boot:", "ok" if bios else "FAILED")
-        uefi = None
-        if image_has_esp(src_data):
-            uefi = run_boot(target, uefi_log, uefi=True)
-            if uefi is None:
-                print("target UEFI boot: skipped (no OVMF)")
-            else:
-                print("target UEFI boot:", "ok" if uefi else "FAILED")
-        else:
-            print("target UEFI boot: skipped (source has no ESP)")
-
-        ok = bool(msc and used_line and result == "install: done" and clone
-                  and bios and (uefi is None or uefi))
+            proc.terminate()
+            proc.wait(timeout=5)
+        return result
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+        qerr.close()
+
+
+def mcopy_to_p4(target, src_file, dest):
+    return subprocess.run(
+        ["mcopy", "-i", "%s@@%d" % (target, DATA_OFF), src_file, "::/" + dest],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
+def mcopy_from_p4(target, src, out_file):
+    return subprocess.run(
+        ["mcopy", "-i", "%s@@%d" % (target, DATA_OFF), "::/" + src, out_file],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
+def p4_label(data):
+    if len(data) < DATA_OFF + 512:
+        return ""
+    boot = data[DATA_OFF:DATA_OFF + 512]
+    # FAT12/16 label at 0x2B, FAT32 at 0x47.  Our test target is small, so
+    # the formatter chooses FAT16; accept either offset.
+    for off in (0x2B, 0x47):
+        label = boot[off:off + 11].decode("latin-1").rstrip()
+        if label:
+            return label
+    return ""
+
+
+def main():
+    xhci = "--xhci" in sys.argv
+    keep = "--keep" in sys.argv
+
+    dual = os.path.join(ROOT, "usb-efi.img")
+    legacy = os.path.join(ROOT, "usb.img")
+    image = dual if os.path.exists(dual) else legacy
+    if not os.path.exists(image):
+        print("usb.img/usb-efi.img missing - run `make all`/`make uefi` first")
+        return 1
+
+    work = tempfile.mkdtemp(prefix="nebos-install-")
+    live = os.path.join(work, "live.img")
+    src = os.path.join(work, "source.img")
+    target = os.path.join(work, "target.img")
+    live1_log = os.path.join(work, "live1.log")
+    live2_log = os.path.join(work, "live2.log")
+    live3_log = os.path.join(work, "live3.log")
+    bios_log = os.path.join(work, "bios.log")
+    uefi_log = os.path.join(work, "uefi.log")
+    sock1 = os.path.join(work, "qmp1.sock")
+    sock2 = os.path.join(work, "qmp2.sock")
+    sock3 = os.path.join(work, "qmp3.sock")
+    keep_file = os.path.join(work, "KEEP.TXT")
+    out_file = os.path.join(work, "KEEP.OUT")
+    shutil.copyfile(image, live)
+    shutil.copyfile(image, src)
+    with open(target, "wb") as f:
+        f.truncate(32 * 1024 * 1024)
+    with open(keep_file, "w") as f:
+        f.write("persistent data\n")
+
+    ok = False
+    try:
+        result1 = run_live_install(live, src, target, xhci, sock1, live1_log)
+        print("install 1:", result1 or "TIMEOUT")
+
+        src_data = open(src, "rb").read()
+        used = image_used(src_data)
+        tgt_data = open(target, "rb").read()
+        p1_mbr = tgt_data[0x1BE:0x1BE + 48] == src_data[0x1BE:0x1BE + 48]
+        clone = used and tgt_data[512:used * 512] == src_data[512:used * 512]
+        print("image used: %d sectors, P1-P3 clone: %s" %
+              (used, "ok" if clone else "MISMATCH"))
+
+        p4 = tgt_data[0x1BE + 3 * 16:0x1BE + 4 * 16]
+        p4_start = rd32(p4[8:12])
+        p4_count = rd32(p4[12:16])
+        label = p4_label(tgt_data)
+        print("partition 4: start=%d count=%d label=%r" %
+              (p4_start, p4_count, label))
+        p4_ok = (p4_start == DATA_LBA and p4_count >= 2048 and
+                 label == "NEBOSDATA")
+        print("partition 4 layout:", "ok" if p4_ok else "BAD")
+
+        p4_boot_before = tgt_data[DATA_OFF:DATA_OFF + 512]
+        file_written = mcopy_to_p4(target, keep_file, "KEEP.TXT")
+        print("write /data/KEEP.TXT:", "ok" if file_written else "FAILED")
+
+        result2 = run_live_install(live, src, target, xhci, sock2, live2_log)
+        print("install 2:", result2 or "TIMEOUT")
+
+        tgt_data = open(target, "rb").read()
+        clone2 = used and tgt_data[512:used * 512] == src_data[512:used * 512]
+        p4_boot_after = tgt_data[DATA_OFF:DATA_OFF + 512]
+        p4_kept = p4_boot_before == p4_boot_after
+        file_ok = mcopy_from_p4(target, "KEEP.TXT", out_file)
+        file_data = ""
+        if file_ok:
+            file_data = open(out_file).read()
+        print("P1-P3 clone after reinstall:", "ok" if clone2 else "MISMATCH")
+        print("P4 boot sector kept:", "ok" if p4_kept else "CHANGED")
+        print("KEEP.TXT kept:", "ok" if file_data == "persistent data\n" else "FAILED")
+
+        # `install <target> self` writes the running pack/kernel, with no
+        # source disk.  It must also keep P4 and the file.
+        p4_boot_self = tgt_data[DATA_OFF:DATA_OFF + 512]
+        result3 = run_live_install(live, src, target, xhci, sock3,
+                                  live3_log, cmd="install ide1 self")
+        print("install self:", result3 or "TIMEOUT")
+        tgt_data = open(target, "rb").read()
+        clone3 = used and tgt_data[512:used * 512] == src_data[512:used * 512]
+        p4_kept3 = p4_boot_self == tgt_data[DATA_OFF:DATA_OFF + 512]
+        file_ok3 = mcopy_from_p4(target, "KEEP.TXT", out_file)
+        file_data3 = open(out_file).read() if file_ok3 else ""
+        print("P1-P3 clone after self:", "ok" if clone3 else "MISMATCH")
+        print("P4 boot sector after self:", "ok" if p4_kept3 else "CHANGED")
+        print("KEEP.TXT after self:", "ok" if file_data3 == "persistent data\n"
+              else "FAILED")
+
+        bios = run_boot(target, bios_log, uefi=False)
+        print("target BIOS boot:", "ok" if bios else "FAILED")
+        print("target /data mount:", "ok" if serial_has(bios_log, "vfs: data FAT")
+              else "MISSING")
+        uefi = None
+        disk_boot = False
+        if image_has_esp(src_data):
+            uefi = run_boot(target, uefi_log, uefi=True)
+            disk_boot = serial_has(uefi_log, "kernel + rootfs loaded from disk")
+            if uefi is None:
+                print("target UEFI boot: skipped (no OVMF)")
+            else:
+                print("target UEFI boot:", "ok" if uefi else "FAILED")
+                print("UEFI disk image:", "ok" if disk_boot else "MISSING")
+        else:
+            print("target UEFI boot: skipped (source has no ESP)")
+
+        ok = bool(result1 == "install: done" and result2 == "install: done" and
+                  result3 in ("install: done", "install: self done") and
+                  clone and clone2 and clone3 and p1_mbr and p4_ok and
+                  p4_kept and p4_kept3 and file_ok and
+                  file_data == "persistent data\n" and file_ok3 and
+                  file_data3 == "persistent data\n" and
+                  bios and serial_has(bios_log, "vfs: data FAT") and
+                  (uefi is None or (uefi and disk_boot)))
+    finally:
         if keep:
             print("kept:", work)
         else:

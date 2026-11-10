@@ -476,27 +476,44 @@ void kernel_main(void)
 	{
 		unsigned int pack_addr = bootinfo_pack_addr();
 		unsigned int pack_len = bootinfo_pack_size();
-		int ok = 0;
+		int ok = 0, gz = 0;
 
 		if (!pack_addr || !pack_len)
 			serial_puts(SERIAL_COM1, "ramfs: no boot pack\n");
 		else {
+			const unsigned char *p = (const unsigned char *)pack_addr;
+
+			gz = pack_len >= 2 && p[0] == 0x1F && p[1] == 0x8B;
 			serial_puts(SERIAL_COM1, "ramfs: boot pack at ");
 			serial_puthex(SERIAL_COM1, pack_addr);
 			serial_puts(SERIAL_COM1, ", ");
 			serial_putdec(SERIAL_COM1, pack_len);
-			serial_puts(SERIAL_COM1, " bytes\n");
+			serial_puts(SERIAL_COM1, gz ? " bytes (gzip)\n" :
+						      " bytes\n");
+			if (gz)
+				ramfs_set_boot_image((const void *)pack_addr,
+						     pack_len, 1);
 			ok = ramfs_init((const void *)pack_addr, pack_len) == 0;
-			if (!ok)
+			if (!ok) {
 				serial_puts(SERIAL_COM1, "ramfs: bad boot pack\n");
-			else {
+				ramfs_set_boot_image(0, 0, 0);
+				mm_free_range(pack_addr, pack_len);
+			} else {
 				serial_puts(SERIAL_COM1, "ramfs: pack ok, ");
 				serial_putdec(SERIAL_COM1, ramfs_count());
 				serial_puts(SERIAL_COM1, " files, ");
 				serial_putdec(SERIAL_COM1, ramfs_pack_size());
 				serial_puts(SERIAL_COM1, " bytes\n");
+				if (!gz) {
+					/* ramfs has its own copy now; keep that
+					 * as the self-update image. */
+					ramfs_set_boot_image(ramfs_pack_base(),
+							     ramfs_pack_size(), 0);
+					mm_free_range(pack_addr, pack_len);
+				}
+				/* A gzip boot image stays reserved so
+				 * `install self` can write it to P2. */
 			}
-			mm_free_range(pack_addr, pack_len);
 		}
 		(void)ok;
 		vfs_mount_ramfs();

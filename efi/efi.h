@@ -51,6 +51,53 @@ typedef struct {
 	void    *VendorTable;
 } EFI_CONFIGURATION_TABLE;
 
+/* EFI_DEVICE_PATH_PROTOCOL: type/subtype/2-byte little-endian length. */
+typedef struct {
+	UINT8 Type;
+	UINT8 SubType;
+	UINT8 Length[2];
+} __attribute__((packed)) EFI_DEVICE_PATH_PROTOCOL;
+
+typedef UINT64 EFI_LBA;
+
+typedef struct {
+	UINT32 MediaId;
+	BOOLEAN RemovableMedia;
+	BOOLEAN MediaPresent;
+	BOOLEAN LogicalPartition;
+	BOOLEAN ReadOnly;
+	BOOLEAN WriteCaching;
+	UINT32 BlockSize;
+	UINT32 IoAlign;
+	EFI_LBA LastBlock;
+} EFI_BLOCK_IO_MEDIA;
+
+typedef struct {
+	UINT64 Revision;
+	EFI_BLOCK_IO_MEDIA *Media;
+	EFI_STATUS (*Reset)(void *This, BOOLEAN ExtendedVerification);
+	EFI_STATUS (*ReadBlocks)(void *This, UINT32 MediaId, EFI_LBA Lba,
+				 UINTN BufferSize, void *Buffer);
+	void *WriteBlocks;
+	void *FlushBlocks;
+} EFI_BLOCK_IO_PROTOCOL;
+
+typedef struct {
+	UINT32 Revision;
+	EFI_HANDLE ParentHandle;
+	void *SystemTable;
+	EFI_HANDLE DeviceHandle;
+	EFI_DEVICE_PATH_PROTOCOL *FilePath;
+	void *Reserved;
+	UINT32 LoadOptionsSize;
+	void *LoadOptions;
+	void *ImageBase;
+	UINT64 ImageSize;
+	UINT32 ImageCodeType;
+	UINT32 ImageDataType;
+	void *Unload;
+} EFI_LOADED_IMAGE_PROTOCOL;
+
 typedef struct {
 	void *Reset;
 	EFI_STATUS (*OutputString)(void *This, CHAR16 *String);
@@ -88,11 +135,16 @@ typedef struct {
 	void *InstallProtocolInterface;
 	void *ReinstallProtocolInterface;
 	void *UninstallProtocolInterface;
-	void *HandleProtocol;
+	EFI_STATUS (*HandleProtocol)(EFI_HANDLE Handle, EFI_GUID *Protocol,
+				     void **Interface);
 	void *Reserved;
 	void *RegisterProtocolNotify;
-	void *LocateHandle;
-	void *LocateDevicePath;
+	EFI_STATUS (*LocateHandle)(UINT32 SearchType, EFI_GUID *Protocol,
+				   void *SearchKey, UINTN *BufferSize,
+				   EFI_HANDLE *Buffer);
+	EFI_STATUS (*LocateDevicePath)(EFI_GUID *Protocol,
+				       EFI_DEVICE_PATH_PROTOCOL **DevicePath,
+				       EFI_HANDLE *Device);
 	void *InstallConfigurationTable;
 	void *LoadImage;
 	void *StartImage;
@@ -190,6 +242,18 @@ static const EFI_GUID efi_acpi20_guid = {
 static const EFI_GUID efi_acpi10_guid = {
 	0xEB9D2D30u, 0x2D88, 0x11D3,
 	{ 0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D }
+};
+static const EFI_GUID efi_loaded_image_guid = {
+	0x5B1B31A1u, 0x9562, 0x11D2,
+	{ 0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B }
+};
+static const EFI_GUID efi_device_path_guid = {
+	0x09576E91u, 0x6D3F, 0x11D2,
+	{ 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B }
+};
+static const EFI_GUID efi_block_io_guid = {
+	0x964E5B21u, 0x6459, 0x11D2,
+	{ 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B }
 };
 
 #endif

@@ -11,6 +11,13 @@
 int fat_format(blk_dev_t *d);
 int fat_format_limited(blk_dev_t *d, unsigned int limit_sectors);
 
+/* Format one partition region without touching the MBR.  `label` is an
+ * 11-byte FAT volume label (NULL keeps it blank); `type_out` receives the
+ * chosen FAT type (12/16/32) so the caller can build the MBR entry. */
+int fat_format_partition(blk_dev_t *d, unsigned int part_lba,
+			 unsigned int sectors, const char *label,
+			 unsigned int *type_out);
+
 /* Decimal helper for the format messages (terminal + netlog mirror). */
 void format_putdec(unsigned int v);
 

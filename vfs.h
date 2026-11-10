@@ -60,6 +60,7 @@ struct fs_ops {
 
 typedef struct vfs_mount {
 	char name[16];
+	char dev[16];                /* block device name for pN mounts */
 	const struct fs_ops *ops;
 	int mounted;
 	int ro;

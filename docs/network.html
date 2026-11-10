@@ -369,11 +369,17 @@
 		</p>
 		<p>
 			<span class="file">netkexec.c</span> receives a new kernel/rootfs over
-			UDP port 19288 using <code>KXN2</code>, and a runtime command pack
-			using <code>KXNP</code>. Datagrams are acknowledged with the next
-			expected offset and verified with a 32-bit checksum before the jump
-			or pack swap. On the host, <code>make netmon</code> and
-			<code>make net-dev</code> wrap these protocols.
+			UDP port 19288 using <code>KXN2</code>, a runtime command pack using
+			<code>KXNP</code>, and a persistent install using <code>KXI2</code>.
+			Datagrams are acknowledged with the next expected offset and verified
+			with a 32-bit checksum. <code>KXN2</code>/<code>KXNP</code> jump or
+			swap only in RAM. <code>KXI2</code> carries a 16-byte target name;
+			the board writes P2, then the P1 kernel, patches the exact
+			<code>kernel_sectors</code>, verifies the disk, sends
+			<code>ACK_INSTALLED</code>/<code>ACK_INSTALL_FAIL</code>, and jumps.
+			It never touches P4 (<code>/data</code>) or the MBR. On the host,
+			<code>make netmon</code>, <code>make net-dev</code> and
+			<code>make net-install</code> wrap these protocols.
 		</p>
 	</section>
 
