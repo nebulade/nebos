@@ -427,9 +427,12 @@
 		<p>
 			The password lives only in the form field and the request buffer;
 			both are wiped after the attempt.  The Chat host's cookie header is
-			saved with the server address in <code>/share/chat.cfg</code>
-			(RAM-only; another path can be given as the argument or on the login
-			screen) and is re-saved when the server rolls the cookie.  The saved
+			saved with the server address in <code>/data/CHAT.CFG</code> when
+			the persistent <code>/data</code> volume is mounted, or
+			<code>/share/chat.cfg</code> (RAM-only) otherwise; another path can
+			be given as the argument or on the login screen, and a session left
+			in the old <code>/share</code> file is copied over once.  The
+			config is re-saved when the server rolls the cookie.  The saved
 			cookie is a bearer credential.  Passkey and external-SSO accounts
 			paste a <code>connect.sid</code> cookie from a signed-in browser
 			instead.
@@ -460,7 +463,7 @@
 					<tr><td>TLS certificates</td><td>Not verified</td><td>Encryption without authentication; MITM is undetected.</td></tr>
 					<tr><td>TLS DRBG</td><td>Weak (RDTSC/ticks/MAC)</td><td>Not suitable for high-value secrets.</td></tr>
 					<tr><td>WebDAV</td><td>No authentication</td><td>Anyone on the LAN can read mounts and write <code>/share</code>.</td></tr>
-					<tr><td>Chat session</td><td>Cookie saved in <code>/share/chat.cfg</code></td><td>A bearer credential in RAM until sign-out; the password is sent over unverified TLS and never stored.</td></tr>
+					<tr><td>Chat session</td><td>Cookie saved in <code>/data/CHAT.CFG</code>, or <code>/share/chat.cfg</code> without a <code>/data</code> mount</td><td>A bearer credential on disk while <code>/data</code> is mounted, otherwise RAM until sign-out; the password is sent over unverified TLS and never stored.</td></tr>
 					<tr><td>WiFi WPA2</td><td>PSK/CCMP, handshake in ring 3</td><td>The SNonce comes from the weak TLS DRBG. The PTK/replay are kept in the kernel (<code>SYS_WIFI_SET_PTK</code>/<code>SYS_WIFI_GET_PTK</code>) and fetched by the <code>wifi __keep</code> helper by connection ID for group rekeys; no WPA3/PMF.</td></tr>
 					<tr><td>Saved WiFi credentials</td><td>Plaintext <code>/data/WIFI.CFG</code></td><td>The SSID and passphrase are stored in an 8.3 FAT file so <code>wifi autoconnect</code> can reconnect at boot; anyone who can read the disk can read the passphrase. <code>wifi forget</code> removes it.</td></tr>
 					<tr><td>NTP</td><td>Unauthenticated SNTP</td><td>Anyone who can answer for the server name can set the clock.</td></tr>

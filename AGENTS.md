@@ -1312,8 +1312,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   is parsed and posted) and validating with `/api/me`.  External
   SSO and passkey accounts use the pasted-cookie screen.  The password is
   wiped after each attempt and never stored; the Chat host's cookie header
-  and the server go to `/share/chat.cfg` (or the given path) and are
-  re-saved when the server rolls the cookie.  `uhttp_cookie.c/h` is the jar
+  and the server go to `/data/CHAT.CFG` when the persistent `/data` mount
+  exists, otherwise `/share/chat.cfg` (or the given path), and are
+  re-saved when the server rolls the cookie.  A session left in the old
+  `/share/chat.cfg` is copied to `/data` once.  `uhttp_cookie.c/h` is the jar
   (24 host-only cookies, Path prefix match, Secure, Max-Age/1970-Expires
   deletion); uhttp stores every `Set-Cookie` (redirects too), sends matching
   cookies on each hop, splits requests/bodies into 1024-byte TLS records or
@@ -2240,9 +2242,10 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     TOTP; passkeys and external SSO need the pasted `connect.sid` cookie.
     The login depends on Cloudron's `cloudron-config` login API
     (`chat_login.c` isolates it).  TLS is not verified (the login screen
-    says so), and the saved cookie in `/share/chat.cfg` is a bearer
-    credential (RAM-only unless a FAT path is chosen; concurrent chat
-    windows share the file).  No threads, reactions, polls, search,
+    says so), and the saved cookie in `/data/CHAT.CFG` (or
+    `/share/chat.cfg` without a `/data` mount) is a bearer credential
+    (persistent on `/data`, RAM-only on `/share`; concurrent chat windows
+    share the file).  No threads, reactions, polls, search,
     attachments/images/GIFs, edits or deletes beyond what a reload shows;
     messages over 4 KB are truncated, history holds 240 messages, times are
     UTC and text is Latin-1.  Network calls block the UI for their duration.
