@@ -1331,12 +1331,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   since the floppy needs IRQ 6.
 - **Chat client**: `ucmd_chat.c` (`chat [config-path]`, top-bar `Chat`
   button) is a native Cloudron Chat client on ngui: channel/DM sidebar with
-  unread badges, presence dots and previews; a timeline with profile-picture
-  avatars (initials until the picture loads, or when there is none), author
-  grouping, UTC times, day headers, reply snippets, inline image
-  attachments/link-preview images and an attachments/thread/reaction line;
-  a composer; browse/join and new-DM pickers.  It talks to the Chat REST API
-  (`/api/me`, `/api/channels`, `/api/dms`, `/api/channels/public`,
+  unread badges, presence dots and previews; a timeline with circular
+  profile-picture avatars (initials until the picture loads, or when there is
+  none), author grouping, UTC times, day headers, reply snippets, inline
+  image attachments/link-preview images and an attachments/thread/reaction
+  line; a composer; browse/join and new-DM pickers.  It talks to the Chat REST
+  API (`/api/me`, `/api/channels`, `/api/dms`, `/api/channels/public`,
   `/api/users`, messages with `?limit=50`, `&before=` and `&after=`, POST
   messages with a `clientId`, `/read`, `/join`, `/api/dms`) through one
   `struct uhttp` with a cookie jar.  Message images and avatars use the same
