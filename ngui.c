@@ -1392,8 +1392,8 @@ void ngui_popover_begin(struct ngui *ui, struct ngui_popover *p)
 	struct ngui_rect all = { 0, 0, ui->w, ui->h };
 
 	ngui_fill_rect(ui, all, ui->theme.bg);
-	p->body = rect_make(12, 12, ui->w - 24, ui->h - 12 - 28);
-	p->footer = rect_make(12, ui->h - 26, ui->w - 24, 16);
+	p->body = rect_make(12, 12, ui->w - 24, ui->h - 12 - 34);
+	p->footer = rect_make(12, ui->h - 30, ui->w - 24, 18);
 }
 
 void ngui_popover_footer(struct ngui *ui, const struct ngui_popover *p,
@@ -1402,8 +1402,7 @@ void ngui_popover_footer(struct ngui *ui, const struct ngui_popover *p,
 	if (!p || !text || !text[0])
 		return;
 	ngui_push_clip(ui, p->footer);
-	ngui_text_px(ui, p->footer.x, p->footer.y, text, slen(text),
-		     color, 11, 0, 0, 0);
+	ngui_text_utf8(ui, p->footer.x, p->footer.y, text, color);
 	ngui_pop_clip(ui);
 }
 
@@ -1412,12 +1411,12 @@ int ngui_section(struct ngui *ui, struct ngui_rect r, const char *caption,
 {
 	struct ngui_rect br;
 	int fired = 0;
-	int y = r.y + (r.h - 18) / 2;
+	int y = r.y + (r.h - 17) / 2;
 
 	if (y < r.y)
 		y = r.y;
 	ngui_text_px(ui, r.x, y, caption, slen(caption), ui->theme.text_dim,
-		     11, 1, 0, 0);
+		     14, 1, 0, 0);
 	ngui_fill_rect(ui, rect_make(r.x, r.y + r.h - 1, r.w, 1),
 		       ui->theme.button);
 	if (action_id && action && action[0]) {
@@ -1426,7 +1425,7 @@ int ngui_section(struct ngui *ui, struct ngui_rect r, const char *caption,
 
 		if (bw < 58)
 			bw = 58;
-		br = rect_make(r.x + r.w - bw, r.y + (r.h - 22) / 2, bw, 22);
+		br = rect_make(r.x + r.w - bw, r.y + (r.h - 24) / 2, bw, 24);
 		if (ngui_button(ui, action_id, br, action))
 			fired = 1;
 	}
@@ -1446,7 +1445,7 @@ static int ngui_list_row_common(struct ngui *ui, unsigned int id,
 		ngui_rect_contains(&r, ui->release_x, ui->release_y);
 	int fired = 0;
 	int left = r.x + 10, right = r.x + r.w - 10;
-	int title_h, sub_h, block_h, ty;
+	int title_h, block_h, ty;
 	unsigned short bg = 0, fg, sub_fg, trail_fg;
 
 	if (press_hot)
@@ -1465,6 +1464,7 @@ static int ngui_list_row_common(struct ngui *ui, unsigned int id,
 		bg = ui->theme.panel_alt;
 	if (bg)
 		ngui_fill_round_rect(ui, r, 6, 6, 6, 6, bg);
+	title_h = ngui_text_line_height(ui, ui->font_px, 0);
 	fg = ui->theme.text;
 	sub_fg = row->selected ? ui->theme.text : ui->theme.text_dim;
 	trail_fg = row->selected ? ui->theme.text : ui->theme.text_dim;
@@ -1483,10 +1483,11 @@ static int ngui_list_row_common(struct ngui *ui, unsigned int id,
 		right -= tw + 8;
 		if (utf8)
 			ngui_text_utf8(ui, right + 8,
-				       r.y + (r.h - 16) / 2, row->trailing,
-				       trail_fg);
+				       r.y + (r.h - title_h) / 2,
+				       row->trailing, trail_fg);
 		else
-			ngui_text(ui, right + 8, r.y + (r.h - 16) / 2,
+			ngui_text(ui, right + 8,
+				  r.y + (r.h - title_h) / 2,
 				  row->trailing, trail_fg);
 	}
 	if (row->bars >= 0) {
@@ -1504,9 +1505,7 @@ static int ngui_list_row_common(struct ngui *ui, unsigned int id,
 	if (right <= left)
 		return fired;
 
-	title_h = ngui_text_line_height(ui, ui->font_px, 0);
-	sub_h = ngui_text_line_height(ui, 11, 0);
-	block_h = row->subtitle && row->subtitle[0] ? title_h + sub_h - 2 :
+	block_h = row->subtitle && row->subtitle[0] ? title_h * 2 - 2 :
 						      title_h;
 	ty = r.y + (r.h - block_h) / 2;
 	if (ty < r.y)
@@ -1517,9 +1516,14 @@ static int ngui_list_row_common(struct ngui *ui, unsigned int id,
 		ngui_text_utf8(ui, left, ty, row->title, fg);
 	else
 		ngui_text(ui, left, ty, row->title, fg);
-	if (row->subtitle && row->subtitle[0])
-		ngui_text_px(ui, left, ty + title_h - 2, row->subtitle,
-			     slen(row->subtitle), sub_fg, 11, 0, 0, 0);
+	if (row->subtitle && row->subtitle[0]) {
+		if (utf8)
+			ngui_text_utf8(ui, left, ty + title_h - 2,
+				       row->subtitle, sub_fg);
+		else
+			ngui_text(ui, left, ty + title_h - 2, row->subtitle,
+				  sub_fg);
+	}
 	ngui_pop_clip(ui);
 
 	if (hot)
