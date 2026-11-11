@@ -3,10 +3,13 @@
    slot 0 / boot fall back to a static screen the WM does not render. */
 
 #include "io.h"
+#include "backlight.h"
+#include "cros_ec.h"
 #include "fbtext.h"
 #include "mouse.h"
 #include "process.h"
 #include "screen.h"
+#include "spinlock.h"
 #include "timer.h"
 #include "tty.h"
 
@@ -66,6 +69,57 @@ static unsigned int repeat_at;
 #define KBD_BUF_SIZE 16
 static volatile unsigned char kbd_buf[KBD_BUF_SIZE];
 static volatile unsigned int kbd_head, kbd_tail;
+
+/* Raw decoder tap for `keytest`; independent of the decoded key queue so it
+ * also records releases, E0 prefixes and keys the decoder ignores. */
+#define KBD_TAP_SIZE 64
+static struct io_keytap kbd_tap[KBD_TAP_SIZE];
+static unsigned int kbd_tap_head, kbd_tap_tail;
+static spinlock_t kbd_tap_lock;   /* producer/consumer can run on different CPUs */
+
+static void kbd_tap_push(unsigned char raw, unsigned char ext,
+			 unsigned char kind, int key)
+{
+	unsigned int flags;
+	unsigned int next;
+
+	spin_lock_irqsave(&kbd_tap_lock, &flags);
+	next = (kbd_tap_head + 1) % KBD_TAP_SIZE;
+	kbd_tap[kbd_tap_head].raw = raw;
+	kbd_tap[kbd_tap_head].ext = ext;
+	kbd_tap[kbd_tap_head].kind = kind;
+	kbd_tap[kbd_tap_head].key = key;
+	kbd_tap_head = next;
+	if (next == kbd_tap_tail)
+		kbd_tap_tail = (kbd_tap_tail + 1) % KBD_TAP_SIZE;
+	spin_unlock_irqrestore(&kbd_tap_lock, flags);
+}
+
+void io_keytap_reset(void)
+{
+	unsigned int flags;
+
+	spin_lock_irqsave(&kbd_tap_lock, &flags);
+	kbd_tap_head = kbd_tap_tail = 0;
+	spin_unlock_irqrestore(&kbd_tap_lock, flags);
+}
+
+int io_keytap_read(struct io_keytap *out)
+{
+	unsigned int flags;
+	int ok = 0;
+
+	if (!out)
+		return 0;
+	spin_lock_irqsave(&kbd_tap_lock, &flags);
+	if (kbd_tap_tail != kbd_tap_head) {
+		*out = kbd_tap[kbd_tap_tail];
+		kbd_tap_tail = (kbd_tap_tail + 1) % KBD_TAP_SIZE;
+		ok = 1;
+	}
+	spin_unlock_irqrestore(&kbd_tap_lock, flags);
+	return ok;
+}
 
 /* Fallback screen for slot 0 / boot / exception output (not rendered by WM). */
 static struct text_screen io_fallback;
@@ -274,8 +328,8 @@ static int kbd_repeat_poll(void)
 	return repeat_key;
 }
 
-/* Process one scancode byte; shared by io_poll_key and io_poll_key_with_hw. */
-static int kbd_process_byte(unsigned char sc)
+/* Decode one scancode byte; shared by io_poll_key and io_poll_key_with_hw. */
+static int kbd_process_byte_inner(unsigned char sc)
 {
 	int key;
 
@@ -293,6 +347,13 @@ static int kbd_process_byte(unsigned char sc)
 		}
 		if (sc == 0x1D) {         /* right Ctrl */
 			ctrl_pressed = 1;
+			return 0;
+		}
+		if (sc == 0x14 || sc == 0x15) {
+			/* Standard AT brightness down/up (E0 14 / E0 15);
+			 * ChromeOS EC action-key boards send these. */
+			if (backlight_present())
+				backlight_step(sc == 0x14 ? -1 : 1);
 			return 0;
 		}
 		if (sc == 0x4B)
@@ -322,6 +383,14 @@ static int kbd_process_byte(unsigned char sc)
 		if (sc == 0xAA || sc == 0xB6) shift_pressed = 0;
 		if (sc == 0x9D) ctrl_pressed = 0;
 		kbd_repeat_stop(0, sc & 0x7F);
+		return 0;
+	}
+	/* A ChromeOS EC keyboard sends the action-row brightness keys as plain
+	 * F6/F7 (the older standard table).  Only claim them when a Chrome EC
+	 * is present, so a regular Braswell laptop keeps its function keys. */
+	if ((sc == 0x40 || sc == 0x41) && backlight_present() &&
+	    cros_ec_present()) {
+		backlight_step(sc == 0x40 ? -1 : 1);
 		return 0;
 	}
 	if (sc == 0x2A || sc == 0x36) {
@@ -355,6 +424,25 @@ static int kbd_process_byte(unsigned char sc)
 		}
 	}
 	return 0;
+}
+
+/* Tap every byte after decoding, so `keytest` sees the raw wire sequence
+ * (including E0 prefixes, releases and keys the decoder ignores). */
+static int kbd_process_byte(unsigned char sc)
+{
+	unsigned char ext = (unsigned char)kbd_extended;
+	unsigned char kind;
+	int key;
+
+	key = kbd_process_byte_inner(sc);
+	if (sc == 0xE0)
+		kind = 2;
+	else if (sc & 0x80)
+		kind = 1;
+	else
+		kind = 0;
+	kbd_tap_push(sc, ext, kind, key);
+	return key;
 }
 
 int io_poll_key(void)

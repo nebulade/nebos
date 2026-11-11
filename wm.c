@@ -2,6 +2,7 @@
  * mapping/presentation and input routing.  There is no in-kernel WM. */
 
 #include "wm.h"
+#include "backlight.h"
 #include "bootcon.h"
 #include "io.h"
 #include "kexec.h"
@@ -930,6 +931,13 @@ int wm_server_poll(struct wm_status *out)
 	out->kexec_busy = kexec_busy ? 1 : 0;
 	out->kexec_progress = kexec_progress;
 	out->kexec_total = kexec_total;
+	{
+		int level = backlight_percent();
+
+		out->backlight_present = level >= 0 ? 1 : 0;
+		out->backlight_level = level > 0 ? (unsigned int)level : 0;
+		out->backlight_seq = backlight_seq();
+	}
 	wm_full_redraw = 0;
 	return 0;
 }

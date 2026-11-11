@@ -46,6 +46,18 @@ int io_keyboard_irq_masked(void);
    it is then decoded by the normal io_poll_key path. */
 void io_inject_scancode(unsigned char sc);
 
+/* Raw scancode tap for diagnostics (the `keytest` kernel command).  Every
+   byte fed to the set-1 decoder is recorded with the E0-prefix state, the
+   make/break/prefix kind and the decoded key (0 when nothing is produced). */
+struct io_keytap {
+	unsigned char raw;
+	unsigned char ext;
+	unsigned char kind;      /* 0 make, 1 break, 2 0xE0 prefix */
+	int key;
+};
+void io_keytap_reset(void);
+int io_keytap_read(struct io_keytap *out);
+
 /* While set, the WM stops draining the keyboard ring: an inline command
    (e.g. `format`'s confirmation) is polling for keys itself.  The WM still
    runs and the USB backend still queues scancodes. */

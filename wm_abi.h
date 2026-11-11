@@ -89,6 +89,11 @@ struct wm_status {
 	unsigned int kexec_busy;
 	unsigned int kexec_progress;
 	unsigned int kexec_total;
+	/* Panel backlight, for the WM's brightness OSD.  seq changes on every
+	 * key/command adjustment; level is 0 when no PWM was found. */
+	unsigned int backlight_present;
+	unsigned int backlight_level;
+	unsigned int backlight_seq;
 };
 
 struct wm_window_info {

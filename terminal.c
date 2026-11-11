@@ -2,6 +2,7 @@
    Commands are spawned as separate processes for preemptive multitasking. */
 
 #include "io.h"
+#include "backlight.h"
 #include "power.h"
 #include "bootcon.h"
 #include "dbg.h"
@@ -67,7 +68,9 @@ static int cmd_idle(struct term *t, const char *args);
 static int cmd_cpufreq(struct term *t, const char *args);
 static int cmd_power(struct term *t, const char *args);
 static int cmd_kexec(struct term *t, const char *args);
+static int cmd_keytest(struct term *t, const char *args);
 static int cmd_kill(struct term *t, const char *args);
+static int cmd_backlight(struct term *t, const char *args);
 static int cmd_poweroff(struct term *t, const char *args);
 static int cmd_ps(struct term *t, const char *args);
 static int cmd_renice(struct term *t, const char *args);
@@ -84,6 +87,8 @@ static const struct kcmd cmds[] = {
 	{ "poweroff",   "poweroff",                      CK_CUSTOM, 0, 0, 0, 0, cmd_poweroff },
 	{ "display",    "display",                       CK_SPAWN, 0, program_display_main, 0, 0, 0 },
 	{ "gfxbench",   "gfxbench",                      CK_SPAWN, 0, program_gfxbench_main, 0, 0, 0 },
+	{ "backlight",  "backlight [0-100|up|down]",     CK_CUSTOM, 0, 0, 0, 0, cmd_backlight },
+	{ "keytest",    "keytest",                       CK_CUSTOM, 0, 0, 0, 0, cmd_keytest },
 	{ "lsusb",      "lsusb",                         CK_SPAWN, 0, program_lsusb_main, 0, 0, 0 },
 	{ "touchpad",   "touchpad [rightclick|tapclick|scroll]", CK_SPAWN_ARG, 0, 0, program_touchpad_main, 0, 0 },
 	{ "netdev",     "netdev [name]",                 CK_SPAWN_ARG, 0, 0, program_netdev_main, 0, 0 },
@@ -401,6 +406,205 @@ static int cmd_power(struct term *t, const char *args)
 	(void)t;
 	(void)args;
 	power_print();
+	return 0;
+}
+
+static void cmd_put_dec(unsigned int v)
+{
+	char b[12];
+	int i = 0;
+
+	if (!v) {
+		io_putchar('0');
+		return;
+	}
+	while (v) {
+		b[i++] = (char)('0' + v % 10);
+		v /= 10;
+	}
+	while (i)
+		io_putchar(b[--i]);
+}
+
+static void cmd_put_hex(unsigned int v, unsigned int digits)
+{
+	static const char hex[] = "0123456789ABCDEF";
+
+	while (digits) {
+		digits--;
+		io_putchar(hex[(v >> (digits * 4)) & 0xF]);
+	}
+}
+
+static const char *cmd_raw_name(unsigned char raw)
+{
+	switch (raw) {
+	case 0x3B: return "F1";
+	case 0x3C: return "F2";
+	case 0x3D: return "F3";
+	case 0x3E: return "F4";
+	case 0x3F: return "F5";
+	case 0x40: return "F6";
+	case 0x41: return "F7";
+	case 0x42: return "F8";
+	case 0x43: return "F9";
+	case 0x44: return "F10";
+	case 0x57: return "F11";
+	case 0x58: return "F12";
+	}
+	return 0;
+}
+
+static const char *cmd_key_name(int k)
+{
+	switch (k) {
+	case '\n':                 return "Enter";
+	case '\t':                 return "Tab";
+	case '\b':                 return "Backspace";
+	case 0x1B:                 return "Esc";
+	case IO_KEY_LEFT:          return "Left";
+	case IO_KEY_RIGHT:         return "Right";
+	case IO_KEY_UP:            return "Up";
+	case IO_KEY_DOWN:          return "Down";
+	case IO_KEY_PAGE_UP:       return "PageUp";
+	case IO_KEY_PAGE_DOWN:     return "PageDown";
+	case IO_KEY_HOME:          return "Home";
+	case IO_KEY_END:           return "End";
+	case IO_KEY_DELETE:        return "Delete";
+	case IO_KEY_CTRL_LEFT:     return "Ctrl+Left";
+	case IO_KEY_CTRL_RIGHT:    return "Ctrl+Right";
+	case IO_KEY_CTRL_DELETE:   return "Ctrl+Delete";
+	case IO_KEY_CTRL_BACKSPACE: return "Ctrl+Backspace";
+	}
+	return 0;
+}
+
+/* Print every raw scancode the decoder sees, including releases, E0
+ * prefixes and keys that decode to 0 (the brightness/action keys). */
+static int cmd_keytest(struct term *t, const char *args)
+{
+	struct io_keytap e;
+
+	(void)t;
+	(void)args;
+	io_keytap_reset();
+	io_putstr("keytest: press keys (Ctrl+C to stop; E0 = prefix)\n");
+	for (;;) {
+		while (io_keytap_read(&e)) {
+			const char *name;
+
+			io_putstr("raw ");
+			cmd_put_hex(e.raw, 2);
+			io_putstr(e.ext ? " ext" : "    ");
+			if (e.kind == 2)
+				io_putstr(" prefix");
+			else if (e.kind == 1)
+				io_putstr(" break ");
+			else
+				io_putstr(" make  ");
+			io_putstr(" -> 0x");
+			cmd_put_hex((unsigned int)e.key, 4);
+			name = e.kind == 0 ? cmd_key_name(e.key) : 0;
+			if (name) {
+				io_putstr(" (");
+				io_putstr(name);
+				io_putchar(')');
+			} else if (e.kind == 0 && e.key >= 0x20 && e.key <= 0x7E) {
+				io_putstr(" '");
+				io_putchar((char)e.key);
+				io_putstr("'");
+			} else if (e.kind == 0 && !e.ext) {
+				name = cmd_raw_name(e.raw);
+				if (name) {
+					io_putstr(" (");
+					io_putstr(name);
+					io_putchar(')');
+				}
+			}
+			io_putchar('\n');
+		}
+		process_sleep_ms(20);
+	}
+	return 0;
+}
+
+static void backlight_print(int probe)
+{
+	struct backlight_status st;
+
+	if (backlight_status(&st) != 0) {
+		io_putstr("backlight: no Intel CHV/VLV panel PWM\n");
+		return;
+	}
+	io_putstr("backlight: ");
+	cmd_put_dec((unsigned int)st.level);
+	io_putstr("% (pipe ");
+	io_putstr(st.pipe ? "B" : "A");
+	io_putstr(", period ");
+	cmd_put_dec(st.period);
+	io_putstr(", duty ");
+	cmd_put_dec(st.duty);
+	io_putstr(", ");
+	io_putstr(st.enabled ? "enabled" : "disabled");
+	io_putstr(")\n");
+	if (!probe)
+		return;
+	io_putstr("  bar 0x");
+	cmd_put_hex(st.bar, 8);
+	io_putstr("\n  ctl2 A=0x");
+	cmd_put_hex(st.ctl2[0], 8);
+	io_putstr(" B=0x");
+	cmd_put_hex(st.ctl2[1], 8);
+	io_putstr("\n  ctl  A=0x");
+	cmd_put_hex(st.ctl[0], 8);
+	io_putstr(" B=0x");
+	cmd_put_hex(st.ctl[1], 8);
+	io_putchar('\n');
+}
+
+static int cmd_backlight(struct term *t, const char *args)
+{
+	const char *p = args;
+
+	(void)t;
+	while (*p == ' ')
+		p++;
+	if (!*p) {
+		backlight_print(0);
+		return 0;
+	}
+	if (arg_is(p, "probe")) {
+		backlight_print(1);
+		return 0;
+	}
+	if (arg_is(p, "up")) {
+		backlight_step(1);
+		backlight_print(0);
+		return 0;
+	}
+	if (arg_is(p, "down")) {
+		backlight_step(-1);
+		backlight_print(0);
+		return 0;
+	}
+	{
+		unsigned int pct = 0;
+		int digits = 0;
+
+		while (*p >= '0' && *p <= '9') {
+			pct = pct * 10 + (unsigned int)(*p - '0');
+			p++;
+			digits = 1;
+		}
+		while (*p == ' ')
+			p++;
+		if (digits && !*p) {
+			backlight_set_percent((int)pct);
+			backlight_print(0);
+			return 0;
+		}
+	}
+	io_putstr("backlight: usage backlight [0-100|up|down|probe]\n");
 	return 0;
 }
 

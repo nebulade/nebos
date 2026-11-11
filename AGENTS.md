@@ -462,6 +462,23 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   DMA channels never fetch until nouveau's full takeover (which re-programs the
   mode itself), the cursor staging registers are engine-only, and a channel
   that has run cannot be restarted — see the header of `nv50.c`.
+- **Panel backlight**: `backlight.c/h` — the Intel Cherryview/VLV display PWM
+  for the internal panel (the HP Chromebook 11 G5's `google/setzer` VBT
+  declares PWM controller 0, 200 Hz, active high).  It matches Intel
+  `8086:22b0`/`22b1`, maps the graphics MMIO BAR, reads `BLC_PWM_CTL2`
+  (`0x1E1250`, +`0x100` for pipe B) and `BLC_PWM_CTL` (`0x1E1254`), follows the
+  pipe the firmware enabled and falls back to controller 0; the period comes
+  from the firmware (`6000` = 19.2 MHz / (200 Hz × 16) when it reads zero).
+  The 10% steps clamp at 5..100% and the level is not persisted across a cold
+  boot.  `io.c` maps F6/F7 (the ChromeOS EC action row) and `E0 14`/`E0 15`
+  (standard brightness scancodes) to `backlight_step()` and consumes them.
+  The `backlight [0-100|up|down|probe]` kernel command is the other interface.
+  `struct wm_status` carries the level and a change counter
+  (`backlight_seq()`); the ring-3 WM shows a centered 3 s bubble with a
+  sun icon, the percentage and a bar after each change, and redraws it on
+  every pass while visible so a window cannot cover it.
+  The `keytest` kernel command drains the raw scancode tap in `io.c`
+  (E0/make/break/decoded) for key mapping.
 - **Text console**: `fbtext.c`, `font_8x8.c/h`, `io.c/h`, `screen.c/h` — 8×8 font,
   framebuffer glyph blitting (`fbtext_draw_cells`) and the boot-console cell
   buffer (`screen.c`, used by `io.c`'s fallback screen and `bootcon`).  The
@@ -1446,7 +1463,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
 `cd [path]`, `ls [path]`, `cat <path>`, `save <path> <text>`, `rm <path>`,
 `mkdir <path>`, `rmdir <path>`, `hello`, `reboot`, `poweroff`,
 `display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb`, `touchpad [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional]`, `lspci [id]`, `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `meminfo`, `top`, `sched`, `format <device> [size]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk), `install <target> [source|self]` (clone the live image, or write the running image; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
-`ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `spin [ms]`, `help`, `clear`, `serial test`, `kexec`, `dbg`, `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), `browser [url|file]` (disk app launcher), and `chat [config-path]` (Cloudron Chat client).
+`ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `spin [ms]`, `backlight [0-100|up|down]` (also `probe`), `keytest` (raw scancode tap), `help`, `clear`, `serial test`, `kexec`, `dbg`, `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), `browser [url|file]` (disk app launcher), and `chat [config-path]` (Cloudron Chat client).
 
 Network: `netinfo`, `netrecv`, `netsend`, `netip [a.b.c.d]`, `dhcp` (re-run the
 DHCP client), `netdev [name]` (kernel command: show the active NIC driver or
@@ -1958,7 +1975,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
 7. `display` (needs a GPU snapshot) and `lsusb` (a 45-byte wrapper around
    the USB tree printer) are the last non-privileged commands still living in
    the kernel, plus the privileged ones (`peek`, `poke`, `dbg`, `serial`,
-   `kexec`, `reboot`, `poweroff`, `format`, `install`, `ps`/`kill`).
+   `kexec`, `reboot`, `poweroff`, `format`, `install`, `ps`/`kill`,
+   `backlight`/`keytest`).
 8. The rootfs pack is inflated into one contiguous page-allocated run at
    boot, capped by `RAMFS_MAX_DECOMPRESSED` (8 MB); a larger pack fails to
    load (the USB rootfs partition is 8 MB, so this only bites if the cap is
