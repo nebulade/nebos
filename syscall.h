@@ -163,7 +163,7 @@
 /* Current process id (used for per-process temporary paths). */
 #define SYS_GETPID        108  /* () -> pid */
 
-/* Intel 7265D/3165 WiFi (wifi.c).  One multiplexed call: (op, a2, a3). */
+/* Intel 7265D/3165 and 6200/6300 WiFi (wifi.c).  One multiplexed call: (op, a2, a3). */
 #define SYS_WIFI          110
 #define SYS_WIFI_UP          0  /* () -> 0 / -1: load firmware, read NVM */
 #define SYS_WIFI_STATUS      1  /* (struct sys_wifi_status *out) -> 0/-1 */

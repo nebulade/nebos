@@ -1,4 +1,4 @@
-/* WiFi station (Intel 7265D/3165): 802.11 MLME, Ethernet <-> 802.11 data
+/* WiFi station (Intel 7265D/3165, 6200/6300): 802.11 MLME, Ethernet <-> 802.11 data
  * path, EAPOL queue for the ring-3 supplicant, and the `wifi` netdev.  The
  * firmware and the PCIe transport are iwl_mvm.c / iwl_trans.c. */
 #ifndef WIFI_H

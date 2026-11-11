@@ -18,7 +18,37 @@
 #include "ramfs.h"
 #include "serial.h"
 
-#define FW_PATH "firmware/iwlwifi-7265D-29.ucode"
+/* Per-family transport parameters (Linux: iwl_cfg_trans_params plus the
+ * op_mode's iwl_trans_config).  The 7000 family runs the MVM firmware with
+ * DQA queues and wide command headers; the 6000 family runs the DVM
+ * firmware with the four AC queues, the command queue on 4 and 4-byte
+ * headers. */
+struct iwl_family {
+	const char *fw_path;
+	unsigned char dvm;            /* DVM firmware (6000) vs MVM (7000) */
+	unsigned char tlv;            /* TLV .ucode vs the v2 fixed header */
+	unsigned char cmd_q, cmd_fifo, nq;
+	unsigned char wide_hdr;       /* mvm: trans->wide_cmd_header */
+	unsigned char bc_dword;       /* byte-count table in dwords */
+	unsigned char scd_set_active; /* mvm: trans_cfg.scd_set_active */
+	unsigned char chain_ext_wa;   /* base_params->scd_chain_ext_wa */
+	unsigned char shadow_reg;     /* base_params->shadow_reg_enable */
+	unsigned char wake_me;        /* tell ME we leave (7000 family) */
+	unsigned char q[4], q_slots[4]; /* data/mgmt queues to allocate */
+};
+
+static const struct iwl_family fam_7000 = {
+	"firmware/iwlwifi-7265D-29.ucode", 0, 1, IWL_Q_CMD, 7, 31,
+	1, 1, 1, 0, 1, 1,
+	{ IWL_Q_AUX, IWL_Q_BSS, 0xff, 0xff }, { 8, 32, 0, 0 },
+};
+
+static const struct iwl_family fam_6000 = {
+	"firmware/iwlwifi-6000-4.ucode", 1, 0, IWL_DVM_Q_CMD, 7, 20,
+	0, 0, 0, 1, 0, 0,
+	{ IWL_DVM_Q_VO, IWL_DVM_Q_VI, IWL_DVM_Q_BE, IWL_DVM_Q_BK },
+	{ 16, 4, 32, 4 },
+};
 
 /* ---- CSR / HBUS / FH / PRPH registers (iwl-csr.h, iwl-fh.h, iwl-prph.h) */
 #define CSR_HW_IF_CONFIG_REG     0x000
@@ -109,6 +139,7 @@
 #define SCD_DRAM_BASE_ADDR       (SCD_BASE + 0x8)
 #define SCD_TXFACT               (SCD_BASE + 0x10)
 #define SCD_QUEUECHAIN_SEL       (SCD_BASE + 0xe8)
+#define SCD_CHAINEXT_EN          (SCD_BASE + 0x244)
 #define SCD_AGGR_SEL             (SCD_BASE + 0x248)
 #define SCD_GP_CTRL              (SCD_BASE + 0x1a8)
 #define SCD_EN_CTRL              (SCD_BASE + 0x254)
@@ -186,6 +217,12 @@ struct iwl_state {
 	struct iwl_fw_info fw;
 	const unsigned char *fw_data;
 	unsigned int fw_size;
+	const struct iwl_family *fam;
+	unsigned int sub;           /* IWL_SUB_* within the family */
+	void (*nic_config)(void);   /* op-mode NIC config (DVM), may be 0 */
+	/* v2 (pre-TLV) image: [IWL_IMG_*] instruction and data sections */
+	const unsigned char *img_inst[2], *img_data[2];
+	unsigned int img_inst_len[2], img_data_len[2];
 };
 
 static struct iwl_state *S;   /* page-allocated on probe */
@@ -317,13 +354,47 @@ static int grab_nic(void)
 }
 
 /* ---- probe --------------------------------------------------------------- */
-static const char *chip_for(unsigned int devid)
+static const char *chip_for(unsigned int devid,
+			    const struct iwl_family **fam, unsigned int *sub)
 {
+	*fam = &fam_7000;
+	*sub = IWL_SUB_7265;
 	switch (devid) {
 	case 0x095a: case 0x095b: return "Intel Wireless 7265";
 	case 0x3165: case 0x3166: return "Intel Wireless 3165";
 	}
+	*fam = &fam_6000;
+	switch (devid) {
+	case 0x4239: case 0x422c:
+		*sub = IWL_SUB_6000I;
+		return "Intel Centrino Advanced-N 6200";
+	case 0x4238: case 0x422b:
+		*sub = IWL_SUB_6000;
+		return "Intel Centrino Ultimate-N 6300";
+	}
 	return 0;
+}
+
+/* The firmware reported SW_ERR/HW_ERR: it is dead until reloaded. */
+int iwl_fatal(void)
+{
+	return S && S->fatal;
+}
+
+int iwl_is_dvm(void)
+{
+	return S && S->fam->dvm;
+}
+
+unsigned int iwl_subfamily(void)
+{
+	return S ? S->sub : 0;
+}
+
+void iwl_set_nic_config(void (*fn)(void))
+{
+	if (S)
+		S->nic_config = fn;
 }
 
 int iwl_present(void)
@@ -397,12 +468,13 @@ int iwl_probe(void)
 			nfunc = (pci_cfg_read32(bus, dev, 0, 0x0c) & 0x800000u) ? 8 : 1;
 			for (func = 0; func < nfunc; func++) {
 				unsigned int idf = pci_cfg_read32(bus, dev, func, 0);
-				unsigned int bar, cmd, page;
+				unsigned int bar, cmd, page, sub;
+				const struct iwl_family *fam;
 				const char *name;
 
 				if ((idf & 0xffffu) != 0x8086)
 					continue;
-				name = chip_for(idf >> 16);
+				name = chip_for(idf >> 16, &fam, &sub);
 				if (!name)
 					continue;
 				bar = pci_cfg_read32(bus, dev, func, 0x10);
@@ -424,6 +496,8 @@ int iwl_probe(void)
 				S->func = func;
 				S->devid = idf >> 16;
 				S->chip = name;
+				S->fam = fam;
+				S->sub = sub;
 				pci_d0(bus, dev, func);
 				/* Memory + bus master, INTx off (polled). */
 				cmd = pci_cfg_read32(bus, dev, func, 0x04);
@@ -453,7 +527,8 @@ int iwl_probe(void)
 				}
 				/* 0x095a/b: only rev-D silicon runs the 7265D
 				 * firmware (Linux: CSR_HW_REV_TYPE_7265D). */
-				if (S->devid != 0x3165 && S->devid != 0x3166 &&
+				if (!fam->dvm &&
+				    S->devid != 0x3165 && S->devid != 0x3166 &&
 				    (S->hw_rev & 0xfff0u) != 0x210u)
 					iwl_log("warning: not a 7265D; the 7265D firmware may fail");
 				return 0;
@@ -478,6 +553,57 @@ static unsigned int le32(const unsigned char *p)
 	return p[0] | (p[1] << 8) | (p[2] << 16) | ((unsigned int)p[3] << 24);
 }
 
+/* Pre-TLV image (iwl-drv.c iwl_parse_v1_v2_firmware(), API >= 3 = v2):
+ * ver, build, inst, data, init, init_data, boot sizes, then the sections
+ * in that order. */
+static int fw_parse_v2(const unsigned char *d, unsigned int size)
+{
+	unsigned int inst, data, init, initd, boot, o = 28;
+
+	if (size < 28)
+		return -1;
+	S->fw.ver = le32(d);
+	inst = le32(d + 8);
+	data = le32(d + 12);
+	init = le32(d + 16);
+	initd = le32(d + 20);
+	boot = le32(d + 24);
+	if (((S->fw.ver >> 8) & 0xff) < 3 ||
+	    o + inst + data + init + initd + boot != size || !inst || !init) {
+		iwl_log("firmware is not a v2 .ucode image");
+		return -1;
+	}
+	S->img_inst[IWL_IMG_RT] = d + o;
+	S->img_inst_len[IWL_IMG_RT] = inst;
+	o += inst;
+	S->img_data[IWL_IMG_RT] = d + o;
+	S->img_data_len[IWL_IMG_RT] = data;
+	o += data;
+	S->img_inst[IWL_IMG_INIT] = d + o;
+	S->img_inst_len[IWL_IMG_INIT] = init;
+	o += init;
+	S->img_data[IWL_IMG_INIT] = d + o;
+	S->img_data_len[IWL_IMG_INIT] = initd;
+	{
+		static const char hx[] = "0123456789abcdef";
+		unsigned int i, v = S->fw.ver;
+		char *h = S->fw.human;
+
+		/* "6000 v9.221.4.1", like Linux's "%u.%u.%u.%u" */
+		h[0] = 'v';
+		for (i = 0; i < 4; i++) {
+			unsigned int b = (v >> (24 - 8 * i)) & 0xff;
+
+			*++h = hx[b >> 4 & 0xf];
+			*++h = hx[b & 0xf];
+			if (i < 3)
+				*++h = '.';
+		}
+		*++h = 0;
+	}
+	return 0;
+}
+
 int iwl_fw_parse(void)
 {
 	const unsigned char *d;
@@ -487,9 +613,23 @@ int iwl_fw_parse(void)
 		return -1;
 	if (S->fw.present)
 		return 0;
-	d = ramfs_lookup(FW_PATH, &size);
-	if (!d || size < 88 || le32(d) != 0 || le32(d + 4) != 0x0a4c5749u) {
-		iwl_log("firmware " FW_PATH " missing or not a TLV image");
+	d = ramfs_lookup(S->fam->fw_path, &size);
+	if (!d) {
+		iwl_log("firmware missing from /ramfs:");
+		iwl_log(S->fam->fw_path);
+		return -1;
+	}
+	if (!S->fam->tlv) {
+		if (fw_parse_v2(d, size) < 0)
+			return -1;
+		S->fw_data = d;
+		S->fw_size = size;
+		S->fw.present = 1;
+		iwl_log(S->fw.human);
+		return 0;
+	}
+	if (size < 88 || le32(d) != 0 || le32(d + 4) != 0x0a4c5749u) {
+		iwl_log("firmware is not a TLV image");
 		return -1;
 	}
 	S->fw_data = d;
@@ -631,8 +771,10 @@ void iwl_stop_device(void)
 		rx_stop();
 		iwl_wr_prph(APMG_CLK_EN_REG, APMG_CLK_DMA_RQT);
 		/* Inform ME that we are leaving (7000 family). */
-		prph_set(APMG_PCIDEV_STT_REG, APMG_PCIDEV_WAKE_ME);
-		iwl_udelay(5000);
+		if (S->fam->wake_me) {
+			prph_set(APMG_PCIDEV_STT_REG, APMG_PCIDEV_WAKE_ME);
+			iwl_udelay(5000);
+		}
 	}
 	stop_master();
 	iwl_set(CSR_RESET, RESET_SW_RESET);
@@ -690,10 +832,12 @@ static int alloc_rings(void)
 				return -1;
 		}
 	}
-	if (alloc_txq(IWL_Q_CMD, CMD_SLOTS, CMD_BUF) < 0 ||
-	    alloc_txq(IWL_Q_AUX, 8, DATA_BUF) < 0 ||
-	    alloc_txq(IWL_Q_BSS, DATA_SLOTS, DATA_BUF) < 0)
+	if (alloc_txq(S->fam->cmd_q, CMD_SLOTS, CMD_BUF) < 0)
 		return -1;
+	for (i = 0; i < 4; i++)
+		if (S->fam->q[i] != 0xff &&
+		    alloc_txq(S->fam->q[i], S->fam->q_slots[i], DATA_BUF) < 0)
+			return -1;
 	return 0;
 }
 
@@ -734,7 +878,8 @@ static void tx_init(void)
 	for (q = 0; q < IWL_NUM_Q; q++)
 		if (S->q[q].tfds)
 			iwl_wr(fh_cbbc(q), (unsigned int)S->q[q].tfds >> 8);
-	prph_set(SCD_GP_CTRL, SCD_GP_AUTO_ACTIVE | SCD_GP_31_QUEUES);
+	prph_set(SCD_GP_CTRL, SCD_GP_AUTO_ACTIVE |
+		 (S->fam->nq > 20 ? SCD_GP_31_QUEUES : 0));
 }
 
 /* ---- firmware load ------------------------------------------------------ */
@@ -772,12 +917,37 @@ static int load_chunk(unsigned int dst, const unsigned char *src,
 	return 0;
 }
 
+static int load_section(unsigned int dst, const unsigned char *p,
+			unsigned int len)
+{
+	unsigned int o;
+
+	for (o = 0; o < len; o += FH_MEM_TB_MAX_LENGTH) {
+		unsigned int n = len - o;
+
+		if (n > FH_MEM_TB_MAX_LENGTH)
+			n = FH_MEM_TB_MAX_LENGTH;
+		if (load_chunk(dst + o, p + o, n) < 0)
+			return -1;
+	}
+	return 0;
+}
+
 static int load_sections(int img)
 {
 	unsigned int want = img == IWL_IMG_INIT ? TLV_SEC_INIT : TLV_SEC_RT;
 	const unsigned char *d = S->fw_data;
 	unsigned int off = 88, nsec = 0;
 
+	if (!S->fam->tlv) {
+		/* IWLAGN_RTC_INST_LOWER_BOUND / IWLAGN_RTC_DATA_LOWER_BOUND */
+		if (load_section(0x000000, S->img_inst[img],
+				 S->img_inst_len[img]) < 0 ||
+		    load_section(0x800000, S->img_data[img],
+				 S->img_data_len[img]) < 0)
+			return -1;
+		return 0;
+	}
 	while (off + 8 <= S->fw_size) {
 		unsigned int t = le32(d + off), l = le32(d + off + 4);
 		const unsigned char *p = d + off + 8;
@@ -825,10 +995,14 @@ int iwl_load_fw(int img)
 	}
 	S->fatal = 0;
 	S->waiting = 0;
+	/* iwl_op_mode_nic_config(): radio SKU bits (DVM) before the rings. */
+	if (S->nic_config)
+		S->nic_config();
 	rx_init();
 	tx_init();
-	iwl_wr(CSR_MAC_SHADOW_REG_CTRL,
-	       iwl_rd(CSR_MAC_SHADOW_REG_CTRL) | 0x800fffffu);
+	if (S->fam->shadow_reg)
+		iwl_wr(CSR_MAC_SHADOW_REG_CTRL,
+		       iwl_rd(CSR_MAC_SHADOW_REG_CTRL) | 0x800fffffu);
 	iwl_wr(CSR_UCODE_DRV_GP1_CLR, UCODE_SW_BIT_RFKILL);
 	if (load_sections(img) < 0) {
 		iwl_log("firmware section load failed");
@@ -841,34 +1015,56 @@ int iwl_load_fw(int img)
 
 /* After ALIVE: scheduler context, byte-count tables, cmd queue on FIFO 7,
  * TX DMA channels (iwl_pcie_tx_start()). */
+/* iwl_trans_pcie_txq_enable() with a cfg (the transport programs the
+ * scheduler: FIFO, window, frame limit), as iwl_trans_ac_txq_enable()
+ * does for the command queue and for DVM's AC queues. */
+static void scd_enable_queue(unsigned int qn, unsigned int fifo)
+{
+	struct txq *q = &S->q[qn];
+	int cmdq = qn == S->fam->cmd_q;
+
+	if (cmdq && S->fam->scd_set_active)
+		iwl_wr_prph(SCD_EN_CTRL, 0);
+	iwl_wr_prph(scd_queue_status(qn), 1u << SCD_STTS_ACT_EN);
+	if (!cmdq)
+		prph_set(SCD_QUEUECHAIN_SEL, 1u << qn);
+	prph_clr(SCD_AGGR_SEL, 1u << qn);
+	q->wptr = q->rptr = 0;
+	iwl_wr(HBUS_TARG_WRPTR, 0 | (qn << 8));
+	iwl_wr_prph(scd_queue_rdptr(qn), 0);
+	mem_wr32(S->scd_base + SCD_CONTEXT_MEM + qn * 8, 0);
+	mem_wr32(S->scd_base + SCD_CONTEXT_MEM + qn * 8 + 4,
+		 (64u & 0x7f) | ((64u << 16) & 0x7f0000u));
+	iwl_wr_prph(scd_queue_status(qn),
+		    (1u << SCD_STTS_ACTIVE) | (fifo << SCD_STTS_TXF) |
+		    (1u << SCD_STTS_WSL) | SCD_STTS_MSK);
+	if (cmdq && S->fam->scd_set_active)
+		iwl_wr_prph(SCD_EN_CTRL, 1u << qn);
+	q->active = 1;
+}
+
+void iwl_txq_enable_fifo(int qn, unsigned int fifo)
+{
+	if (S && qn >= 0 && qn < IWL_NUM_Q && S->q[qn].tfds)
+		scd_enable_queue((unsigned int)qn, fifo);
+}
+
 void iwl_fw_alive(unsigned int scd_base)
 {
-	struct txq *q = &S->q[IWL_Q_CMD];
 	unsigned int c;
 
 	S->scd_base = iwl_rd_prph(SCD_SRAM_BASE_ADDR);
 	if (scd_base && scd_base != S->scd_base)
 		iwl_loghex("scd base mismatch, alive says", scd_base);
 	mem_zero(S->scd_base + SCD_CONTEXT_MEM,
-		 (((SCD_TRANS_TBL_MEM + IWL_NUM_Q * 2) & 0xfffcu) -
+		 (((SCD_TRANS_TBL_MEM + S->fam->nq * 2) & 0xfffcu) -
 		  SCD_CONTEXT_MEM) / 4);
 	iwl_wr_prph(SCD_DRAM_BASE_ADDR, (unsigned int)S->bc >> 10);
+	/* The SCD chain extension misbehaves on the 6000 family. */
+	if (S->fam->chain_ext_wa)
+		iwl_wr_prph(SCD_CHAINEXT_EN, 0);
 
-	/* iwl_trans_ac_txq_enable(cmd queue, FIFO 7). */
-	iwl_wr_prph(SCD_EN_CTRL, 0);
-	iwl_wr_prph(scd_queue_status(IWL_Q_CMD), 1u << SCD_STTS_ACT_EN);
-	prph_clr(SCD_AGGR_SEL, 1u << IWL_Q_CMD);
-	q->wptr = q->rptr = 0;
-	iwl_wr(HBUS_TARG_WRPTR, 0 | (IWL_Q_CMD << 8));
-	iwl_wr_prph(scd_queue_rdptr(IWL_Q_CMD), 0);
-	mem_wr32(S->scd_base + SCD_CONTEXT_MEM + IWL_Q_CMD * 8, 0);
-	mem_wr32(S->scd_base + SCD_CONTEXT_MEM + IWL_Q_CMD * 8 + 4,
-		 (64u & 0x7f) | ((64u << 16) & 0x7f0000u));
-	iwl_wr_prph(scd_queue_status(IWL_Q_CMD),
-		    (1u << SCD_STTS_ACTIVE) | (7u << SCD_STTS_TXF) |
-		    (1u << SCD_STTS_WSL) | SCD_STTS_MSK);
-	iwl_wr_prph(SCD_EN_CTRL, 1u << IWL_Q_CMD);
-	q->active = 1;
+	scd_enable_queue(S->fam->cmd_q, S->fam->cmd_fifo);
 
 	iwl_wr_prph(SCD_TXFACT, 0xffu);                 /* FIFOs 0..7 */
 	for (c = 0; c < 8; c++)
@@ -915,8 +1111,12 @@ static void bc_set(int qn, unsigned int idx, unsigned int bytes,
 	unsigned short *t = S->bc + qn * BC_ENTRIES;
 	unsigned short v;
 
-	/* + CRC + delimiter, in dwords (bc_table_dword on 7000). */
-	v = (unsigned short)((((bytes + 8) + 3) / 4) | (sta << 12));
+	/* + CRC + delimiter; in dwords with bc_table_dword (7000), else
+	 * bytes (iwl_txq_gen1_update_byte_cnt_tbl()). */
+	bytes += 8;
+	if (S->fam->bc_dword)
+		bytes = (bytes + 3) / 4;
+	v = (unsigned short)(bytes | (sta << 12));
 	t[idx] = v;
 	if (idx < BC_ENTRIES - TFD_RING)
 		t[TFD_RING + idx] = v;
@@ -943,12 +1143,14 @@ static void ring_doorbell(int qn)
 static int enqueue_cmd(unsigned int id, const void *data, unsigned int len,
 		       unsigned short *seq_out)
 {
-	struct txq *q = &S->q[IWL_Q_CMD];
+	unsigned int cq = S->fam->cmd_q;
+	struct txq *q = &S->q[cq];
 	/* mvm sets wide_cmd_header: legacy (group 0) commands are sent as
-	 * group 1 with the 8-byte header (iwl_trans_send_cmd(), DEF_ID). */
+	 * group 1 with the 8-byte header (iwl_trans_send_cmd(), DEF_ID).
+	 * DVM uses the plain 4-byte iwl_cmd_header. */
 	unsigned char group = (id >> 8) & 0xff ? (id >> 8) & 0xff : 1;
 	unsigned char *buf, *tfd;
-	unsigned int hdr = 8, total = hdr + len, idx;
+	unsigned int hdr = S->fam->wide_hdr ? 8 : 4, total = hdr + len, idx;
 	unsigned short seq;
 
 	if (!q->active || total > CMD_BUF)
@@ -960,15 +1162,17 @@ static int enqueue_cmd(unsigned int id, const void *data, unsigned int len,
 	}
 	idx = q->wptr;
 	buf = slot_buf(q, idx);
-	seq = (unsigned short)((IWL_Q_CMD << 8) | idx);
+	seq = (unsigned short)((cq << 8) | idx);
 	buf[0] = id & 0xff;
-	buf[1] = group;
+	buf[1] = S->fam->wide_hdr ? group : 0;
 	buf[2] = seq & 0xff;
 	buf[3] = seq >> 8;
-	buf[4] = len & 0xff;
-	buf[5] = len >> 8;
-	buf[6] = 0;
-	buf[7] = (id >> 16) & 0xff;
+	if (S->fam->wide_hdr) {
+		buf[4] = len & 0xff;
+		buf[5] = len >> 8;
+		buf[6] = 0;
+		buf[7] = (id >> 16) & 0xff;
+	}
 	iwl_memcpy(buf + hdr, data, len);
 	tfd = q->tfds + idx * TFD_SIZE;
 	iwl_memzero(tfd, TFD_SIZE);
@@ -979,7 +1183,7 @@ static int enqueue_cmd(unsigned int id, const void *data, unsigned int len,
 		tfd_set(tfd, 1, (unsigned int)buf + FIRST_TB, total - FIRST_TB);
 	}
 	*seq_out = seq;
-	ring_doorbell(IWL_Q_CMD);
+	ring_doorbell(cq);
 	return 0;
 }
 
@@ -1152,7 +1356,7 @@ int iwl_send_cmd(unsigned int id, const void *data, unsigned int len,
 			iwl_udelay(100);
 	}
 	S->waiting = 0;
-	S->q[IWL_Q_CMD].rptr = S->q[IWL_Q_CMD].wptr;
+	S->q[S->fam->cmd_q].rptr = S->q[S->fam->cmd_q].wptr;
 	if (!S->resp_done) {
 		iwl_loghex("command timeout, id", id);
 		return -1;

@@ -12,7 +12,8 @@
 
 #include "wifi.h"
 #include "ccmp.h"
-#include "iwl_mvm.h"
+#include "iwl_fw.h"
+#include "iwl_mvm.h"   /* IWL_RX_* status bits, wifi_rx_frame() upcalls */
 #include "iwl_trans.h"
 #include "io.h"
 #include "mm.h"
@@ -112,6 +113,19 @@ static int alloc_buffers(void)
 	return 0;
 }
 
+/* A firmware assert (CSR_INT SW_ERR) leaves the card dead: every command
+ * times out until the image is reloaded.  Drop to DOWN so the next scan or
+ * connect runs the whole bring-up again (it also clears the fatal flag). */
+static void wifi_check_crash(void)
+{
+	if (W.state == SYS_WIFI_ST_DOWN || !iwl_fatal())
+		return;
+	serial_puts(SERIAL_COM1, "wifi: firmware crashed, reloading on next use\n");
+	iwlfw_down();
+	W.state = SYS_WIFI_ST_DOWN;
+	W.detail = "firmware crashed; reload on next use";
+}
+
 static int wifi_up(void)
 {
 	if (W.state != SYS_WIFI_ST_DOWN)
@@ -120,8 +134,8 @@ static int wifi_up(void)
 		W.detail = "out of memory";
 		return -1;
 	}
-	if (iwl_mvm_up(W.mac) < 0) {
-		W.detail = iwl_mvm_state();
+	if (iwlfw_up(W.mac) < 0) {
+		W.detail = iwlfw_state();
 		return -1;
 	}
 	W.present = 1;
@@ -250,7 +264,7 @@ static void rx_mgmt(const unsigned char *f, unsigned int len, int rssi,
 			serial_puts(SERIAL_COM1, "\n");
 			W.state = SYS_WIFI_ST_IDLE;
 			W.detail = "deauthenticated by AP";
-			iwl_mvm_disconnect();
+			iwlfw_disconnect();
 		}
 	}
 }
@@ -516,7 +530,7 @@ static int tx_data(const unsigned char *dst, unsigned int ethertype,
 	f[o++] = ethertype >> 8;
 	f[o++] = ethertype;
 	wmemcpy(f + o, payload, plen);
-	if (iwl_mvm_tx_data(f, o + plen, prot) < 0)
+	if (iwlfw_tx_data(f, o + plen, prot) < 0)
 		return -1;
 	W.tx_frames++;
 	return 0;
@@ -535,7 +549,7 @@ static int tx_mgmt_frame(unsigned int stype, const unsigned char *body,
 	wmemcpy(f + 10, W.mac, 6);
 	wmemcpy(f + 16, W.cur.bssid, 6);
 	wmemcpy(f + 24, body, blen);
-	return iwl_mvm_tx_mgmt(f, 24 + blen);
+	return iwlfw_tx_mgmt(f, 24 + blen);
 }
 
 static int wait_flag(int *flag, unsigned int ms)
@@ -543,7 +557,7 @@ static int wait_flag(int *flag, unsigned int ms)
 	unsigned int t;
 
 	for (t = 0; t < ms && !*flag; t++) {
-		if (iwl_mvm_poll() < 0)
+		if (iwlfw_poll() < 0)
 			return -1;
 		if (!*flag)
 			iwl_udelay(1000);
@@ -564,7 +578,7 @@ static int do_connect(const struct sys_wifi_connect *c)
 	if (W.state == SYS_WIFI_ST_DOWN && wifi_up() < 0)
 		return -1;
 	if (W.state >= SYS_WIFI_ST_ASSOC) {
-		iwl_mvm_disconnect();
+		iwlfw_disconnect();
 		W.state = SYS_WIFI_ST_IDLE;
 	}
 	if (c->ssid_len > 32 || c->ie_len > sizeof(c->ie) || !c->channel)
@@ -588,7 +602,7 @@ static int do_connect(const struct sys_wifi_connect *c)
 	W.sw_rx_log = W.sw_fail_log = 0;
 	W.ptk_conn = 0;
 
-	if (iwl_mvm_prepare_connect(c->bssid, c->channel, W.cur.beacon_int) < 0) {
+	if (iwlfw_prepare_connect(c->bssid, c->channel, W.cur.beacon_int) < 0) {
 		W.detail = "firmware connect setup failed";
 		return -1;
 	}
@@ -606,7 +620,7 @@ static int do_connect(const struct sys_wifi_connect *c)
 	if (!W.auth_done || W.auth_status) {
 		W.detail = W.auth_done ? "authentication refused"
 				       : "no authentication reply";
-		iwl_mvm_disconnect();
+		iwlfw_disconnect();
 		return -1;
 	}
 	/* Association request: capability, listen interval, SSID, rates,
@@ -645,12 +659,12 @@ static int do_connect(const struct sys_wifi_connect *c)
 			serial_putdec(SERIAL_COM1, W.assoc_status);
 			serial_puts(SERIAL_COM1, "\n");
 		}
-		iwl_mvm_disconnect();
+		iwlfw_disconnect();
 		return -1;
 	}
-	if (iwl_mvm_set_assoc(W.aid, W.cur.beacon_int, W.cur.dtim) < 0) {
+	if (iwlfw_set_assoc(W.aid, W.cur.beacon_int, W.cur.dtim) < 0) {
 		W.detail = "firmware association update failed";
-		iwl_mvm_disconnect();
+		iwlfw_disconnect();
 		return -1;
 	}
 	W.state = SYS_WIFI_ST_ASSOC;
@@ -669,8 +683,8 @@ static void do_disconnect(void)
 	W.ptk_conn = 0;
 	if (W.state >= SYS_WIFI_ST_ASSOC) {
 		tx_mgmt_frame(12, reason, 2);
-		iwl_mvm_poll();
-		iwl_mvm_disconnect();
+		iwlfw_poll();
+		iwlfw_disconnect();
 	}
 	if (W.state != SYS_WIFI_ST_DOWN)
 		W.state = SYS_WIFI_ST_IDLE;
@@ -701,10 +715,11 @@ static int nd_rx(unsigned char *buf, unsigned int maxlen)
 	struct rxq_slot *s;
 	unsigned int n;
 
+	wifi_check_crash();
 	if (W.state == SYS_WIFI_ST_DOWN)
 		return -1;
 	if (W.rxq_head == W.rxq_tail)
-		iwl_mvm_poll();
+		iwlfw_poll();
 	if (W.rxq_head == W.rxq_tail)
 		return -1;
 	s = &W.rxq[W.rxq_tail];
@@ -792,7 +807,7 @@ static int nd_link_up(void)
 
 const struct netdev wifi_netdev = {
 	"wifi",
-	"Intel 7265D/3165 WiFi",
+	"Intel 7265D/3165 or 6200/6300 WiFi",
 	nd_init,
 	nd_get_mac,
 	nd_rx,
@@ -813,7 +828,7 @@ const struct netdev wifi_netdev = {
 void wifi_shutdown(void)
 {
 	if (W.state != SYS_WIFI_ST_DOWN || iwl_present())
-		iwl_mvm_down();
+		iwlfw_down();
 	if (W.state != SYS_WIFI_ST_DOWN)
 		W.state = SYS_WIFI_ST_DOWN;
 }
@@ -836,6 +851,7 @@ static void copy_str(char *dst, unsigned int max, const char *src)
 
 int sys_wifi(int op, int a2, int a3)
 {
+	wifi_check_crash();
 	switch (op) {
 	case SYS_WIFI_UP:
 		if (!W.present && nd_init() < 0)
@@ -878,14 +894,14 @@ int sys_wifi(int op, int a2, int a3)
 		if (W.state >= SYS_WIFI_ST_ASSOC)
 			return -1;        /* scanning while associated: not yet */
 		W.nbss = 0;
-		return iwl_mvm_scan_start();
+		return iwlfw_scan_start();
 	case SYS_WIFI_RESULTS: {
 		unsigned int max = (unsigned int)a3, n;
 
 		if (W.state == SYS_WIFI_ST_DOWN)
 			return -1;
-		iwl_mvm_poll();
-		if (iwl_mvm_scan_running())
+		iwlfw_poll();
+		if (iwlfw_scan_running())
 			return -2;
 		if (max > W.nbss)
 			max = W.nbss;
@@ -912,7 +928,7 @@ int sys_wifi(int op, int a2, int a3)
 
 		if (W.state < SYS_WIFI_ST_ASSOC)
 			return -1;
-		iwl_mvm_poll();
+		iwlfw_poll();
 		if (W.eapq_head == W.eapq_tail)
 			return 0;
 		s = &W.eapq[W.eapq_tail];
@@ -940,7 +956,7 @@ int sys_wifi(int op, int a2, int a3)
 		if (W.state < SYS_WIFI_ST_ASSOC || !user_ok(a2, sizeof(k), 0))
 			return -1;
 		wmemcpy(&k, (const void *)a2, sizeof(k));
-		r = iwl_mvm_set_key(k.pairwise, k.keyidx, k.key,
+		r = iwlfw_set_key(k.pairwise, k.keyidx, k.key,
 				    k.pairwise ? 0 : k.rsc);
 		if (r == 0) {
 			if (k.pairwise) {

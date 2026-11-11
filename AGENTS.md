@@ -103,9 +103,11 @@ make clean
   firmware does not fit a 1.44 MB floppy.  The kernel itself no longer
   carries the pack; the boot path loads it into RAM and `ramfs_init` takes a
   private copy (`bin/<name>` mounted at `/ramfs`).
-- The WiFi firmware `firmware/iwlwifi-7265D-29.ucode` is decompressed from
-  the host's linux-firmware (`WIFI_FW` overrides the search; `zstd` needed for
-  `.zst`).  Without it the build prints a note and packs no firmware.
+- The WiFi firmware `firmware/iwlwifi-7265D-29.ucode` (Chromebook) and
+  `firmware/iwlwifi-6000-4.ucode` (ThinkPad X201) are decompressed from the
+  host's linux-firmware (`WIFI_FW_7265D` / `WIFI_FW_6000` override the
+  search; `zstd` needed for `.zst`).  A missing file only prints a note and
+  leaves that card without firmware.
 - `root.img` is a second FAT12 floppy holding the disk fallback copies of the
   browser/gallery (`BROWSER`, `GALLERY`) and its `DEMO.HTM`/`JS.HTM` test
   pages plus `PIC.BMP`, and a few test files; it requires `mtools` to build.
@@ -704,6 +706,44 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   There is no QEMU model: test on the Chromebook over `make net-dev` with
   the RNDIS phone/ASIX dongle as the management link and `make netmon` for
   the `iwl:`/`wifi:` trail.
+- **WiFi (Intel 6200/6300, the ThinkPad X201)**: the same transport and
+  `wifi.c` drive the 6000 family through `iwl_dvm.c/h` (Linux iwldvm,
+  `iwlwifi-6000-4.ucode`, API 4).  `iwl_fw.c/h` dispatches every firmware
+  call to `iwl_mvm.c` or `iwl_dvm.c` by the probed family (`iwl_is_dvm()`).
+  `iwl_trans.c` keeps per-family parameters in `struct iwl_family`
+  (`fam_7000`/`fam_6000`): the 6000 family has 20 scheduler queues, the
+  command queue on 4 (FIFO 7), 4-byte command headers, a byte-count table in
+  bytes, the SCD chain-extension workaround, no shadow registers and the
+  pre-TLV v2 `.ucode` (inst/data sections loaded at `0x0`/`0x800000`).  The
+  DVM AC queues 0..3 (VO/VI/BE/BK, FIFOs 3/2/1/0) are programmed by the
+  transport (`iwl_txq_enable_fifo()`), not by a firmware command.  PCI IDs:
+  `8086:4239`/`422c` = 6200 (`6000i`, antennas B+C, 2x2 IPA radio SKU bit in
+  `CSR_GP_DRIVER_REG`), `4238`/`422b` = 6300 (`6000`, antennas from the
+  EEPROM).  `iwl_dvm.c`: the host reads the 2 KB OTP through
+  `CSR_EEPROM_REG` (MAC at word 0x15, radio config at 0x48, crystal
+  calibration at 0x128 behind the calibration link 0x67), `nic_config()`
+  runs from the transport between APM init and ring setup; INIT image
+  (ALIVE, AC queues, WiMAX coex off, crystal calibration,
+  `CALIBRATION_CFG_CMD`, `CALIBRATION_RES_NOTIFICATION`s stored by op code
+  until `CALIBRATION_COMPLETE`), runtime image (stored results replayed as
+  `REPLY_PHY_CALIBRATION_CMD`, DC calibration, TX antennas, RXON, TX power,
+  CAM `POWER_TABLE_CMD`).  A full RXON commit clears the association first,
+  which wipes the firmware station table, so the broadcast station 15 and
+  the AP station 0 are re-added with fixed-rate `LINK_QUALITY` tables after
+  every unassociated RXON, and every retune is followed by
+  `REPLY_TX_POWER_DBM_CMD` (15 dBm).  Association is `REPLY_RXON_TIMING`,
+  `REPLY_QOS_PARAM`, then RXON with `RXON_FILTER_ASSOC`.  Scans are one
+  `REPLY_SCAN_CMD` per band (2.4 GHz, then 5 GHz, kicked from the poll path
+  because a synchronous command must not run inside the RX handler) over
+  the channels the EEPROM regulatory tables mark valid (bands at 0x08,
+  0x42, 0x5c, 0x74 behind link 0x66); probes only where a channel is ACTIVE
+  and not RADAR.  On the X201's 6300 the earlier fixed 5 GHz list made the
+  firmware SYSASSERT.  Any firmware assert (`CSR_INT` SW_ERR) now drops
+  `wifi.c` to DOWN (`iwl_fatal()`), so the next scan/connect reloads the
+  firmware instead of timing out forever.  Keys are `REPLY_ADD_STA` in
+  modify mode on the AP station.  RX is the same `RX_PHY` + `RX_MPDU` pair
+  as the 7265D (RSSI from the AGC/in-band fields, `IWLAGN_RSSI_OFFSET` 44),
+  so the software CCMP fallback covers both.
 - **Hot-reload (kexec)**: `kexec.c/h`, `kexec_tramp.S`, `entry.S`, and the
   host-side `kexec_send.c` — reload the kernel over serial without rebooting
   (C-light: reuses the current framebuffer, re-runs `kernel_main`).
@@ -1807,11 +1847,12 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    `rep movsb`, so the cap is `PACK_MAX` 2 MB (raised from 1 MB for the WiFi
    firmware).  The browser and
    its ring-3 dependencies are compiled with function sections and linked
-   with `--gc-sections`; the current full pack with the UI fonts, the
-   1,036,312-byte WiFi firmware and `install/kernel.bin` is ~1.26 MiB gzip
-   (~1.33 MB), inflating to ~2.6 MB, which adds about half a second to the
-   boot; the floppy lite pack is ~680 KiB gzip and deliberately omits
-   `install/kernel.bin`.  `libdeflate-gzip -12` is still preferred.  Over
+   with `--gc-sections`; the current full pack with the UI fonts, both
+   WiFi firmwares (7265D 1,036,312 bytes, ~442 KiB gzip; 6000 454,608 bytes,
+   ~204 KiB gzip) and `install/kernel.bin` is ~1.72 MiB gzip (1,799,973
+   bytes, ~290 KB under the cap), inflating to ~3.6 MB, which adds about
+   half a second to the boot; the floppy lite pack is ~930 KiB gzip and
+   deliberately omits the firmware and `install/kernel.bin`.  `libdeflate-gzip -12` is still preferred.  Over
    115200 serial a raw `cmds-dev` pack (2.6 MB) now takes about three
    minutes; use `net-cmds`.
 9. SMP is **ACPI/MADT only**: no Intel MP-table fallback, so a Pentium II SMP
@@ -1871,8 +1912,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     (8 slots x 1 KB), and the FAT listing cache another 5 KB.  The command
     pack is out of the kernel now; after the WiFi/netmenu/install code and the
     per-connection TCP queues moved to the frame allocator, `_end` is
-    ~0x80180, ~64 KB below the `0x90000` wall, and the remaining limit is
-    kernel code/buffers only.
+    ~0x82320 (with the 6200/6300 DVM layer), ~56 KB below the `0x90000`
+    wall, and the remaining limit is kernel code/buffers only.
 
 22. Browser limits: JavaScript runs inline and external classic scripts on
     QuickJS (ES2025) with the DOM surface described above (creation/mutation/selectors/
@@ -2123,9 +2164,15 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     messages over 4 KB are truncated, history holds 240 messages, times are
     UTC and text is Latin-1.  Network calls block the UI for their duration.
 
-35. WiFi limits (`iwl_trans.c`, `iwl_mvm.c`, `wifi.c`): Intel 7265 rev D and
-    3165 only (one firmware, `iwlwifi-7265D-29`); a non-D 7265 is logged and
-    will likely fail.  Open networks and WPA2-PSK with CCMP pairwise *and*
+35. WiFi limits (`iwl_trans.c`, `iwl_mvm.c`, `iwl_dvm.c`, `wifi.c`): Intel
+    7265 rev D/3165 (`iwlwifi-7265D-29`) and 6200/6300 (`iwlwifi-6000-4`)
+    only; a non-D 7265 is logged and will likely fail, and other 6000-family
+    parts (6005/6030/6050/6150, which use different firmware files) are not
+    probed.  The 6200/6300 DVM path was written against Linux iwldvm without
+    hardware in the loop at first; on the X201 (a 6300, `8086:4238`) the
+    firmware boots and the 2.4 GHz scan works, while the 5 GHz scan and
+    connect are still being brought up.  It has no sensitivity, chain-noise
+    or temperature calibration and a fixed 15 dBm TX power.  Open networks and WPA2-PSK with CCMP pairwise *and*
     group only: no WPA3/SAE, PMF/802.11w, 802.1X, TKIP, WEP or hidden-SSID
     connects.  Legacy rates only (12 Mb/s data, no LQ/rate scaling, no
     HT/VHT, no aggregation, non-QoS association), no power save, roaming,
@@ -2142,8 +2189,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     window yet and uses a byte-oriented AES-CCM per frame, so high RX
     throughput is CPU-bound.  The driver was written against the Linux iwlwifi
     sources without hardware in the loop; expect bring-up debugging on the
-    Chromebook.  The kernel budget is tight: WiFi added ~20 KB, `_end` is
-    ~0x80180 (~64 KB below the `0x90000` wall).
+    Chromebook.  The kernel budget is tight: WiFi added ~28 KB with both
+    firmware layers, `_end` is ~0x82320 (~56 KB below the `0x90000` wall).
 
 36. Network menu limits (`ucmd_netmenu.c`): building the device list probes
     every driver, so opening the menu on a machine with an unconfigured USB

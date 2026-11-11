@@ -1,4 +1,4 @@
-/* wifi: ring-3 WiFi command for the Intel 7265D/3165 (see wifi.c).
+/* wifi: ring-3 WiFi command for the Intel 7265D/3165 and 6200/6300 (see wifi.c).
  *
  *   wifi                         status
  *   wifi up                      load the firmware, show the MAC address
@@ -207,7 +207,7 @@ static int cmd_status(void)
 		return 1;
 	}
 	if (!st.present) {
-		u_puts("wifi: no Intel 7265/3165 card found\n");
+		u_puts("wifi: no Intel 7265/3165/6200/6300 card found\n");
 		return 1;
 	}
 	u_puts("chip:     "); u_puts(st.chip);

@@ -1,4 +1,5 @@
-/* Intel 7265D/3165 (iwlwifi "7000" family) PCIe transport.
+/* Intel iwlwifi PCIe transport: the 7000 family (7265D/3165, MVM firmware)
+ * and the 6000 family (6200/6300, DVM firmware).
  *
  * Polled, single RX queue, gen1 TFD TX queues.  Every ring and buffer comes
  * from the page allocator (nothing big in BSS: the kernel image must stay
@@ -12,6 +13,19 @@
 #define IWL_Q_AUX   1     /* aux station (scan probes) */
 #define IWL_Q_BSS   4     /* AP station: management + data */
 #define IWL_NUM_Q   31
+
+/* DVM (6000 family) queues: the four AC queues in Linux's default
+ * iwlagn_default_queue_to_tx_fifo order, command queue on 4. */
+#define IWL_DVM_Q_VO   0   /* FIFO 3: management frames */
+#define IWL_DVM_Q_VI   1   /* FIFO 2 */
+#define IWL_DVM_Q_BE   2   /* FIFO 1: non-QoS data */
+#define IWL_DVM_Q_BK   3   /* FIFO 0 */
+#define IWL_DVM_Q_CMD  4   /* IWL_DEFAULT_CMD_QUEUE_NUM, FIFO 7 */
+
+/* Device sub-families (iwl_subfamily()). */
+#define IWL_SUB_7265   1   /* 7265D / 3165: MVM firmware */
+#define IWL_SUB_6000I  2   /* 6200 (6000i): DVM, antennas B+C */
+#define IWL_SUB_6000   3   /* 6300: DVM, antennas A+B+C */
 
 /* Firmware images in the .ucode file. */
 #define IWL_IMG_RT    0
@@ -57,6 +71,13 @@ int  iwl_start_hw(void);               /* prepare, reset, APM init */
 int  iwl_load_fw(int img);             /* rings + sections + release reset */
 void iwl_fw_alive(unsigned int scd_base); /* SCD setup + cmd queue enable */
 void iwl_stop_device(void);            /* stop DMA, APM stop (kexec, retry) */
+int  iwl_is_dvm(void);                 /* 6000 family (DVM firmware) */
+int  iwl_fatal(void);                  /* firmware crashed (SW/HW error) */
+unsigned int iwl_subfamily(void);      /* IWL_SUB_* */
+/* DVM: radio SKU / config bits written during NIC init, before rings. */
+void iwl_set_nic_config(void (*fn)(void));
+/* DVM AC queue: scheduler programmed by the transport (FIFO, window). */
+void iwl_txq_enable_fifo(int q, unsigned int fifo);
 int  iwl_rfkill(void);                 /* 1 = hardware RF-kill asserted */
 
 /* --- firmware I/O ------------------------------------------------------- */
