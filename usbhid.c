@@ -332,14 +332,18 @@ static void hid_scan(void)
 
 void usbhid_init(void)
 {
-	if (usb_hcd_init() != 0) {
+	/* usb_scan() brings the controllers up itself, under the scan claim;
+	 * hcd_ok stays 0 until it returns, so usbhid_poll() keeps out. */
+	int r = usb_scan(hid_probe);
+
+	if (r == -1) {
 		serial_puts(SERIAL_COM1, "usbhid: no USB host controller\n");
 		hcd_ok = 0;
 		return;
 	}
 	hcd_ok = 1;
 
-	if (usb_scan(hid_probe) != 0) {
+	if (r != 0) {
 		/* A scan is already running (unlikely at boot): finish from
 		   the watcher. */
 		need_rescan = 1;

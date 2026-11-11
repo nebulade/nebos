@@ -145,11 +145,15 @@
 		<p>
 			The boot sector carries a FAT16 BPB, loads the contiguous kernel
 			directly after itself to <code>0x7E00</code>, and jumps there.
-			Floppy drives use CHS, one sector per call; fixed disks use
-			<code>INT 13h AH=42h</code> (EDD LBA) with up to 64 sectors per call
-			into <code>ES:0</code>, advancing <code>ES</code> so the offset never
-			wraps (one call per sector used to make the kernel load ~700 BIOS
-			calls). The sector count and the rootfs LBA are patched into the
+			Each <code>INT 13h</code> reads a run of sectors into
+			<code>ES:0</code> and then advances <code>ES</code>, so the offset
+			never wraps: fixed disks use EDD LBA (<code>AH=42h</code>) with up to
+			64 sectors, floppies use CHS up to the end of the track and never
+			across a 64 KB physical ISA DMA boundary. One call per sector used
+			to make the kernel load ~700 BIOS calls, each of which can cost a
+			floppy revolution. A failing run is tried three times, then the
+			loader drops to one sector per call (the old behaviour) before it
+			reports <code>Disk read error</code>. The sector count and the rootfs LBA are patched into the
 			boot sector by the Makefile.
 		</p>
 		<p>
@@ -401,14 +405,18 @@
 			<li>Parse ACPI/MADT; initialise I/O, power, idle, thermal and board sensors.</li>
 			<li>Create the process table, then start the PIT and verify it ticks.</li>
 			<li>Start APs through INIT-SIPI-SIPI (they idle until scheduling is enabled).</li>
-			<li>Initialise PS/2, USB HID and the VGA shadow buffer.</li>
+			<li>Initialise PS/2 (the I2C touchpad probe only on Airmont) and the VGA shadow buffer.</li>
 			<li>Inflate the command pack into <code>/ramfs</code> (table-driven whole-buffer inflate); start the WM and the first frame.</li>
-			<li>Probe the NIC, restore retained network config, start the kworker.</li>
-			<li>Start the <code>bootscan</code> kernel thread (storage probe + FAT mounts, then the <code>/data</code> WiFi autoconnect once the boot DHCP is done) and publish <code>vfs_scan_busy</code>; call <code>wm_server_boot_ready()</code> at once so the WM spawns the first terminal while the disks are probed; run DHCP if needed.</li>
+			<li>Publish <code>vfs_scan_busy</code> and call <code>wm_server_boot_ready()</code>; idle (1 s cap) until the first terminal has presented a frame.</li>
+			<li>Bring up USB (controllers, HID, USB NICs/WiFi/disks) non-preemptibly, as before the WM existed; probe the NIC, restore retained network config, start the kworker.</li>
+			<li>Start the <code>bootscan</code> kernel thread (storage probe + FAT mounts, then the <code>/data</code> WiFi autoconnect once the boot DHCP is done); run DHCP if needed.</li>
 			<li>Enable scheduling on the APs and enter the kernel idle loop.</li>
 		</ol>
 		<p>
-			The terminal no longer waits for storage: <code>/ramfs</code> and
+			The terminal no longer waits for USB, the NIC or storage.  The
+			WM's network status poll does not trigger the NIC probe (it reports
+			no NIC until <code>kernel_main</code> has probed), so the first frame
+			never waits for a PHY reset.  <code>/ramfs</code> and
 			<code>/share</code> operations (including spawning commands from
 			<code>/ramfs/bin</code>) skip the scan wait, a disk path waits for it,
 			and the scan thread sleeps through its long probe timeouts.  The

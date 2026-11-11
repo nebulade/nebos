@@ -24,6 +24,7 @@
 #include "process.h"
 #include "tcp.h"
 #include "timer.h"
+#include "wm.h"
 
 /* Accepted server connection (NULL until SYS_TCP_ACCEPT returns one). */
 static struct tcp_conn *srv_conn;
@@ -114,6 +115,12 @@ int sys_net_info(struct sys_netinfo *out)
 	 * the PHY/USB with tick-based delays, so run it with interrupts on and
 	 * the BKL released.  Once probed, this is just a cached lookup. */
 	if (!netdev_probed()) {
+		/* Not for the WM: its first top-bar poll comes before its first
+		 * frame, and a NIC probe (PHY reset, USB control transfers) would
+		 * hold that frame back.  kernel_main probes right after the WM
+		 * starts and the WM polls again every second. */
+		if (wm_server_is_wm())
+			return 0;
 		net_enter();
 		nd = netdev_active();
 		net_exit();

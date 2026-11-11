@@ -510,7 +510,9 @@
 			The HP Chromebook 11 G5 EE has no PS/2 port: its Elan touchpad is a
 			HID-over-I2C device on LPSS I2C6. The LPSS I2C functions are hidden
 			from PCI in ACPI mode, so <span class="file">touchpad.c</span> scans
-			the two firmware BAR windows for a DesignWare component and
+			the two firmware BAR windows for a DesignWare component (only on an
+			Airmont CPU, family 6 model <code>0x4C</code>: elsewhere the scan
+			would reset-cycle 32 fixed MMIO windows for ~64 ms of boot) and
 			<span class="file">i2c.c</span> drives that controller in fast mode,
 			polled and without interrupts.
 		</p>

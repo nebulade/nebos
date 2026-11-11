@@ -69,24 +69,27 @@ load_kernel:
 	movw  $0x07e0, %ax
 	movw  %ax, %es
 
-	/* EDD reads up to 64 sectors per INT 13h into ES:0 and then advances
-	 * ES, so the offset never wraps (one call per sector made the kernel
-	 * load ~700 BIOS calls).  CHS (floppy) stays at one sector: a longer
-	 * transfer could cross a 64 KB ISA DMA boundary. */
+	/* One INT 13h per run of sectors into ES:0, then ES advances, so the
+	 * offset never wraps.  EDD reads up to 64 sectors; CHS (floppy) reads
+	 * up to the end of the track and never across a 64 KB physical ISA
+	 * DMA boundary (the buffer starts 512-byte aligned at 0x7E00).  One
+	 * call per sector made the kernel load ~700 BIOS calls, each of which
+	 * can cost a full floppy revolution.  Errors: three tries per run,
+	 * then one sector per call (the old behaviour), three tries again,
+	 * then "Disk read error". */
 load_loop:
 	testw %cx, %cx
 	jz    load_done
 	pushw %cx
 	pushw %si
-	movw  $1, %ax
-	movb  boot_drive, %dl
-	cmpb  $0x80, %dl
-	jb    read_chs
 	movw  %cx, %ax
 	cmpw  chunk_max, %ax
 	jbe   1f
 	movw  chunk_max, %ax
-1:	movw  %ax, cur_count
+1:	movb  boot_drive, %dl
+	cmpb  $0x80, %dl
+	jb    read_chs
+	movw  %ax, cur_count
 	movw  %ax, 0x502
 	xorw  %ax, %ax
 	movw  %ax, 0x504
@@ -101,11 +104,24 @@ load_loop:
 	movb  $0x42, %ah
 	jmp   do_int13
 read_chs:
-	movw  %ax, cur_count
-	movw  %si, %ax
+	movw  %ax, %bx            /* bx = sectors to read */
+	movw  %es, %ax
+	shlw  $4, %ax             /* low 16 bits of the physical address */
+	negw  %ax                 /* bytes to the next 64 KB boundary */
+	shrw  $9, %ax
+	jz    3f                  /* 0: a whole 64 KB window is free */
+	cmpw  %ax, %bx
+	jbe   3f
+	movw  %ax, %bx
+3:	movw  %si, %ax
 	xorw  %dx, %dx
 	movw  $18, %di
-	divw  %di
+	divw  %di                 /* ax = track index, dx = sector - 1 */
+	subw  %dx, %di            /* sectors left on this track */
+	cmpw  %di, %bx
+	jbe   4f
+	movw  %di, %bx
+4:	movw  %bx, cur_count
 	movb  %dl, %cl
 	incb  %cl
 	xorw  %dx, %dx
@@ -115,23 +131,26 @@ read_chs:
 	movb  %al, %ch
 	movb  boot_drive, %dl
 	movb  $0x02, %ah
-	movb  $1, %al
+	movb  %bl, %al
 	xorw  %bx, %bx
 do_int13:
 	int   $0x13
 	popw  %si
 	popw  %cx
 	jnc   2f
-	/* A BIOS that refuses a multi-sector EDD read: reset the drive and
-	 * continue one sector per call (the old behaviour). */
-	cmpw  $1, cur_count
-	je    read_error
-	movw  $1, chunk_max
-	movb  boot_drive, %dl
+	movb  boot_drive, %dl     /* reset the drive, then retry */
 	xorw  %ax, %ax
 	int   $0x13
+	incb  tries
+	cmpb  $3, tries
+	jb    load_loop
+	movb  $0, tries
+	cmpw  $1, chunk_max
+	je    read_error
+	movw  $1, chunk_max       /* multi-sector refused: old behaviour */
 	jmp   load_loop
-2:	movw  cur_count, %ax
+2:	movb  $0, tries
+	movw  cur_count, %ax
 	addw  %ax, %si
 	subw  %ax, %cx
 	shlw  $5, %ax
@@ -155,6 +174,8 @@ chunk_max:
 	.word 64
 cur_count:
 	.word 0
+tries:
+	.byte 0
 
 /* INT 13h error: say so instead of halting silently. */
 read_error:
@@ -185,7 +206,7 @@ boot_msg:
 loading_msg:
 	.asciz "Loading kernel...\r\n"
 loaded_msg:
-	.asciz "Kernel loaded, starting...\r\n"
+	.asciz "Kernel loaded\r\n"
 disk_err_msg:
 	.asciz "Disk read error\r\n"
 

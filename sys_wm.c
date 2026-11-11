@@ -169,6 +169,8 @@ int sys_win_create(const struct win_create *in, struct win_info *out)
 /* One serial line when the first application window (normally the boot
  * terminal) presents a frame: the end point of the boot-time measurement
  * ("[boot] ..." lines are relative to the PIT start, this is uptime). */
+volatile int wm_first_window_presented;
+
 static void boot_first_present(void)
 {
 	static int done;
@@ -176,6 +178,7 @@ static void boot_first_present(void)
 	if (done)
 		return;
 	done = 1;
+	wm_first_window_presented = 1;
 	serial_puts(SERIAL_COM1, "wm: first window frame (");
 	serial_puts(SERIAL_COM1, current_proc()->name);
 	serial_puts(SERIAL_COM1, ") at ");

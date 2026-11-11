@@ -797,10 +797,15 @@ int usb_scan(usb_probe_fn probe)
 
 	if (scan_busy)
 		return -2;
-	if (usb_hcd_init() != 0)
-		return -1;
-
+	/* Claim the bus before the first controller bring-up: the boot scan
+	 * runs while the WM and the first terminal are already up, and their
+	 * USB calls must see the scan (usb_scan_foreign) rather than half-
+	 * initialized controllers. */
 	scan_begin();
+	if (usb_hcd_init() != 0) {
+		scan_busy = 0;
+		return -1;
+	}
 	generation++;
 	current_probe = probe;
 	print_devices = (probe == 0);

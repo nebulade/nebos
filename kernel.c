@@ -24,6 +24,7 @@
 #include "rndis.h"
 #include "rtl8821au.h"
 #include "sched.h"
+#include "sys_wm.h"
 #include "thermal.h"
 #include "timer.h"
 #include "tpec.h"
@@ -501,15 +502,6 @@ void kernel_main(void)
 	boot_val("smp cpus", cpu_count);
 	mouse_init();
 	boot_trace("ps2");
-	/* USB HID backend (mouse + keyboard): controller bring-up + first
-	 * scan; devices plugged in later are picked up by the hotplug
-	 * watcher in the WM loop. */
-	asix_register();
-	usbmsc_register();
-	rtl8821au_register();
-	rndis_register();
-	usbhid_init();
-	boot_trace("usb");
 	vga_shadow_init();
 	vga_fb_flush();
 	boot_trace("vga");
@@ -585,6 +577,51 @@ void kernel_main(void)
 	boot_trace("wm off");
 #endif
 
+	/* Publish the storage scan before anything can run a command: disk
+	 * paths wait for vfs_scan_busy (owned by the idle context until the
+	 * bootscan thread's vfs_mount_all() takes it over), /ramfs and /share
+	 * do not.  Then let the WM spawn the first terminal at once; neither
+	 * it nor the WM needs the NIC probe or the disks below. */
+	vfs_scan_owner_pid = 0;
+	vfs_scan_busy = 1;
+#ifndef NOWM
+	wm_server_boot_ready();
+	boot_trace("terminal ready");
+#else
+	boot_trace("terminal off");
+#endif
+
+#ifndef NOWM
+	/* Let the WM put the first terminal on screen before the USB bring-up
+	 * below: kernel_main is the idle context, so halting here hands the
+	 * CPU to the WM and the new terminal.  Bounded, in case no terminal
+	 * ever presents (missing /ramfs/bin/term). */
+	{
+		unsigned int t0 = get_ticks_ms();
+
+		while (!wm_first_window_presented &&
+		       get_ticks_ms() - t0 < 1000)
+			__asm__ volatile ("sti; hlt");
+	}
+	boot_trace("terminal shown");
+#endif
+
+	/* USB HID backend (mouse + keyboard) and the USB device drivers:
+	 * controller bring-up + first scan; devices plugged in later are
+	 * picked up by the hotplug watcher.  Non-preemptible, exactly like
+	 * the bring-up before the WM existed: port resets and the SOF a
+	 * freshly enabled low-speed device needs within 3 ms must not wait
+	 * for a WM frame.  Before the NIC probe: ASIX/RNDIS/RTL8821AU bind
+	 * during this scan, and USB disks before the bootscan thread. */
+	asix_register();
+	usbmsc_register();
+	rtl8821au_register();
+	rndis_register();
+	preempt_disable();
+	usbhid_init();
+	preempt_enable();
+	boot_trace("usb");
+
 	/* Probe the NIC (link negotiation is asynchronous now) before the
 	 * kworker starts, so its netlog flushes have a device to use. */
 	netdev_active();
@@ -603,34 +640,17 @@ void kernel_main(void)
 	}
 	boot_trace("kworker");
 
-	/* Slow storage bring-up happens behind the usable desktop: publish the
-	 * scan (disk paths wait for it) before the thread even runs, so no
-	 * command can see the half-built boot mount table.  Without a thread
-	 * slot, scan inline as before. */
+	/* Slow storage bring-up happens behind the usable desktop, in a
+	 * thread that may sleep through its probe timeouts.  The scan was
+	 * published above; its vfs_mount_all() takes over the ownership.
+	 * Without a thread slot, scan inline as before. */
 	boot_trace("storage begin");
 	storage_inline = 0;
-	{
-		int pid = process_create("bootscan", boot_storage_main);
-
-		if (pid > 0) {
-			vfs_scan_owner_pid = (unsigned int)pid;
-			vfs_scan_busy = 1;
-		} else {
-			vfs_mount_all();
-			boot_trace("storage");
-			storage_inline = 1;
-		}
+	if (process_create("bootscan", boot_storage_main) <= 0) {
+		vfs_mount_all();
+		boot_trace("storage");
+		storage_inline = 1;
 	}
-
-	/* The WM spawns the first terminal once it sees boot_ready.  The
-	 * terminal and every /ramfs command load without waiting for the
-	 * storage scan; a disk path waits for it (vfs_scan_busy). */
-#ifndef NOWM
-	wm_server_boot_ready();
-	boot_trace("terminal ready");
-#else
-	boot_trace("terminal off");
-#endif
 
 	/* With a linked NIC present, try DHCP; on failure the static default
 	 * stays.  A wired NIC without a cable is skipped so the WiFi fallback

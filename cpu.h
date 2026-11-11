@@ -9,6 +9,11 @@
 /* 1 when CPUID is available (has the ID bit in EFLAGS). */
 int cpu_has_cpuid(void);
 
+/* (display family << 8) | display model from CPUID leaf 1 (extended
+ * family/model folded in the Intel way), or 0 without CPUID.  Used as a
+ * platform allowlist for probes that poke fixed MMIO addresses. */
+unsigned int cpu_family_model(void);
+
 /* 1 when the CPU supports SSE2 (the ION does, the Pentium targets do not). */
 int cpu_has_sse2(void);
 

@@ -19,6 +19,7 @@
  * touchpad_gesture.c so another touchpad driver can reuse it.
  */
 
+#include "cpu.h"
 #include "touchpad.h"
 #include "touchpad_gesture.h"
 #include "i2c.h"
@@ -338,6 +339,15 @@ int touchpad_init(void)
 
 	if (tp_present)
 		return 1;
+	/* The Elan touchpad sits behind the Braswell LPSS I2C blocks (the HP
+	 * Chromebook, Airmont family 6 model 0x4C).  Everywhere else the scan
+	 * below would only map and reset-cycle 32 fixed MMIO windows that
+	 * belong to nobody (2 ms each, ~64 ms of boot) or, worse, to some
+	 * other device, so skip it. */
+	if (cpu_family_model() != 0x64Cu) {
+		tp_err = "not an Airmont (Braswell) platform";
+		return 0;
+	}
 
 	for (r = 0; r < 2; r++) {
 		for (k = 0; k < TP_CTRL_MAX; k++) {

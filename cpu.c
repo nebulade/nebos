@@ -16,6 +16,27 @@ int cpu_has_cpuid(void)
 	return ((a ^ b) & (1u << 21)) != 0;
 }
 
+unsigned int cpu_family_model(void)
+{
+	unsigned int a, b, c, d, family, model;
+
+	if (!cpu_has_cpuid())
+		return 0;
+	a = 0;
+	__asm__ volatile ("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
+	if (a < 1)
+		return 0;
+	a = 1;
+	__asm__ volatile ("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
+	family = (a >> 8) & 0xFu;
+	model = (a >> 4) & 0xFu;
+	if (family == 0xFu)
+		family += (a >> 20) & 0xFFu;
+	if (family == 0x6u || family == 0xFu)
+		model |= ((a >> 16) & 0xFu) << 4;
+	return (family << 8) | model;
+}
+
 void cpu_enable_sse(void)
 {
 	unsigned int eax, ebx, ecx, edx, cr4;
