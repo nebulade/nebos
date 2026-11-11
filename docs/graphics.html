@@ -150,12 +150,26 @@
 			icon, a network status icon shows a
 			cable for wired Ethernet, signal bars for a connected WiFi link, a
 			USB mark for RNDIS tethering, or a red X when no link is up;
-			clicking it opens the anchored <code>bin/netmenu</code> window.
+			clicking it opens the anchored <code>bin/netmenu</code> popover.
 			Present NICs can be selected (then DHCP runs), and scanned WiFi
 			networks can be joined, asking for the WPA2 passphrase first when
 			the AP requires one. The right-aligned date/time text sits to the
 			icon's left and is also a target: it highlights on hover and opens
 			the Date &amp; Time editor (<code>bin/settime</code>) on a click.
+		</p>
+		<p>
+			A popover is a chromeless canvas window created with
+			<code>u_win_create_popover()</code> (<code>WIN_F_POPOVER</code>).
+			The WM anchors it under the status icon, treats it as always
+			topmost in painting and hit-testing, and draws no chrome at all:
+			the canvas fills the whole window rectangle, with no title bar,
+			shadow, rim or rounded outer corners, so it reads as a flat menu
+			panel. The kernel uses the window origin for content-relative
+			pointer and scroll coordinates. An outside press dismisses the
+			popover and the click then continues normally; a second click on
+			the network icon toggles it. The panel itself is drawn with the
+			ngui popover components: a flat body with section captions and
+			two-line list rows, and a footer status line.
 		</p>
 		<p>
 			The WM is the ring-3 process loaded from
@@ -240,9 +254,13 @@
 			counters, so the WM cannot lose one.
 		</p>
 		<p>
-			<code>SYS_WIN_CREATE</code> creates a generic canvas window. Input is
-			exposed through <code>SYS_WIN_POINTER</code> (content-relative
-			position, button mask, focus), <code>SYS_WIN_EVENT</code>, which
+			<code>SYS_WIN_CREATE</code> creates a generic canvas window.
+			<code>struct win_create.flags</code> can request
+			<code>WIN_F_POPOVER</code>, a chromeless overlay: the canvas fills
+			the window and the WM supplies only the topmost placement.
+			Input is exposed through <code>SYS_WIN_POINTER</code>
+			(content-relative position, button mask, focus),
+			<code>SYS_WIN_EVENT</code>, which
 			queues press/release edges and a capture window, and
 			<code>SYS_WIN_SCROLL</code>, which returns wheel/touchpad scroll
 			accumulated for the window under the pointer in pixels
@@ -300,6 +318,7 @@
 		</p>
 		<ul>
 			<li><strong>Text fields</strong> support drag-selection, double-click select-all, Ctrl+Left/Right word jumps, Ctrl+Delete/Backspace word deletion and Ctrl+A. They use the proportional face with measured caret, selection and horizontal scrolling; a field marked <code>disabled</code> ignores pointer and keyboard input, drops the focus and paints its value dimmed in the same proportional face. A field marked <code>secret</code> is measured and painted from a <code>*</code> mask (caret, selection and click positions follow the mask, Ctrl+Left/Right jump to the ends), and Tab returns <code>NGUI_INPUT_NEXT</code> together with <code>NGUI_INPUT_CANCEL</code> so forms can move the focus. Fields hold up to 511 characters (<code>NGUI_INPUT_MAX</code> 512). The terminal and editor keep the 8×16 cell grid.</li>
+			<li><strong>Popover components</strong> give a menu panel its surface: <code>ngui_popover_begin()</code> fills the canvas and returns the body and footer rectangles (no title bar or close button); <code>ngui_section()</code> draws a captioned section header with an optional right-aligned action button; <code>ngui_list_row()</code> is a two-line hover/selected row with optional signal bars and trailing text. The WM draws no outer chrome, so the app paints the whole window.</li>
 			<li><strong>Clip stack</strong> keeps nested panes and popups inside their parents.</li>
 			<li><strong>Layout cuts</strong> split a rectangle into rows, columns and fixed margins without a constraint solver.</li>
 			<li><strong>No retained widget tree.</strong> Apps redraw from state every frame, which keeps the toolkit small and predictable.</li>
@@ -419,7 +438,7 @@
 			<li><code>cpu.c</code> — SSE2 probing</li>
 			<li><code>wm.c</code>, <code>wm.h</code>, <code>wm_abi.h</code> — kernel window server and shared ABI</li>
 			<li><code>ucmd_wm.c</code>, <code>uwm_lib.c</code> — ring-3 WM</li>
-			<li><code>ucmd_netmenu.c</code> — top-bar network menu (NIC selection, DHCP, WiFi scan/passphrase)</li>
+			<li><code>ucmd_netmenu.c</code> — top-bar network popover (NIC selection, DHCP, WiFi scan/passphrase)</li>
 			<li><code>ucmd_settime.c</code>, <code>rtc.c</code>, <code>ntp.c</code> — Date &amp; Time editor, RTC access and SNTP sync</li>
 			<li><code>gfx.c</code>, <code>gfx.h</code> — RGB565 window canvases</li>
 			<li><code>sys_wm.c</code>, <code>sys_wm.h</code> — WM/window ABI</li>

@@ -16,6 +16,7 @@
 
 struct window {
 	int used;
+	int popover;             /* WIN_F_POPOVER: no chrome, anchored by the WM */
 	int x, y;                /* title bar top-left; may be negative */
 	unsigned int pw, ph;     /* pixel size */
 	char title[16];

@@ -67,6 +67,11 @@
 #define WM_KIND_NONE 0
 #define WM_KIND_GFX  1
 
+/* Canvas-window flags (struct win_create.flags).  A popover is chromeless,
+ * always on top and anchored by the WM under the top-bar network icon; its
+ * canvas fills the whole window rectangle. */
+#define WIN_F_POPOVER   0x1u
+
 struct wm_screen_info {
 	unsigned int width;
 	unsigned int height;
@@ -100,6 +105,7 @@ struct wm_window_info {
 	unsigned int used;
 	unsigned int focused;
 	unsigned int pid;
+	unsigned int popover;      /* WIN_F_POPOVER: no title bar, drawn on top */
 	int x, y;
 	unsigned int w, h;         /* outer window rectangle */
 	unsigned int content_w, content_h;
@@ -147,6 +153,7 @@ struct wm_size {
 /* Generic canvas-window client API (gfx commands own their own window). */
 struct win_create {
 	unsigned int w, h;
+	unsigned int flags;        /* WIN_F_* */
 	char title[16];
 };
 

@@ -21,6 +21,8 @@ const struct ngui_theme ngui_theme_dark = {
 	.icon_file   = NGUI_RGB(204, 210, 226),
 	.icon_disk   = NGUI_RGB(112, 174, 232),
 	.error       = NGUI_RGB(238, 116, 116),
+	.success     = NGUI_RGB(110, 210, 130),
+	.warning     = NGUI_RGB(238, 198, 88),
 };
 
 static unsigned int slen(const char *s)
@@ -1383,6 +1385,176 @@ int ngui_menu_item_utf8(struct ngui *ui, unsigned int id, struct ngui_rect r,
 			const char *label, const char *shortcut, int checked)
 {
 	return ngui_menu_item_common(ui, id, r, label, shortcut, checked, 1);
+}
+
+void ngui_popover_begin(struct ngui *ui, struct ngui_popover *p)
+{
+	struct ngui_rect all = { 0, 0, ui->w, ui->h };
+
+	ngui_fill_rect(ui, all, ui->theme.bg);
+	p->body = rect_make(12, 12, ui->w - 24, ui->h - 12 - 28);
+	p->footer = rect_make(12, ui->h - 26, ui->w - 24, 16);
+}
+
+void ngui_popover_footer(struct ngui *ui, const struct ngui_popover *p,
+			 const char *text, unsigned short color)
+{
+	if (!p || !text || !text[0])
+		return;
+	ngui_push_clip(ui, p->footer);
+	ngui_text_px(ui, p->footer.x, p->footer.y, text, slen(text),
+		     color, 11, 0, 0, 0);
+	ngui_pop_clip(ui);
+}
+
+int ngui_section(struct ngui *ui, struct ngui_rect r, const char *caption,
+		 unsigned int action_id, const char *action)
+{
+	struct ngui_rect br;
+	int fired = 0;
+	int y = r.y + (r.h - 18) / 2;
+
+	if (y < r.y)
+		y = r.y;
+	ngui_text_px(ui, r.x, y, caption, slen(caption), ui->theme.text_dim,
+		     11, 1, 0, 0);
+	ngui_fill_rect(ui, rect_make(r.x, r.y + r.h - 1, r.w, 1),
+		       ui->theme.button);
+	if (action_id && action && action[0]) {
+		int tw = (int)ngui_text_width_ui(ui, action);
+		int bw = tw + 24;
+
+		if (bw < 58)
+			bw = 58;
+		br = rect_make(r.x + r.w - bw, r.y + (r.h - 22) / 2, bw, 22);
+		if (ngui_button(ui, action_id, br, action))
+			fired = 1;
+	}
+	return fired;
+}
+
+/* Shared by the byte and UTF-8 variants: one hover/selection row with an
+ * optional signal icon and right-aligned text. */
+static int ngui_list_row_common(struct ngui *ui, unsigned int id,
+				struct ngui_rect r,
+				const struct ngui_row *row, int utf8)
+{
+	int hot = ui->inside && ngui_rect_contains(&r, ui->mouse_x, ui->mouse_y);
+	int press_hot = ui->pressed &&
+		ngui_rect_contains(&r, ui->press_x, ui->press_y);
+	int release_hot = ui->released &&
+		ngui_rect_contains(&r, ui->release_x, ui->release_y);
+	int fired = 0;
+	int left = r.x + 10, right = r.x + r.w - 10;
+	int title_h, sub_h, block_h, ty;
+	unsigned short bg = 0, fg, sub_fg, trail_fg;
+
+	if (press_hot)
+		ui->active = id;
+	if (ui->pressed && ui->released && press_hot && release_hot)
+		fired = 1;
+	if (ui->released && ui->active == id) {
+		if (release_hot)
+			fired = 1;
+		ui->active = 0;
+	}
+
+	if (row->selected)
+		bg = ui->theme.selection;
+	else if (hot || ui->active == id)
+		bg = ui->theme.panel_alt;
+	if (bg)
+		ngui_fill_round_rect(ui, r, 6, 6, 6, 6, bg);
+	fg = ui->theme.text;
+	sub_fg = row->selected ? ui->theme.text : ui->theme.text_dim;
+	trail_fg = row->selected ? ui->theme.text : ui->theme.text_dim;
+
+	if (row->selected) {
+		int cy = r.y + r.h / 2;
+
+		ngui_line(ui, left, cy, left + 3, cy + 4, fg);
+		ngui_line(ui, left + 3, cy + 4, left + 11, cy - 5, fg);
+		left += 17;
+	}
+
+	if (row->trailing && row->trailing[0]) {
+		int tw = (int)ngui_text_width_ui(ui, row->trailing);
+
+		right -= tw + 8;
+		if (utf8)
+			ngui_text_utf8(ui, right + 8,
+				       r.y + (r.h - 16) / 2, row->trailing,
+				       trail_fg);
+		else
+			ngui_text(ui, right + 8, r.y + (r.h - 16) / 2,
+				  row->trailing, trail_fg);
+	}
+	if (row->bars >= 0) {
+		struct ngui_rect br;
+
+		right -= 26;
+		br.x = right + 6;
+		br.y = r.y + (r.h - 14) / 2;
+		br.w = 18;
+		br.h = 14;
+		ngui_signal_bars(ui, br, row->bars,
+				 row->selected ? ui->theme.text :
+						 ui->theme.accent);
+	}
+	if (right <= left)
+		return fired;
+
+	title_h = ngui_text_line_height(ui, ui->font_px, 0);
+	sub_h = ngui_text_line_height(ui, 11, 0);
+	block_h = row->subtitle && row->subtitle[0] ? title_h + sub_h - 2 :
+						      title_h;
+	ty = r.y + (r.h - block_h) / 2;
+	if (ty < r.y)
+		ty = r.y;
+
+	ngui_push_clip(ui, rect_make(left, r.y, right - left, r.h));
+	if (utf8)
+		ngui_text_utf8(ui, left, ty, row->title, fg);
+	else
+		ngui_text(ui, left, ty, row->title, fg);
+	if (row->subtitle && row->subtitle[0])
+		ngui_text_px(ui, left, ty + title_h - 2, row->subtitle,
+			     slen(row->subtitle), sub_fg, 11, 0, 0, 0);
+	ngui_pop_clip(ui);
+
+	if (hot)
+		ui->hot = id;
+	return fired;
+}
+
+int ngui_list_row(struct ngui *ui, unsigned int id, struct ngui_rect r,
+		  const struct ngui_row *row)
+{
+	return ngui_list_row_common(ui, id, r, row, 0);
+}
+
+int ngui_list_row_utf8(struct ngui *ui, unsigned int id, struct ngui_rect r,
+		       const struct ngui_row *row)
+{
+	return ngui_list_row_common(ui, id, r, row, 1);
+}
+
+void ngui_signal_bars(struct ngui *ui, struct ngui_rect r, int bars,
+		      unsigned short color)
+{
+	int i;
+	int base = r.y + r.h - 1;
+
+	for (i = 0; i < 4; i++) {
+		int h = 3 + i * 3;
+		struct ngui_rect br;
+
+		br.x = r.x + i * 5;
+		br.y = base - h;
+		br.w = 3;
+		br.h = h;
+		ngui_fill_rect(ui, br, i < bars ? color : ui->theme.button);
+	}
 }
 
 int ngui_icon_button(struct ngui *ui, unsigned int id, struct ngui_rect r,

@@ -64,6 +64,18 @@ static void wm_clamp_window(struct window *w, int nx, int ny);
 static void wm_server_unmap_index(unsigned int idx);
 static int wm_window_at(int px, int py);
 
+/* Content origin: a normal window has a 1 px border and title bar, a popover
+ * is a flat chromeless panel whose canvas fills the window. */
+static int win_content_x(const struct window *w)
+{
+	return w->x + (w->popover ? 0 : 1);
+}
+
+static int win_content_y(const struct window *w)
+{
+	return w->y + (w->popover ? 0 : 1 + WM_TITLE_H);
+}
+
 void wm_request_redraw(void)
 {
 	wm_full_redraw = 1;
@@ -183,6 +195,9 @@ int wm_server_win_create(const struct win_create *in, struct win_info *out)
 	unsigned short *back;
 	unsigned int i, j, pages, cw, ch, base;
 	unsigned int flags;
+	int popover = (in && (in->flags & WIN_F_POPOVER)) ? 1 : 0;
+	unsigned int pad = popover ? 0 : 1;
+	unsigned int top = popover ? 0 : WM_TITLE_H + 1;
 
 	if (!in || !out)
 		return -1;
@@ -195,7 +210,8 @@ int wm_server_win_create(const struct win_create *in, struct win_info *out)
 		return -1;
 	if (cw * ch * 2 > WM_CONTENT_SLOT || cw * ch * 2 > USER_WIN_RANGE)
 		return -1;
-	if (cw + 2 > vga_fb_width() || ch + WM_TITLE_H + 2 > vga_fb_height())
+	if (cw + pad * 2 > vga_fb_width() ||
+	    ch + top + pad > vga_fb_height())
 		return -1;
 	for (i = 0; i < MAX_WINDOWS; i++)
 		if (!windows[i].used)
@@ -236,6 +252,7 @@ int wm_server_win_create(const struct win_create *in, struct win_info *out)
 	irq_restore(flags);
 
 	w->used = 1;
+	w->popover = popover;
 	w->canvas_window = 1;
 	w->pid = current_proc()->pid;
 	w->owner_cr3 = base;
@@ -249,15 +266,20 @@ int wm_server_win_create(const struct win_create *in, struct win_info *out)
 	w->scroll_x = w->scroll_y = 0;
 	w->canvas_dmg_x = w->canvas_dmg_y = 0;
 	w->canvas_dmg_w = w->canvas_dmg_h = 0;
-	w->pw = cw + 2;
-	w->ph = ch + WM_TITLE_H + 2;
-	w->x = 24 + (int)i * 32;
-	w->y = WM_BAR_H + 12 + (int)i * 28;
-	if (w->x + (int)w->pw > (int)vga_fb_width())
-		w->x = ((int)vga_fb_width() > (int)w->pw) ?
-		       (int)vga_fb_width() - (int)w->pw : 0;
-	if (w->y + (int)w->ph > (int)vga_fb_height())
-		w->y = WM_BAR_H + 4;
+	w->pw = cw + pad * 2;
+	w->ph = ch + top + pad;
+	if (popover) {
+		w->x = (int)vga_fb_width() - (int)w->pw - 8;
+		w->y = WM_BAR_H + 2;
+	} else {
+		w->x = 24 + (int)i * 32;
+		w->y = WM_BAR_H + 12 + (int)i * 28;
+		if (w->x + (int)w->pw > (int)vga_fb_width())
+			w->x = ((int)vga_fb_width() > (int)w->pw) ?
+			       (int)vga_fb_width() - (int)w->pw : 0;
+		if (w->y + (int)w->ph > (int)vga_fb_height())
+			w->y = WM_BAR_H + 4;
+	}
 	wm_clamp_window(w, w->x, w->y);
 	w->focused = 0;
 	w->content_gen = 1;
@@ -444,8 +466,8 @@ int wm_server_win_pointer(struct win_pointer *out)
 	w = &windows[idx];
 	mx = mouse_get_x();
 	my = mouse_get_y();
-	cx = (int)mx - (int)w->x - 1;
-	cy = (int)my - (int)w->y - 1 - WM_TITLE_H;
+	cx = (int)mx - win_content_x(w);
+	cy = (int)my - win_content_y(w);
 	out->x = cx;
 	out->y = cy;
 	out->buttons = mouse_buttons_state();
@@ -491,18 +513,20 @@ int wm_server_resize(unsigned int index, unsigned int cw, unsigned int ch)
 	struct window *w;
 	struct gfx_canvas nf;
 	unsigned short *nb;
-	unsigned int i, pages;
+	unsigned int i, pages, pad, top;
 
 	if (!wm_server_is_wm() || index >= MAX_WINDOWS || !windows[index].used)
 		return -1;
 	w = &windows[index];
 	if (!w->canvas_window || !process_is_alive(w->pid))
 		return -1;
+	pad = w->popover ? 0 : 1;
+	top = w->popover ? 0 : WM_TITLE_H + 1;
 	if (cw < 160 || ch < 80 || cw > WM_WIN_MAX_W || ch > WM_WIN_MAX_H)
 		return -1;
 	if (cw * ch * 2 > WM_CONTENT_SLOT || cw * ch * 2 > USER_WIN_RANGE)
 		return -1;
-	if (cw + 2 > vga_fb_width() || ch + WM_TITLE_H + 2 > vga_fb_height())
+	if (cw + pad * 2 > vga_fb_width() || ch + top + pad > vga_fb_height())
 		return -1;
 	if (gfx_alloc(&nf, cw, ch) != 0)
 		return -1;
@@ -529,8 +553,8 @@ int wm_server_resize(unsigned int index, unsigned int cw, unsigned int ch)
 	w->pending_back = nb;
 	w->pending_pages = pages;
 	w->resize_pending = 1;
-	w->pw = cw + 2;
-	w->ph = ch + WM_TITLE_H + 2;
+	w->pw = cw + pad * 2;
+	w->ph = ch + top + pad;
 	w->content_gen++;
 	/* The owner is probably parked in SYS_WIN_KEY_WAIT; wake it so it
 	 * acknowledges the resize (and reflows its content) immediately. */
@@ -660,6 +684,7 @@ int wm_server_info(unsigned int index, struct wm_window_info *out)
 	out->used = 1;
 	out->focused = w->focused ? 1 : 0;
 	out->pid = w->pid;
+	out->popover = w->popover ? 1 : 0;
 	out->x = (int)w->x;
 	out->y = (int)w->y;
 	out->w = w->pw;
@@ -854,13 +879,14 @@ static void wm_route_pointer(unsigned int mx, unsigned int my,
 
 		if (idx >= 0) {
 			struct window *w = &windows[idx];
-			int cx = (int)mx - w->x - 1;
-			int cy = (int)my - w->y - 1 - WM_TITLE_H;
+			int cx = (int)mx - win_content_x(w);
+			int cy = (int)my - win_content_y(w);
 
 			if (w->canvas_window && cx >= 0 && cy >= 0 &&
 			    cx < (int)w->canvas.w && cy < (int)w->canvas.h &&
-			    !((int)mx >= w->x + (int)w->pw - 16 &&
-			      (int)my >= w->y + (int)w->ph - 16)) {
+			    (w->popover ||
+			     !((int)mx >= w->x + (int)w->pw - 16 &&
+			       (int)my >= w->y + (int)w->ph - 16))) {
 				wm_queue_ptr_event(w, WIN_EV_POINTER_DOWN,
 						   cx, cy, buttons);
 				wm_ptr_capture = idx;
@@ -871,8 +897,8 @@ static void wm_route_pointer(unsigned int mx, unsigned int my,
 		struct window *w = &windows[wm_ptr_capture];
 
 		if (w->used && w->canvas_window) {
-			int cx = (int)mx - (int)w->x - 1;
-			int cy = (int)my - (int)w->y - 1 - WM_TITLE_H;
+			int cx = (int)mx - win_content_x(w);
+			int cy = (int)my - win_content_y(w);
 
 			wm_queue_ptr_event(w, WIN_EV_POINTER_UP,
 					   cx, cy, buttons);
@@ -897,8 +923,8 @@ static void wm_route_scroll(unsigned int mx, unsigned int my)
 	w = &windows[idx];
 	if (!w->canvas_window)
 		return;
-	cx = (int)mx - w->x - 1;
-	cy = (int)my - w->y - 1 - WM_TITLE_H;
+	cx = (int)mx - win_content_x(w);
+	cy = (int)my - win_content_y(w);
 	if (cx < 0 || cy < 0 || cx >= (int)w->canvas.w ||
 	    cy >= (int)w->canvas.h)
 		return;
@@ -1200,10 +1226,16 @@ static void wm_close_window(unsigned int idx)
 	wm_request_redraw();
 }
 
-/* Topmost window containing (px,py), or -1. */
+/* Topmost window containing (px,py), or -1.  A popover overrides the normal
+ * focus/slot order: it is an overlay panel and always receives the click. */
 static int wm_window_at(int px, int py)
 {
 	unsigned int i;
+	for (i = 0; i < MAX_WINDOWS; i++)
+		if (windows[i].used && windows[i].popover &&
+		    wm_point_in_rect(px, py, windows[i].x, windows[i].y,
+				     windows[i].pw, windows[i].ph))
+			return (int)i;
 	for (i = 0; i < MAX_WINDOWS; i++)
 		if (windows[i].used && windows[i].focused &&
 		    wm_point_in_rect(px, py, windows[i].x, windows[i].y,
@@ -1230,6 +1262,30 @@ static void wm_clamp_window(struct window *w, int nx, int ny)
 	int maxx = fbw - WM_DRAG_VISIBLE;
 	int miny = WM_BAR_H;
 	int maxy = fbh - WM_TITLE_H;
+
+	if (w->popover) {
+		/* A popover is an overlay panel: keep all of it on screen,
+		 * below the bar. */
+		minx = 4;
+		maxx = fbw - (int)w->pw - 4;
+		miny = WM_BAR_H + 2;
+		maxy = fbh - (int)w->ph - 4;
+		if (minx > maxx)
+			minx = maxx = 0;
+		if (miny > maxy)
+			miny = maxy = WM_BAR_H + 2;
+		if (nx < minx)
+			nx = minx;
+		else if (nx > maxx)
+			nx = maxx;
+		if (ny < miny)
+			ny = miny;
+		else if (ny > maxy)
+			ny = maxy;
+		w->x = nx;
+		w->y = ny;
+		return;
+	}
 
 	if (minx > maxx)
 		minx = maxx = 0;

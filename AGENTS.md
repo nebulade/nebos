@@ -365,8 +365,16 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   network status icon: a cable for a wired netdev, signal bars for an
   associated WiFi link, a USB mark for RNDIS tethering, and a red X otherwise.
   The WM polls `SYS_NET_INFO` (and `SYS_WIFI_STATUS` only while WiFi is active)
-  at 1 Hz; clicking the network icon spawns one `/ramfs/bin/netmenu` window and
-  anchors it under the icon once its window exists (`u_wm_set_geom`).
+  at 1 Hz; clicking the network icon opens one `/ramfs/bin/netmenu` popover and
+  anchors it under the icon (`u_wm_set_geom`).  A popover is a chromeless
+  `WIN_F_POPOVER` canvas window (`u_win_create_popover`): the WM skips the
+  title bar/close/resize chrome and treats it as always topmost in painting
+  and hit-testing.  The canvas fills the whole window rectangle: there is no
+  outer shadow, rim or rounded corner, so it reads as a flat menu panel.  The
+  kernel uses the window origin for content-relative pointer and scroll
+  coordinates (a normal window uses the 1 px border plus title bar).  An
+  outside press dismisses the popover and then continues with the normal
+  click handling; a second click on the network icon toggles it.
   The last launcher, `Chat`, spawns `/ramfs/bin/chat`; `WM_BTN_END_X`
   (`wm_abi.h`) is the launchers' right edge, and the bar notice and the
   right-aligned status never draw left of it.
@@ -407,7 +415,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   live showcase of every control and primitive the toolkit exports.  Buttons
   fire on the release edge and keep `active` until `ui->released`: inferring
   release from the sampled `ui->buttons` races the WM event queue and drops
-  clicks.  Text fields use the proportional font with measured caret,
+  clicks.  The popover component (`ngui_popover_begin`/`footer`, a flat
+  surface with a body and footer, no title bar or close button) is the shell
+  of `netmenu`; `ngui_section` draws captioned section headers with an
+  optional action button, `ngui_list_row` is a two-line hover/selected row
+  with optional signal bars and trailing text, and `ngui_signal_bars` draws
+  the four-bar strength icon.  The WM draws no outer chrome, so a popover
+  fills its whole window.  Text fields use the proportional font with
+  measured caret,
   selection and horizontal scrolling, and support mouse drag-selection,
   double-click select-all, Ctrl+Left/Right word jumps,
   Ctrl+Delete/Ctrl+Backspace word deletion and Ctrl+A select-all; typing or
@@ -656,9 +671,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   the selected driver's probe and leaves the current driver untouched on
   failure.  The top-bar network icon opens `ucmd_netmenu.c`, which lists every
   present driver through `SYS_NET_DEVLIST` (111), selects one through
-  `SYS_NET_SELECT` (112) and runs DHCP; the same window lists scanned WiFi
+  `SYS_NET_SELECT` (112) and runs DHCP; the same popover lists scanned WiFi
   networks, marks the ones in `/data/WIFI.CFG` as saved, joins them with the
   stored passphrase, and has a Saved view that forgets individual networks.
+  The panel is an ngui popover (a device status card, a scrollable
+  Devices/Wi-Fi/Connection content area with `ngui_section` and
+  `ngui_list_row`, and a footer status line); it opens as a `WIN_F_POPOVER`
+  canvas window anchored under the icon, not as a titled window.
   Hidden SSIDs are omitted, and
   BSSIDs that share an SSID/security collapse to the strongest entry (the
   active BSSID wins while connected).  `wifi.c` (the Intel
@@ -2338,9 +2357,13 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
 36. Network menu limits (`ucmd_netmenu.c`): building the device list probes
     every driver, so opening the menu on a machine with an unconfigured USB
     NIC can take a moment (USB control transfers) and may initialize a device
-    that was not the boot-time winner.  The list shows at most six device
-    rows, one menu instance is kept open by the WM, and WiFi scanning is
-    refused while associated (use Disconnect first).  The staged
+    that was not the boot-time winner.  The panel shows at most four device
+    rows plus a "+N more devices" line, one menu instance is kept open by the
+    WM, and WiFi scanning is refused while associated (use Disconnect first).
+    The popover is a 404x520 canvas (with 380x440 and 340x360 fallbacks); the
+    content area scrolls, the connection card can be scrolled away in a long
+    Wi-Fi list, and closing the panel with an outside click kills the netmenu
+    process without cancelling an already started `wifi` helper.  The staged
     `/share/netmenu.wifi` record contains the WPA2 passphrase until the
     `wifi` helper reads and unlinks it; the path is fixed, so two concurrent
     netmenu instances (e.g. one launched from a terminal) would overwrite

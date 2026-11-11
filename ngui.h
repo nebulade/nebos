@@ -61,6 +61,8 @@ struct ngui_theme {
 	unsigned short icon_file;
 	unsigned short icon_disk;
 	unsigned short error;
+	unsigned short success;
+	unsigned short warning;
 };
 
 extern const struct ngui_theme ngui_theme_dark;
@@ -96,6 +98,24 @@ struct ngui_scroll {
 	int view_h;
 	int dragging;
 	int drag_dy;
+};
+
+/* A flat menu panel: the surface, a body rectangle for the caller's widgets
+ * and a one-line footer for status text.  There is no title bar or close
+ * button; the app is dismissed by clicking outside it or pressing Esc.  Use
+ * on one chromeless canvas window created with u_win_create_popover(). */
+struct ngui_popover {
+	struct ngui_rect body;
+	struct ngui_rect footer;
+};
+
+/* A two-line list row with optional signal bars and right-aligned text. */
+struct ngui_row {
+	const char *title;
+	const char *subtitle;
+	const char *trailing;
+	int bars;                     /* -1 none, 0..4 signal strength bars */
+	int selected;
 };
 
 struct ngui {
@@ -246,6 +266,21 @@ int ngui_menu_item_utf8(struct ngui *ui, unsigned int id, struct ngui_rect r,
 			const char *label, const char *shortcut, int checked);
 int ngui_icon_button(struct ngui *ui, unsigned int id, struct ngui_rect r,
 		     enum ngui_icon icon);
+
+/* Menu panel component (see struct ngui_popover). */
+void ngui_popover_begin(struct ngui *ui, struct ngui_popover *p);
+void ngui_popover_footer(struct ngui *ui, const struct ngui_popover *p,
+			 const char *text, unsigned short color);
+/* Section caption with an optional right-aligned action button; returns 1
+ * when the action fired. */
+int  ngui_section(struct ngui *ui, struct ngui_rect r, const char *caption,
+		  unsigned int action_id, const char *action);
+int  ngui_list_row(struct ngui *ui, unsigned int id, struct ngui_rect r,
+		   const struct ngui_row *row);
+int  ngui_list_row_utf8(struct ngui *ui, unsigned int id, struct ngui_rect r,
+			const struct ngui_row *row);
+void ngui_signal_bars(struct ngui *ui, struct ngui_rect r, int bars,
+		      unsigned short color);
 int ngui_text_input(struct ngui *ui, unsigned int id, struct ngui_rect r,
 		    struct ngui_input *in);
 void ngui_input_set(struct ngui_input *in, const char *s);

@@ -102,7 +102,6 @@ static int bar_net_kind;
 static int bar_net_bars;
 static unsigned int bar_net_color = 0xFF5050u;
 static int netmenu_pid;
-static int netmenu_placed;
 
 static void bar_notice(const char *msg)
 {
@@ -574,6 +573,29 @@ static void draw_bar(void)
 	}
 }
 
+/* A popover is a flat, chromeless panel: the canvas fills the window. */
+static void draw_popover_clip(unsigned int idx, int cx, int cy,
+			      unsigned int cw, unsigned int ch)
+{
+	struct uwin *u = &wins[idx];
+	struct wm_window_info *w = &u->info;
+	unsigned int cwid = w->content_w, chei = w->content_h;
+
+	if (u->mapped && u->map.kind == WM_KIND_GFX) {
+		struct uwm_canvas c;
+
+		c.px = (const unsigned short *)u->map.va;
+		c.w = u->map.w;
+		c.h = u->map.h;
+		if (c.w == cwid && c.h == chei) {
+			usurf_canvas(&screen, &c, w->x, w->y,
+				     cx, cy, cw, ch);
+			return;
+		}
+	}
+	fill_clip(w->x, w->y, cwid, chei, 0x181C28u, cx, cy, cw, ch);
+}
+
 static void draw_window_clip(unsigned int idx, int cx, int cy,
 			     unsigned int cw, unsigned int ch)
 {
@@ -586,6 +608,11 @@ static void draw_window_clip(unsigned int idx, int cx, int cy,
 	int content_x = x + 1;
 	unsigned int content_w = w->content_w;
 	unsigned int content_h = w->content_h;
+
+	if (w->popover) {
+		draw_popover_clip(idx, cx, cy, cw, ch);
+		return;
+	}
 
 	/* Border, title bar, close button. */
 	fill_clip(x, y, pw, ph, COL_BORDER, cx, cy, cw, ch);
@@ -633,17 +660,23 @@ static void draw_window_clip(unsigned int idx, int cx, int cy,
 	}
 }
 
-/* Front-to-back window order: the focused window is on top, the others
- * follow in descending slot order.  Painting and hit-testing share it. */
+/* Front-to-back window order: popovers float above everything, then the
+ * focused window, then the others in descending slot order.  Painting and
+ * hit-testing share it. */
 static unsigned int build_order(int *order)
 {
 	unsigned int i, n = 0;
 
 	for (i = 0; i < WM_MAX_WINDOWS; i++)
-		if (wins[i].info.used && wins[i].info.focused)
+		if (wins[i].info.used && wins[i].info.popover)
+			order[n++] = (int)i;
+	for (i = 0; i < WM_MAX_WINDOWS; i++)
+		if (wins[i].info.used && wins[i].info.focused &&
+		    !wins[i].info.popover)
 			order[n++] = (int)i;
 	for (i = WM_MAX_WINDOWS; i-- > 0;)
-		if (wins[i].info.used && !wins[i].info.focused)
+		if (wins[i].info.used && !wins[i].info.focused &&
+		    !wins[i].info.popover)
 			order[n++] = (int)i;
 	return n;
 }
@@ -712,6 +745,7 @@ static void draw_rect_naive(int x, int y, unsigned int w, unsigned int h)
 	usurf_fill(&screen, x, y, w, h, COL_BG);
 	for (i = 0; i < WM_MAX_WINDOWS; i++)
 		if (wins[i].info.used && !wins[i].info.focused &&
+		    !wins[i].info.popover &&
 		    x < wins[i].info.x + (int)wins[i].info.w &&
 		    x + (int)w > wins[i].info.x &&
 		    y < wins[i].info.y + (int)wins[i].info.h &&
@@ -719,6 +753,14 @@ static void draw_rect_naive(int x, int y, unsigned int w, unsigned int h)
 			draw_window_clip(i, x, y, w, h);
 	for (i = 0; i < WM_MAX_WINDOWS; i++)
 		if (wins[i].info.used && wins[i].info.focused &&
+		    !wins[i].info.popover &&
+		    x < wins[i].info.x + (int)wins[i].info.w &&
+		    x + (int)w > wins[i].info.x &&
+		    y < wins[i].info.y + (int)wins[i].info.h &&
+		    y + (int)h > wins[i].info.y)
+			draw_window_clip(i, x, y, w, h);
+	for (i = 0; i < WM_MAX_WINDOWS; i++)
+		if (wins[i].info.used && wins[i].info.popover &&
 		    x < wins[i].info.x + (int)wins[i].info.w &&
 		    x + (int)w > wins[i].info.x &&
 		    y < wins[i].info.y + (int)wins[i].info.h &&
@@ -807,6 +849,18 @@ static int window_at(int mx, int my)
 	for (i = 0; i < n; i++) {
 		struct wm_window_info *w = &wins[order[i]].info;
 
+		if (!w->popover)
+			continue;
+		if (mx >= w->x && my >= w->y &&
+		    mx < w->x + (int)w->w &&
+		    my < w->y + (int)w->h)
+			return order[i];
+	}
+	for (i = 0; i < n; i++) {
+		struct wm_window_info *w = &wins[order[i]].info;
+
+		if (w->popover)
+			continue;
 		if (mx >= w->x && my >= w->y &&
 		    mx < w->x + (int)w->w &&
 		    my < w->y + (int)w->h)
@@ -1244,43 +1298,35 @@ static void do_update(struct wm_status *st)
 			}
 		}
 	}
-	/* Anchor the network menu under its bar icon once it has created its
-	 * window.  The WM owns the geometry syscall, so the app itself does
-	 * not need a special placement ABI. */
-	if (netmenu_pid > 0) {
-		int found = 0;
+	/* Popovers are WM-anchored overlays, right-aligned to the network
+	 * status icon and just below the bar.  The WM owns the geometry, so
+	 * the app does not need a placement ABI. */
+	{
+		int netmenu_found = 0;
 
 		for (i = 0; i < WM_MAX_WINDOWS; i++) {
 			struct wm_window_info ni;
+			int nx, ny;
 
-			if (!wins[i].info.used ||
-			    wins[i].info.pid != (unsigned int)netmenu_pid)
+			if (!wins[i].info.used || !wins[i].info.popover)
 				continue;
-			found = 1;
-			if (!netmenu_placed) {
-				int nx = (bar_net_x >= 0 ?
-					  bar_net_x + (int)bar_net_w :
-					  (int)fbw) - (int)wins[i].info.w;
-				int ny = WM_BAR_H + 2;
-
-				if (nx < 4)
-					nx = 4;
-				if (nx + (int)wins[i].info.w > (int)fbw - 4)
-					nx = (int)fbw - 4 -
-					     (int)wins[i].info.w;
+			if (netmenu_pid > 0 &&
+			    wins[i].info.pid == (unsigned int)netmenu_pid)
+				netmenu_found = 1;
+			nx = (bar_net_x >= 0 ? bar_net_x + (int)bar_net_w :
+			      (int)fbw - 4) - (int)wins[i].info.w;
+			ny = WM_BAR_H + 4;
+			if (nx != wins[i].info.x || ny != wins[i].info.y) {
 				if (u_wm_set_geom(i, nx, ny) == 0 &&
 				    u_wm_info(i, &ni) == 1) {
 					wins[i].info = ni;
 					full_redraw = 1;
 				}
-				netmenu_placed = 1;
 			}
-			break;
 		}
-		if (!found && !u_alive((unsigned int)netmenu_pid)) {
+		if (!netmenu_found && netmenu_pid > 0 &&
+		    !u_alive((unsigned int)netmenu_pid))
 			netmenu_pid = 0;
-			netmenu_placed = 0;
-		}
 	}
 	/* The RTC is slow (CMOS polling) and the temperature/battery state only
 	 * changes once a second; query them at 1 Hz instead of every 10 ms. */
@@ -1397,8 +1443,9 @@ static void do_update(struct wm_status *st)
 			continue;
 		if (!w->dmg_w || !w->dmg_h)
 			continue;
-		rx = w->x + 1 + (int)w->dmg_x;
-		ry = w->y + 1 + WM_TITLE_H + (int)w->dmg_y;
+		rx = w->x + (w->popover ? 0 : 1) + (int)w->dmg_x;
+		ry = w->y + (w->popover ? 0 : 1 + WM_TITLE_H) +
+		     (int)w->dmg_y;
 		rw = w->dmg_w;
 		rh = w->dmg_h;
 		add_rect(&present, rx, ry, rw, rh);
@@ -1475,7 +1522,7 @@ static void spawn_app_checked(const char *path)
 	}
 }
 
-/* The network icon opens one menu at a time; a second click focuses it. */
+/* The network icon opens one menu at a time; a second click closes it. */
 static void open_netmenu(void)
 {
 	unsigned int i;
@@ -1484,10 +1531,17 @@ static void open_netmenu(void)
 		for (i = 0; i < WM_MAX_WINDOWS; i++)
 			if (wins[i].info.used &&
 			    wins[i].info.pid == (unsigned int)netmenu_pid) {
-				u_wm_focus(i);
-				full_redraw = 1;
+				if (u_wm_close(i) == 0) {
+					netmenu_pid = 0;
+					full_redraw = 1;
+				} else {
+					u_wm_focus(i);
+					full_redraw = 1;
+				}
 				return;
 			}
+		/* The process is alive but has not created its window yet. */
+		return;
 	}
 	if (!free_window_slot()) {
 		bar_notice("window limit");
@@ -1495,13 +1549,51 @@ static void open_netmenu(void)
 		return;
 	}
 	netmenu_pid = u_spawn("/ramfs/bin/netmenu", "", 0, "/");
-	netmenu_placed = 0;
 	if (netmenu_pid < 0) {
 		netmenu_pid = 0;
 		bar_notice("spawn failed");
 		full_redraw = 1;
 	} else {
 		full_redraw = 1;
+	}
+}
+
+/* Index of a popover containing the point, or -1. */
+static int popover_under(unsigned int mx, unsigned int my)
+{
+	unsigned int i;
+
+	for (i = 0; i < WM_MAX_WINDOWS; i++) {
+		struct wm_window_info *w = &wins[i].info;
+
+		if (w->used && w->popover &&
+		    mx >= (unsigned int)w->x && my >= (unsigned int)w->y &&
+		    mx < (unsigned int)(w->x + (int)w->w) &&
+		    my < (unsigned int)(w->y + (int)w->h))
+			return (int)i;
+	}
+	return -1;
+}
+
+/* A press anywhere outside an open popover dismisses it; the click then
+ * continues normally so the target under the pointer still reacts. */
+static void dismiss_popover_outside(unsigned int mx, unsigned int my)
+{
+	unsigned int i;
+
+	if (popover_under(mx, my) >= 0)
+		return;
+	for (i = 0; i < WM_MAX_WINDOWS; i++) {
+		if (!wins[i].info.used || !wins[i].info.popover)
+			continue;
+		if (wins[i].info.pid == (unsigned int)netmenu_pid)
+			netmenu_pid = 0;
+		if (u_wm_close(i) == 0) {
+			wins[i].info.used = 0;
+			wins[i].mapped = 0;
+			full_redraw = 1;
+		}
+		break;
 	}
 }
 
@@ -1516,6 +1608,8 @@ static void handle_mouse(struct wm_status *st)
 		int prev_title_id = last_title_id;
 		unsigned int now = u_ticks_ms();
 
+		if (!bar_net_hit(mx, my))
+			dismiss_popover_outside(mx, my);
 		last_title_id = -1;
 		if (bar_net_hit(mx, my)) {
 			open_netmenu();
@@ -1575,7 +1669,11 @@ static void handle_mouse(struct wm_status *st)
 				int ry = u->info.y + 1;
 
 				u_wm_focus((unsigned int)idx);
-				if (pmx >= rx &&
+				if (u->info.popover) {
+					/* A popover has no title bar, close
+					 * button or resize grip; the app owns
+					 * its content. */
+				} else if (pmx >= rx &&
 				    pmx < u->info.x + (int)u->info.w &&
 				    pmy >= ry && pmy < ry + WM_TITLE_H) {
 					u_wm_close((unsigned int)idx);

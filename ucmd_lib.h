@@ -269,20 +269,36 @@ static inline int u_wm_sync(void)
 
 /* Generic canvas window (gfx commands own a window instead of replacing a
  * terminal's content). */
-static inline int u_win_create(unsigned int w, unsigned int h, const char *title,
-			       struct win_info *out)
+static inline int u_win_create_flags(unsigned int w, unsigned int h,
+				     const char *title, unsigned int flags,
+				     struct win_info *out)
 {
 	struct win_create in;
 	unsigned int i = 0;
 
 	in.w = w;
 	in.h = h;
+	in.flags = flags;
 	while (title && title[i] && i < sizeof(in.title) - 1) {
 		in.title[i] = title[i];
 		i++;
 	}
 	in.title[i] = '\0';
 	return u_syscall2(SYS_WIN_CREATE, (int)&in, (int)out);
+}
+
+static inline int u_win_create(unsigned int w, unsigned int h, const char *title,
+			       struct win_info *out)
+{
+	return u_win_create_flags(w, h, title, 0, out);
+}
+
+/* A chromeless panel anchored by the WM under the top-bar status icons. */
+static inline int u_win_create_popover(unsigned int w, unsigned int h,
+				       const char *title,
+				       struct win_info *out)
+{
+	return u_win_create_flags(w, h, title, WIN_F_POPOVER, out);
 }
 
 static inline int u_win_present(void)
