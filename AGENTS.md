@@ -1368,8 +1368,18 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `js_host_http` submits `X <method> <len> <ctype> <url>` to a helper and
   returns the status and body whatever the HTTP status (2 MB response, 16 KB
   request body).  Web Storage is stored in `/share/bls<origin-hash>`
-  (local, per boot) and `/share/bss<pid>-<origin-hash>` (session, per
-  window), outside the page heap that navigation resets.  `console.*` print
+  (local) and `/share/bss<pid>-<origin-hash>` (session, per window),
+  outside the page heap that navigation resets.  When `/data` is mounted
+  the browser also persists the helpers' cookie jar (`/share/bcookies` ->
+  `/data/BCOOKIES.BIN`) and localStorage (every origin in one
+  `/data/BSTORE.DAT`: `NBLS1\n` then `<origin>\n<len>\n<json>\n` records,
+  192 KB cap) across reboots: `persist_restore()` seeds `/share` from disk
+  at start (a store missing from `/share` is looked up on disk on first
+  use, and a cleared store is kept as `{}` so it cannot reappear), and
+  `persist_tick()` in the main loop writes back what changed at most every
+  3 s (`PERSIST_MS`).  The helpers only touch `/share`.  Both files are
+  plaintext bearer credentials, like `CHAT.CFG`; sessionStorage stays in
+  RAM.  Without `/data` the disk accesses just fail.  `console.*` print
   Error stacks.  `location.assign`/`replace`/`reload` navigate.  The
   Cloudron dashboard (`my.<domain>`: a Vite/Vue 3 app, 12 modules / 3.5 MB)
   boots, builds its PKCE request, and its OIDC login form renders, submits
