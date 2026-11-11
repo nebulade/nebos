@@ -15,6 +15,7 @@
  * the card.
  */
 #include "sdhci.h"
+#include "vfs.h"
 #include "paging.h"
 #include "pci.h"
 #include "process.h"
@@ -145,7 +146,7 @@ static void tiny_delay(unsigned int ms)
 	unsigned int t0 = get_ticks_ms();
 
 	while (get_ticks_ms() - t0 < ms)
-		;
+		vfs_scan_poll(t0);
 }
 
 static int wait_state(unsigned int mask, int set, unsigned int ms)
@@ -159,6 +160,7 @@ static int wait_state(unsigned int mask, int set, unsigned int ms)
 			return 0;
 		if (get_ticks_ms() - t0 > ms)
 			return -1;
+		vfs_scan_poll(t0);
 	}
 }
 

@@ -386,6 +386,10 @@ int usbhid_poll(unsigned int *buttons, int *dx, int *dy, int *scroll)
 		*scroll = 0;
 	if (!hcd_ok)
 		return 0;
+	/* Another context's scan is sleeping between port resets: the
+	 * controllers are its until it finishes. */
+	if (usb_scan_foreign())
+		return 0;
 
 	/* A full bus re-scan (`lsusb`) invalidates every handle. */
 	if (usb_generation() != gen) {

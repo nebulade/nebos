@@ -22,6 +22,16 @@ const char *usb_hcd_name_ctrl(unsigned int ctrl);
    completed scan bumps the generation counter. */
 int usb_scan(usb_probe_fn probe);
 
+/* Delay used by the USB core and every HCD.  Inside a bus scan owned by a
+ * sleepable process (lsusb, the kworker's HID rescan) it sleeps, which
+ * drops the BKL so the WM and other processes keep running through port
+ * resets and settle times; otherwise it busy-waits as before. */
+void usb_delay_ms(unsigned int ms);
+/* 1 while another context's scan owns the controllers (it is sleeping in
+ * usb_delay_ms).  The transfer wrappers then refuse access; pollers such as
+ * usbhid skip their tick. */
+int usb_scan_foreign(void);
+
 /* Cheap periodic watcher: enumerates devices on root ports whose connect
    state changed since the last call (internally throttled).  Returns the
    number of ports with a new device. */

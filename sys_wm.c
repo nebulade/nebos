@@ -6,6 +6,8 @@
 #include "paging.h"
 #include "process.h"
 #include "wm.h"
+#include "serial.h"
+#include "timer.h"
 
 static int user_ok(const void *p, unsigned int size, int write)
 {
@@ -164,9 +166,28 @@ int sys_win_create(const struct win_create *in, struct win_info *out)
 	return r;
 }
 
+/* One serial line when the first application window (normally the boot
+ * terminal) presents a frame: the end point of the boot-time measurement
+ * ("[boot] ..." lines are relative to the PIT start, this is uptime). */
+static void boot_first_present(void)
+{
+	static int done;
+
+	if (done)
+		return;
+	done = 1;
+	serial_puts(SERIAL_COM1, "wm: first window frame (");
+	serial_puts(SERIAL_COM1, current_proc()->name);
+	serial_puts(SERIAL_COM1, ") at ");
+	serial_putdec(SERIAL_COM1, get_ticks_ms());
+	serial_puts(SERIAL_COM1, " ms\n");
+}
+
 int sys_win_present(const struct wm_win_present *in)
 {
 	struct wm_win_present p;
+
+	boot_first_present();
 
 	if (!in)
 		return wm_server_win_present(0);

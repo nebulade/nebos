@@ -368,11 +368,54 @@ static int net_restore_boot_config(void)
 	return dns[0] || dns[1] || dns[2] || dns[3];
 }
 
+/* Saved WiFi credentials on the writable /data volume: let the normal
+ * supplicant reconnect in the background.  It leaves a wired link that is
+ * physically up alone, and a missing /data or wifi helper is harmless. */
+static void boot_wifi_autoconnect(void)
+{
+	unsigned int sz = 0;
+	int is_dir = 0;
+
+	if (vfs_stat(WIFI_CRED_PATH, &sz, &is_dir) == 0 &&
+	    !is_dir && sz > 0) {
+		struct vfs_file f;
+		struct vfs_mount *m = 0;
+
+		if (vfs_load_file("/ramfs/bin/wifi", &f, &m) == 0) {
+			if (process_create_user("wifi", f.data, f.size,
+						"autoconnect", "/") > 0)
+				serial_puts(SERIAL_COM1,
+					    "wifi: autoconnect started\n");
+			vfs_release_file(m, &f);
+		}
+	}
+}
+
+/* Boot-time storage scan in its own kernel thread.  A process (unlike the
+ * idle context kernel_main runs in) may sleep, so the probes' long waits
+ * (floppy motor, ATA/AHCI timeouts) go through vfs_scan_relax() and the WM
+ * and the first terminal run meanwhile.  Disk file operations wait for
+ * vfs_scan_busy; /ramfs and /share do not.  The WiFi autoconnect needs
+ * /data, so it runs here after the mount. */
+static volatile int boot_dhcp_done;
+
+static void boot_storage_main(void)
+{
+	vfs_mount_all();
+	boot_trace("storage");
+	/* As before, WiFi only starts after the boot DHCP attempt on the
+	 * wired NIC, so two DHCP clients never overlap. */
+	while (!boot_dhcp_done)
+		process_sleep_ms(20);
+	boot_wifi_autoconnect();
+	boot_trace("wifi auto");
+}
+
 void kernel_main(void);
 void kernel_main(void)
 {
 	unsigned char *p = __bss_start;
-	int net_kept;
+	int net_kept, storage_inline;
 	while (p < __bss_end)
 		*p++ = 0;
 
@@ -519,6 +562,10 @@ void kernel_main(void)
 		}
 		(void)ok;
 		vfs_mount_ramfs();
+		/* /share too: the WM and the first terminal may use it while the
+		 * bootscan thread is still probing the disks, and a path that
+		 * does not resolve yet would wait for the whole scan. */
+		vfs_mount_share();
 	}
 	boot_trace("ramfs");
 	boot_val("ramfs files", ramfs_count());
@@ -555,14 +602,28 @@ void kernel_main(void)
 	}
 	boot_trace("kworker");
 
-	/* Slow storage bring-up happens behind the usable desktop now. */
+	/* Slow storage bring-up happens behind the usable desktop: publish the
+	 * scan (disk paths wait for it) before the thread even runs, so no
+	 * command can see the half-built boot mount table.  Without a thread
+	 * slot, scan inline as before. */
 	boot_trace("storage begin");
-	vfs_mount_all();
-	boot_trace("storage");
+	storage_inline = 0;
+	{
+		int pid = process_create("bootscan", boot_storage_main);
 
-	/* The WM spawns the first terminal once it sees boot_ready: while the
-	 * boot scan was rebuilding the mount table, no user command could touch
-	 * the disks.  The desktop itself was already painted from /ramfs. */
+		if (pid > 0) {
+			vfs_scan_owner_pid = (unsigned int)pid;
+			vfs_scan_busy = 1;
+		} else {
+			vfs_mount_all();
+			boot_trace("storage");
+			storage_inline = 1;
+		}
+	}
+
+	/* The WM spawns the first terminal once it sees boot_ready.  The
+	 * terminal and every /ramfs command load without waiting for the
+	 * storage scan; a disk path waits for it (vfs_scan_busy). */
 #ifndef NOWM
 	wm_server_boot_ready();
 	boot_trace("terminal ready");
@@ -584,30 +645,12 @@ void kernel_main(void)
 		boot_trace(net_kept ? "dhcp skipped" :
 			   (linked ? "dhcp" : "dhcp no link"));
 	}
-
-	/* If the writable /data volume has saved WiFi credentials, let the
-	 * normal supplicant reconnect in the background.  It leaves a wired
-	 * link that is physically up alone, and a missing /data or wifi
-	 * helper is harmless. */
-	{
-		unsigned int sz = 0;
-		int is_dir = 0;
-
-		if (vfs_stat(WIFI_CRED_PATH, &sz, &is_dir) == 0 &&
-		    !is_dir && sz > 0) {
-			struct vfs_file f;
-			struct vfs_mount *m = 0;
-
-			if (vfs_load_file("/ramfs/bin/wifi", &f, &m) == 0) {
-				if (process_create_user("wifi", f.data, f.size,
-							"autoconnect", "/") > 0)
-					serial_puts(SERIAL_COM1,
-						    "wifi: autoconnect started\n");
-				vfs_release_file(m, &f);
-			}
-		}
+	boot_dhcp_done = 1;
+	if (storage_inline) {
+		boot_wifi_autoconnect();
+		boot_trace("wifi auto");
 	}
-	boot_trace("wifi auto");
+
 
 	/* Dump the active NIC's counters after the boot DHCP attempt.  With
 	 * the ASIX as the management link this appears in netmon even when

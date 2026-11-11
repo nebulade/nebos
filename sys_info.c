@@ -102,9 +102,7 @@ int sys_mouseinfo(struct sys_mouseinfo *out)
 
 int sys_storage_info(struct sys_storage_info *out)
 {
-	sys_fs_enter();                 /* vfs_mount_all() reads disks */
-	vfs_mount_all();
-	sys_fs_exit();
+	sys_fs_scan();                  /* rescan; sleeps in the probes */
 
 	out->ahci_present = ahci_controller_present() ? 1 : 0;
 	out->blkdev_count = blk_dev_count;

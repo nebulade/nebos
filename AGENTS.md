@@ -141,12 +141,17 @@ make clean
 ## Boot chain
 
 1. `boot.S` — 512-byte boot sector (FAT16 BPB). Loads contiguous kernel sectors
-   to `0x7E00` (CHS for floppy, INT 13h AH=42h LBA for hard disk), jumps there.
+   to `0x7E00` (CHS for floppy, one sector per call; INT 13h AH=42h LBA for
+   hard disk, up to 64 sectors per call into `ES:0` with `ES` advanced, so the
+   offset never wraps), jumps there with the boot drive still in DL.
 2. `vesa_stage.S` — real-mode VESA stage. Probes INT 15h E820 into `0x1000`,
    enables A20, reads the `NBROOT1` rootfs header at the boot sector's
    `pack_lba` field and copies the gzip pack directly to `PACK_HIGH_ADDR`
    (`0x900000`, above the 8 MB VGA-shadow reserve) in 16 KB chunks through
-   the `0x3000` staging buffer with a temporary flat protected-mode
+   the `0x3000` staging buffer — one INT 13h per chunk (32 sectors over EDD,
+   up to the end of the track over CHS; a refused multi-sector request falls
+   back to one sector per call; the old per-sector loop made ~3600 BIOS calls
+   and took ~1.5 s in QEMU) — with a temporary flat protected-mode
    `rep movsb` (`pm_copy`).  The X201 BIOS's INT 15h AH=87h block move
    silently copies zeros to this range, which left the kernel with an empty
    pack; the CPU copy is used instead.  `paging_prepare_cpu()` still clears
@@ -164,8 +169,14 @@ make clean
    used); fixed disks use EDD LBA.
 3. `kernel.c` — `kernel_main` zeroes BSS then inits serial → memory/paging →
    ACPI/MADT → I/O → power → idle → processes → timer (PIT; 1 kHz busy,
-   100 Hz idle + IDT) → SMP AP bring-up → mouse → VGA shadow buffer →
-   terminal.
+   100 Hz idle + IDT) → SMP AP bring-up → mouse/USB → VGA shadow buffer →
+   ramfs inflate → WM → NIC probe → kworker → the `bootscan` kernel thread
+   (storage scan + FAT mounts, then the `/data` WiFi autoconnect once the
+   boot DHCP finished) → `wm_server_boot_ready()` immediately, so the first
+   terminal starts while the disks are still probed → DHCP.  COM1 prints
+   `wm: first window frame (term) at N ms` (uptime) when the first app
+   window presents: the end point of a boot-time measurement (~0.65 s after
+   the kernel starts on QEMU's USB image).
 4. `mbr.S` — MBR (USB/HDD boot); loads the active partition's boot sector
    (partition 1 at LBA 63).
 5. **UEFI (`efi/`)** — an x86-64 PE32+ `BOOTX64.EFI` loads from the ESP. It
@@ -521,6 +532,17 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   64 entries of the last FAT directory (`fat_cache` in `vfs.c`), so the
   WebDAV server's index 0..N-1 sequence is one directory walk instead of N;
   any write/mkdir/rmdir/unlink invalidates it.
+  A rescan (`vfs_mount_all()` from the boot `bootscan` thread or the
+  `storage` command via `sys_fs_scan()`) re-adds `/ramfs` and `/share`
+  first; their operations (and SYS_SPAWN of a RAM path,
+  `sys_fs_enter_path()`) do not wait for `vfs_scan_busy`
+  (`vfs_mount_is_ram()`), only disk paths do.  The scan runs preemptible;
+  the floppy/ATA/AHCI/SDHCI wait loops call `vfs_scan_poll(t0)` /
+  `vfs_scan_relax(ms)`, which sleep (dropping the BKL) only for the scan's
+  owning process, with interrupts on and preemption enabled, and only once
+  a wait passes 2 ms; at boot in the idle context and in normal I/O they
+  are no-ops.  So `storage` no longer freezes the WM.  `disk_probe()` skips
+  a floppy whose CMOS drive type (register `0x10`) is 0.
 - **Installer**: `install.c/h` — the privileged `install <target> [source|self]`
   command clones the live NebOS image or writes the running image.  A clone
   detects a source by the MBR plus the LBA-63 boot-sector signature (`NEBOS`
@@ -589,7 +611,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   82577LM/82578/82579; polled, PCI INTx disabled before MMIO, PCH D0 and
   no BAR sizing so the ME/AMT cannot leave the BAR undecoded; skips the
   global MAC reset while the link is up, because the PCH/ME wedges on the
-  CTRL_RST access; extended RX descriptors only when `RFCTL.EXTEN` reads
+  CTRL_RST access; the PCIe GIO-master-disable handshake is skipped on the
+  conventional-PCI 82540EM, whose STATUS bit 19 never clears in QEMU and
+  used to cost the full 1 s timeout at every boot; extended RX descriptors only when `RFCTL.EXTEN` reads
   back set; the 82540EM (`0x100E`) is pinned to the legacy write-back
   layout, because it has no RFCTL but QEMU stores the register, so EXTEN
   reads back set while the device still writes legacy descriptors),
@@ -696,7 +720,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   ("wifi")`), runs DHCP and leaves `wifi __keep` running for group rekeys.
   A successful menu/CLI connect also writes the SSID and passphrase to
   `/data/WIFI.CFG` (8.3, plaintext, BSSID zeroed so a mesh/repeater AP works);
-  after the boot DHCP attempt `kernel_main` spawns
+  after the storage scan and the boot DHCP attempt the `bootscan` thread spawns
   `/ramfs/bin/wifi autoconnect` when that file exists.  Autoconnect leaves a
   wired link that is physically up alone and only tries WiFi when no wired
   link is present; an already-linked WiFi card is also left alone.  `/data`
@@ -854,6 +878,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   and USB3 root ports; halt/HCH reset sequence and BIOS/OS handoff)
   implement it.
   `lsusb.c` — the `lsusb` command (lists every controller and its tree).
+  Every HCD delay goes through `usb_delay_ms()`: inside a scan
+  (`usb_scan`/`usb_hotplug_poll`) owned by a sleepable process — `lsusb`,
+  the kworker's HID rescan/hotplug enumeration — it sleeps and drops the
+  BKL, so port resets no longer stall the system; elsewhere it busy-waits.
+  While such a scan sleeps, `usb_scan_foreign()` makes the `usb.c`
+  wrappers refuse other contexts (control/bulk transfers fail, interrupt
+  polls return 0, `usb_port_connected` reports 1) and `usbhid_poll` skips
+  its tick; USB NICs, the RTL8821AU and USB disks see a transient error.
   `usbmsc.c/h` — USB mass-storage class driver (BOT/SCSI) exposed as
   `usb0..`; its device probe is registered next to ASIX and `blk_scan()`
   registers the devices in the block registry.
@@ -1298,7 +1330,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   8-bit alpha plane.  The codecs are independent of the OS and ngui: they take
   an input buffer plus a caller-provided `struct img_mem` arena, so a browser
   can link the same objects and decode HTTP bodies.  `inflate.c/h` (DEFLATE,
-  zlib, gzip, CRC32/Adler32) is shared with the boot pack.  `img_sniff()` is a
+  zlib, gzip, CRC32/Adler32) is shared with the boot pack.  Its whole-buffer
+  helpers (`inflate_gzip_mem`/`_zlib_mem`/`_raw_mem`, used by `ramfs_init`
+  and the image decoders) are a separate fast path: 10-bit Huffman lookup
+  tables in the caller's `struct inflate` workspace, the output buffer as
+  the LZ77 history, and one checksum pass at the end (the 3.7 MB pack went
+  from ~1.1 s to ~0.25 s in QEMU).  The streaming API (`inflate_gzip`
+  with a source/sink and progress hook) keeps the bit-at-a-time decoder.  `img_sniff()` is a
   cheap header probe; `img_decode()` returns `struct img_image`; `img_draw()`
   is a clipped, scaled (box-filter down, bilinear up) RGB565 blit with alpha
   over a checkerboard or over the destination (for a browser).  Progressive

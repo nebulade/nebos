@@ -8,6 +8,7 @@
    fixed low-memory address); among several PCI functions we pick the one
    whose root port has a device attached. */
 
+#include "usb.h"
 #include "pci.h"
 #include "serial.h"
 #include "timer.h"
@@ -120,9 +121,7 @@ static void reg_writel(unsigned int reg, unsigned int val)
 
 static void delay_ms(unsigned int ms)
 {
-	unsigned int t0 = get_ticks_ms();
-	while (get_ticks_ms() - t0 < ms)
-		;
+	usb_delay_ms(ms);    /* sleeps inside a sleepable scan */
 }
 
 static void td_set(struct uhci_td *td, unsigned int link, unsigned int status,

@@ -6,6 +6,7 @@
  * (nVidia MCP79 "compatibility mode" and friends). */
 
 #include "ata.h"
+#include "vfs.h"
 #include "pci.h"
 #include "serial.h"
 #include "timer.h"
@@ -184,6 +185,7 @@ static int ata_wait_not_busy(unsigned short base, unsigned int timeout_ms)
 {
 	unsigned int t0 = get_ticks_ms();
 	while (get_ticks_ms() - t0 < timeout_ms) {
+		vfs_scan_poll(t0);
 		if (!(port_inb(base + REG_CMD) & SR_BSY))
 			return 0;
 	}
@@ -201,13 +203,15 @@ static void ata_reset_channel(unsigned short base, unsigned short ctrl)
 	port_outb(ctrl, 0x04);                    /* SRST */
 	t0 = get_ticks_ms();
 	while (get_ticks_ms() - t0 < 10)
-		;
+		vfs_scan_poll(t0);
 	/* nIEN=1: the driver polls, so keep the drive's IRQ line quiet
 	 * instead of leaving a masked level-triggered interrupt asserted. */
 	port_outb(ctrl, 0x02);
 	t0 = get_ticks_ms();
 	while (get_ticks_ms() - t0 < 1000) {
 		unsigned char st = port_inb(base + REG_CMD);
+
+		vfs_scan_poll(t0);
 
 		if (!(st & SR_BSY) || st == 0x00 || st == 0xFF)
 			break;
@@ -219,6 +223,7 @@ static int ata_wait_drq(unsigned short base, unsigned int timeout_ms)
 {
 	unsigned int t0 = get_ticks_ms();
 	while (get_ticks_ms() - t0 < timeout_ms) {
+		vfs_scan_poll(t0);
 		unsigned char st = port_inb(base + REG_CMD);
 		if (st & SR_ERR)
 			return -1;
@@ -237,6 +242,7 @@ static int ata_wait_idle(unsigned short base, unsigned int timeout_ms)
 	unsigned int t0 = get_ticks_ms();
 
 	while (get_ticks_ms() - t0 < timeout_ms) {
+		vfs_scan_poll(t0);
 		unsigned char st = port_inb(base + REG_CMD);
 
 		if (st & SR_ERR)
@@ -280,6 +286,7 @@ static int ata_identify(int bus, int unit, unsigned short *id)
 			break;
 		if (get_ticks_ms() - t0 > ATA_TIMEOUT_MS)
 			return -1;
+		vfs_scan_poll(t0);
 	}
 	if (!(st & SR_DRQ))
 		return -1;

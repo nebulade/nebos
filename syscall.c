@@ -377,7 +377,7 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 		/* A FAT load reads the floppy through IRQ 6, so open the
 		 * syscall's interrupts-off section for the duration (the same
 		 * window SYS_READ_FILE uses). */
-		sys_fs_enter();
+		sys_fs_enter_path(path);
 		lr = vfs_load_file(path, &f, &m);
 		sys_fs_exit();
 		if (lr != 0)

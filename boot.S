@@ -68,31 +68,40 @@ load_kernel:
 	movw  kernel_lba, %si
 	movw  $0x07e0, %ax
 	movw  %ax, %es
-	xorw  %bx, %bx
 
+	/* EDD reads up to 64 sectors per INT 13h into ES:0 and then advances
+	 * ES, so the offset never wraps (one call per sector made the kernel
+	 * load ~700 BIOS calls).  CHS (floppy) stays at one sector: a longer
+	 * transfer could cross a 64 KB ISA DMA boundary. */
 load_loop:
-	cmpw  $0, %cx
+	testw %cx, %cx
 	jz    load_done
 	pushw %cx
 	pushw %si
+	movw  $1, %ax
 	movb  boot_drive, %dl
 	cmpb  $0x80, %dl
 	jb    read_chs
+	movw  %cx, %ax
+	cmpw  chunk_max, %ax
+	jbe   1f
+	movw  chunk_max, %ax
+1:	movw  %ax, cur_count
+	movw  %ax, 0x502
 	xorw  %ax, %ax
+	movw  %ax, 0x504
 	movw  %ax, 0x50a
 	movw  %ax, 0x50c
 	movw  %ax, 0x50e
 	movb  $0x10, 0x500
 	movb  %al, 0x501
-	incw  %ax
-	movw  %ax, 0x502
-	movw  %bx, 0x504
 	movw  %es, 0x506
 	movw  %si, 0x508
 	movw  $0x500, %si
 	movb  $0x42, %ah
 	jmp   do_int13
 read_chs:
+	movw  %ax, cur_count
 	movw  %si, %ax
 	xorw  %dx, %dx
 	movw  $18, %di
@@ -107,19 +116,29 @@ read_chs:
 	movb  boot_drive, %dl
 	movb  $0x02, %ah
 	movb  $1, %al
+	xorw  %bx, %bx
 do_int13:
 	int   $0x13
 	popw  %si
 	popw  %cx
-	jc    read_error
-	addw  $0x200, %bx
-	jnc   1f
-	movw  %es, %ax
-	addw  $0x1000, %ax
-	movw  %ax, %es
-1:	incw  %si
-	decw  %cx
-	jnz   load_loop
+	jnc   2f
+	/* A BIOS that refuses a multi-sector EDD read: reset the drive and
+	 * continue one sector per call (the old behaviour). */
+	cmpw  $1, cur_count
+	je    read_error
+	movw  $1, chunk_max
+	movb  boot_drive, %dl
+	xorw  %ax, %ax
+	int   $0x13
+	jmp   load_loop
+2:	movw  cur_count, %ax
+	addw  %ax, %si
+	subw  %ax, %cx
+	shlw  $5, %ax
+	movw  %es, %bx            /* not DX: DL carries the boot drive */
+	addw  %ax, %bx            /* into the VESA stage */
+	movw  %bx, %es
+	jmp   load_loop
 
 load_done:
 	/* Second marker: the whole kernel image was read without an INT 13h
@@ -132,6 +151,10 @@ load_done:
 
 boot_drive:
 	.byte 0
+chunk_max:
+	.word 64
+cur_count:
+	.word 0
 
 /* INT 13h error: say so instead of halting silently. */
 read_error:

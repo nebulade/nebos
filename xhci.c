@@ -10,6 +10,7 @@
  * The schedule is polled, like the rest of the kernel.  Rings and contexts
  * are page-allocated so the driver does not grow the kernel BSS. */
 
+#include "usb.h"
 #include "mm.h"
 #include "paging.h"
 #include "pci.h"
@@ -266,10 +267,7 @@ static void dbg_dec(const char *s, unsigned int v) { (void)s; (void)v; }
 
 static void delay_ms(unsigned int ms)
 {
-	unsigned int t0 = get_ticks_ms();
-
-	while (get_ticks_ms() - t0 < ms)
-		;
+	usb_delay_ms(ms);    /* sleeps inside a sleepable scan */
 }
 
 /* ---- MMIO helpers ------------------------------------------------------ */

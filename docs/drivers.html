@@ -297,7 +297,17 @@
 			recursively. This is what makes the X201's internal PCH hubs work.
 			Hotplug watches root ports; a device behind a hub is only found when a
 			full scan runs (<code>lsusb</code> also bumps the USB generation so
-			<code>usbhid</code> re-attaches).
+			<code>usbhid</code> re-attaches).  Every HCD delay goes through
+			<code>usb_delay_ms()</code>: inside a scan owned by a sleepable
+			process (<code>lsusb</code>, the kworker's HID rescan/hotplug) it
+			sleeps and drops the BKL, so port resets and settle times no longer
+			freeze the system.  While such a scan sleeps, the
+			<span class="file">usb.c</span> wrappers refuse controller access
+			from any other context (<code>usb_scan_foreign()</code>: control and
+			bulk transfers fail, interrupt polls return no data, ports read as
+			connected) and <code>usbhid_poll</code> skips its tick.  A USB NIC,
+			the RTL8821AU or a USB disk therefore sees a transient error during a
+			bus scan; the scan re-enumerates those devices anyway.
 		</p>
 
 		<h3>Mass storage</h3>

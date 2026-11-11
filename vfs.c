@@ -7,6 +7,7 @@
 #include "io.h"
 #include "kmalloc.h"
 #include "process.h"
+#include "sched.h"
 #include "ramfs.h"
 #include "rootfs.h"
 #include "serial.h"
@@ -398,6 +399,32 @@ int vfs_mount_is_disk(const vfs_mount_t *m)
 	return m && m->ops == &fat_ops;
 }
 
+void vfs_scan_poll(unsigned int t0)
+{
+	if (vfs_scan_busy && vfs_scan_owner_pid && get_ticks_ms() - t0 >= 2)
+		vfs_scan_relax(1);
+}
+
+int vfs_scan_relax(unsigned int ms)
+{
+	struct process *p;
+
+	if (!vfs_scan_busy || !vfs_scan_owner_pid)
+		return 0;
+	p = current_proc();
+	if (!p || p->pid != vfs_scan_owner_pid || this_cpu()->preempt_count)
+		return 0;
+	{
+		unsigned int flags;
+
+		__asm__ volatile ("pushfl; popl %0" : "=r"(flags));
+		if (!(flags & 0x200u))
+			return 0;       /* interrupts off: cannot sleep */
+	}
+	process_sleep_ms(ms ? ms : 1);
+	return 1;
+}
+
 /* ---- ramfs implementation ---- */
 
 static int ramfs_op_read_file(struct vfs_mount *m, const char *path,
@@ -538,6 +565,11 @@ static const struct fs_ops ramfs_ops = {
 	.rmdir = ramfs_op_rmdir,
 	.list_dir = ramfs_op_list_dir,
 };
+
+int vfs_mount_is_ram(const vfs_mount_t *m)
+{
+	return m && (m->ops == &ramfs_ops || m->ops == &share_ops);
+}
 
 /* ---- mounts ---- */
 

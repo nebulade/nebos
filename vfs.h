@@ -87,6 +87,21 @@ void vfs_remount_device(blk_dev_t *d);
 extern volatile int vfs_scan_busy;
 extern volatile unsigned int vfs_scan_owner_pid;
 
+/* 1 for the RAM-backed mounts (/ramfs, /share).  They are re-added first and
+ * stay valid while a rescan sleeps, so their file operations do not wait. */
+int vfs_mount_is_ram(const vfs_mount_t *m);
+
+/* Called from the wait loops of the storage probes (floppy, ATA, AHCI,
+ * SDHCI).  When the scan belongs to a sleepable process (the `storage`
+ * command) it sleeps for `ms` instead of spinning, which drops the BKL so
+ * the WM and other processes keep running; at boot (idle context) and in
+ * normal I/O it is a no-op and the caller keeps busy-waiting. */
+int vfs_scan_relax(unsigned int ms);
+/* For a driver wait loop that started at tick t0: once it has waited 2 ms
+ * or more, relax (sleep 1 ms) if a sleepable rescan owns the disks.  Fast
+ * handshakes and normal I/O never sleep. */
+void vfs_scan_poll(unsigned int t0);
+
 /* Mount the command pack (ramfs) at /ramfs; no-op when no pack is loaded. */
 void vfs_mount_ramfs(void);
 

@@ -1,6 +1,7 @@
 /* Disk layer: read/write sectors via direct FDC + ISA DMA in protected mode. */
 
 #include "disk.h"
+#include "vfs.h"
 #include "io.h"
 #include "timer.h"
 
@@ -81,6 +82,7 @@ static int fdc_wait_rqm(void)
 	while ((get_ticks_ms() - t0) < 500) {
 		if (inb(FDC_MSR) & MSR_RQM)
 			return 0;
+		vfs_scan_poll(t0);
 	}
 	return -1;
 }
@@ -111,7 +113,8 @@ static int fdc_wait_irq(void)
 	while (!fdc_irq_fired) {
 		if ((get_ticks_ms() - t0) >= irq_timeout_ms)
 			return -1;
-		__asm__ volatile ("hlt");
+		if (!vfs_scan_relax(1))
+			__asm__ volatile ("hlt");
 	}
 	return 0;
 }
@@ -130,6 +133,7 @@ static int fdc_controller_alive(void)
 			return 1;
 		if ((get_ticks_ms() - t0) >= 200)
 			return 0;
+		vfs_scan_poll(t0);
 	}
 }
 
@@ -174,7 +178,8 @@ static void fdc_motor_on(void)
 	{
 		unsigned int t0 = get_ticks_ms();
 		while ((get_ticks_ms() - t0) < MOTOR_DELAY_MS)
-			__asm__ volatile ("hlt");
+			if (!vfs_scan_relax(MOTOR_DELAY_MS))
+				__asm__ volatile ("hlt");
 	}
 }
 
@@ -194,7 +199,7 @@ static int fdc_reset(void)
 	{
 		unsigned int t0 = get_ticks_ms();
 		while ((get_ticks_ms() - t0) < 10)
-			;
+			vfs_scan_poll(t0);
 	}
 
 	/* Release reset: controller on, DMA/IRQ enabled, no motor.
@@ -269,7 +274,7 @@ static int fdc_seek(unsigned int cylinder, unsigned int head)
 	{
 		unsigned int t0 = get_ticks_ms();
 		while ((get_ticks_ms() - t0) < SEEK_SETTLE_MS)
-			;
+			vfs_scan_poll(t0);
 	}
 	return 0;
 }
@@ -491,7 +496,7 @@ static int fdc_init_once(void)
 	{
 		unsigned int t0 = get_ticks_ms();
 		while ((get_ticks_ms() - t0) < 10)
-			;
+			vfs_scan_poll(t0);
 	}
 
 	fdc_irq_fired = 0;
@@ -554,11 +559,28 @@ void disk_set_drive(unsigned int drive)
 /* Quick presence/media probe used by the boot scan.  One command with a short
  * timeout, never the ten-retry recovery loop: an empty drive must not hold the
  * UI back.  Normal I/O after a successful mount still gets full retries. */
+/* CMOS register 0x10 holds the BIOS's floppy drive types (high nibble
+ * drive 0, low nibble drive 1; 0 = not installed).  Every AT-compatible
+ * BIOS fills it in.  Without this gate a machine whose FDC exists but has
+ * no drive (QEMU without -fda, most laptops/boards with a Super I/O FDC)
+ * paid the 300 ms motor spin-up plus a probe timeout per drive at boot. */
+static int cmos_floppy_type(unsigned int drive)
+{
+	unsigned char v;
+
+	outb(0x70, 0x80 | 0x10);        /* bit 7: NMI disabled while reading */
+	v = inb(0x71);
+	outb(0x70, 0x00);
+	return drive == 0 ? (v >> 4) & 0x0F : v & 0x0F;
+}
+
 int disk_probe(unsigned int drive)
 {
 	int rc;
 
 	if (drive > 1 || fdc_absent)
+		return 0;
+	if (cmos_floppy_type(drive) == 0)
 		return 0;
 
 	irq_timeout_ms = PROBE_TIMEOUT_MS;

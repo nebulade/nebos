@@ -49,6 +49,9 @@ static void fs_scan_wait(void)
 	}
 }
 
+static int fs_resolve(const char *path, struct vfs_mount **m,
+		      char *rel, unsigned int rel_size);
+
 /* The disk may need its IRQ (floppy), and the FAT driver's static state must
  * not be preempted in the middle of an operation. */
 static void fs_preempt_enter(void)
@@ -65,6 +68,35 @@ void sys_fs_enter(void)
 	fs_format_wait();
 	fs_scan_wait();
 	fs_preempt_enter();
+}
+
+/* sys_fs_enter() for an ELF load: a RAM-backed path (the usual
+ * /ramfs/bin/<cmd>) neither waits for a rescan nor for a format, so the WM
+ * and terminals can launch commands while `storage` probes the disks. */
+void sys_fs_enter_path(const char *path)
+{
+	struct vfs_mount *m;
+	char rel[VFS_PATH_MAX];
+
+	if (!(path && fs_resolve(path, &m, rel, sizeof(rel)) == 0 &&
+	      vfs_mount_is_ram(m))) {
+		fs_format_wait();
+		fs_scan_wait();
+	}
+	fs_preempt_enter();
+}
+
+/* The `storage` rescan: wait for a format or another scan, but do NOT
+ * disable preemption.  The scan publishes vfs_scan_busy (disk file
+ * operations wait for it) and its probes sleep through vfs_scan_relax(),
+ * so the rest of the system keeps running while the disks are probed. */
+void sys_fs_scan(void)
+{
+	fs_format_wait();
+	fs_scan_wait();
+	__asm__ volatile ("sti");
+	vfs_mount_all();
+	__asm__ volatile ("cli");
 }
 
 void sys_fs_exit(void)
@@ -115,8 +147,14 @@ static int sys_fs_begin(const char *path, struct vfs_mount **m,
 {
 	int r;
 
-	fs_scan_wait();
+	/* /ramfs and /share are re-added first by a rescan and stay valid
+	 * while it sleeps: only disk paths (and paths that do not resolve
+	 * yet, which may be a disk being re-mounted) wait for the scan. */
 	r = fs_resolve(path, m, rel, rel_size);
+	if (vfs_scan_busy && (r != 0 || !vfs_mount_is_ram(*m))) {
+		fs_scan_wait();
+		r = fs_resolve(path, m, rel, rel_size);
+	}
 	if (r != 0)
 		return r;
 	if (vfs_mount_is_disk(*m)) {

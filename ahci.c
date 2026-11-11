@@ -10,6 +10,7 @@
  * linker bound, so nothing large may go into BSS. */
 
 #include "ahci.h"
+#include "vfs.h"
 #include "ata.h"
 #include "mm.h"
 #include "paging.h"
@@ -110,7 +111,7 @@ static void delay_ms(unsigned int ms)
 {
 	unsigned int t0 = get_ticks_ms();
 	while (get_ticks_ms() - t0 < ms)
-		;
+		vfs_scan_poll(t0);
 }
 
 /* ---- PCI discovery ---- */
@@ -189,14 +190,14 @@ static void ahci_port_init(unsigned int port)
 		pwr(port, P_CMD, c & ~CMD_ST);
 		t0 = get_ticks_ms();
 		while ((prd(port, P_CMD) & CMD_CR) && get_ticks_ms() - t0 < 500)
-			;
+			vfs_scan_poll(t0);
 	}
 	c = prd(port, P_CMD);
 	if (c & CMD_FRE) {
 		pwr(port, P_CMD, c & ~CMD_FRE);
 		t0 = get_ticks_ms();
 		while ((prd(port, P_CMD) & CMD_FR) && get_ticks_ms() - t0 < 500)
-			;
+			vfs_scan_poll(t0);
 	}
 
 	pwr(port, P_CLB, ahci.cl);
@@ -211,20 +212,20 @@ static void ahci_port_init(unsigned int port)
 	pwr(port, P_CMD, prd(port, P_CMD) | CMD_FRE);
 	t0 = get_ticks_ms();
 	while (!(prd(port, P_CMD) & CMD_FR) && get_ticks_ms() - t0 < 500)
-		;
+		vfs_scan_poll(t0);
 
 	/* Cold plug: reset the link if it is not established yet. */
 	if ((prd(port, P_SSTS) & 0x0Fu) != 3) {
 		pwr(port, P_SCTL, 1);   /* DET = 1: initiate COMRESET */
 		t0 = get_ticks_ms();
 		while ((prd(port, P_SSTS) & 0x0Fu) != 3 && get_ticks_ms() - t0 < 1000)
-			;
+			vfs_scan_poll(t0);
 	}
 
 	pwr(port, P_CMD, prd(port, P_CMD) | CMD_ST);
 	t0 = get_ticks_ms();
 	while (!(prd(port, P_CMD) & CMD_CR) && get_ticks_ms() - t0 < 500)
-		;
+		vfs_scan_poll(t0);
 }
 
 int ahci_init(void)
@@ -324,6 +325,7 @@ static int ahci_issue(unsigned int port, const unsigned char fis[20], int write,
 	/* Wait for the port to be idle (previous command finished). */
 	t0 = get_ticks_ms();
 	while (prd(port, P_CI) & 1u) {
+		vfs_scan_poll(t0);
 		if (get_ticks_ms() - t0 > 4000)
 			return -1;
 	}
@@ -353,6 +355,7 @@ static int ahci_issue(unsigned int port, const unsigned char fis[20], int write,
 
 	t0 = get_ticks_ms();
 	while (prd(port, P_CI) & 1u) {
+		vfs_scan_poll(t0);
 		if (get_ticks_ms() - t0 > 4000) {
 #if AHCI_DEBUG
 			serial_puts(SERIAL_COM1, "ahci: command timeout\n");

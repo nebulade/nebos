@@ -390,14 +390,26 @@ a20_wait:
  * out: data at 0x3000, CF set on failure
  * Clobbers all general registers. */
 read_sectors:
+	/* One INT 13h per run of sectors, not per sector: EDD transfers the
+	 * whole chunk (<= 32 sectors into the 16 KB 0x3000 buffer), CHS
+	 * transfers up to the end of the current track (the buffer never
+	 * crosses a 64 KB ISA DMA boundary).  The old per-sector loop made
+	 * ~3600 BIOS calls for a 1.8 MB rootfs.  A BIOS that refuses a
+	 * multi-sector request falls back to one sector per call for the
+	 * rest of this read, so the old behaviour is the failure path. */
 	movl  %eax, rd_lba
 	movw  %cx, rd_left
 	movw  $0, rd_off
 	movw  $0, rd_tries
+	movb  $0, rd_single
 read_retry:
-	movw  rd_off, %bx
 	xorw  %ax, %ax
 	movw  %ax, %ds
+	movw  rd_left, %ax
+	cmpb  $0, rd_single
+	je    1f
+	movw  $1, %ax
+1:	movw  %ax, rd_count
 	movw  $0x0300, %ax
 	movw  %ax, %es
 	movb  stage_drive, %dl
@@ -407,7 +419,9 @@ read_retry:
 read_lba:
 	/* EDD LBA read */
 	movw  $0x10, 0x500
-	movw  $1, 0x502
+	movw  rd_count, %ax
+	movw  %ax, 0x502
+	movw  rd_off, %bx
 	movw  %bx, 0x504
 	movw  $0x0300, 0x506
 	movl  rd_lba, %eax
@@ -421,8 +435,13 @@ read_chs:
 	movw  rd_lba, %ax
 	xorw  %dx, %dx
 	movw  $18, %di
-	divw  %di
-	movb  %dl, %cl
+	divw  %di                     /* ax = track index, dx = sector - 1 */
+	movw  $18, %bx
+	subw  %dx, %bx                /* sectors left on this track */
+	cmpw  rd_count, %bx
+	jae   2f
+	movw  %bx, rd_count
+2:	movb  %dl, %cl
 	incb  %cl
 	xorw  %dx, %dx
 	movw  $2, %di
@@ -431,28 +450,36 @@ read_chs:
 	movb  %al, %ch
 	movb  stage_drive, %dl
 	movb  $0x02, %ah
-	movb  $1, %al
+	movb  rd_count, %al
 	movw  rd_off, %bx
 
 read_int:
 	int   $0x13
 	jnc   read_ok
-	/* Reset and retry the same sector a few times. */
+	/* Reset the drive.  A refused multi-sector request switches to the
+	 * single-sector path; a single sector gets a few retries. */
 	pushw %cx
 	movb  stage_drive, %dl
 	xorw  %ax, %ax
 	int   $0x13
 	popw  %cx
-	incw  rd_tries
+	cmpw  $1, rd_count
+	je    3f
+	movb  $1, rd_single
+	jmp   read_retry
+3:	incw  rd_tries
 	cmpw  $3, rd_tries
 	jb    read_retry
 	stc
 	ret
 
 read_ok:
-	incl  rd_lba
-	addw  $0x200, rd_off
-	decw  rd_left
+	movzwl rd_count, %eax
+	addl  %eax, rd_lba
+	shlw  $9, %ax
+	addw  %ax, rd_off
+	movw  rd_count, %ax
+	subw  %ax, rd_left
 	jnz   read_retry
 	clc
 	ret
@@ -624,6 +651,8 @@ copy_len:       .long 0
 rd_lba:         .long 0
 rd_off:         .word 0
 rd_left:        .word 0
+rd_count:       .word 0
+rd_single:      .byte 0
 rd_tries:       .word 0
 
 msg_pack:       .asciz "Loading rootfs [d="

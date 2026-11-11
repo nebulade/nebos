@@ -7,6 +7,8 @@
 /* Enter/leave the fs non-preemptible section (used by other disk-touching
  * services, e.g. the storage info refresh).  See sys_fs.c. */
 void sys_fs_enter(void);
+void sys_fs_enter_path(const char *path);
+void sys_fs_scan(void);
 void sys_fs_exit(void);
 
 int sys_read_file(const char *path, void *buf, unsigned int max);

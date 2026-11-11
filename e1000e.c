@@ -1329,12 +1329,17 @@ static int hw_reset(void)
 	 * PCIe master first; clearing RCTL while DMA is active can wedge the
 	 * receive packet buffer on these parts. */
 	ctrl = r32(REG_CTRL);
-	w32(REG_CTRL, ctrl | CTRL_GIO_MASTER_DISABLE);
-	t0 = get_ticks_ms();
-	while ((r32(REG_STATUS) & STATUS_GIO_MASTER_ENABLE) &&
-	       !timed_out(t0, 1000))
-		;
-	delay_ms(5);
+	/* The GIO master handshake only exists on PCIe parts.  The 82540EM
+	 * is conventional PCI: QEMU keeps STATUS bit 19 set forever, so the
+	 * wait used to burn its whole 1 s timeout on every boot. */
+	if (device_id != 0x100E) {
+		w32(REG_CTRL, ctrl | CTRL_GIO_MASTER_DISABLE);
+		t0 = get_ticks_ms();
+		while ((r32(REG_STATUS) & STATUS_GIO_MASTER_ENABLE) &&
+		       !timed_out(t0, 1000))
+			;
+		delay_ms(5);
+	}
 
 	hw_stop();
 	delay_ms(5);

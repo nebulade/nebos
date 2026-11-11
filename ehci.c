@@ -17,6 +17,7 @@
  * Descriptors (frame list, QHs, qTDs, bounce buffers) come from the page
  * allocator, so the driver does not grow the kernel BSS. */
 
+#include "usb.h"
 #include "ehci.h"
 #include "io.h"
 #include "mm.h"
@@ -290,9 +291,7 @@ static unsigned int port_reg(struct ehci_ctrl *c, unsigned int port)
 
 static void delay_ms(unsigned int ms)
 {
-	unsigned int t0 = get_ticks_ms();
-	while (get_ticks_ms() - t0 < ms)
-		;
+	usb_delay_ms(ms);    /* sleeps inside a sleepable scan */
 }
 
 static void zero_region(unsigned int addr, unsigned int len)

@@ -196,7 +196,7 @@
 			A successful <code>wifi connect</code> (from the CLI or the menu) also saves
 			the SSID and passphrase to <code>/data/WIFI.CFG</code> on the
 			persistent <code>NEBOSDATA</code> partition. After the boot DHCP
-			attempt <code>kernel_main</code> spawns
+			attempt and the storage scan, the <code>bootscan</code> thread spawns
 			<code>wifi autoconnect</code> when that file exists. It samples the
 			active NIC's <code>link_up()</code> state: a wired cable that is
 			physically up keeps the Ethernet path, while no wired link lets

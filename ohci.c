@@ -10,6 +10,7 @@
    Up to four controller instances (MCP79 exposes four of them); each PCI
    function is one root hub with its own device address space. */
 
+#include "usb.h"
 #include "ohci.h"
 #include "usb_hcd.h"
 #include "pci.h"
@@ -168,9 +169,7 @@ static void wr(struct ohci_ctrl *c, unsigned int ofs, unsigned int val)
 
 static void delay_ms(unsigned int ms)
 {
-	unsigned int t0 = get_ticks_ms();
-	while (get_ticks_ms() - t0 < ms)
-		;
+	usb_delay_ms(ms);    /* sleeps inside a sleepable scan */
 }
 
 static unsigned int port_reg(unsigned int port)

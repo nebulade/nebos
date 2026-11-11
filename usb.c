@@ -3,6 +3,8 @@
    usb_hcd_ops vtable (uhci.c / ohci.c / ehci.c / xhci.c). */
 
 #include "io.h"
+#include "process.h"
+#include "sched.h"
 #include "timer.h"
 #include "usb.h"
 #include "usb_hcd.h"
@@ -110,6 +112,43 @@ static usb_device_probe_fn device_probes[USB_MAX_DEVICE_PROBES];
 static unsigned int n_device_probes;
 static int print_devices;
 static int scan_busy;
+static unsigned int scan_owner_pid;     /* pid that set scan_busy */
+
+static unsigned int cur_pid(void)
+{
+	struct process *p = current_proc();
+
+	return p ? p->pid : 0;
+}
+
+static void scan_begin(void)
+{
+	scan_busy = 1;
+	scan_owner_pid = cur_pid();
+}
+
+int usb_scan_foreign(void)
+{
+	return scan_busy && cur_pid() != scan_owner_pid;
+}
+
+void usb_delay_ms(unsigned int ms)
+{
+	unsigned int t0, flags;
+
+	__asm__ volatile ("pushfl; popl %0" : "=r"(flags));
+	/* Only the scan owner sleeps, never the idle/boot context (pid 0),
+	 * a non-preemptible section or an interrupts-off syscall (SYS_WIFI
+	 * runs with IF clear). */
+	if (scan_busy && scan_owner_pid && cur_pid() == scan_owner_pid &&
+	    !this_cpu()->preempt_count && (flags & 0x200u)) {
+		process_sleep_ms(ms ? ms : 1);
+		return;
+	}
+	t0 = get_ticks_ms();
+	while (get_ticks_ms() - t0 < ms)
+		;
+}
 
 static unsigned char dev_desc[18];
 static unsigned char desc8[64];
@@ -145,9 +184,7 @@ static void put_hex(unsigned int n, unsigned int digits)
 
 static void msleep(unsigned int ms)
 {
-	unsigned int t0 = get_ticks_ms();
-	while (get_ticks_ms() - t0 < ms)
-		;
+	usb_delay_ms(ms);
 }
 
 static void indent(unsigned int depth)
@@ -196,7 +233,7 @@ int usb_control_in(unsigned int ctrl, unsigned int addr, unsigned int mps,
 	const struct usb_hcd_ops *ops;
 	unsigned char setup[8];
 
-	if (ctrl >= n_usb_ctrls)
+	if (ctrl >= n_usb_ctrls || usb_scan_foreign())
 		return -1;
 	ops = usb_ctrls[ctrl].ops;
 	setup[0] = rt;
@@ -218,7 +255,7 @@ int usb_control_out(unsigned int ctrl, unsigned int addr, unsigned int mps,
 	const struct usb_hcd_ops *ops;
 	unsigned char setup[8];
 
-	if (ctrl >= n_usb_ctrls)
+	if (ctrl >= n_usb_ctrls || usb_scan_foreign())
 		return -1;
 	ops = usb_ctrls[ctrl].ops;
 	setup[0] = rt;
@@ -242,7 +279,7 @@ int usb_control_out_data(unsigned int ctrl, unsigned int addr,
 	const struct usb_hcd_ops *ops;
 	unsigned char setup[8];
 
-	if (ctrl >= n_usb_ctrls)
+	if (ctrl >= n_usb_ctrls || usb_scan_foreign())
 		return -1;
 	ops = usb_ctrls[ctrl].ops;
 	setup[0] = rt;
@@ -671,6 +708,8 @@ int usb_port_connected(unsigned int ctrl, unsigned int port)
 {
 	if (ctrl >= n_usb_ctrls)
 		return 0;
+	if (usb_scan_foreign())
+		return 1;       /* do not detach anything mid-scan */
 	return usb_ctrls[ctrl].ops->port_connected(usb_ctrls[ctrl].local,
 						   port);
 }
@@ -681,7 +720,8 @@ int usb_int_in_start(unsigned int ctrl, unsigned int slot, unsigned int addr,
 	const struct usb_hcd_ops *ops;
 	int r;
 
-	if (ctrl >= n_usb_ctrls || slot >= USB_HCD_INT_SLOTS)
+	if (ctrl >= n_usb_ctrls || slot >= USB_HCD_INT_SLOTS ||
+	    usb_scan_foreign())
 		return -1;
 	ops = usb_ctrls[ctrl].ops;
 	if (slot_ops[slot]) {           /* stale owner from another HCD */
@@ -696,14 +736,14 @@ int usb_int_in_start(unsigned int ctrl, unsigned int slot, unsigned int addr,
 
 int usb_int_in_poll(unsigned int slot, unsigned char *buf, unsigned int len)
 {
-	if (slot >= USB_HCD_INT_SLOTS || !slot_ops[slot])
+	if (slot >= USB_HCD_INT_SLOTS || !slot_ops[slot] || usb_scan_foreign())
 		return 0;
 	return slot_ops[slot]->int_in_poll(slot, buf, len);
 }
 
 void usb_int_in_stop(unsigned int slot)
 {
-	if (slot >= USB_HCD_INT_SLOTS || !slot_ops[slot])
+	if (slot >= USB_HCD_INT_SLOTS || !slot_ops[slot] || usb_scan_foreign())
 		return;
 	slot_ops[slot]->int_in_stop(slot);
 	slot_ops[slot] = 0;
@@ -726,7 +766,8 @@ int usb_bulk_out(unsigned int ctrl, unsigned int addr, unsigned int ep,
 		 unsigned int mps, const unsigned char *buf,
 		 unsigned int len)
 {
-	if (ctrl >= n_usb_ctrls || !usb_ctrls[ctrl].ops->bulk_out)
+	if (ctrl >= n_usb_ctrls || !usb_ctrls[ctrl].ops->bulk_out ||
+	    usb_scan_foreign())
 		return -1;
 	return usb_ctrls[ctrl].ops->bulk_out(usb_ctrls[ctrl].local, addr, ep,
 					     mps, buf, len);
@@ -735,7 +776,8 @@ int usb_bulk_out(unsigned int ctrl, unsigned int addr, unsigned int ep,
 int usb_bulk_in(unsigned int ctrl, unsigned int addr, unsigned int ep,
 		unsigned int mps, unsigned char *buf, unsigned int len)
 {
-	if (ctrl >= n_usb_ctrls || !usb_ctrls[ctrl].ops->bulk_in)
+	if (ctrl >= n_usb_ctrls || !usb_ctrls[ctrl].ops->bulk_in ||
+	    usb_scan_foreign())
 		return -1;
 	return usb_ctrls[ctrl].ops->bulk_in(usb_ctrls[ctrl].local, addr, ep,
 					    mps, buf, len);
@@ -758,7 +800,7 @@ int usb_scan(usb_probe_fn probe)
 	if (usb_hcd_init() != 0)
 		return -1;
 
-	scan_busy = 1;
+	scan_begin();
 	generation++;
 	current_probe = probe;
 	print_devices = (probe == 0);
@@ -832,7 +874,7 @@ int usb_hotplug_poll(usb_probe_fn probe)
 		return 0;
 	last = now;
 
-	scan_busy = 1;
+	scan_begin();
 	current_probe = probe;
 	for (c = 0; c < n_usb_ctrls; c++) {
 		const struct usb_hcd_ops *ops = usb_ctrls[c].ops;
