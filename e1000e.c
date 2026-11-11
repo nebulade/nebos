@@ -226,7 +226,7 @@ static unsigned char *rx_bufs;
 static unsigned char *tx_bufs;
 static unsigned int rx_cur;
 /* 1 when RFCTL.EXTEN stuck (PCH parts): status/error at offset 8, length
- * at 12.  0 for MACs without RFCTL (QEMU's 82540EM reads it as zero):
+ * at 12.  0 for MACs without RFCTL (the 82540EM, whatever RFCTL reads):
  * legacy write-back, length at 8, status at 12, errors at 13. */
 static int rx_ext;
 static unsigned int tx_cur;
@@ -1499,6 +1499,11 @@ static void rx_desc_config(void)
 	 * extended layout reads the frame length as status, so DD looks clear
 	 * for every even-length frame and the ring stalls full. */
 	rx_ext = (r32(REG_RFCTL) & RFCTL_EXTEN) ? 1 : 0;
+	/* QEMU's e1000 stores RFCTL like any register, so EXTEN reads back
+	 * set, yet the emulated 82540EM still writes legacy descriptors.
+	 * The 82540EM never has extended RX descriptors. */
+	if (device_id == 0x100E)
+		rx_ext = 0;
 
 	/* No checksum offload: the stack verifies checksums, and the driver
 	 * rejects any descriptor whose error byte is non-zero.  With RXCSUM

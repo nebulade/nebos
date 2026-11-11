@@ -16,8 +16,10 @@
 
 /* Wall-clock budget per script/handler/timer entry, in milliseconds.  It is
  * reset before every entry; a runaway loop becomes a catchable
- * "interrupted" exception instead of a frozen browser. */
-#define JS_RUN_LIMIT 10000
+ * "interrupted" exception instead of a frozen browser.  A framework
+ * bootstrap (AngularJS rendering ~300 cards) needs several seconds on a
+ * slow CPU, so the budget is generous. */
+#define JS_RUN_LIMIT 20000
 #define JS_TIMERS 16
 
 struct js_timer {
@@ -2955,6 +2957,10 @@ int js_browser_active(void)
 static void report_top(js_State *state)
 {
 	const char *msg;
+
+	/* An "interrupted" error leaves the deadline expired: formatting the
+	 * error runs JavaScript (toString), which would be interrupted too. */
+	js_setlimit(state, 0, 0);
 
 	js_getproperty(state, -1, "stack");
 	if (js_isstring(state, -1)) {

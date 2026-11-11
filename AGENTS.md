@@ -584,7 +584,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   no BAR sizing so the ME/AMT cannot leave the BAR undecoded; skips the
   global MAC reset while the link is up, because the PCH/ME wedges on the
   CTRL_RST access; extended RX descriptors only when `RFCTL.EXTEN` reads
-  back set, legacy write-back on the 82540EM, which has no RFCTL),
+  back set; the 82540EM (`0x100E`) is pinned to the legacy write-back
+  layout, because it has no RFCTL but QEMU stores the register, so EXTEN
+  reads back set while the device still writes legacy descriptors),
   `r8168.c`
   RTL8111/8168 (PCIe, polled, C+ mode, 64-entry RX ring), `ne2000.c`
   RTL8029 (QEMU/ISA), `asix.c` AX88772 USB Ethernet (bulk over the USB
@@ -978,7 +980,18 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   parsing/resolution, redirects, chunked decoding, timeouts and TLS; curl,
   the browser and chat use it.  `browser_html.c/h` is a tolerant HTML tree + the
   CSS subset: external `<link rel=stylesheet>` sheets (in document order,
-  inline `<style>` last), tag/class/id and descendant/child selectors,
+  inline `<style>` last), one selector engine shared by the cascade,
+  `querySelector(All)` and `matches` (type/class/id, attribute presence and
+  `= ~= |= ^= $= *=` values with the `i` flag, descendant/`>`/`+`/`~`
+  combinators with backtracking, `:root`, `:link`, the `first/last/only`
+  child and of-type classes, `:nth-child`/`:nth-last-child`/`:nth-of-type`/
+  `:nth-last-of-type` (`an+b`, `odd`, `even`), `:empty`, `:checked`,
+  `:disabled`/`:enabled`, `:required`/`:optional`, `:not`/`:is`/`:where`
+  with selector lists, and `:has` with relative combinators; user-state
+  pseudo-classes such as `:hover` never match and their rules are dropped
+  at parse time), `::before`/`::after` generated text (`content` strings,
+  `attr()`, quotes; cascaded as an anonymous inline box per element by
+  `br_pseudo()` and emitted as literal runs, so scripts never see it),
   colours/`rgba()`, legacy `bgcolor` attributes, solid backgrounds and
   `background-image` with
   `repeat`/`position`/`size` (`auto` keeps the legacy stretch, `cover` and
@@ -1064,8 +1077,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   focus, so raw commands can acquire the NIC.  A page fetch that fails with a
   DNS error is torn down and tried once more after half a second.  The helper
   sends `Accept-Encoding: gzip`; the browser inflates with a
-  progress hook that pumps the UI.  The status bar reports the page fetch
-  (headers and first-byte milliseconds).  Page, CSS and
+  progress hook that pumps the UI.  While loading, the status bar reports
+  the page fetch (headers and first-byte milliseconds); when the load is
+  done it shows `Loaded in N ms: page P (headers H), parse, css, paint, js`
+  for 12 s, the phase breakdown to read before optimizing a page.  QuickJS
+  is compiled `-O1` (`QJS_CFLAGS`): faster than `-Os` and `-O2` on the
+  store's scripts and ~170 KB smaller than `-O2`.  Page, CSS and
   image buffers come from the ring-3 libc heap; the DOM uses fixed static
   arenas (6144 nodes, 512 KB attributes, 4608 rules), and page bodies are
   capped at 2 MB with CSS sheets up to 832 KB (six sheets).  Each image gets
@@ -1128,7 +1145,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   dispatches a bubbling, cancelable `click` before the default action.
   A state is created after `heap_start()`, shared by the page's scripts and
   freed before `heap_reset()`.  `js_setlimit()` gives every script, timer
-  and event a 10 s wall-clock budget (QuickJS's interrupt handler), so a
+  and event a 20 s wall-clock budget (QuickJS's interrupt handler), so a
   runaway loop raises `InternalError: interrupted` instead of freezing the
   browser; errors are reported as `Name: message` plus the stack.  Math, Date and JSON come from the engine plus the
   libc math/time layers.  The parsed page is painted before scripts are
@@ -1868,8 +1885,12 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     and `enctype=multipart/form-data` plus file inputs are unsupported.
     Also missing: `type="module"`,
     `defer`/`async`, `MutationObserver`/`IntersectionObserver`,
-    `XMLHttpRequest`/`fetch`, `DOMParser`, canvas/2D contexts and
-    pseudo-class/element selectors.  `getComputedStyle` returns the engine's
+    `XMLHttpRequest`/`fetch`, `DOMParser`, canvas/2D contexts, user-state
+    pseudo-classes (`:hover`, `:focus`, ...), `:nth-child(... of S)` and
+    pseudo-elements other than `::before`/`::after`; generated content is
+    text only (no box, background, counters or `url()` images, and
+    pseudo-elements inside flex/grid containers are not emitted).
+    `getComputedStyle` returns the engine's
     known properties (display, box metrics, colours, fonts, borders,
     background and transform state), `outerHTML` returns only the string last
     assigned to `innerHTML`, and `style`/`dataset` cover inline state rather
@@ -1906,8 +1927,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     text following a float wraps beside it, `clear` advances past the active
     float, and a float without a width uses a text-width estimate.  `@media` width
     blocks are evaluated against the canvas width at page-parse time, so a
-    window resize does not re-evaluate them until the next load, and
-    pseudo-classes are never matched.  `font-size` maps to real pixel sizes
+    window resize does not re-evaluate them until the next load.  An
+    absolutely positioned box placed by `bottom` without an explicit
+    height, or by a percentage `left` inside a nested positioned box, can
+    land at the wrong place (the store's navbar search box).  `font-size`
+    maps to real pixel sizes
     (8..48), `font-weight` selects the bold face, `font-style: italic`
     selects the italic face, `font-family: monospace` selects Liberation
     Mono, and nested `em`/`%` font sizes, `em`/`rem` widths, and

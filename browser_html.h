@@ -16,6 +16,7 @@
 #define BR_FACE_FAMILY   40
 #define BR_FACE_URL      192
 #define BR_MAX_VARS      512
+#define BR_MAX_CONTENT   512
 #define BR_TAG_MAX       128
 #define BR_RULE_HASH     256
 #define BR_DECLS         48
@@ -196,6 +197,7 @@ struct br_style {
 	unsigned short fill, stroke;
 	unsigned short stroke_w;
 	unsigned char inline_flex;  /* display:inline-flex (not inherited) */
+	unsigned short content;     /* ::before/::after content: index + 1 */
 };
 
 #define BR_PAINT_UNSET   0    /* fill: black, stroke: none */
@@ -213,7 +215,7 @@ struct br_node {
 	unsigned short first;
 	unsigned short last;
 	unsigned short next;
-	unsigned short text_off;    /* text arena offset (text nodes) */
+	unsigned int text_off;      /* text arena offset (text nodes) */
 	unsigned short text_len;
 	unsigned int href_off;
 	unsigned int class_off;
@@ -238,6 +240,7 @@ struct br_node {
 	unsigned char svg_rx;       /* inline SVG rect corner radius */
 	struct br_style style;      /* computed-style cache */
 	unsigned char style_valid;
+	unsigned char pe_state;     /* br_pseudo() cache: 1/4 checked, 2/8 has */
 };
 
 struct br_decl {
@@ -252,6 +255,7 @@ struct br_rule {
 	unsigned short spec;        /* selector specificity */
 	unsigned char nd;
 	unsigned char single;       /* one compound, no ancestor walk needed */
+	unsigned char pe;           /* 0 element, 1 ::before, 2 ::after */
 	struct br_decl d[BR_DECLS];
 };
 
@@ -288,6 +292,11 @@ struct br_doc {
 	unsigned short rule_bucket[BR_RULE_HASH];
 	unsigned short rule_tag[BR_TAG_MAX];
 	unsigned short rule_any;
+	/* ::before/::after content strings (attr arena offsets); attr(x) is
+	 * stored as \001x\002 and expanded per element. */
+	unsigned int content_off[BR_MAX_CONTENT];
+	unsigned short ncontent;
+	unsigned short npe_rules;
 	int truncated;
 	int plain;                  /* text/plain: one preformatted text node */
 	const char *script_src;     /* buffer the script offsets point into */
@@ -297,6 +306,13 @@ struct br_doc {
 };
 
 void br_doc_init(struct br_doc *d);
+/* ::before (pe 1) or ::after (pe 2) of an element: the pseudo-element's
+ * style (inheriting from the element's style `elem`) and its generated
+ * text.  Returns the text length; 0 when there is no content, or when the
+ * pseudo-element is display:none or absolutely positioned. */
+unsigned int br_pseudo(struct br_doc *d, unsigned int node, int pe,
+		       const struct br_style *elem, struct br_style *out,
+		       char *buf, unsigned int cap);
 void br_set_rule_store(struct br_doc *d, struct br_rule *buf,
 		       unsigned int cap);
 int  br_parse(struct br_doc *d, const char *html, unsigned int len);

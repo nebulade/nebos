@@ -37,7 +37,7 @@ LIBC_OBJS = libc/malloc.o libc/string.o libc/strdup.o \
 # JavaScript engine.  -nostdinc keeps host headers from leaking into the
 # freestanding build; __nebos__ selects the local patches.
 QJS_DIR    = third_party/quickjs
-QJS_CFLAGS = $(CFLAGS) -Os $(SECTION_CFLAGS) -nostdinc -Ilibc/include \
+QJS_CFLAGS = $(CFLAGS) -O1 $(SECTION_CFLAGS) -nostdinc -Ilibc/include \
              -I$(QJS_DIR) -fno-builtin -w -D__nebos__ -U__linux__ \
              -U__gnu_linux__ -U__unix__ -U__GLIBC__ -DNDEBUG \
              -DCONFIG_VERSION='"2026-06-04"'

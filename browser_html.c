@@ -845,6 +845,8 @@ static void doc_reset(struct br_doc *d)
 	d->attrs_used = 1;
 	d->attrs[0] = '\0';
 	d->nrules = 0;
+	d->ncontent = 0;
+	d->npe_rules = 0;
 	rule_index_reset(d);
 	d->title[0] = '\0';
 	d->inline_css_len = 0;
@@ -877,6 +879,7 @@ static void doc_reset(struct br_doc *d)
 		d->nodes[i].img_index = -1;
 		d->nodes[i].bg_img_index = -1;
 		d->nodes[i].style_valid = 0;
+		d->nodes[i].pe_state = 0;
 	}
 }
 
@@ -927,7 +930,7 @@ static unsigned int append_text(struct br_doc *d, unsigned int parent,
 	idx = node_append(d, parent, BR_NODE_TEXT, 0);
 	if (!idx)
 		return 0;
-	d->nodes[idx].text_off = (unsigned short)d->text_used;
+	d->nodes[idx].text_off = d->text_used;
 	d->nodes[idx].text_len = (unsigned short)n;
 	d->nodes[idx].flags = pre ? BR_NODE_PREFORMAT : 0;
 	d->text_used += n + 1;
@@ -1038,6 +1041,7 @@ int br_set_text_content(struct br_doc *d, unsigned int node,
 	}
 	d->nodes[node].first = d->nodes[node].last = 0;
 	d->nodes[node].style_valid = 0;
+	d->nodes[node].pe_state = 0;
 	if (len == 0)
 		return 0;
 	if (d->text_used + len + 1 > BR_TEXT_SIZE) {
@@ -1052,7 +1056,7 @@ int br_set_text_content(struct br_doc *d, unsigned int node,
 		d->text[d->text_used + i] = text[i];
 	d->text[d->text_used + len] = '\0';
 	n = &d->nodes[idx];
-	n->text_off = (unsigned short)d->text_used;
+	n->text_off = d->text_used;
 	n->text_len = (unsigned short)len;
 	n->flags = 0;
 	d->text_used += len + 1;
@@ -1079,7 +1083,7 @@ int br_set_text_node(struct br_doc *d, unsigned int node,
 	for (i = 0; i < len; i++)
 		d->text[d->text_used + i] = text[i];
 	d->text[d->text_used + len] = '\0';
-	n->text_off = (unsigned short)d->text_used;
+	n->text_off = d->text_used;
 	n->text_len = (unsigned short)len;
 	d->text_used += len + 1;
 	return 0;
@@ -1178,6 +1182,7 @@ int br_set_inner_html(struct br_doc *d, unsigned int node,
 	}
 	d->nodes[node].first = d->nodes[node].last = 0;
 	d->nodes[node].style_valid = 0;
+	d->nodes[node].pe_state = 0;
 
 	while (i < len) {
 		if (html[i] != '<') {
@@ -1326,7 +1331,7 @@ unsigned int br_create_text(struct br_doc *d, const char *text,
 	node_zero(n);
 	n->type = BR_NODE_TEXT;
 	n->flags = BR_NODE_DETACHED;
-	n->text_off = (unsigned short)d->text_used;
+	n->text_off = d->text_used;
 	n->text_len = (unsigned short)len;
 	for (i = 0; i < len; i++)
 		d->text[d->text_used + i] = text[i];
@@ -1588,6 +1593,7 @@ int br_set_attr(struct br_doc *d, unsigned int node, const char *name,
 	n->extra_off = start;
 	n->extra_len = (unsigned short)(d->attrs_used - start);
 	n->style_valid = 0;
+	n->pe_state = 0;
 	attr_note_known(d, n, name, value, len);
 	/* A script that sets a style/class (Angular's ng-style) or a new src
 	 * after the first image scan re-arms the node for the loader; -2
@@ -1642,6 +1648,7 @@ int br_remove_attr(struct br_doc *d, unsigned int node, const char *name)
 	n->extra_off = start;
 	n->extra_len = (unsigned short)(d->attrs_used - start);
 	n->style_valid = 0;
+	n->pe_state = 0;
 	attr_note_known(d, n, name, "", 0);
 	return found ? 0 : -1;
 }
@@ -1706,230 +1713,23 @@ unsigned int br_clone_node(struct br_doc *d, unsigned int node, int deep)
 	return h;
 }
 
-static int attr_value_match(const char *have, const char *want,
-			    unsigned int want_len, int op)
-{
-	unsigned int n = text_len(have);
-	unsigned int i;
+static int sel_match(struct br_doc *d, unsigned int node, const char *s,
+		     unsigned int len);
+static int sel_list_next(const char *s, unsigned int len, unsigned int *pos,
+			 unsigned int *st, unsigned int *en);
 
-	if (!op)
-		return have != 0;
-	if (!have)
-		return 0;
-	if (op == '=')
-		return n == want_len && same_string_n(have, want, want_len);
-	if (op == '^')
-		return n >= want_len && same_string_n(have, want, want_len);
-	if (op == '$') {
-		if (n < want_len)
-			return 0;
-		have += n - want_len;
-		for (i = 0; i < want_len; i++)
-			if (have[i] != want[i])
-				return 0;
-		return 1;
-	}
-	if (op == '*') {
-		for (i = 0; i + want_len <= n; i++)
-			if (same_string_n(have + i, want, want_len))
-				return 1;
-		return 0;
-	}
-	return 0;
-}
-
-static int class_contains(const char *classes, const char *want,
-			  unsigned int want_len)
-{
-	unsigned int i = 0;
-
-	if (!classes)
-		return 0;
-	while (classes[i]) {
-		unsigned int start;
-
-		while (classes[i] == ' ' || classes[i] == '\t' ||
-		       classes[i] == '\r' || classes[i] == '\n')
-			i++;
-		start = i;
-		while (classes[i] && classes[i] != ' ' && classes[i] != '\t' &&
-		       classes[i] != '\r' && classes[i] != '\n')
-			i++;
-		if (i - start == want_len &&
-		    same_string_n(classes + start, want, want_len))
-			return 1;
-	}
-	return 0;
-}
-
-static int match_compound(struct br_doc *d, unsigned int node,
-			  const char *sel, unsigned int len)
-{
-	struct br_node *n = &d->nodes[node];
-	unsigned int i = 0;
-
-	while (i < len && sel[i] != '.' && sel[i] != '#' &&
-	       sel[i] != '[' && sel[i] != ':')
-		i++;
-	if (i > 0 && !(i == 1 && sel[0] == '*')) {
-		char tag[32];
-		unsigned int tl = i < sizeof(tag) - 1 ? i : sizeof(tag) - 1;
-		unsigned int k;
-
-		for (k = 0; k < tl; k++)
-			tag[k] = sel[k];
-		tag[tl] = '\0';
-		if (n->tag == BR_TAG_UNKNOWN) {
-			if (!n->name_off ||
-			    !same_string(d->attrs + n->name_off, tag))
-				return 0;
-		} else if (n->tag != br_tag_from_name(tag)) {
-			return 0;
-		}
-	}
-	while (i < len) {
-		if (sel[i] == '.') {
-			unsigned int start;
-
-			i++;
-			start = i;
-			while (i < len && sel[i] != '.' && sel[i] != '#' &&
-			       sel[i] != '[' && sel[i] != ':' && sel[i] != ' ')
-				i++;
-			if (!class_contains(br_find_attr(d, node, "class"),
-					    sel + start, i - start))
-				return 0;
-		} else if (sel[i] == '#') {
-			unsigned int start;
-
-			i++;
-			start = i;
-			while (i < len && sel[i] != '.' && sel[i] != '#' &&
-			       sel[i] != '[' && sel[i] != ':' && sel[i] != ' ')
-				i++;
-			{
-				const char *id = br_find_attr(d, node, "id");
-				if (!id || !same_string_n(id, sel + start,
-							  i - start) ||
-				    text_len(id) != i - start)
-					return 0;
-			}
-		} else if (sel[i] == '[') {
-			unsigned int start, nl, op = 0, vs, ve;
-			char quote = 0;
-
-			i++;
-			start = i;
-			while (i < len && sel[i] != '=' && sel[i] != ']' &&
-			       sel[i] != '^' && sel[i] != '$' && sel[i] != '*')
-				i++;
-			nl = i - start;
-			if (i < len && sel[i] != ']') {
-				op = sel[i++];
-				if (i < len && sel[i] == '=')
-					i++;
-			}
-			while (i < len && sel[i] == ' ')
-				i++;
-			if (i < len && (sel[i] == '"' || sel[i] == '\'')) {
-				quote = sel[i++];
-				vs = i;
-				while (i < len && sel[i] != quote)
-					i++;
-				ve = i;
-				if (i < len)
-					i++;
-			} else {
-				vs = i;
-				while (i < len && sel[i] != ']')
-					i++;
-				ve = i;
-			}
-			if (i < len && sel[i] == ']')
-				i++;
-			{
-				char name[32];
-				unsigned int k;
-
-				if (nl >= sizeof(name))
-					return 0;
-				for (k = 0; k < nl; k++)
-					name[k] = sel[start + k];
-				name[nl] = '\0';
-				if (!attr_value_match(br_find_attr(d, node, name),
-						      sel + vs, ve - vs, op))
-					return 0;
-			}
-		} else if (sel[i] == ':') {
-			unsigned int start;
-
-			i++;
-			start = i;
-			while (i < len && sel[i] != '.' && sel[i] != '#' &&
-			       sel[i] != '[' && sel[i] != ':' && sel[i] != ' ')
-				i++;
-			/* Every link is treated as unvisited: there is no
-			 * history state, so a:link matches and a:visited does
-			 * not.  Other pseudo-classes (hover/focus/active) are
-			 * deliberately unmatched instead of applying their
-			 * styles permanently. */
-			if (i - start != 4 ||
-			    !ci_eq_n(sel + start, "link", 4) ||
-			    n->tag != BR_TAG_A || !n->href_off)
-				return 0;
-		} else {
-			return 0;
-		}
-	}
-	return 1;
-}
-
+/* querySelector(All) and Element.matches use the cascade's selector engine
+ * (sel_match(), below). */
 static int match_selector(struct br_doc *d, unsigned int node,
 			  const char *sel, unsigned int len)
 {
-	unsigned int i, split = 0, depth = 0;
-	char quote = 0;
-
 	while (len > 0 && sel[0] == ' ') {
 		sel++;
 		len--;
 	}
 	while (len > 0 && sel[len - 1] == ' ')
 		len--;
-	if (len == 0)
-		return 0;
-	for (i = 0; i < len; i++) {
-		char c = sel[i];
-
-		if (quote) {
-			if (c == quote)
-				quote = 0;
-		} else if (c == '"' || c == '\'') {
-			quote = c;
-		} else if (c == '[') {
-			depth++;
-		} else if (c == ']' && depth) {
-			depth--;
-		} else if (!depth && c == ' ') {
-			split = i;
-		}
-	}
-	if (split) {
-		unsigned int p = d->nodes[node].parent;
-
-		if (!match_compound(d, node, sel + split + 1,
-				    len - split - 1))
-			return 0;
-		while (p) {
-			unsigned int next = d->nodes[p].parent;
-
-			if (match_selector(d, p, sel, split))
-				return 1;
-			p = next;
-		}
-		return 0;
-	}
-	return match_compound(d, node, sel, len);
+	return len && sel_match(d, node, sel, len);
 }
 
 static int query_add(unsigned int *out, unsigned int max,
@@ -1971,59 +1771,43 @@ int br_matches(struct br_doc *d, unsigned int node, const char *selector)
 	}
 	while (len > 0 && selector[len - 1] == ' ')
 		len--;
-	return match_selector(d, node - 1, selector, len);
+	{
+		unsigned int pos = 0, st, en;
+
+		while (sel_list_next(selector, len, &pos, &st, &en))
+			if (match_selector(d, node - 1, selector + st, en - st))
+				return 1;
+	}
+	return 0;
 }
 
 unsigned int br_query_all(struct br_doc *d, unsigned int root,
 			  const char *selector, unsigned int *out,
 			  unsigned int max)
 {
-	unsigned int count = 0, i = 0;
+	unsigned int count = 0, i = 0, len, start, end;
 
 	if (!d || !selector || !out || max == 0)
 		return 0;
-	while (selector[i]) {
-		unsigned int start = i, depth = 0;
-		char quote = 0;
+	len = text_len(selector);
+	while (sel_list_next(selector, len, &i, &start, &end)) {
+		if (root == 0) {
+			unsigned int n;
 
-		while (selector[i]) {
-			char c = selector[i];
+			for (n = 1; n < d->nnode; n++)
+				if (d->nodes[n].type == BR_NODE_ELEM &&
+				    !node_detached(d, n) &&
+				    match_selector(d, n, selector + start,
+						   end - start))
+					query_add(out, max, &count, n);
+		} else if (root <= d->nnode) {
+			unsigned int c;
 
-			if (quote) {
-				if (c == quote)
-					quote = 0;
-			} else if (c == '"' || c == '\'') {
-				quote = c;
-			} else if (c == '[') {
-				depth++;
-			} else if (c == ']' && depth) {
-				depth--;
-			} else if (!depth && c == ',') {
-				break;
-			}
-			i++;
+			for (c = d->nodes[root - 1].first; c;
+			     c = d->nodes[c].next)
+				query_walk(d, c, selector + start,
+					   end - start, out, max, &count);
 		}
-		if (i > start) {
-			if (root == 0) {
-				unsigned int n;
-
-				for (n = 1; n < d->nnode; n++)
-					if (d->nodes[n].type == BR_NODE_ELEM &&
-					    !node_detached(d, n) &&
-					    match_selector(d, n, selector + start,
-							   i - start))
-						query_add(out, max, &count, n);
-			} else if (root <= d->nnode) {
-				unsigned int c;
-
-				for (c = d->nodes[root - 1].first; c;
-				     c = d->nodes[c].next)
-					query_walk(d, c, selector + start,
-						   i - start, out, max, &count);
-			}
-		}
-		if (selector[i] == ',')
-			i++;
 	}
 	return count;
 }
@@ -2447,7 +2231,7 @@ enum {
 	PROP_ORIGIN_X_KIND, PROP_ORIGIN_X, PROP_ORIGIN_Y_KIND, PROP_ORIGIN_Y,
 	PROP_VIS_HIDDEN, PROP_OPACITY_HIDDEN, PROP_OVERFLOW_HIDDEN,
 	PROP_FILL_MODE, PROP_FILL, PROP_STROKE_MODE, PROP_STROKE,
-	PROP_STROKE_W, PROP_FILL_RULE,
+	PROP_STROKE_W, PROP_FILL_RULE, PROP_CONTENT,
 	PROP_COUNT
 };
 
@@ -4514,6 +4298,144 @@ static void add_font_shorthand(struct br_decl *out, unsigned int *nout,
 	decl_add(out, nout, PROP_LH_PCT, lh_pct, important);
 }
 
+static int css_collect_only;
+
+/* Append one code point of generated content as Latin-1.  Typography the
+ * fonts lack gets an ASCII stand-in; private-use code points (icon fonts)
+ * and anything else outside Latin-1 are dropped. */
+static void content_put(char *out, unsigned int *n, unsigned int cap,
+			unsigned int cp)
+{
+	const char *sub = 0;
+
+	if (cp == 0x2013 || cp == 0x2014 || cp == 0x2212)
+		sub = "-";
+	else if (cp == 0x2018 || cp == 0x2019 || cp == 0x201A)
+		sub = "'";
+	else if (cp == 0x201C || cp == 0x201D || cp == 0x201E)
+		sub = "\"";
+	else if (cp == 0x2022 || cp == 0x00B7 || cp == 0x2027 || cp == 0x25CF)
+		sub = "\xB7";
+	else if (cp == 0x2026)
+		sub = "...";
+	else if (cp == 0x203A || cp == 0x2192 || cp == 0x276F || cp == 0x25B8)
+		sub = ">";
+	else if (cp == 0x2039 || cp == 0x2190 || cp == 0x276E)
+		sub = "<";
+	else if (cp == 0x2009 || cp == 0x200A || cp == 0x2002 ||
+		 cp == 0x2003 || cp == 0x202F)
+		sub = " ";
+	else if (cp == 0x2715 || cp == 0x2716 || cp == 0x2717)
+		sub = "\xD7";
+	else if (cp == 0x2713 || cp == 0x2714)
+		sub = "v";
+	if (sub) {
+		while (*sub && *n + 1 < cap)
+			out[(*n)++] = *sub++;
+		return;
+	}
+	if (cp >= 0x20 && cp < 0x100 && cp != 0x7F && *n + 1 < cap)
+		out[(*n)++] = (char)cp;
+	else if (cp == '\n' && *n + 1 < cap)
+		out[(*n)++] = ' ';
+}
+
+/* content: "a" attr(x) "b" | open-quote | close-quote | none.  Returns the
+ * content index + 1, or 0 for none/empty (counters and url() are not
+ * generated). */
+static int parse_content(struct br_doc *d, const char *s, unsigned int len)
+{
+	char out[160];
+	unsigned int i = 0, n = 0, off;
+
+	while (i < len) {
+		char c = s[i];
+
+		if (c == '"' || c == '\'') {
+			char q = c;
+
+			i++;
+			while (i < len && s[i] != q) {
+				unsigned int cp;
+
+				if (s[i] == '\\' && i + 1 < len) {
+					unsigned int h = 0, k = 0;
+
+					i++;
+					while (k < 6 && i < len &&
+					       ((s[i] >= '0' && s[i] <= '9') ||
+						((s[i] | 32) >= 'a' &&
+						 (s[i] | 32) <= 'f'))) {
+						char x = (char)(s[i] | 32);
+
+						h = h * 16 + (unsigned int)(x <= '9' ?
+							x - '0' : x - 'a' + 10);
+						i++;
+						k++;
+					}
+					if (k) {
+						if (i < len && s[i] == ' ')
+							i++;
+						cp = h;
+					} else {
+						cp = (unsigned char)s[i++];
+					}
+				} else if ((unsigned char)s[i] >= 0xC0) {
+					unsigned char b = (unsigned char)s[i++];
+					int more = b >= 0xF0 ? 3 : b >= 0xE0 ? 2 : 1;
+
+					cp = b & (0x3F >> more);
+					while (more-- && i < len &&
+					       ((unsigned char)s[i] & 0xC0) == 0x80)
+						cp = (cp << 6) | (s[i++] & 0x3F);
+				} else {
+					cp = (unsigned char)s[i++];
+				}
+				content_put(out, &n, sizeof(out), cp);
+			}
+			i++;
+		} else if (i + 5 <= len && ci_eq_n(s + i, "attr(", 5)) {
+			unsigned int st = i + 5, e = st;
+
+			while (e < len && s[e] != ')')
+				e++;
+			while (st < e && is_space(s[st]))
+				st++;
+			if (n + (e - st) + 3 < sizeof(out) && e > st) {
+				out[n++] = '\001';
+				while (st < e && !is_space(s[st]))
+					out[n++] = s[st++];
+				out[n++] = '\002';
+			}
+			i = e + 1;
+		} else if (i + 10 <= len && (ci_eq_n(s + i, "open-quote", 10) ||
+					    ci_eq_n(s + i, "close-quot", 10))) {
+			content_put(out, &n, sizeof(out), '"');
+			i += 10;
+		} else if (c == '(') {
+			unsigned int depth = 0;
+
+			/* counter(), url(), ...: skip the arguments */
+			for (; i < len; i++) {
+				if (s[i] == '(')
+					depth++;
+				else if (s[i] == ')' && --depth == 0)
+					break;
+			}
+			i++;
+		} else {
+			i++;
+		}
+	}
+	if (!n || d->ncontent >= BR_MAX_CONTENT)
+		return 0;
+	off = store_raw(d, out, n, sizeof(out));
+	if (!off)
+		return 0;
+	d->content_off[d->ncontent++] = off;
+	return d->ncontent;
+}
+
 static void parse_decls(struct br_doc *d, const char *s,
 			unsigned int len, struct br_decl *out,
 			unsigned int *nout)
@@ -5211,6 +5133,11 @@ static void parse_decls(struct br_doc *d, const char *s,
 						 important);
 				}
 			}
+		} else if (str_eq(prop, "content")) {
+			decl_add(out, nout, PROP_CONTENT,
+				 css_collect_only ? 0 :
+				 parse_content(d, s + vstart, vend - vstart),
+				 important);
 		} else if (str_eq(prop, "box-sizing")) {
 			int bb = (vend - vstart >= 10 &&
 				  ci_eq_n(s + vstart, "border-box", 10));
@@ -5913,6 +5840,9 @@ static unsigned int rule_hash(const char *s, unsigned int len)
 /* Index a parsed rule by the most selective component of its rightmost
  * compound selector.  br_style_for() then only visits rules that can
  * possibly match a node instead of scanning every rule. */
+static unsigned int sel_skip_group(const char *s, unsigned int i,
+				   unsigned int len);
+
 static void rule_index_add(struct br_doc *d, unsigned int idx,
 			   const char *key, unsigned int len)
 {
@@ -5920,6 +5850,11 @@ static void rule_index_add(struct br_doc *d, unsigned int idx,
 	unsigned short *head;
 
 	for (i = 0; i < len; i++) {
+		if (key[i] == '(' || key[i] == '[') {
+			/* :not(.x) / [href="a.b"] must not pick a bucket */
+			i = sel_skip_group(key, i, len) - 1;
+			continue;
+		}
 		if (key[i] == '.' || key[i] == '#') {
 			unsigned int st = i + 1, n = 0;
 
@@ -5962,71 +5897,53 @@ static void rule_index_add(struct br_doc *d, unsigned int idx,
 	*head = (unsigned short)idx;
 }
 
+#define SEL_PARTS 16
+
+struct sel_part {
+	unsigned short st, en;
+	char comb;              /* combinator to the left: 0, ' ', '>', '+', '~' */
+};
+
 static unsigned int selector_specificity(const char *s, unsigned int len);
+static int css_selector_supported(const char *s, unsigned int len);
+static int sel_split(const char *s, unsigned int len, struct sel_part *p);
+static int sel_list_next(const char *s, unsigned int len, unsigned int *pos,
+			 unsigned int *st, unsigned int *en);
 
 static int css_collect_only;
 
-/* Simple structural pseudo-classes that can be answered from the node tree.
- * Returns the token length or 0.  Kept in sync with compound_match(). */
-static unsigned int structural_pseudo_len(const char *s, unsigned int i,
-					  unsigned int end)
+/* Strip a trailing ::before/::after (or the legacy single-colon forms)
+ * from a selector.  Returns 1/2 for before/after, 0 for none and -1 for a
+ * selector with any other pseudo-element. */
+static int css_pseudo_element(char *sel, unsigned int *len)
 {
 	static const struct {
-		const char *name;
-		unsigned char len;
-	} p[] = {
-		{ ":first-child", 12 }, { ":last-child", 11 },
-		{ ":first-of-type", 14 }, { ":last-of-type", 13 },
-		{ ":only-child", 11 }, { ":only-of-type", 13 },
+		const char *s;
+		unsigned char l, pe;
+	} pe[] = {
+		{ "::before", 8, 1 }, { "::after", 7, 2 },
+		{ ":before", 7, 1 }, { ":after", 6, 2 },
 	};
-	unsigned int k;
+	unsigned int k, n = *len;
 
-	for (k = 0; k < sizeof(p) / sizeof(p[0]); k++) {
-		unsigned int l = p[k].len;
+	for (k = 0; k < sizeof(pe) / sizeof(pe[0]); k++) {
+		unsigned int l = pe[k].l;
 
-		if (i + l <= end && ci_eq_n(s + i, p[k].name, l) &&
-		    (i + l == end || !is_ident(s[i + l])))
-			return l;
+		if (n >= l && ci_eq_n(sel + n - l, pe[k].s, l)) {
+			if (pe[k].s[1] != ':' && n > l && sel[n - l - 1] == ':')
+				continue;   /* matched the tail of "::x" */
+			n -= l;
+			if (!n || sel[n - 1] == ' ' || sel[n - 1] == '>' ||
+			    sel[n - 1] == '+' || sel[n - 1] == '~')
+				sel[n++] = '*';
+			sel[n] = '\0';
+			*len = n;
+			return pe[k].pe;
+		}
 	}
-	return 0;
-}
-
-static int structural_pseudo_match(struct br_doc *d, unsigned int node,
-				   const char *name, unsigned int len)
-{
-	unsigned int parent = d->nodes[node].parent;
-	unsigned int c;
-	int before = 0, after = 0;
-	int of_type = contains_ci_len(name, len, "of-type");
-	unsigned int tag = d->nodes[node].tag;
-
-	if (!parent)
-		/* The root element is the only element child of the
-		 * document node. */
-		return 1;
-	for (c = d->nodes[parent].first; c && c != node;
-	     c = d->nodes[c].next) {
-		if (d->nodes[c].type != BR_NODE_ELEM)
-			continue;
-		if (of_type && d->nodes[c].tag != tag)
-			continue;
-		before = 1;
-		break;
-	}
-	for (c = d->nodes[node].next; c; c = d->nodes[c].next) {
-		if (d->nodes[c].type != BR_NODE_ELEM)
-			continue;
-		if (of_type && d->nodes[c].tag != tag)
-			continue;
-		after = 1;
-		break;
-	}
-	if (contains_ci_len(name, len, "first"))
-		return !before;
-	if (contains_ci_len(name, len, "last"))
-		return !after;
-	if (contains_ci_len(name, len, "only"))
-		return !before && !after;
+	for (k = 0; k + 1 < n; k++)
+		if (sel[k] == ':' && sel[k + 1] == ':')
+			return -1;
 	return 0;
 }
 
@@ -6035,7 +5952,7 @@ static void parse_css(struct br_doc *d, const char *s, unsigned int len)
 	unsigned int i = 0;
 
 	while (i < len && d->nrules < d->rule_cap) {
-		unsigned int sstart, send, bstart, bend, j;
+		unsigned int sstart, send, bstart, bend;
 		struct br_decl decls[BR_DECLS];
 		unsigned int nd;
 
@@ -6101,114 +6018,52 @@ static void parse_css(struct br_doc *d, const char *s, unsigned int len)
 		parse_decls(d, s + bstart, bend - bstart, decls, &nd);
 		if (!nd)
 			continue;
-		/* Split a comma-separated selector list into separate rules. */
-		j = sstart;
-		while (j <= send && d->nrules < d->rule_cap) {
-			unsigned int q = j, e, k;
-			char sel[160];
-			unsigned int off;
+		/* Split a comma-separated selector list into separate rules.
+		 * A selector the engine cannot match is dropped; the others
+		 * in the list still apply. */
+		{
+			const char *list = s + sstart;
+			unsigned int ll = send - sstart, pos = 0, st, en;
 
-			while (q < send && s[q] != ',')
-				q++;
-			e = q;
-			while (j < e && is_space(s[j]))
-				j++;
-			while (e > j && is_space(s[e - 1]))
-				e--;
-			if (e > j) {
-				/* Ignore single selectors with sibling combinators,
-				 * pseudo-classes or attribute tests: they need
-				 * state/attributes we do not model.  The other
-				 * selectors in the list still apply. */
-				for (k = j; k < e; ) {
-					if (s[k] == '+' || s[k] == '~')
-						break;
-					if (s[k] == ':') {
-						if (k + 5 <= e &&
-						    ci_eq_n(s + k, ":root", 5)) {
-							k += 5;
-							continue;
-						}
-						if (k + 5 <= e &&
-						    ci_eq_n(s + k, ":link", 5) &&
-						    (k + 5 == e ||
-						     !is_ident(s[k + 5]))) {
-							k += 5;
-							continue;
-						}
-						if (k + 5 <= e &&
-						    ci_eq_n(s + k, ":not(", 5)) {
-							unsigned int n = k + 5;
-							int nd = 1;
+			while (d->nrules < d->rule_cap &&
+			       sel_list_next(list, ll, &pos, &st, &en)) {
+				struct sel_part parts[SEL_PARTS];
+				struct br_rule *r;
+				char sel[160];
+				unsigned int k, off;
+				int np, pe;
 
-							while (n < e && nd) {
-								if (s[n] == '(')
-									nd++;
-								else if (s[n] == ')')
-									nd--;
-								n++;
-							}
-							if (nd)
-								break;
-							k = n;
-							continue;
-						}
-						{
-							unsigned int sl =
-								structural_pseudo_len(
-									s, k, e);
-
-							if (sl) {
-								k += sl;
-								continue;
-							}
-						}
-						break;
-					}
-					k++;
-				}
-				if (k < e) {
-					j = q + 1;
-					if (q >= send)
-						break;
-					continue;
-				}
-				for (k = 0; k < sizeof(sel) - 1 && j + k < e; k++)
-					sel[k] = s[j + k];
+				for (k = 0; k < sizeof(sel) - 1 && st + k < en;
+				     k++)
+					sel[k] = is_space(list[st + k]) ? ' ' :
+						 list[st + k];
+				if (st + k < en)
+					continue;       /* too long */
 				sel[k] = '\0';
+				pe = css_pseudo_element(sel, &k);
+				if (pe < 0 || !css_selector_supported(sel, k))
+					continue;
+				np = sel_split(sel, k, parts);
 				off = store_attr(d, sel, k, 159);
-				if (off) {
-					struct br_rule *r = &d->rules[d->nrules++];
-					unsigned int ks = 0, q;
-
-					for (q = 0; q < k; q++)
-						if (sel[q] == ' ' || sel[q] == '>')
-							ks = q + 1;
-					r->sel_off = off;
-					r->key_off = store_attr(d, sel + ks,
-								 k - ks, 159);
-					r->spec = (unsigned short)selector_specificity(sel, k);
-					r->single = 1;
-					{
-						unsigned int z;
-
-						for (z = 0; z < k; z++)
-							if (is_space(sel[z]) || sel[z] == '>') {
-								r->single = 0;
-								break;
-							}
-					}
-					r->nd = (unsigned char)nd;
-					for (k = 0; k < nd; k++)
-						r->d[k] = decls[k];
-					rule_index_add(d, d->nrules - 1,
-						       attr_ptr(d, r->key_off),
-						       s_len(attr_ptr(d, r->key_off)));
-				}
+				if (np <= 0 || !off)
+					continue;
+				r = &d->rules[d->nrules++];
+				r->sel_off = off;
+				r->key_off = store_attr(d, sel + parts[np - 1].st,
+							parts[np - 1].en -
+							parts[np - 1].st, 159);
+				r->spec = (unsigned short)selector_specificity(sel, k);
+				r->single = np == 1;
+				r->pe = (unsigned char)pe;
+				if (pe)
+					d->npe_rules++;
+				r->nd = (unsigned char)nd;
+				for (k = 0; k < nd; k++)
+					r->d[k] = decls[k];
+				rule_index_add(d, d->nrules - 1,
+					       attr_ptr(d, r->key_off),
+					       s_len(attr_ptr(d, r->key_off)));
 			}
-			j = q + 1;
-			if (q >= send)
-				break;
 		}
 	}
 }
@@ -6357,8 +6212,10 @@ void br_reset_styles(struct br_doc *d)
 {
 	unsigned int i;
 
-	for (i = 0; i < d->nnode; i++)
+	for (i = 0; i < d->nnode; i++) {
 		d->nodes[i].style_valid = 0;
+		d->nodes[i].pe_state = 0;
+	}
 }
 
 /* ---- selector matching ---- */
@@ -6445,214 +6302,815 @@ static int attr_present(struct br_doc *d, unsigned int node,
 	return 0;
 }
 
+/* ---- Selector engine ----
+ *
+ * One matcher serves the cascade (rule_try), querySelector(All) and
+ * Element.matches.  A compound is an optional type/universal selector
+ * followed by .class, #id, [attr], [attr op value i] and :pseudo-class
+ * tokens; a complex selector joins compounds with descendant, '>', '+' and
+ * '~' combinators and is matched right to left with backtracking.
+ *
+ * Supported pseudo-classes: :root, :link/:any-link, :first/last/only-child,
+ * :first/last/only-of-type, :nth-child/:nth-last-child/:nth-of-type/
+ * :nth-last-of-type (an+b, odd, even), :empty, :checked, :disabled,
+ * :enabled, :required, :optional, :not/:is/:where/:matches/-webkit-any
+ * with selector lists, and :has (descendant, '>', '+' and '~' relative
+ * selectors).  User-state pseudo-classes (:hover, :focus, ...) never match
+ * and pseudo-elements never match an element; the cascade strips
+ * ::before/::after before it gets here. */
+
+static int sel_match(struct br_doc *d, unsigned int node, const char *s,
+		     unsigned int len);
+
+/* i is at '(' or '['; returns the index just past the matching close. */
+static unsigned int sel_skip_group(const char *s, unsigned int i,
+				   unsigned int len)
+{
+	char open = s[i], close = open == '(' ? ')' : ']', quote = 0;
+	int depth = 0;
+
+	for (; i < len; i++) {
+		char c = s[i];
+
+		if (quote) {
+			if (c == '\\')
+				i++;
+			else if (c == quote)
+				quote = 0;
+			continue;
+		}
+		if (c == '\\')
+			i++;
+		else if (c == '"' || c == '\'')
+			quote = c;
+		else if (c == open)
+			depth++;
+		else if (c == close && --depth == 0)
+			return i + 1;
+	}
+	return len;
+}
+
+/* Identifier with CSS backslash escapes (Tailwind's `md\:flex`). */
+static unsigned int sel_ident(const char *s, unsigned int i, unsigned int len,
+			      char *out, unsigned int cap, unsigned int *olen)
+{
+	unsigned int n = 0;
+
+	while (i < len) {
+		char c = s[i];
+
+		if (c == '\\' && i + 1 < len) {
+			c = s[i + 1];
+			i += 2;
+		} else if (is_ident(c) || (unsigned char)c >= 0x80) {
+			i++;
+		} else {
+			break;
+		}
+		if (n + 1 < cap)
+			out[n++] = c;
+	}
+	out[n] = '\0';
+	*olen = n;
+	return i;
+}
+
+/* Next top-level item of a comma-separated selector list. */
+static int sel_list_next(const char *s, unsigned int len, unsigned int *pos,
+			 unsigned int *st, unsigned int *en)
+{
+	unsigned int i = *pos;
+
+	while (i < len && (is_space(s[i]) || s[i] == ','))
+		i++;
+	if (i >= len)
+		return 0;
+	*st = i;
+	while (i < len && s[i] != ',') {
+		if (s[i] == '(' || s[i] == '[')
+			i = sel_skip_group(s, i, len);
+		else if (s[i] == '\\' && i + 1 < len)
+			i += 2;
+		else if (s[i] == '"' || s[i] == '\'') {
+			char q = s[i++];
+
+			while (i < len && s[i] != q)
+				i++;
+			i++;
+		} else
+			i++;
+	}
+	if (i > len)
+		i = len;
+	*en = i;
+	while (*en > *st && is_space(s[*en - 1]))
+		(*en)--;
+	*pos = i;
+	return 1;
+}
+
+static int sel_list_match(struct br_doc *d, unsigned int node, const char *s,
+			  unsigned int len)
+{
+	unsigned int pos = 0, st, en;
+
+	while (sel_list_next(s, len, &pos, &st, &en))
+		if (sel_match(d, node, s + st, en - st))
+			return 1;
+	return 0;
+}
+
+static int sel_same_type(struct br_doc *d, unsigned int a, unsigned int b)
+{
+	if (d->nodes[a].tag != d->nodes[b].tag)
+		return 0;
+	if (d->nodes[a].tag != BR_TAG_UNKNOWN)
+		return 1;
+	return same_string(attr_ptr(d, d->nodes[a].name_off),
+			   attr_ptr(d, d->nodes[b].name_off));
+}
+
+static unsigned int sel_prev_elem(struct br_doc *d, unsigned int node)
+{
+	unsigned int c, prev = 0;
+
+	for (c = d->nodes[d->nodes[node].parent].first; c && c != node;
+	     c = d->nodes[c].next)
+		if (d->nodes[c].type == BR_NODE_ELEM)
+			prev = c;
+	return c == node ? prev : 0;
+}
+
+static unsigned int sel_next_elem(struct br_doc *d, unsigned int node)
+{
+	unsigned int c;
+
+	for (c = d->nodes[node].next; c; c = d->nodes[c].next)
+		if (d->nodes[c].type == BR_NODE_ELEM)
+			return c;
+	return 0;
+}
+
+/* 1-based position among the element siblings (of the same type), counted
+ * from the start or, with from_end, from the end. */
+static int sel_sibling_pos(struct br_doc *d, unsigned int node, int of_type,
+			   int from_end)
+{
+	unsigned int c;
+	int pos = 0, total = 0;
+
+	for (c = d->nodes[d->nodes[node].parent].first; c;
+	     c = d->nodes[c].next) {
+		if (d->nodes[c].type != BR_NODE_ELEM)
+			continue;
+		if (of_type && !sel_same_type(d, c, node))
+			continue;
+		total++;
+		if (c == node)
+			pos = total;
+	}
+	if (!pos)
+		return 0;
+	return from_end ? total - pos + 1 : pos;
+}
+
+/* an+b, odd, even.  "of S" is not supported (returns 0). */
+static int sel_nth_parse(const char *s, unsigned int len, int *a, int *b)
+{
+	unsigned int i = 0;
+	int sign = 1, num = 0, digits = 0;
+
+	while (len && is_space(s[len - 1]))
+		len--;
+	while (i < len && is_space(s[i]))
+		i++;
+	if (len - i == 3 && ci_eq_n(s + i, "odd", 3)) {
+		*a = 2;
+		*b = 1;
+		return 1;
+	}
+	if (len - i == 4 && ci_eq_n(s + i, "even", 4)) {
+		*a = 2;
+		*b = 0;
+		return 1;
+	}
+	if (i < len && (s[i] == '+' || s[i] == '-'))
+		sign = s[i++] == '-' ? -1 : 1;
+	while (i < len && s[i] >= '0' && s[i] <= '9') {
+		num = num * 10 + (s[i++] - '0');
+		digits = 1;
+	}
+	if (i < len && (s[i] == 'n' || s[i] == 'N')) {
+		*a = sign * (digits ? num : 1);
+		*b = 0;
+		i++;
+		while (i < len && is_space(s[i]))
+			i++;
+		if (i < len && (s[i] == '+' || s[i] == '-')) {
+			int bs = s[i++] == '-' ? -1 : 1, bv = 0, bd = 0;
+
+			while (i < len && is_space(s[i]))
+				i++;
+			while (i < len && s[i] >= '0' && s[i] <= '9') {
+				bv = bv * 10 + (s[i++] - '0');
+				bd = 1;
+			}
+			if (!bd)
+				return 0;
+			*b = bs * bv;
+		}
+	} else {
+		if (!digits)
+			return 0;
+		*a = 0;
+		*b = sign * num;
+	}
+	return i == len;
+}
+
+static int sel_nth_ok(int a, int b, int pos)
+{
+	if (pos <= 0)
+		return 0;
+	if (!a)
+		return pos == b;
+	return (pos - b) / a >= 0 && (pos - b) % a == 0;
+}
+
+static int sel_attr_test(struct br_doc *d, unsigned int node,
+			 const char *name, int op, const char *want,
+			 unsigned int wl, int icase)
+{
+	const char *have = br_find_attr(d, node, name);
+	unsigned int n, i;
+
+	if (!have) {
+		/* Boolean attributes the parser keeps as flags. */
+		if (!attr_present(d, node, name, text_len(name)))
+			return 0;
+		have = "";
+	}
+	if (!op)
+		return 1;
+	n = text_len(have);
+#define SEL_EQ(p, q, l) (icase ? ci_eq_n((p), (q), (l)) : same_string_n((p), (q), (l)))
+	switch (op) {
+	case '=':
+		return n == wl && SEL_EQ(have, want, wl);
+	case '^':
+		return wl && n >= wl && SEL_EQ(have, want, wl);
+	case '$':
+		return wl && n >= wl && SEL_EQ(have + n - wl, want, wl);
+	case '*':
+		if (!wl)
+			return 0;
+		for (i = 0; i + wl <= n; i++)
+			if (SEL_EQ(have + i, want, wl))
+				return 1;
+		return 0;
+	case '|':
+		return n >= wl && SEL_EQ(have, want, wl) &&
+		       (n == wl || have[wl] == '-');
+	case '~':
+		if (!wl)
+			return 0;
+		for (i = 0; i < n; ) {
+			unsigned int st;
+
+			while (i < n && is_space(have[i]))
+				i++;
+			st = i;
+			while (i < n && !is_space(have[i]))
+				i++;
+			if (i - st == wl && SEL_EQ(have + st, want, wl))
+				return 1;
+		}
+		return 0;
+	}
+#undef SEL_EQ
+	return 0;
+}
+
+static int sel_empty(struct br_doc *d, unsigned int node)
+{
+	unsigned int c;
+
+	for (c = d->nodes[node].first; c; c = d->nodes[c].next) {
+		if (d->nodes[c].type == BR_NODE_ELEM)
+			return 0;
+		if (d->nodes[c].type == BR_NODE_TEXT && d->nodes[c].text_len)
+			return 0;
+	}
+	return 1;
+}
+
+static int sel_has_desc(struct br_doc *d, unsigned int node, const char *s,
+			unsigned int len)
+{
+	unsigned int c;
+
+	for (c = d->nodes[node].first; c; c = d->nodes[c].next) {
+		if (d->nodes[c].type != BR_NODE_ELEM)
+			continue;
+		if (sel_match(d, c, s, len) || sel_has_desc(d, c, s, len))
+			return 1;
+	}
+	return 0;
+}
+
+/* :has() with an optional leading relative combinator per list item. */
+static int sel_has(struct br_doc *d, unsigned int node, const char *s,
+		   unsigned int len)
+{
+	unsigned int pos = 0, st, en, c;
+
+	while (sel_list_next(s, len, &pos, &st, &en)) {
+		char comb = s[st];
+
+		if (comb == '>' || comb == '+' || comb == '~') {
+			st++;
+			while (st < en && is_space(s[st]))
+				st++;
+		} else {
+			comb = ' ';
+		}
+		if (st >= en)
+			continue;
+		if (comb == '>') {
+			for (c = d->nodes[node].first; c; c = d->nodes[c].next)
+				if (d->nodes[c].type == BR_NODE_ELEM &&
+				    sel_match(d, c, s + st, en - st))
+					return 1;
+		} else if (comb == '+') {
+			c = sel_next_elem(d, node);
+			if (c && sel_match(d, c, s + st, en - st))
+				return 1;
+		} else if (comb == '~') {
+			for (c = sel_next_elem(d, node); c;
+			     c = sel_next_elem(d, c))
+				if (sel_match(d, c, s + st, en - st))
+					return 1;
+		} else if (sel_has_desc(d, node, s + st, en - st)) {
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static int sel_name_is(const char *name, unsigned int nl, const char *lit)
+{
+	return text_len(lit) == nl && ci_eq_n(name, lit, nl);
+}
+
+/* Pseudo-class names the engine models; anything else never matches and
+ * makes a top-level rule unsupported (see css_selector_supported()). */
+static int sel_pseudo_known(const char *name, unsigned int nl, int fn)
+{
+	static const char *const plain[] = {
+		"root", "link", "any-link", "visited", "first-child",
+		"last-child", "only-child", "first-of-type", "last-of-type",
+		"only-of-type", "empty", "checked", "disabled", "enabled",
+		"required", "optional",
+	};
+	static const char *const func[] = {
+		"not", "is", "where", "matches", "-webkit-any", "has",
+		"nth-child", "nth-last-child", "nth-of-type",
+		"nth-last-of-type",
+	};
+	unsigned int k;
+
+	if (fn) {
+		for (k = 0; k < sizeof(func) / sizeof(func[0]); k++)
+			if (sel_name_is(name, nl, func[k]))
+				return 1;
+		return 0;
+	}
+	for (k = 0; k < sizeof(plain) / sizeof(plain[0]); k++)
+		if (sel_name_is(name, nl, plain[k]))
+			return 1;
+	return 0;
+}
+
+static int sel_form_control(struct br_doc *d, unsigned int node)
+{
+	unsigned int t = d->nodes[node].tag;
+
+	return t == BR_TAG_INPUT || t == BR_TAG_BUTTON ||
+	       t == BR_TAG_SELECT || t == BR_TAG_TEXTAREA ||
+	       t == BR_TAG_OPTION;
+}
+
+static int sel_pseudo(struct br_doc *d, unsigned int node, const char *name,
+		      unsigned int nl, const char *arg, unsigned int al,
+		      int fn)
+{
+	struct br_node *n = &d->nodes[node];
+	int a, b;
+
+	if (fn) {
+		if (sel_name_is(name, nl, "not"))
+			return !sel_list_match(d, node, arg, al);
+		if (sel_name_is(name, nl, "is") ||
+		    sel_name_is(name, nl, "where") ||
+		    sel_name_is(name, nl, "matches") ||
+		    sel_name_is(name, nl, "-webkit-any"))
+			return sel_list_match(d, node, arg, al);
+		if (sel_name_is(name, nl, "has"))
+			return sel_has(d, node, arg, al);
+		if (!sel_nth_parse(arg, al, &a, &b))
+			return 0;
+		if (sel_name_is(name, nl, "nth-child"))
+			return sel_nth_ok(a, b, sel_sibling_pos(d, node, 0, 0));
+		if (sel_name_is(name, nl, "nth-last-child"))
+			return sel_nth_ok(a, b, sel_sibling_pos(d, node, 0, 1));
+		if (sel_name_is(name, nl, "nth-of-type"))
+			return sel_nth_ok(a, b, sel_sibling_pos(d, node, 1, 0));
+		if (sel_name_is(name, nl, "nth-last-of-type"))
+			return sel_nth_ok(a, b, sel_sibling_pos(d, node, 1, 1));
+		return 0;
+	}
+	if (sel_name_is(name, nl, "root"))
+		return n->tag == BR_TAG_HTML;
+	if (sel_name_is(name, nl, "link") || sel_name_is(name, nl, "any-link"))
+		/* No history state: every link is unvisited. */
+		return n->tag == BR_TAG_A && n->href_off;
+	if (sel_name_is(name, nl, "first-child"))
+		return sel_sibling_pos(d, node, 0, 0) == 1;
+	if (sel_name_is(name, nl, "last-child"))
+		return sel_sibling_pos(d, node, 0, 1) == 1;
+	if (sel_name_is(name, nl, "only-child"))
+		return sel_sibling_pos(d, node, 0, 0) == 1 &&
+		       sel_sibling_pos(d, node, 0, 1) == 1;
+	if (sel_name_is(name, nl, "first-of-type"))
+		return sel_sibling_pos(d, node, 1, 0) == 1;
+	if (sel_name_is(name, nl, "last-of-type"))
+		return sel_sibling_pos(d, node, 1, 1) == 1;
+	if (sel_name_is(name, nl, "only-of-type"))
+		return sel_sibling_pos(d, node, 1, 0) == 1 &&
+		       sel_sibling_pos(d, node, 1, 1) == 1;
+	if (sel_name_is(name, nl, "empty"))
+		return sel_empty(d, node);
+	if (sel_name_is(name, nl, "checked"))
+		return br_find_attr(d, node, "checked") != 0 ||
+		       (n->tag == BR_TAG_OPTION &&
+			br_find_attr(d, node, "selected") != 0);
+	if (sel_name_is(name, nl, "disabled"))
+		return sel_form_control(d, node) &&
+		       (n->attr_flags & BR_ATTR_DISABLED);
+	if (sel_name_is(name, nl, "enabled"))
+		return sel_form_control(d, node) &&
+		       !(n->attr_flags & BR_ATTR_DISABLED);
+	if (sel_name_is(name, nl, "required"))
+		return sel_form_control(d, node) &&
+		       br_find_attr(d, node, "required") != 0;
+	if (sel_name_is(name, nl, "optional"))
+		return sel_form_control(d, node) &&
+		       !br_find_attr(d, node, "required");
+	return 0;
+}
+
 static int compound_match(struct br_doc *d, unsigned int node, const char *s,
 			  unsigned int len)
 {
-	unsigned int i = 0;
-	int got = 0;
+	char buf[64];
+	unsigned int i = 0, bl;
 
+	if (d->nodes[node].type != BR_NODE_ELEM)
+		return 0;
 	if (i < len && s[i] == '*') {
 		i++;
-		got = 1;
-	} else if (i < len && is_ident(s[i])) {
-		char name[16];
-		unsigned int n = 0, tag;
+	} else if (i < len && (is_ident(s[i]) || s[i] == '\\')) {
+		unsigned int tag;
 
-		while (i < len && is_ident(s[i]) && n + 1 < sizeof(name))
-			name[n++] = s[i++];
-		name[n] = '\0';
-		tag = br_tag_from_name(name);
+		i = sel_ident(s, i, len, buf, 32, &bl);
+		tag = br_tag_from_name(buf);
 		if (tag == BR_TAG_UNKNOWN) {
 			const char *raw = attr_ptr(d,
 						   d->nodes[node].name_off);
 
 			if (d->nodes[node].tag != BR_TAG_UNKNOWN ||
-			    !ci_eq_n(raw, name, n) || raw[n] != '\0')
+			    !ci_eq_n(raw, buf, bl) || raw[bl] != '\0')
 				return 0;
 		} else if (tag != d->nodes[node].tag) {
 			return 0;
 		}
-		got = 1;
 	}
+	if (i >= len)
+		return i > 0;
 	while (i < len) {
-		if (s[i] == '.') {
-			unsigned int st;
-			i++;
-			st = i;
-			while (i < len && is_ident(s[i]))
-				i++;
-			if (!class_has(d, node, s + st, i - st))
-				return 0;
-			got = 1;
-		} else if (s[i] == '#') {
-			unsigned int st;
-			i++;
-			st = i;
-			while (i < len && is_ident(s[i]))
-				i++;
-			if (!id_eq(d, node, s + st, i - st))
-				return 0;
-			got = 1;
-		} else if (s[i] == '[') {
-			unsigned int st, e;
+		char c = s[i];
 
-			i++;
-			st = e = i;
-			while (e < len && s[e] != ']' && s[e] != '=' &&
-			       !is_space(s[e]))
-				e++;
-			if (e == st || !attr_present(d, node, s + st, e - st))
+		if (c == '.' || c == '#') {
+			i = sel_ident(s, i + 1, len, buf, sizeof(buf), &bl);
+			if (!bl)
 				return 0;
-			while (i < len && s[i] != ']')
-				i++;
-			if (i < len)
-				i++;
-			got = 1;
-		} else if (s[i] == ':') {
-			if (i + 5 <= len && ci_eq_n(s + i, ":root", 5) &&
-			    (i + 5 == len || !is_ident(s[i + 5]))) {
-				if (d->nodes[node].tag != BR_TAG_HTML)
-					return 0;
-				i += 5;
-				got = 1;
-			} else if (i + 5 <= len && ci_eq_n(s + i, ":link", 5) &&
-				   (i + 5 == len || !is_ident(s[i + 5]))) {
-				/* No history state: every link is unvisited. */
-				if (d->nodes[node].tag != BR_TAG_A ||
-				    !d->nodes[node].href_off)
-					return 0;
-				i += 5;
-				got = 1;
-			} else if (i + 5 <= len && ci_eq_n(s + i, ":not(", 5)) {
-				unsigned int st = i + 5, e = st;
-				int depth = 1;
+			if (c == '.' ? !class_has(d, node, buf, bl) :
+			    !id_eq(d, node, buf, bl))
+				return 0;
+		} else if (c == '[') {
+			unsigned int e = sel_skip_group(s, i, len), j = i + 1;
+			unsigned int vs = 0, vl = 0, k;
+			char name[32];
+			int op = 0, icase = 0;
 
-				while (e < len && depth) {
-					if (s[e] == '(')
-						depth++;
-					else if (s[e] == ')')
-						depth--;
-					if (depth)
-						e++;
-				}
-				if (e >= len)
-					return 0;
-				for (unsigned int z = st; z < e; z++)
-					if (s[z] == ':')
-						return 0;
-				if (compound_match(d, node, s + st, e - st))
-					return 0;
-				i = e + 1;
-				got = 1;
-			} else {
-				unsigned int sl = structural_pseudo_len(s, i,
-									len);
+			while (j < e && is_space(s[j]))
+				j++;
+			k = 0;
+			while (j < e && (is_ident(s[j]) || s[j] == ':') &&
+			       k + 1 < sizeof(name)) {
+				char ch = s[j++];
 
-				if (!sl)
-					return 0;  /* other pseudo-classes are
-						    * not modelled */
-				if (!structural_pseudo_match(d, node, s + i, sl))
-					return 0;
-				i += sl;
-				got = 1;
+				name[k++] = (ch >= 'A' && ch <= 'Z') ?
+					(char)(ch + 32) : ch;
 			}
+			name[k] = '\0';
+			if (!k)
+				return 0;
+			while (j < e && is_space(s[j]))
+				j++;
+			if (j < e && s[j] == '=') {
+				op = '=';
+				j++;
+			} else if (j + 1 < e && s[j + 1] == '=' &&
+				   (s[j] == '~' || s[j] == '|' ||
+				    s[j] == '^' || s[j] == '$' || s[j] == '*')) {
+				op = s[j];
+				j += 2;
+			}
+			if (op) {
+				while (j < e && is_space(s[j]))
+					j++;
+				if (j < e && (s[j] == '"' || s[j] == '\'')) {
+					char q = s[j++];
+
+					vs = j;
+					while (j < e && s[j] != q)
+						j++;
+					vl = j - vs;
+					j++;
+				} else {
+					vs = j;
+					while (j < e && s[j] != ']' &&
+					       !is_space(s[j]))
+						j++;
+					vl = j - vs;
+				}
+				while (j < e && is_space(s[j]))
+					j++;
+				if (j < e && (s[j] == 'i' || s[j] == 'I'))
+					icase = 1;
+			}
+			if (!sel_attr_test(d, node, name, op, s + vs, vl,
+					   icase))
+				return 0;
+			i = e;
+		} else if (c == ':') {
+			unsigned int st, nl, as = 0, al = 0;
+			int fn = 0;
+
+			if (i + 1 < len && s[i + 1] == ':')
+				return 0;       /* pseudo-element */
+			st = ++i;
+			while (i < len && is_ident(s[i]))
+				i++;
+			nl = i - st;
+			if (i < len && s[i] == '(') {
+				unsigned int e = sel_skip_group(s, i, len);
+
+				fn = 1;
+				as = i + 1;
+				al = e > as ? e - as - 1 : 0;
+				i = e;
+			}
+			if (!sel_pseudo(d, node, s + st, nl, s + as, al, fn))
+				return 0;
 		} else {
-			i++;
+			return 0;
 		}
 	}
-	return got;
+	return 1;
 }
 
+/* Split a complex selector into compounds; returns the count or -1. */
+static int sel_split(const char *s, unsigned int len, struct sel_part *p)
+{
+	unsigned int i = 0;
+	int n = 0;
+	char comb = 0;
+
+	while (i < len && is_space(s[i]))
+		i++;
+	while (i < len) {
+		unsigned int st = i;
+
+		while (i < len && !is_space(s[i]) && s[i] != '>' &&
+		       s[i] != '+' && s[i] != '~') {
+			if (s[i] == '(' || s[i] == '[')
+				i = sel_skip_group(s, i, len);
+			else if (s[i] == '\\' && i + 1 < len)
+				i += 2;
+			else
+				i++;
+		}
+		if (i == st || n == SEL_PARTS)
+			return -1;
+		p[n].st = (unsigned short)st;
+		p[n].en = (unsigned short)(i > len ? len : i);
+		p[n].comb = comb;
+		n++;
+		comb = 0;
+		while (i < len && is_space(s[i])) {
+			comb = ' ';
+			i++;
+		}
+		if (i < len && (s[i] == '>' || s[i] == '+' || s[i] == '~')) {
+			comb = s[i++];
+			while (i < len && is_space(s[i]))
+				i++;
+			if (i >= len)
+				return -1;
+		}
+	}
+	return n;
+}
+
+/* parts[k] matched at node; check parts[0..k-1] through its combinator. */
+static int sel_from(struct br_doc *d, unsigned int node, const char *s,
+		    const struct sel_part *p, int k)
+{
+	unsigned int c, pl;
+	const char *ps;
+
+	if (k == 0)
+		return 1;
+	ps = s + p[k - 1].st;
+	pl = p[k - 1].en - p[k - 1].st;
+	switch (p[k].comb) {
+	case '>':
+		c = d->nodes[node].parent;
+		return c && compound_match(d, c, ps, pl) &&
+		       sel_from(d, c, s, p, k - 1);
+	case '+':
+		c = sel_prev_elem(d, node);
+		return c && compound_match(d, c, ps, pl) &&
+		       sel_from(d, c, s, p, k - 1);
+	case '~':
+		for (c = sel_prev_elem(d, node); c; c = sel_prev_elem(d, c))
+			if (compound_match(d, c, ps, pl) &&
+			    sel_from(d, c, s, p, k - 1))
+				return 1;
+		return 0;
+	default:
+		for (c = d->nodes[node].parent; c; c = d->nodes[c].parent)
+			if (compound_match(d, c, ps, pl) &&
+			    sel_from(d, c, s, p, k - 1))
+				return 1;
+		return 0;
+	}
+}
+
+/* Match one complex selector.  right_done: the caller already matched the
+ * rightmost compound (the rule index key). */
+static int selector_match(struct br_doc *d, unsigned int node, const char *s,
+			  unsigned int len, int right_done)
+{
+	struct sel_part parts[SEL_PARTS];
+	int np = sel_split(s, len, parts);
+
+	if (np <= 0)
+		return 0;
+	if (!right_done &&
+	    !compound_match(d, node, s + parts[np - 1].st,
+			    parts[np - 1].en - parts[np - 1].st))
+		return 0;
+	return sel_from(d, node, s, parts, np - 1);
+}
+
+static int sel_match(struct br_doc *d, unsigned int node, const char *s,
+		     unsigned int len)
+{
+	return selector_match(d, node, s, len, 0);
+}
+
+/* Specificity as a*100 + b*10 + c (ids, classes/attributes/pseudo-classes,
+ * types/pseudo-elements); :is/:not/:has take their most specific argument
+ * and :where counts nothing. */
 static unsigned int selector_specificity(const char *s, unsigned int len)
 {
-	unsigned int i, spec = 0;
+	unsigned int i = 0, spec = 0, bl;
+	char buf[64];
 
-	for (i = 0; i < len; i++) {
-		if (s[i] == '#')
-			spec += 100;
-		else if (s[i] == '.' || s[i] == '[' ||
-			 (s[i] == ':' && !(i + 5 <= len &&
-				  ci_eq_n(s + i, ":root", 5))))
+	while (i < len) {
+		char c = s[i];
+
+		if (c == '#' || c == '.') {
+			spec += c == '#' ? 100 : 10;
+			i = sel_ident(s, i + 1, len, buf, sizeof(buf), &bl);
+		} else if (c == '[') {
 			spec += 10;
-		else if (i == 0 || is_space(s[i - 1]) || s[i - 1] == '>') {
-			if (is_ident(s[i]))
+			i = sel_skip_group(s, i, len);
+		} else if (c == ':') {
+			unsigned int st, nl;
+
+			if (i + 1 < len && s[i + 1] == ':') {
 				spec += 1;
+				i += 2;
+				while (i < len && is_ident(s[i]))
+					i++;
+				continue;
+			}
+			st = ++i;
+			while (i < len && is_ident(s[i]))
+				i++;
+			nl = i - st;
+			if (i < len && s[i] == '(') {
+				unsigned int e = sel_skip_group(s, i, len);
+
+				if (sel_name_is(s + st, nl, "where")) {
+					/* zero */
+				} else if (sel_name_is(s + st, nl, "not") ||
+					   sel_name_is(s + st, nl, "is") ||
+					   sel_name_is(s + st, nl, "has") ||
+					   sel_name_is(s + st, nl, "matches") ||
+					   sel_name_is(s + st, nl,
+						       "-webkit-any")) {
+					unsigned int pos = 0, as, ae, best = 0;
+					unsigned int al = e > i + 1 ?
+						e - i - 2 : 0;
+
+					while (sel_list_next(s + i + 1, al,
+							     &pos, &as, &ae)) {
+						unsigned int v =
+							selector_specificity(
+								s + i + 1 + as,
+								ae - as);
+
+						if (v > best)
+							best = v;
+					}
+					spec += best;
+				} else {
+					spec += 10;
+				}
+				i = e;
+			} else if (sel_name_is(s + st, nl, "before") ||
+				   sel_name_is(s + st, nl, "after")) {
+				spec += 1;
+			} else {
+				spec += 10;
+			}
+		} else if (is_ident(c) || c == '\\') {
+			spec += 1;
+			i = sel_ident(s, i, len, buf, sizeof(buf), &bl);
+		} else {
+			i++;
 		}
 	}
 	return spec;
 }
 
-/* Match one complex selector; returns specificity or -1. */
-static int selector_match(struct br_doc *d, unsigned int node, const char *s,
-			  unsigned int len, int right_done)
+/* Cascade filter: drop a selector the engine cannot match (user-state
+ * pseudo-classes, unknown pseudo-classes, pseudo-elements other than the
+ * ones the caller handles), so it does not waste a rule slot.  Arguments of
+ * functional pseudo-classes are not checked: an unknown pseudo-class there
+ * is simply false, which is right for :not(:hover). */
+static int css_selector_supported(const char *s, unsigned int len)
 {
-	struct {
-		unsigned int start, end;
-		int child;
-	} parts[8];
-	int np = 0;
+	struct sel_part parts[SEL_PARTS];
 	unsigned int i = 0;
-	int right;
 
+	if (sel_split(s, len, parts) <= 0)
+		return 0;
 	while (i < len) {
-		int child = 0;
-		unsigned int st, e;
+		if (s[i] == '(' || s[i] == '[') {
+			i = sel_skip_group(s, i, len);
+		} else if (s[i] == '\\') {
+			i += 2;
+		} else if (s[i] == ':') {
+			unsigned int st, nl;
+			int fn;
 
-		while (i < len && is_space(s[i]))
-			i++;
-		if (i < len && s[i] == '>') {
-			child = 1;
-			i++;
-			while (i < len && is_space(s[i]))
+			if (i + 1 < len && s[i + 1] == ':')
+				return 0;
+			st = ++i;
+			while (i < len && is_ident(s[i]))
 				i++;
-		}
-		if (i >= len)
-			break;
-		st = i;
-		while (i < len && !is_space(s[i]) && s[i] != '>')
-			i++;
-		e = i;
-		if (np < 8) {
-			parts[np].start = st;
-			parts[np].end = e;
-			parts[np].child = child;
-			np++;
-		}
-	}
-	if (!np)
-		return -1;
-	if (!right_done &&
-	    !compound_match(d, node, s + parts[np - 1].start,
-			    parts[np - 1].end - parts[np - 1].start))
-		return -1;
-	right = np - 1;
-	while (right > 0) {
-		unsigned int p = d->nodes[node].parent;
-
-		if (!p)
-			return -1;
-		if (parts[right].child) {
-			if (!compound_match(d, p, s + parts[right - 1].start,
-					    parts[right - 1].end -
-					    parts[right - 1].start))
-				return -1;
-			node = p;
+			nl = i - st;
+			fn = i < len && s[i] == '(';
+			if (!sel_pseudo_known(s + st, nl, fn))
+				return 0;
 		} else {
-			while (p && !compound_match(d, p,
-						    s + parts[right - 1].start,
-						    parts[right - 1].end -
-						    parts[right - 1].start))
-				p = d->nodes[p].parent;
-			if (!p)
-				return -1;
-			node = p;
+			i++;
 		}
-		right--;
 	}
-	return (int)selector_specificity(s, len);
+	return 1;
 }
 
 #define RULE_MATCH_MAX 512
+
+/* 0 while computing an element's style, 1/2 inside br_pseudo(). */
+static int cascade_pe;
 
 struct rule_match {
 	unsigned short idx;
@@ -6668,16 +7126,18 @@ static void rule_try(struct br_doc *d, unsigned int node, unsigned int idx)
 	const char *key = attr_ptr(d, r->key_off);
 	int spec, key_ok = 0;
 
+	if (r->pe != cascade_pe)
+		return;
 	if (key[0]) {
 		if (!compound_match(d, node, key, s_len(key)))
 			return;
 		key_ok = 1;
 	}
-	spec = (r->single && key_ok) ? (int)r->spec :
-		selector_match(d, node, attr_ptr(d, r->sel_off),
-			      s_len(attr_ptr(d, r->sel_off)), key_ok);
-	if (spec < 0)
+	if (!(r->single && key_ok) &&
+	    !selector_match(d, node, attr_ptr(d, r->sel_off),
+			    s_len(attr_ptr(d, r->sel_off)), key_ok))
 		return;
+	spec = (int)r->spec;
 	if (nrule_matches < RULE_MATCH_MAX) {
 		rule_matches[nrule_matches].idx = (unsigned short)idx;
 		rule_matches[nrule_matches].spec = (short)spec;
@@ -6953,6 +7413,9 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 	case PROP_LIST_STYLE:
 		st->list_style = (unsigned char)dcl->val;
 		break;
+	case PROP_CONTENT:
+		st->content = (unsigned short)dcl->val;
+		break;
 	case PROP_NOWRAP:
 		st->nowrap = (unsigned char)(dcl->val != 0);
 		break;
@@ -7166,7 +7629,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	short best[PROP_COUNT], best_imp[PROP_COUNT];
 	unsigned int i;
 
-	if (d->nodes[node].style_valid) {
+	if (!cascade_pe && d->nodes[node].style_valid) {
 		*out = d->nodes[node].style;
 		return;
 	}
@@ -7225,7 +7688,10 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	out->vis_hidden = out->opacity_hidden = 0;
 	out->inline_flex = 0;
 	out->overflow_hidden = 0;
-	tag = d->nodes[node].tag;
+	out->content = 0;
+	/* A pseudo-element is an anonymous inline box: none of the
+	 * element's UA defaults or presentational hints apply to it. */
+	tag = cascade_pe ? BR_TAG_SPAN : d->nodes[node].tag;
 	out->display = br_tag_is_block(tag) ? BR_DISPLAY_BLOCK :
 					      BR_DISPLAY_INLINE;
 	for (i = 0; i < PROP_COUNT; i++) {
@@ -7233,6 +7699,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 		best_imp[i] = -1;
 	}
 
+	if (!cascade_pe)
 	switch (tag) {
 	case BR_TAG_HEAD:
 	case BR_TAG_TITLE:
@@ -7334,7 +7801,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	/* Legacy bgcolor/align attributes (tables/cells/body) are
 	 * presentational hints; author CSS still wins because it is applied
 	 * below. */
-	{
+	if (!cascade_pe) {
 		unsigned short bgc;
 		const char *bga = br_find_attr(d, node, "bgcolor");
 		const char *ala = br_find_attr(d, node, "align");
@@ -7354,14 +7821,14 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	}
 
 	/* presentational <font color>: author CSS below still wins */
-	if (d->nodes[node].color_off) {
+	if (!cascade_pe && d->nodes[node].color_off) {
 		unsigned short c;
 		const char *v = attr_ptr(d, d->nodes[node].color_off);
 		if (parse_color(v, s_len(v), &c))
 			out->color = c;
 	}
 	/* SVG presentation attributes; CSS declarations still win below. */
-	if (in_svg(d, node)) {
+	if (!cascade_pe && in_svg(d, node)) {
 		const char *fa = br_find_attr(d, node, "fill");
 		const char *sa = br_find_attr(d, node, "stroke");
 		const char *wa = br_find_attr(d, node, "stroke-width");
@@ -7394,7 +7861,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 
 	/* UA behaviour for a closed <details>: only its <summary> is shown.
 	 * Author CSS below can still override this. */
-	if (tag != BR_TAG_SUMMARY && d->nodes[node].parent) {
+	if (!cascade_pe && tag != BR_TAG_SUMMARY && d->nodes[node].parent) {
 		unsigned int p = d->nodes[node].parent;
 
 		if (p < d->nnode && d->nodes[p].tag == BR_TAG_DETAILS &&
@@ -7412,7 +7879,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 			cascade_decl(out, &r->d[k], spec, best, best_imp);
 	}
 
-	if (d->nodes[node].style_off) {
+	if (!cascade_pe && d->nodes[node].style_off) {
 		struct br_decl decls[BR_DECLS];
 		unsigned int nd, k;
 		const char *v = attr_ptr(d, d->nodes[node].style_off);
@@ -7438,15 +7905,66 @@ void br_style_for(struct br_doc *d, unsigned int node,
 		out->font_px = (unsigned char)px;
 	}
 	resolve_size_units(out);
-	if (d->nodes[node].flags & BR_NODE_HIDDEN)
+	if (!cascade_pe && (d->nodes[node].flags & BR_NODE_HIDDEN))
 		out->display = BR_DISPLAY_NONE;
 	if (out->vis_hidden || out->opacity_hidden ||
 	    (out->overflow_hidden && out->height_kind == 1 &&
 	     out->height == 0))
 		out->display = BR_DISPLAY_NONE;
 
+	if (cascade_pe)
+		return;
 	d->nodes[node].style = *out;
 	d->nodes[node].style_valid = 1;
+}
+
+unsigned int br_pseudo(struct br_doc *d, unsigned int node, int pe,
+		       const struct br_style *elem, struct br_style *out,
+		       char *buf, unsigned int cap)
+{
+	struct br_node *n;
+	unsigned char chk = pe == 1 ? 1 : 4, has = (unsigned char)(chk << 1);
+	const char *c;
+	unsigned int len = 0;
+
+	if (!d || !d->npe_rules || node >= d->nnode || !cap ||
+	    (pe != 1 && pe != 2))
+		return 0;
+	n = &d->nodes[node];
+	if (n->type != BR_NODE_ELEM ||
+	    ((n->pe_state & chk) && !(n->pe_state & has)))
+		return 0;
+	cascade_pe = pe;
+	br_style_for(d, node, elem, out);
+	cascade_pe = 0;
+	if (out->content && out->display != BR_DISPLAY_NONE &&
+	    out->pos != 1 && out->pos != 2) {
+		c = attr_ptr(d, d->content_off[out->content - 1]);
+		while (*c && len + 1 < cap) {
+			if (*c == '\001') {
+				char name[32];
+				unsigned int k = 0;
+				const char *v;
+
+				c++;
+				while (*c && *c != '\002' && k + 1 < sizeof(name))
+					name[k++] = *c++;
+				name[k] = '\0';
+				if (*c == '\002')
+					c++;
+				v = br_find_attr(d, node, name);
+				while (v && *v && len + 1 < cap)
+					buf[len++] = *v++;
+				continue;
+			}
+			buf[len++] = *c++;
+		}
+	}
+	buf[len] = '\0';
+	n->pe_state |= chk;
+	if (len)
+		n->pe_state |= has;
+	return len;
 }
 
 /* ---- HTML parser ---- */
