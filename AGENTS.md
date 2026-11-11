@@ -1314,14 +1314,22 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   since the floppy needs IRQ 6.
 - **Chat client**: `ucmd_chat.c` (`chat [config-path]`, top-bar `Chat`
   button) is a native Cloudron Chat client on ngui: channel/DM sidebar with
-  unread badges, presence dots and previews; a timeline with initial-letter
-  avatars, author grouping, UTC times, day headers, reply snippets and an
-  attachments/thread/reaction line; a composer; browse/join and new-DM
-  pickers.  It talks to the Chat REST API (`/api/me`, `/api/channels`,
-  `/api/dms`, `/api/channels/public`, `/api/users`, messages with
-  `?limit=50`, `&before=` and `&after=`, POST messages with a `clientId`,
-  `/read`, `/join`, `/api/dms`) through one `struct uhttp` with a cookie
-  jar.  No WebSocket: the open conversation is polled every 2 s (5 s
+  unread badges, presence dots and previews; a timeline with profile-picture
+  avatars (initials until the picture loads, or when there is none), author
+  grouping, UTC times, day headers, reply snippets, inline image
+  attachments/link-preview images and an attachments/thread/reaction line;
+  a composer; browse/join and new-DM pickers.  It talks to the Chat REST API
+  (`/api/me`, `/api/channels`, `/api/dms`, `/api/channels/public`,
+  `/api/users`, messages with `?limit=50`, `&before=` and `&after=`, POST
+  messages with a `clientId`, `/read`, `/join`, `/api/dms`) through one
+  `struct uhttp` with a cookie jar.  Message images and avatars use the same
+  uhttp connection and cookie jar, are fetched one per main-loop pass, and
+  are decoded by the in-tree image library (PNG/JPEG/GIF first
+  frame/BMP/TGA/PNM/ICO/PAM).  They live in a 16-entry, 6 MB message-image
+  LRU plus a 64-entry avatar cache.  The fetch is capped at 4 MB and the
+  decoder at 4 MP / 12 MB of scratch.
+
+  No WebSocket: the open conversation is polled every 2 s (5 s
   unfocused), the directory every 12 s (20 s), polling waits 1 s after
   input, and errors back off 2/5/10/30 s.  An open TCP socket pauses the
   netkexec watcher (`tcp_client_count()`), so keep-alive is kept only while
@@ -1356,8 +1364,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `img_png.c`, `img_bmp.c`, `img_gif.c`, `img_jpeg.c`, `img_tga.c`,
   `img_pnm.c`, `img_file.c/h` — freestanding RGB565 decoders with an optional
   8-bit alpha plane.  The codecs are independent of the OS and ngui: they take
-  an input buffer plus a caller-provided `struct img_mem` arena, so a browser
-  can link the same objects and decode HTTP bodies.  `inflate.c/h` (DEFLATE,
+  an input buffer plus a caller-provided `struct img_mem` arena, so the browser
+  and the chat client can link the same objects and decode HTTP bodies.  `inflate.c/h` (DEFLATE,
   zlib, gzip, CRC32/Adler32) is shared with the boot pack.  Its whole-buffer
   helpers (`inflate_gzip_mem`/`_zlib_mem`/`_raw_mem`, used by `ramfs_init`
   and the image decoders) are a separate fast path: 10-bit Huffman lookup
@@ -1367,12 +1375,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   with a source/sink and progress hook) keeps the bit-at-a-time decoder.  `img_sniff()` is a
   cheap header probe; `img_decode()` returns `struct img_image`; `img_draw()`
   is a clipped, scaled (box-filter down, bilinear up) RGB565 blit with alpha
-  over a checkerboard or over the destination (for a browser).  Progressive
+  over a checkerboard or over the destination (for the browser and chat).  Progressive
   JPEG (successive approximation), EXIF orientation, ICO/CUR, PAM and
   animated GIF frames are supported as well; arithmetic JPEG/CMYK are not.
   The viewer, `ucmd_view.c`, owns a canvas window and reads its file through
   `SYS_READ_FILE`; it uses fit/1:1/zoom/pan, shows format/dimensions/size,
-  animates GIFs, and gives a clear error for unsupported variants.  Host
+  animates GIFs, and gives a clear error for unsupported variants.  The chat
+  client decodes fetched message images and avatars into a 480x320 / 32x32
+  cache and draws them with `img_draw()`.  Host
   tests: `make test-images` (`img_test.c`, corpus in `testdata/images/`,
   generator `tools/gen_img_tests.py`).
 - **Network service**: `sys_net.c/h` — the NIC and the stack stay in the
@@ -2271,8 +2281,10 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     says so), and the saved cookie in `/data/CHAT.CFG` (or
     `/share/chat.cfg` without a `/data` mount) is a bearer credential
     (persistent on `/data`, RAM-only on `/share`; concurrent chat windows
-    share the file).  No threads, reactions, polls, search,
-    attachments/images/GIFs, edits or deletes beyond what a reload shows;
+    share the file).  No threads, reactions, polls, search, edits or deletes
+    beyond what a reload shows; image attachments and link-preview images
+    render inline up to the 4 MB fetch / 4 MP decode caps (first GIF frame;
+    WebP/AVIF/SVG are not decoded), file attachments are still text-only,
     messages over 4 KB are truncated, history holds 240 messages, times are
     UTC and text is Latin-1.  Network calls block the UI for their duration.
 

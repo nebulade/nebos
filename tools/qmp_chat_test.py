@@ -285,6 +285,10 @@ def main():
         check("history loaded",
               wait_for(lambda: logged("/api/channels/c-general/messages?limit=50"),
                        30, "history"))
+        check("avatars fetched",
+              wait_for(lambda: logged("GET /api/avatars/"), 20, "avatars"))
+        check("message image fetched",
+              wait_for(lambda: logged("GET /api/attachments/a2"), 20, "image"))
         time.sleep(4.0)
         shot(s, workdir, out, "3-main")
         if not full:

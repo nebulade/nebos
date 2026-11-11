@@ -450,6 +450,17 @@
 			instead.
 		</p>
 		<p>
+			Message image attachments, link-preview images and profile
+			pictures are fetched through the same uhttp connection and
+			cookie jar, one per main-loop pass, and decoded by the in-tree
+			image library (PNG, JPEG, GIF first frame, BMP, TGA, PNM, ICO
+			and PAM).  Message images are scaled to at most 480x320 and
+			cached in a 16-entry, 6 MB LRU; avatars are 32x32 with a
+			64-entry cache and fall back to initials until they load or
+			when the account has no picture.  The fetch is capped at 4 MB
+			and the decoder at 4 MP / 12 MB of scratch.
+		</p>
+		<p>
 			There is no WebSocket: the open conversation is polled with
 			<code>GET /api/channels/:id/messages?after=&lt;newest&gt;</code> every
 			2 s (5 s while the window is unfocused) and the directory

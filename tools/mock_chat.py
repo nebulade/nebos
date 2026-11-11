@@ -5,7 +5,8 @@ Two plain-HTTP origins on the host, reachable from a QEMU slirp guest as
 10.0.2.2:
 
   chat  (default port 18080): /auth/login, /auth/callback, /auth/return,
-        /auth/logout and the /api/* routes the client uses
+        /auth/logout and the /api/* routes the client uses, including
+        /api/avatars/<uid> and /api/attachments/<id> for pictures
   login (default port 18081): /openid/auth, /openid/interaction/<uid>
         (login page with cloudron-config JSON, consent page as a bare
         auto-submit form), POST .../login and .../confirm
@@ -28,19 +29,27 @@ import argparse
 import datetime
 import json
 import secrets
+import struct
 import threading
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 LOCK = threading.Lock()
 STATE = {
     "users": {
-        "u-test": {"id": "u-test", "username": "test", "name": "Test User"},
-        "u-alice": {"id": "u-alice", "username": "alice", "name": "Alice Example"},
-        "u-bob": {"id": "u-bob", "username": "bob", "name": "Bob Böhm"},
-        "u-carol": {"id": "u-carol", "username": "carol", "name": "Carol"},
-        "u-totp": {"id": "u-totp", "username": "totp", "name": "Totp User"},
-        "u-consent": {"id": "u-consent", "username": "consent", "name": "Consent User"},
+        "u-test": {"id": "u-test", "username": "test", "name": "Test User",
+                   "picture": ""},
+        "u-alice": {"id": "u-alice", "username": "alice", "name": "Alice Example",
+                    "picture": "/api/avatars/u-alice"},
+        "u-bob": {"id": "u-bob", "username": "bob", "name": "Bob Böhm",
+                  "picture": "/api/avatars/u-bob"},
+        "u-carol": {"id": "u-carol", "username": "carol", "name": "Carol",
+                    "picture": ""},
+        "u-totp": {"id": "u-totp", "username": "totp", "name": "Totp User",
+                   "picture": ""},
+        "u-consent": {"id": "u-consent", "username": "consent",
+                      "name": "Consent User", "picture": ""},
     },
     "channels": {},         # id -> {id,name,type,members:set,description}
     "messages": {},         # channel id -> [msg]
@@ -52,6 +61,59 @@ STATE = {
 }
 SEQ = [0]
 ARGS = None
+
+
+def png_chunk(tag, data):
+    return (struct.pack(">I", len(data)) + tag + data +
+            struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff))
+
+
+def png_rgb(w, h, pixel):
+    raw = bytearray()
+    for y in range(h):
+        raw.append(0)
+        for x in range(w):
+            raw.extend(pixel(x, y))
+    return (b"\x89PNG\r\n\x1a\n" +
+            png_chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) +
+            png_chunk(b"IDAT", zlib.compress(bytes(raw), 6)) +
+            png_chunk(b"IEND", b""))
+
+
+AVATAR_PNGS = {}
+
+
+def avatar_png(uid):
+    if uid in AVATAR_PNGS:
+        return AVATAR_PNGS[uid]
+    h = sum(ord(c) for c in uid)
+    colors = [(208, 90, 90), (90, 154, 208), (90, 176, 112),
+              (192, 138, 58), (154, 106, 200), (58, 168, 168)]
+    r, g, b = colors[h % len(colors)]
+
+    def pixel(x, y):
+        # A coloured disc with a lighter centre, so the screenshot shows a
+        # real avatar rather than the initial fallback.
+        dx, dy = x - 15.5, y - 15.5
+        if dx * dx + dy * dy > 15.5 * 15.5:
+            return (32, 34, 38)
+        if 8 <= x <= 23 and 12 <= y <= 19:
+            return (245, 245, 245)
+        return (r, g, b)
+
+    AVATAR_PNGS[uid] = png_rgb(32, 32, pixel)
+    return AVATAR_PNGS[uid]
+
+
+def attachment_png():
+    def pixel(x, y):
+        if (x // 8 + y // 8) % 2:
+            return (240, 150, 40)
+        return (40, 90, 160)
+    return png_rgb(96, 64, pixel)
+
+
+ATTACHMENT_PNG = attachment_png()
 
 
 def note(line):
@@ -76,7 +138,9 @@ def add_message(cid, uid, body, client_id=None, reply_to=None, extra=None):
     msgs = STATE["messages"][cid]
     m = {"id": "m%05d" % (SEQ[0] + 1), "clientId": client_id, "channelId": cid,
          "userId": uid, "authorName": STATE["users"][uid]["name"],
-         "authorUsername": STATE["users"][uid]["username"], "body": body,
+         "authorUsername": STATE["users"][uid]["username"],
+         "authorPicture": STATE["users"][uid].get("picture", ""),
+         "body": body,
          "type": None, "parentId": None, "replyToId": reply_to, "replyTo": None,
          "createdAt": now_iso(), "deleted": False, "reactions": [],
          "attachments": [], "threadCount": 0, "readBy": [], "pinned": False}
@@ -109,10 +173,15 @@ def seed(n_general):
                 "NebOS chat timeline, because it keeps going and going with "
                 "plenty of words to test the greedy word wrapper.\nAnd a "
                 "second paragraph.", reply_to=first,
-                extra={"attachments": [{"id": "a1", "filename": "notes.txt",
-                                        "mime": "text/plain", "size": 12}],
-                       "threadCount": 2,
-                       "reactions": [{"emoji": "\U0001F44D", "count": 3}]})
+                extra={
+                    "attachments": [
+                        {"id": "a1", "filename": "notes.txt",
+                         "mime": "text/plain", "size": 12},
+                        {"id": "a2", "filename": "neb.png",
+                         "mime": "image/png", "size": len(ATTACHMENT_PNG),
+                         "url": "/api/attachments/a2"}],
+                    "threadCount": 2,
+                    "reactions": [{"emoji": "\U0001F44D", "count": 3}]})
     add_message("c-secret", "u-alice", "Private channel, only us two.")
     add_message("d-alice", "u-alice", "Hi Test, this is a direct message!")
     # test has read general up to the history; the rest is unread
@@ -136,7 +205,8 @@ def last_message(cid):
         return None
     m = msgs[-1]
     return {"id": m["id"], "body": m["body"][:160], "createdAt": m["createdAt"],
-            "userId": m["userId"], "authorName": m["authorName"], "authorPicture": ""}
+            "userId": m["userId"], "authorName": m["authorName"],
+            "authorPicture": m.get("authorPicture", "")}
 
 
 def channel_json(c, uid):
@@ -377,7 +447,7 @@ class ChatHandler(Base):
             if not uid:
                 return self.send(401, {"error": "Unauthorized"})
             if p == "/api/me":
-                return self.send(200, dict(STATE["users"][uid], email="", picture="",
+                return self.send(200, dict(STATE["users"][uid], email="",
                                            active=True))
             if p == "/api/channels":
                 return self.send(200, [channel_json(c, uid) for c in STATE["channels"].values()
@@ -391,9 +461,15 @@ class ChatHandler(Base):
                 return self.send(200, [dm_json(c, uid) for c in STATE["channels"].values()
                                        if c["type"] == "dm" and uid in c["members"]])
             if p == "/api/users":
-                return self.send(200, [dict(x, email="", picture="", active=True)
+                return self.send(200, [dict(x, email="", active=True)
                                        for x in STATE["users"].values()])
             parts = p.strip("/").split("/")
+            if len(parts) == 3 and parts[:2] == ["api", "avatars"]:
+                if parts[2] in STATE["users"]:
+                    return self.send(200, avatar_png(parts[2]), "image/png")
+            if len(parts) == 3 and parts[:2] == ["api", "attachments"]:
+                if parts[2] == "a2":
+                    return self.send(200, ATTACHMENT_PNG, "image/png")
             if len(parts) == 4 and parts[:2] == ["api", "channels"] and parts[3] == "messages":
                 c = STATE["channels"].get(parts[2])
                 if not c or uid not in c["members"]:

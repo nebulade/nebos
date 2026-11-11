@@ -369,13 +369,14 @@
 			The codecs are independent of the OS and the toolkit: each takes an
 			input buffer plus a caller-provided <code>struct img_mem</code> arena
 			and returns an RGB565 image with an optional 8-bit alpha plane. The
-			browser links the same objects and decodes HTTP bodies in memory.
+			browser and the chat client link the same objects and decode HTTP
+			bodies in memory.
 		</p>
 		<ul>
 			<li><strong>Formats.</strong> PNG, baseline and progressive JPEG, animated GIF, BMP, TGA, PNM, ICO/CUR and PAM.</li>
 			<li><strong>Drawing.</strong> <code>img_draw()</code> is a clipped, scaled RGB565 blit: box-filter downscale, bilinear upscale, alpha over a checkerboard or over the destination.</li>
 			<li><strong>Orientation.</strong> EXIF orientation is applied; arithmetic JPEG and CMYK are rejected.</li>
-			<li><strong>Cost.</strong> Downscaling runs on the CPU. The viewer caches one image; the browser keeps a display bitmap but still rescales on repaint.</li>
+			<li><strong>Cost.</strong> Downscaling runs on the CPU. The viewer caches one image; the browser keeps a display bitmap but still rescales on repaint; the chat client caches up to 480x320 message images and 32x32 avatars.</li>
 		</ul>
 	</section>
 
