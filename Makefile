@@ -68,7 +68,7 @@ EFI_LDFLAGS = -nostdlib -Wl,--subsystem,10 -Wl,-e,efi_main \
               -Wl,--image-base,0x0 -Wl,--dynamicbase \
               -Wl,--enable-reloc-section -Wl,--no-insert-timestamp
 
-.PHONY: all clean run run-smp run-floppy run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-ahci test-usb test-install run-serial floppy usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-font test-font-asan test-svg test-touchpad test-chat test-chat-e2e fonts kernel-dev kernel-net-dev rootfs
+.PHONY: all clean run run-smp run-floppy run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-ahci test-usb test-install run-serial floppy usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-font test-font-asan test-svg test-touchpad test-chat test-chat-e2e test-wifi-store fonts kernel-dev kernel-net-dev rootfs
 
 all: floppy.img usb.img final.bin root.img image.bin
 
@@ -898,17 +898,23 @@ wpa.o: wpa.c wpa.h wpa_crypto.h
 wpa_crypto.o: wpa_crypto.c wpa_crypto.h
 	$(CC) $(CFLAGS) -O2 $(SECTION_CFLAGS) -o $@ $<
 
-ucmd_wifi.o: ucmd_wifi.c ucmd_lib.h syscall.h wpa.h tls_rng.h wifi_cfg.h
+ucmd_wifi.o: ucmd_wifi.c ucmd_lib.h syscall.h wpa.h tls_rng.h wifi_store.h \
+             wifi_cfg.h
 
-ucmd_wifi.elf: ucmd_wifi.o $(WPA_OBJS) tls_rng.o tls_sha256.o ucmd.ld libc.a
+wifi_store.o: wifi_store.c wifi_store.h wifi_cfg.h ucmd_lib.h syscall.h
+	$(CC) $(CFLAGS) -Ilibc/include -o $@ $<
+
+ucmd_wifi.elf: ucmd_wifi.o wifi_store.o $(WPA_OBJS) tls_rng.o tls_sha256.o ucmd.ld libc.a
 	$(LD) -T ucmd.ld -z max-page-size=0x100 --gc-sections -nostdlib -m elf_i386 -o $@ $(filter-out ucmd.ld,$^)
 	$(OBJCOPY) --strip-all $@ $@
 
-# Top-bar network menu: NIC list, WiFi scan and the WPA2 passphrase prompt.
-ucmd_netmenu.o: ucmd_netmenu.c ucmd_lib.h syscall.h ngui.h wifi_cfg.h
+# Top-bar network menu: NIC list, WiFi scan, saved networks and the WPA2
+# passphrase prompt.
+ucmd_netmenu.o: ucmd_netmenu.c ucmd_lib.h syscall.h ngui.h wifi_store.h \
+                wifi_cfg.h
 	$(CC) $(CFLAGS) -Ilibc/include -o $@ $<
 
-ucmd_netmenu.elf: ucmd_netmenu.o ngui.o font_8x16.o $(UFONT_OBJS) ucmd.ld libc.a
+ucmd_netmenu.elf: ucmd_netmenu.o wifi_store.o ngui.o font_8x16.o $(UFONT_OBJS) ucmd.ld libc.a
 	$(LD) -T ucmd.ld -z max-page-size=0x100 --gc-sections -nostdlib -m elf_i386 -o $@ $(filter-out ucmd.ld,$^)
 	$(OBJCOPY) --strip-all $@ $@
 
@@ -917,6 +923,12 @@ wpa_test: wpa_test.c wpa.c wpa_crypto.c wpa.h wpa_crypto.h
 
 test-wpa: wpa_test
 	./wpa_test
+
+wifi_store_test: wifi_store_test.c wifi_store.c wifi_store.h wifi_cfg.h syscall.h
+	gcc -m32 -O2 -Wall -Wextra -I. -o wifi_store_test wifi_store_test.c
+
+test-wifi-store: wifi_store_test
+	./wifi_store_test
 
 ccmp_test: ccmp_test.c ccmp.c ccmp.h
 	gcc -O2 -Wall -Wextra -I. -o $@ ccmp_test.c

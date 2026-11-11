@@ -193,17 +193,29 @@
 			after reading it.
 		</p>
 		<p>
-			A successful <code>wifi connect</code> (from the CLI or the menu) also saves
-			the SSID and passphrase to <code>/data/WIFI.CFG</code> on the
-			persistent <code>NEBOSDATA</code> partition. After the boot DHCP
-			attempt and the storage scan, the <code>bootscan</code> thread spawns
-			<code>wifi autoconnect</code> when that file exists. It samples the
-			active NIC's <code>link_up()</code> state: a wired cable that is
-			physically up keeps the Ethernet path, while no wired link lets
-			WiFi associate and run DHCP. An existing WiFi link is left alone.
-			<code>wifi forget</code> removes the saved record.
-			The file is a plaintext 8.3 FAT file with the BSSID zeroed so the
-			strongest AP advertising that SSID is used.
+			A successful <code>wifi connect</code> (from the CLI or the menu) adds
+			the network to a most-recently-used list of up to
+			<code>WIFI_CFG_MAX</code> (16) SSID/passphrase records in
+			<code>/data/WIFI.CFG</code> on the persistent <code>NEBOSDATA</code>
+			partition. The network menu marks every scanned SSID that is in the
+			list as <em>saved</em>, joins it with the stored passphrase without
+			asking again, and its <em>Saved</em> view lists the records with a
+			<em>Forget</em> button each. The <code>wifi saved</code> command
+			prints the same list and <code>wifi forget [ssid]</code> removes one
+			network (or all of them without an SSID).
+		</p>
+		<p>
+			After the boot DHCP attempt and the storage scan, the
+			<code>bootscan</code> thread spawns <code>wifi autoconnect</code>
+			when that file exists. It samples the active NIC's
+			<code>link_up()</code> state: a wired cable that is physically up
+			keeps the Ethernet path, while no wired link lets WiFi scan and
+			join the strongest network present whose SSID is in the saved list,
+			trying the other saved networks found if one fails and rescanning
+			once after three seconds. An existing WiFi link is left alone. The
+			file is a plaintext 8.3 FAT file (one list header plus fixed-size
+			records, most recently used first); no BSSID is stored, so the
+			strongest AP advertising a saved SSID is used.
 		</p>
 		<div class="table-wrap">
 			<table>
@@ -465,7 +477,7 @@
 					<tr><td>WebDAV</td><td>No authentication</td><td>Anyone on the LAN can read mounts and write <code>/share</code>.</td></tr>
 					<tr><td>Chat session</td><td>Cookie saved in <code>/data/CHAT.CFG</code>, or <code>/share/chat.cfg</code> without a <code>/data</code> mount</td><td>A bearer credential on disk while <code>/data</code> is mounted, otherwise RAM until sign-out; the password is sent over unverified TLS and never stored.</td></tr>
 					<tr><td>WiFi WPA2</td><td>PSK/CCMP, handshake in ring 3</td><td>The SNonce comes from the weak TLS DRBG. The PTK/replay are kept in the kernel (<code>SYS_WIFI_SET_PTK</code>/<code>SYS_WIFI_GET_PTK</code>) and fetched by the <code>wifi __keep</code> helper by connection ID for group rekeys; no WPA3/PMF.</td></tr>
-					<tr><td>Saved WiFi credentials</td><td>Plaintext <code>/data/WIFI.CFG</code></td><td>The SSID and passphrase are stored in an 8.3 FAT file so <code>wifi autoconnect</code> can reconnect at boot; anyone who can read the disk can read the passphrase. <code>wifi forget</code> removes it.</td></tr>
+					<tr><td>Saved WiFi credentials</td><td>Plaintext <code>/data/WIFI.CFG</code></td><td>Up to 16 SSID/passphrase pairs are stored in an 8.3 FAT file (most recently used first) so <code>wifi autoconnect</code> can join any known network at boot; anyone who can read the disk can read the passphrases. <code>wifi forget [ssid]</code> and the menu's <em>Saved</em> view remove records.</td></tr>
 					<tr><td>NTP</td><td>Unauthenticated SNTP</td><td>Anyone who can answer for the server name can set the clock.</td></tr>
 					<tr><td>NIC ownership</td><td>Raw lease for packet commands; shared TCP client table</td><td>Raw commands are mutually exclusive; up to twelve processes can hold one TCP connection each.  A killed owner is force-released.</td></tr>
 					<tr><td>Kernel/user isolation</td><td>None (identity map)</td><td>A ring-3 bug can reach any mapped kernel page.</td></tr>
@@ -481,7 +493,7 @@
 			<li><code>e1000e.c</code>, <code>r8168.c</code>, <code>ne2000.c</code>, <code>asix.c</code>, <code>rndis.c</code></li>
 			<li><code>wifi.c</code>, <code>wifi_fw.c</code>, <code>iwl_mvm.c</code>, <code>iwl_dvm.c</code>, <code>iwl_trans.c</code>, <code>rtl8821au.c</code> — Intel 7265D/3165 and 6200/6300 WiFi, Realtek RTL8821AU USB WiFi</li>
 			<li><code>wpa.c</code>, <code>wpa_crypto.c</code>, <code>ucmd_wifi.c</code> — WPA2-PSK supplicant and the <code>wifi</code> command (<code>make test-wpa</code>)</li>
-			<li><code>ucmd_netmenu.c</code>, <code>wifi_cfg.h</code> — top-bar network menu and its staged WiFi connect request</li>
+			<li><code>ucmd_netmenu.c</code>, <code>wifi_cfg.h</code>, <code>wifi_store.c/h</code> — top-bar network menu, staged WiFi connect request and the saved-network list</li>
 			<li><code>net.c</code>, <code>net.h</code> — ARP cache/ICMP/UDP/IP</li>
 			<li><code>netcore.c</code>, <code>netcore.h</code> — shared receive pump and IRQ helpers</li>
 			<li><code>dhcp.c</code>, <code>dns.c</code>, <code>ntp.c</code></li>

@@ -3,9 +3,11 @@
  * Lists the NICs the kernel reports as present (Ethernet, USB Ethernet,
  * RNDIS tethering) and the WiFi networks from a scan.  Selecting a wired or
  * USB device makes it the active netdev and runs DHCP; selecting a WiFi
- * network asks for the WPA2 passphrase when needed, then starts the existing
+ * network joins it with the passphrase saved in /data/WIFI.CFG when one is
+ * known, otherwise it asks for the WPA2 passphrase, then starts the existing
  * `wifi` supplicant with a staged /share/netmenu.wifi request (the SYS_SPAWN
- * argument limit is too small for an SSID plus a long passphrase).  The
+ * argument limit is too small for an SSID plus a long passphrase).  A Saved
+ * view lists the known networks and forgets individual entries.  The
  * supplicant itself runs DHCP once the data port opens.
  *
  * A small ngui canvas window; the WM places it under the network icon and
@@ -13,7 +15,7 @@
 
 #include "ucmd_lib.h"
 #include "ngui.h"
-#include "wifi_cfg.h"
+#include "wifi_store.h"
 
 #define MAX_DEVS 8
 #define MAX_BSS  32
@@ -27,25 +29,33 @@
 #define ID_PASS_CANCEL   5
 #define ID_CONN_CANCEL   6
 #define ID_PASS          7
+#define ID_SAVED         8
+#define ID_SAVED_BACK    9
 #define ID_DEV_BASE      100
 #define ID_BSS_BASE      200
+#define ID_SAVED_BASE    300
 
 #define ACT_REFRESH    (1u << 0)
 #define ACT_SCAN       (1u << 1)
 #define ACT_DISCONNECT (1u << 2)
 #define ACT_BACK       (1u << 3)
 #define ACT_CONNECT    (1u << 4)
+#define ACT_SAVED      (1u << 5)
+#define ACT_FORGET     (1u << 6)
 
-enum { VIEW_MAIN, VIEW_PASS, VIEW_CONNECT };
+enum { VIEW_MAIN, VIEW_PASS, VIEW_CONNECT, VIEW_SAVED };
 
 static struct ngui ui;
 static struct ngui_input pass_in;
 static struct ngui_scroll wifi_scroll;
+static struct ngui_scroll saved_scroll;
 
 static struct sys_netdev devs[MAX_DEVS];
 static int ndev;
 static struct sys_wifi_bss bss[MAX_BSS];
 static int nbss;
+static struct wifi_cfg saved[WIFI_CFG_MAX];
+static int nsaved;
 static struct sys_wifi_status wst;
 static struct sys_netinfo net;
 static int net_present;
@@ -71,6 +81,7 @@ static unsigned int status_until;
 static unsigned int actions;
 static int action_dev = -1;
 static int action_bss = -1;
+static int action_saved = -1;
 
 static void draw(void);
 static void paint_frame(void);
@@ -153,6 +164,29 @@ static void ssid_name(const struct sys_wifi_bss *b, char out[33])
 		out[7] = ')';
 		out[8] = '\0';
 	}
+}
+
+static void cfg_ssid_name(const struct wifi_cfg *c, char out[33])
+{
+	unsigned int i, n = c->ssid_len;
+
+	if (n > 32)
+		n = 32;
+	for (i = 0; i < n; i++)
+		out[i] = (char)c->ssid[i];
+	out[n] = '\0';
+}
+
+static void load_saved(void)
+{
+	int n = wifi_store_load(saved, WIFI_CFG_MAX);
+
+	nsaved = n > 0 ? n : 0;
+}
+
+static int bss_saved(const struct sys_wifi_bss *b)
+{
+	return wifi_store_find(saved, nsaved, b->ssid, b->ssid_len);
 }
 
 static const char *security_name(unsigned int s)
@@ -457,6 +491,7 @@ static void poll_connect(void)
 	if (!u_alive((unsigned int)connect_pid)) {
 		connect_pid = -1;
 		load_status();
+		load_saved();
 		if (wst.state >= SYS_WIFI_ST_LINK) {
 			int have_ip = 0;
 
@@ -529,6 +564,20 @@ static void select_bss(int i)
 		return;
 	}
 	if (bss[i].security == SYS_WIFI_SEC_PSK) {
+		int si = bss_saved(&bss[i]);
+
+		if (si >= 0 && saved[si].pass_len > 0) {
+			char pass[65];
+			unsigned int j;
+
+			for (j = 0; j < saved[si].pass_len; j++)
+				pass[j] = saved[si].pass[j];
+			pass[saved[si].pass_len] = '\0';
+			start_connect(pass);
+			for (j = 0; j < sizeof(pass); j++)
+				((volatile char *)pass)[j] = 0;
+			return;
+		}
 		ngui_input_set(&pass_in, "");
 		pass_in.secret = 1;
 		pass_in.placeholder = "WPA2 passphrase";
@@ -544,11 +593,12 @@ static void select_bss(int i)
 static void handle_actions(void)
 {
 	unsigned int a = actions;
-	int di = action_dev, bi = action_bss;
+	int di = action_dev, bi = action_bss, fi = action_saved;
 
 	actions = 0;
 	action_dev = -1;
 	action_bss = -1;
+	action_saved = -1;
 
 	if (a & ACT_BACK) {
 		if (view == VIEW_CONNECT)
@@ -557,6 +607,28 @@ static void handle_actions(void)
 			view = VIEW_MAIN;
 			set_status("", 0);
 		}
+		return;
+	}
+	if (a & ACT_SAVED) {
+		load_saved();
+		saved_scroll.offset = 0;
+		view = VIEW_SAVED;
+		set_status("", 0);
+		ngui_invalidate(&ui);
+		return;
+	}
+	if (a & ACT_FORGET) {
+		if (fi >= 0 && fi < nsaved) {
+			if (wifi_store_forget(saved[fi].ssid,
+					      saved[fi].ssid_len) > 0) {
+				load_saved();
+				saved_scroll.offset = 0;
+				set_status("Saved network removed", 0);
+			} else {
+				set_status("Could not remove the saved network", 1);
+			}
+		}
+		ngui_invalidate(&ui);
 		return;
 	}
 	if (a & ACT_CONNECT) {
@@ -683,6 +755,8 @@ static void draw_wifi_list(struct ngui_rect area)
 		ssid_name(b, ssid);
 		sput(label, ssid);
 		sput(shortcut, security_name(b->security));
+		if (bss_saved(b) >= 0)
+			sput(shortcut + slen(shortcut), " saved");
 		clicked = ngui_menu_item_utf8(&ui, ID_BSS_BASE + i, rr, label,
 					 shortcut, bss_is_active(b));
 
@@ -797,6 +871,14 @@ static void draw_main(void)
 	rb.x = r.x + r.w - 96;
 	rb.w = 96;
 	rb.h = 22;
+	if (nsaved > 0) {
+		struct ngui_rect sb = rb;
+
+		sb.x = rb.x - 68;
+		sb.w = 64;
+		if (ngui_button(&ui, ID_SAVED, sb, "Saved"))
+			actions |= ACT_SAVED;
+	}
 	if (wifi_present) {
 		if (wst.state >= SYS_WIFI_ST_ASSOC) {
 			if (ngui_button(&ui, ID_DISCONNECT, rb, "Disconnect"))
@@ -924,6 +1006,65 @@ static void draw_connect(void)
 		actions |= ACT_BACK;
 }
 
+static void draw_saved(void)
+{
+	struct ngui_rect body = { 10, 10, ui.w - 20, ui.h - 40 };
+	struct ngui_rect r, b, row, bt;
+	char line[96], *p;
+	int i;
+
+	r = ngui_cut_top(&body, 24);
+	ngui_text(&ui, r.x, r.y, "Saved WiFi networks", ui.theme.text);
+	body.y += 4;
+	body.h -= 4;
+	body.h -= 34;                 /* room for the Back button */
+
+	if (!nsaved) {
+		ngui_text(&ui, body.x + 2, body.y + 4,
+			  "No saved networks", ui.theme.text_dim);
+	} else {
+		saved_scroll.content_h = nsaved * 28;
+		ngui_scroll_begin(&ui, body, &saved_scroll);
+		ngui_scroll_wheel(&ui, body, &saved_scroll);
+		ngui_scroll_keys(&ui, &saved_scroll);
+		for (i = 0; i < nsaved; i++) {
+			char ssid[33];
+
+			row.x = body.x;
+			row.y = body.y - saved_scroll.offset + i * 28;
+			row.w = body.w - 16;
+			row.h = 26;
+			if (row.y + row.h <= body.y ||
+			    row.y >= body.y + body.h)
+				continue;
+			cfg_ssid_name(&saved[i], ssid);
+			bt = row;
+			bt.x = row.x + row.w - 64;
+			bt.w = 60;
+			bt.h = 22;
+			row.w -= 70;
+			p = sput(line, ssid);
+			p = sput(p, saved[i].pass_len ? "   WPA2" : "   open");
+			*p = '\0';
+			ngui_text_ellipsis_utf8(&ui, row, row.x, row.y + 3,
+						line, ui.theme.text);
+			if (ngui_button(&ui, ID_SAVED_BASE + i, bt,
+					"Forget")) {
+				action_saved = i;
+				actions |= ACT_FORGET;
+			}
+		}
+		ngui_scroll_end(&ui, body, &saved_scroll);
+	}
+
+	b.x = body.x;
+	b.y = body.y + body.h + 6;
+	b.w = 100;
+	b.h = 24;
+	if (ngui_button(&ui, ID_SAVED_BACK, b, "Back"))
+		actions |= ACT_BACK;
+}
+
 static void draw(void)
 {
 	ngui_fill_rect(&ui, (struct ngui_rect){ 0, 0, ui.w, ui.h },
@@ -932,6 +1073,8 @@ static void draw(void)
 		draw_pass();
 	else if (view == VIEW_CONNECT)
 		draw_connect();
+	else if (view == VIEW_SAVED)
+		draw_saved();
 	else
 		draw_main();
 	if (view != VIEW_PASS && view != VIEW_CONNECT)
@@ -947,6 +1090,7 @@ static void paint_frame(void)
 	actions = 0;
 	action_dev = -1;
 	action_bss = -1;
+	action_saved = -1;
 }
 
 void _start(const char *arg)
@@ -968,6 +1112,7 @@ void _start(const char *arg)
 
 	load_devices();
 	load_status();
+	load_saved();
 	if (wifi_present && wst.state != SYS_WIFI_ST_DOWN &&
 	    wst.state < SYS_WIFI_ST_ASSOC) {
 		start_scan();
@@ -1005,6 +1150,9 @@ void _start(const char *arg)
 				set_status("", 0);
 			} else if (view == VIEW_CONNECT) {
 				cancel_connect();
+			} else if (view == VIEW_SAVED) {
+				view = VIEW_MAIN;
+				set_status("", 0);
 			} else if (ui.focus == 0) {
 				break;
 			}

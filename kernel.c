@@ -368,9 +368,10 @@ static int net_restore_boot_config(void)
 	return dns[0] || dns[1] || dns[2] || dns[3];
 }
 
-/* Saved WiFi credentials on the writable /data volume: let the normal
- * supplicant reconnect in the background.  It leaves a wired link that is
- * physically up alone, and a missing /data or wifi helper is harmless. */
+/* Saved WiFi networks on the writable /data volume: let the normal
+ * supplicant scan and join any known network in the background.  It leaves a
+ * wired link that is physically up alone, and a missing /data or wifi helper
+ * is harmless. */
 static void boot_wifi_autoconnect(void)
 {
 	unsigned int sz = 0;

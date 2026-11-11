@@ -84,6 +84,7 @@ make test-font-asan  # ASan/UBSan variant
 make test-svg   # host tests for the inline-SVG rasterizer (ASan/UBSan)
 make test-touchpad  # host tests for the contact gesture engine
 make test-wpa   # host tests for the WPA2-PSK supplicant (SHA-1/PBKDF2/PRF/AES, 4-way)
+make test-wifi-store  # host tests for the saved-network list file
 make test-chat  # host tests: JSON parser, cookie jar, chat login parsers (ASan)
 make test-chat-e2e  # QEMU + tools/mock_chat.py chat end-to-end (CHAT_E2E=--totp...)
 make compat-serve  # serve the browser A/B ladder on port 8000
@@ -629,7 +630,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   failure.  The top-bar network icon opens `ucmd_netmenu.c`, which lists every
   present driver through `SYS_NET_DEVLIST` (111), selects one through
   `SYS_NET_SELECT` (112) and runs DHCP; the same window lists scanned WiFi
-  networks and asks for the WPA2 passphrase.  Hidden SSIDs are omitted, and
+  networks, marks the ones in `/data/WIFI.CFG` as saved, joins them with the
+  stored passphrase, and has a Saved view that forgets individual networks.
+  Hidden SSIDs are omitted, and
   BSSIDs that share an SSID/security collapse to the strongest entry (the
   active BSSID wins while connected).  `wifi.c` (the Intel
   7265D/3165 netdev, see the WiFi bullet) is
@@ -707,27 +710,37 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   7265D-29 firmware does not use correctly installed `ADD_STA_KEY` keys for
   RX even though TX (which embeds the TK in `TX_CMD`) works; there is no
   software replay window yet.
-  The firmware is loaded on the first `wifi` command, not at boot.
+  The firmware is loaded on first use (`wifi` or the boot autoconnect
+  helper), not during kernel init.
   `netdev_shutdown()` always calls `wifi_shutdown()` before a kexec (the RX
   ring would keep writing into reused pages).  The ring-3 side is
   `ucmd_wifi.c` (`wifi`, `wifi up|scan|connect <ssid> [pass]|disconnect`,
   `wifi connectfile <path>` for the network menu's staged SSID/pass/BSSID
-  record, `wifi autoconnect` for the boot helper and `wifi forget`),
+  record, `wifi saved` to list the saved networks, `wifi autoconnect` for the
+  boot helper and `wifi forget [ssid]`),
   `wpa.c/h` (4-way + group handshake, key descriptor v2) and
   `wpa_crypto.c/h` (SHA-1, HMAC, PBKDF2, PRF, AES-128, RFC 3394 unwrap; host
   test `make test-wpa`).  After the handshake `wifi connect` installs the
   TK/GTK, calls `SYS_WIFI_AUTHORIZE` (data port open + `netdev_select
   ("wifi")`), runs DHCP and leaves `wifi __keep` running for group rekeys.
-  A successful menu/CLI connect also writes the SSID and passphrase to
-  `/data/WIFI.CFG` (8.3, plaintext, BSSID zeroed so a mesh/repeater AP works);
-  after the storage scan and the boot DHCP attempt the `bootscan` thread spawns
+  A successful menu/CLI connect stores the SSID and passphrase through
+  `wifi_store.c/h` in `/data/WIFI.CFG` (8.3, plaintext), a
+  most-recently-used list of up to `WIFI_CFG_MAX` (16) fixed records behind
+  a list header; the old one-record file is still read.  Re-connecting a
+  known SSID replaces its record and moves it to the front, and a full list
+  drops the least recently used network.  Each record leaves the BSSID zero
+  so a mesh/repeater AP with the same SSID still works.  After the storage
+  scan and the boot DHCP attempt the `bootscan` thread spawns
   `/ramfs/bin/wifi autoconnect` when that file exists.  Autoconnect leaves a
-  wired link that is physically up alone and only tries WiFi when no wired
-  link is present; an already-linked WiFi card is also left alone.  `/data`
-  is the persistent FAT volume from the installer.
-  `wifi forget` removes the saved record.  A FAT read may write a final
-  partial sector past the requested length, so the credential reader keeps
-  512 bytes of slack on the stack.
+  wired link that is physically up alone, and an already-linked WiFi card
+  too.  Otherwise it scans once and joins the strongest network present whose
+  SSID is in the saved list, moves on to the other saved networks found if
+  one fails, and rescans after three seconds for a second pass.  `/data` is
+  the persistent FAT volume from the installer.  `wifi forget` without an
+  SSID removes the whole list, `wifi forget <ssid>` one record; the network
+  menu marks saved SSIDs and its Saved view forgets them individually.  A FAT
+  read may write a final partial sector past the requested length, so the
+  credential reader keeps 512 bytes of slack on the stack.
   The helper's PTK and EAPOL replay counter are kept in the kernel
   (`SYS_WIFI_SET_PTK`/`SYS_WIFI_GET_PTK`) and fetched by connection ID, so
   the 64-byte `SYS_SPAWN` argument limit cannot truncate the rekey state.
@@ -1934,11 +1947,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    with `--gc-sections`; the current full pack with the UI fonts, both
    WiFi firmwares (7265D 1,036,312 bytes, ~442 KiB gzip; 6000 454,608 bytes,
    ~204 KiB gzip), the RTL8821A firmware and tables (31,898 + 11,668
-   bytes) and `install/kernel.bin` is ~1.75 MiB gzip (1,832,893
-   bytes, ~264 KB under the cap), inflating to ~3.6 MB, which adds about
+   bytes) and `install/kernel.bin` is ~1.75 MiB gzip (~260 KB under the
+   cap), inflating to ~3.6 MB, which adds about
    half a second to the boot; the floppy lite pack is ~930 KiB gzip and
    deliberately omits the firmware and `install/kernel.bin`.  `libdeflate-gzip -12` is still preferred.  Over
-   115200 serial a raw `cmds-dev` pack (2.6 MB) now takes about three
+   115200 serial a raw `cmds-dev` pack (3.5 MiB) now takes about four
    minutes; use `net-cmds`.
 9. SMP is **ACPI/MADT only**: no Intel MP-table fallback, so a Pentium II SMP
     board that exposes only MP tables stays UP (deliberate; there is no test
@@ -2290,8 +2303,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     netmenu instances (e.g. one launched from a terminal) would overwrite
     each other.  The `wifi` helper is asynchronous: closing the menu does not
     cancel a connection attempt.  Saved credentials live in plaintext
-    `/data/WIFI.CFG` (8.3), hold one network, and are retried at boot; use
-    `wifi forget` to remove them.  There is no menu button for forgetting yet.
+    `/data/WIFI.CFG` (8.3), hold up to 16 networks, and are retried at boot;
+    `wifi saved` lists them, `wifi forget [ssid]` removes one and the menu's
+    Saved view has a Forget button per network.  A network saved with a wrong
+    passphrase is tried again at every boot until it is forgotten (Saved view
+    or `wifi forget <ssid>`) and joined again with the correct passphrase.
 
 37. `/data` limits: the data partition is a plain FAT volume, so file names
     are 8.3 until `fat.c` gains LFN write support; there is no fsck, resize or
