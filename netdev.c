@@ -11,6 +11,7 @@
 #include "rndis.h"
 #include "tcp.h"
 #include "wifi.h"
+#include "wifi_fw.h"
 static const struct netdev *const netdev_drivers[] = {
 	/* e1000e is the active test NIC; the ASIX is kept as the management
 	 * link by netdev_mgmt() even while e1000e is active. */
@@ -219,13 +220,23 @@ int netdev_select(const char *name)
 	return -1;
 }
 
+const char *netdev_chip(const struct netdev *nd)
+{
+	if (nd == &wifi_netdev) {
+		const char *c = wififw_chip_name();
+
+		return c[0] != 'n' ? c : nd->chip;    /* "none" */
+	}
+	return nd->chip;
+}
+
 static void print_netdev(const char *label, const struct netdev *nd)
 {
 	io_putstr("netdev: ");
 	io_putstr(label);
 	io_putstr(nd->name);
 	io_putstr(" (");
-	io_putstr(nd->chip);
+	io_putstr(netdev_chip(nd));
 	io_putstr(")\n");
 }
 

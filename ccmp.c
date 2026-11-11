@@ -175,17 +175,69 @@ static int ccm_decrypt(const unsigned char key[16],
 	return 0;
 }
 
-int ccmp_rx_decrypt(unsigned char *f, unsigned int len, unsigned int hdr,
-		    const unsigned char key[16])
+/* RFC 3610 CCM encryption (L=2, M=8): CBC-MAC over the plaintext, then CTR
+ * in place; the 8-byte tag is written to data + clen. */
+static void ccm_encrypt(const unsigned char key[16],
+			const unsigned char nonce[13],
+			const unsigned char *aad, unsigned int alen,
+			unsigned char *data, unsigned int clen)
 {
-	unsigned char nonce[13], aad[30];
-	unsigned int clen, aad_len, fc, seq;
+	unsigned char rk[176], b0[16], x[16], a[16], s[16], blk[16];
+	unsigned int i, j, n, take;
 
-	if (hdr != 24 && hdr != 26)
-		return -1;                     /* no A4 frames in this driver */
-	if (len < hdr + 16)
-		return -1;
-	clen = len - hdr - 16;                 /* minus CCMP header and MIC */
+	aes_setkey(rk, key);
+	b0[0] = 0x59;
+	cpy(b0 + 1, nonce, 13);
+	b0[14] = (unsigned char)(clen >> 8);
+	b0[15] = (unsigned char)clen;
+	aes_encrypt(rk, b0, x);
+
+	zero(blk, 16);
+	blk[0] = (unsigned char)(alen >> 8);
+	blk[1] = (unsigned char)alen;
+	n = alen < 14 ? alen : 14;
+	cpy(blk + 2, aad, n);
+	xorb(blk, x, 16);
+	aes_encrypt(rk, blk, x);
+	for (i = n; i < alen; i += take) {
+		take = alen - i < 16 ? alen - i : 16;
+		zero(blk, 16);
+		cpy(blk, aad + i, take);
+		xorb(blk, x, 16);
+		aes_encrypt(rk, blk, x);
+	}
+
+	for (i = 0; i < clen; i += 16) {
+		take = clen - i < 16 ? clen - i : 16;
+		zero(blk, 16);
+		cpy(blk, data + i, take);
+		xorb(blk, x, 16);
+		aes_encrypt(rk, blk, x);
+
+		a[0] = 1;
+		cpy(a + 1, nonce, 13);
+		a[14] = (unsigned char)((i / 16 + 1) >> 8);
+		a[15] = (unsigned char)(i / 16 + 1);
+		aes_encrypt(rk, a, s);
+		for (j = 0; j < take; j++)
+			data[i + j] ^= s[j];
+	}
+
+	a[0] = 1;
+	cpy(a + 1, nonce, 13);
+	a[14] = 0;
+	a[15] = 0;
+	aes_encrypt(rk, a, s);
+	for (j = 0; j < 8; j++)
+		data[clen + j] = x[j] ^ s[j];
+}
+
+/* AAD and nonce of one CCMP MPDU (IEEE 802.11-2016 12.5.3.3.3/4). */
+static unsigned int ccmp_aad_nonce(const unsigned char *f, unsigned int hdr,
+				   unsigned char aad[30],
+				   unsigned char nonce[13])
+{
+	unsigned int aad_len, fc, seq;
 
 	/* AAD: FC (mute Retry/PwrMgmt/MoreData, force Protected), A1, A2,
 	 * A3, SC (sequence number zeroed, fragment kept).  The 2-byte
@@ -220,7 +272,36 @@ int ccmp_rx_decrypt(unsigned char *f, unsigned int len, unsigned int hdr,
 	nonce[10] = f[hdr + 4];                /* PN2 */
 	nonce[11] = f[hdr + 1];                /* PN1 */
 	nonce[12] = f[hdr + 0];                /* PN0 */
+	return aad_len;
+}
 
+int ccmp_rx_decrypt(unsigned char *f, unsigned int len, unsigned int hdr,
+		    const unsigned char key[16])
+{
+	unsigned char nonce[13], aad[30];
+	unsigned int clen, aad_len;
+
+	if (hdr != 24 && hdr != 26)
+		return -1;                     /* no A4 frames in this driver */
+	if (len < hdr + 16)
+		return -1;
+	clen = len - hdr - 16;                 /* minus CCMP header and MIC */
+	aad_len = ccmp_aad_nonce(f, hdr, aad, nonce);
 	return ccm_decrypt(key, nonce, aad, aad_len, f + hdr + 8, clen,
 			   f + len - 8);
+}
+
+int ccmp_tx_encrypt(unsigned char *f, unsigned int len, unsigned int hdr,
+		    const unsigned char key[16])
+{
+	unsigned char nonce[13], aad[30];
+	unsigned int aad_len;
+
+	if (hdr != 24 && hdr != 26)
+		return -1;
+	if (len < hdr + 8)
+		return -1;
+	aad_len = ccmp_aad_nonce(f, hdr, aad, nonce);
+	ccm_encrypt(key, nonce, aad, aad_len, f + hdr + 8, len - hdr - 8);
+	return 0;
 }

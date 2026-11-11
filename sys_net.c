@@ -132,8 +132,12 @@ int sys_net_info(struct sys_netinfo *out)
 	net_get_dns(out->dns);
 	for (i = 0; nd->name[i] && i + 1 < sizeof(out->name); i++)
 		out->name[i] = nd->name[i];
-	for (i = 0; nd->chip[i] && i + 1 < sizeof(out->chip); i++)
-		out->chip[i] = nd->chip[i];
+	{
+		const char *chip = netdev_chip(nd);
+
+		for (i = 0; chip[i] && i + 1 < sizeof(out->chip); i++)
+			out->chip[i] = chip[i];
+	}
 	out->link = (unsigned int)netdev_link(nd);
 	return 1;
 }
@@ -167,7 +171,7 @@ int sys_net_devlist(struct sys_netdev *out, unsigned int max)
 		for (j = 0; j < sizeof(out[n]); j++)
 			((unsigned char *)&out[n])[j] = 0;
 		nd_copy_name(out[n].name, sizeof(out[n].name), nd->name);
-		nd_copy_name(out[n].chip, sizeof(out[n].chip), nd->chip);
+		nd_copy_name(out[n].chip, sizeof(out[n].chip), netdev_chip(nd));
 		out[n].kind = nd_kind(nd);
 		out[n].active = (nd == act);
 		out[n].link = (unsigned int)(nd == act ? netdev_link(nd) :

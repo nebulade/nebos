@@ -1,5 +1,6 @@
-/* Host vectors for the software CCMP RX helper (ccmp.c):
- * FIPS-197 AES-128 and RFC 3610 CCM packet vector #1. */
+/* Host vectors for the software CCMP helpers (ccmp.c): FIPS-197 AES-128,
+ * RFC 3610 CCM packet vector #1 and the 802.11 CCMP MPDU vector, in both
+ * directions (RX decrypt, TX encrypt for the RTL8821AU). */
 #include <stdio.h>
 #include <string.h>
 
@@ -122,6 +123,37 @@ int main(void)
 			failed = 1;
 		} else {
 			printf("ok   ccmp rx bad tag\n");
+		}
+
+		/* TX: header + CCMP header + plaintext must encrypt to the
+		 * same MPDU, MIC included. */
+		memcpy(frame, enc, 32);
+		memcpy(frame + 32, plain, sizeof(plain));
+		if (ccmp_tx_encrypt(frame, 32 + sizeof(plain), 24, tk) < 0 ||
+		    memcmp(frame, enc, sizeof(enc))) {
+			printf("FAIL ccmp tx vector\n");
+			failed = 1;
+		} else {
+			printf("ok   ccmp tx vector\n");
+		}
+	}
+
+	/* RFC 3610 vector #1 through the encrypt direction. */
+	{
+		unsigned char kk[16], nn[13], aa[8], buf[31], want[31];
+
+		unhex("c0c1c2c3c4c5c6c7c8c9cacbcccdcecf", kk, 16);
+		unhex("00000003020100a0a1a2a3a4a5", nn, 13);
+		unhex("0001020304050607", aa, 8);
+		unhex("08090a0b0c0d0e0f101112131415161718191a1b1c1d1e", buf, 23);
+		unhex("588c979a61c663d2f066d0c2c0f989806d5f6b61dac384"
+		      "17e8d12cfdf926e0", want, 31);
+		ccm_encrypt(kk, nn, aa, 8, buf, 23);
+		if (memcmp(buf, want, 31)) {
+			printf("FAIL ccm encrypt\n");
+			failed = 1;
+		} else {
+			printf("ok   ccm encrypt\n");
 		}
 	}
 

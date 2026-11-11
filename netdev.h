@@ -82,6 +82,10 @@ int  netdev_in_use(void);
 unsigned int netdev_owner(void);
 void netdev_release_all(void);
 
+/* Chip name for display: the WiFi netdev reports the device behind it
+ * (Intel card or RTL8821AU stick) instead of its static string. */
+const char *netdev_chip(const struct netdev *nd);
+
 /* Fill the active NIC's MAC; -1 (and a zero MAC) when there is no NIC. */
 int netdev_get_mac(unsigned char mac[6]);
 

@@ -1,5 +1,5 @@
 /* Intel 6200/6300 (iwlwifi "6000" family) firmware layer ("dvm"): see
- * iwl_dvm.c.  Same entry points as iwl_mvm.h; iwl_fw.c picks one of the two
+ * iwl_dvm.c.  Same entry points as iwl_mvm.h; wifi_fw.c picks one of them
  * by the probed device family.
  *
  * One BSS RXON context: the AP station is ID 0 (IWL_AP_ID), the broadcast

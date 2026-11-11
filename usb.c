@@ -105,7 +105,7 @@ static unsigned int generation;
 static unsigned int next_addr[USB_MAX_CTRL];
 static const struct usb_hcd_ops *slot_ops[USB_HCD_INT_SLOTS];
 static usb_probe_fn current_probe;
-#define USB_MAX_DEVICE_PROBES 4
+#define USB_MAX_DEVICE_PROBES 6
 static usb_device_probe_fn device_probes[USB_MAX_DEVICE_PROBES];
 static unsigned int n_device_probes;
 static int print_devices;

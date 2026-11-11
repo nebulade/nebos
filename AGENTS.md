@@ -107,7 +107,11 @@ make clean
   `firmware/iwlwifi-6000-4.ucode` (ThinkPad X201) are decompressed from the
   host's linux-firmware (`WIFI_FW_7265D` / `WIFI_FW_6000` override the
   search; `zstd` needed for `.zst`).  A missing file only prints a note and
-  leaves that card without firmware.
+  leaves that card without firmware.  The Realtek RTL8821AU stick needs
+  `firmware/rtw8821a_fw.bin` (linux-firmware `rtw88/`, `WIFI_FW_8821A`
+  overrides) and `firmware/rtl8821a.tbl`, which the host tool `mkrtwtbl`
+  builds from the vendored Linux tables in `third_party/rtw88/`
+  (BSD-3-Clause option of rtw88's dual license).
 - `root.img` is a second FAT12 floppy holding the disk fallback copies of the
   browser/gallery (`BROWSER`, `GALLERY`) and its `DEMO.HTM`/`JS.HTM` test
   pages plus `PIC.BMP`, and a few test files; it requires `mtools` to build.
@@ -708,8 +712,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   the `iwl:`/`wifi:` trail.
 - **WiFi (Intel 6200/6300, the ThinkPad X201)**: the same transport and
   `wifi.c` drive the 6000 family through `iwl_dvm.c/h` (Linux iwldvm,
-  `iwlwifi-6000-4.ucode`, API 4).  `iwl_fw.c/h` dispatches every firmware
-  call to `iwl_mvm.c` or `iwl_dvm.c` by the probed family (`iwl_is_dvm()`).
+  `iwlwifi-6000-4.ucode`, API 4).  `wifi_fw.c/h` (formerly `iwl_fw.c`)
+  dispatches every firmware call to `iwl_mvm.c`, `iwl_dvm.c` or the
+  Realtek USB driver `rtl8821au.c`; the backend is picked when the radio
+  comes up (a plugged-in RTL8821AU wins, otherwise the PCI family,
+  `iwl_is_dvm()`) and stays fixed until `wififw_down()`.
   `iwl_trans.c` keeps per-family parameters in `struct iwl_family`
   (`fam_7000`/`fam_6000`): the 6000 family has 20 scheduler queues, the
   command queue on 4 (FIFO 7), 4-byte command headers, a byte-count table in
@@ -761,6 +768,43 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   they were executing.  It runs with interrupts off, resets `sched_lock` (an AP
   may have been inside a scheduler critical section when INIT arrived) and then
   jumps; the new kernel starts the APs again from scratch.
+- **WiFi (Realtek RTL8821AU/8811AU USB, e.g. TP-Link Archer T2U Nano
+  `2357:011f`)**: `rtl8821au.c/h` ports the Linux rtw88 8821A/USB bring-up
+  (`rtw88xxa_power_on()`, `__rtw_download_firmware_legacy()`,
+  `rtw_parse_tbl_phy_cond()`, `rtw88xxa_set_channel()`) behind the same
+  entry points as `iwl_mvm.c`, so `wifi.c`, `wifi`, the netmenu and
+  autoconnect work unchanged.  The USB device probe (registered before
+  RNDIS; `USB_MAX_DEVICE_PROBES` is 6) matches the Linux `rtw88_8821au` ID
+  list, takes the bulk-IN and up to four bulk-OUT endpoints and sets the
+  configuration; nothing is powered on until the first `wifi` command.
+  Registers are vendor control requests (`bRequest 5`, `wValue` = address);
+  the 8051 firmware goes to `0x1000` in 196-byte requests per 4 KB page.
+  Bring-up: card-enable power sequence, 512-byte eFuse (MAC at logical
+  0x107, crystal cap, BB swing, RFE external LNA/PA flags, TX power base
+  indices), power off, then the full power-on: LLT (256 pages, boundary
+  248), firmware + `FW_READY` 0xC6, MAC table, page reservation, EDCA/
+  beacon/USB burst setup, BB/AGC/RF-A tables, 2.4 GHz band switch, RCR,
+  MAC address.  The register tables and power sequences (~11 KB) are read
+  from `/ramfs/firmware/rtl8821a.tbl` (layout `rtl8821a_tbl.h`, built by
+  `mkrtwtbl.c`), so the kernel only carries the code (~12 KB).  Every TX
+  queue maps to one DMA queue/bulk-OUT endpoint (LOW with 3-4 OUT
+  endpoints, NORMAL with 2), because the xHCI driver keeps one bulk-OUT
+  ring and reconfigures it on every endpoint switch; a TX transfer that
+  would be a multiple of 512 bytes gets the 8-byte `PKT_OFFSET` shift
+  instead of a zero-length packet.  RX aggregation is off; one 8 KB-aligned
+  8 KB buffer, up to 64 transfers drained per poll, RSSI from the PHY
+  status.  The chip's crypto engine is unused: `wifi.c` decrypts CCMP RX in
+  software (status 0) and the driver encrypts CCMP TX with
+  `ccmp_tx_encrypt()`.  Fixed rates (1/6 Mb/s management, 12 Mb/s data,
+  fallback off, hardware sequence numbers).  The scan is a software channel
+  hop driven by `rtl8821au_poll()` (2.4 GHz 1-13 and 36-48 active with a
+  wildcard probe, 70 ms; DFS/UNII-3 passive, 120 ms).  `SYS_WIFI` runs with
+  interrupts off (`syscall_stub.S`), so `get_ticks_ms()` is frozen inside a
+  call: every bring-up delay is a busy wait; only the dwell uses the tick.
+  USB errors, a disconnected port or a re-enumeration set `fatal`, and
+  `wifi.c` reloads on the next use.  Tested by QEMU `usb-host` passthrough
+  on xHCI (C-cut chip, firmware 42.4): 2.4 + 5 GHz scan, WPA2-PSK connect
+  and DHCP through the network menu.
 - **Mouse**: `mouse.c/h` — cursor move/draw shared by the PS/2 path
   (IntelliMouse including the 4th-byte wheel, Cirrus/Radeon hardware
   cursor) and the USB backend.  Scroll from every backend accumulates in
@@ -1849,8 +1893,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    its ring-3 dependencies are compiled with function sections and linked
    with `--gc-sections`; the current full pack with the UI fonts, both
    WiFi firmwares (7265D 1,036,312 bytes, ~442 KiB gzip; 6000 454,608 bytes,
-   ~204 KiB gzip) and `install/kernel.bin` is ~1.72 MiB gzip (1,799,973
-   bytes, ~290 KB under the cap), inflating to ~3.6 MB, which adds about
+   ~204 KiB gzip), the RTL8821A firmware and tables (31,898 + 11,668
+   bytes) and `install/kernel.bin` is ~1.75 MiB gzip (1,832,893
+   bytes, ~264 KB under the cap), inflating to ~3.6 MB, which adds about
    half a second to the boot; the floppy lite pack is ~930 KiB gzip and
    deliberately omits the firmware and `install/kernel.bin`.  `libdeflate-gzip -12` is still preferred.  Over
    115200 serial a raw `cmds-dev` pack (2.6 MB) now takes about three
@@ -1912,8 +1957,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     (8 slots x 1 KB), and the FAT listing cache another 5 KB.  The command
     pack is out of the kernel now; after the WiFi/netmenu/install code and the
     per-connection TCP queues moved to the frame allocator, `_end` is
-    ~0x82320 (with the 6200/6300 DVM layer), ~56 KB below the `0x90000`
-    wall, and the remaining limit is kernel code/buffers only.
+    ~0x85ca0 (with the 6200/6300 DVM layer and the RTL8821AU driver),
+    ~41 KB below the `0x90000` wall, and the remaining limit is kernel code/buffers only.
 
 22. Browser limits: JavaScript runs inline and external classic scripts on
     QuickJS (ES2025) with the DOM surface described above (creation/mutation/selectors/
@@ -2190,7 +2235,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     throughput is CPU-bound.  The driver was written against the Linux iwlwifi
     sources without hardware in the loop; expect bring-up debugging on the
     Chromebook.  The kernel budget is tight: WiFi added ~28 KB with both
-    firmware layers, `_end` is ~0x82320 (~56 KB below the `0x90000` wall).
+    firmware layers, `_end` is ~0x85ca0 with the RTL8821AU driver (~41 KB
+    below the `0x90000` wall).
 
 36. Network menu limits (`ucmd_netmenu.c`): building the device list probes
     every driver, so opening the menu on a machine with an unconfigured USB
@@ -2225,3 +2271,20 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     intermediate state: P2 is written first, then the kernel, then the boot
     sector; there is no A/B slot or journal.  A later full `install` repairs
     it, and P4 is never touched by these updates.
+
+38. RTL8821AU USB WiFi limits (`rtl8821au.c`): only the 8821AU/8811AU (1x1)
+    rtw88 IDs; no 8812AU/8814AU/8821CU.  Bulk transfers need EHCI or xHCI
+    (UHCI/OHCI companions have no bulk path).  No IQ calibration, LC
+    calibration, thermal power tracking, DIG, BT coexistence or
+    by-rate/regulatory TX power tables: every rate uses the eFuse base
+    index of the channel group.  20 MHz legacy rates only (no HT/VHT,
+    aggregation or rate adaptation, no firmware H2C commands at all), no
+    power save, and the same open/WPA2-PSK-CCMP limits as item 35;
+    CCMP runs in software in both directions.  The xHCI driver has one
+    bulk-IN and one bulk-OUT ring, so the stick cannot stream at the same
+    time as an ASIX dongle, an RNDIS phone or a mass-storage transfer on the
+    same xHCI.  Bring-up (eFuse + tables + firmware) is a few thousand
+    control transfers with the BKL held and interrupts off, so the UI pauses
+    for a few seconds on the first `wifi` command.  A plugged-in stick
+    always wins over the built-in Intel card; there is no command to pick
+    the Intel card while it is attached.
