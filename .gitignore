@@ -27,6 +27,7 @@ js_test
 third_party/quickjs/*.o
 js_mu.o
 mkrootfs
+mkrtwtbl
 ujson_test
 uhttp_cookie_test
 chat_login_test

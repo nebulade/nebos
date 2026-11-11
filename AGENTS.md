@@ -352,10 +352,19 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   dragged past the left, right and bottom edges while at least `WM_DRAG_VISIBLE`
   (48 px) of the title bar stays on-screen; the top bar is never overlapped.
   Double-clicking the title bar toggles maximize/restore against the work area
-  below the bar (`0, WM_BAR_H, fbw, fbh - WM_BAR_H`); dragging a maximized
-  window restores it first, and the resize grip grows a window to the full
-  work area (snapping when dragged into the screen corner).  The kernel hit-test
-  uses the same order.
+  below the bar (`0, WM_BAR_H, fbw, fbh - WM_BAR_H`).  Dropping a title-bar
+  drag with the pointer on the left or right screen edge (`WM_SNAP_EDGE`, 2 px)
+  snaps the window to that half of the work area at full height; on the top
+  edge it maximizes.  `struct uwin.state` is `WIN_NORMAL`/`WIN_MAXIMIZED`/
+  `WIN_SNAP_LEFT`/`WIN_SNAP_RIGHT`, and the restore geometry is saved only
+  when leaving the normal state, so snap -> maximize -> restore returns to
+  the original.  Dragging a maximized or snapped window restores it first,
+  keeping the grab point at the same fraction of the title bar.  While
+  dragging, screen edges and the facing edges of windows that overlap on the
+  other axis resist the window: it stays flush until the pointer overshoots
+  by `WM_RESIST` (24 px) (`resist_geom()` in `ucmd_wm.c`).  The resize grip
+  grows a window to the full work area (snapping when dragged into the screen
+  corner).  The kernel hit-test uses the same order.
   The right-aligned date/time text is itself a click target: `draw_bar()`
   records its rectangle, the pointer highlights it, and a click spawns
   `/ramfs/bin/settime` (the `Clock` launcher still opens the analog clock).

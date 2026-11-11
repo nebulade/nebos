@@ -282,9 +282,18 @@
 		<p>
 			Double-clicking a title bar maximizes the window to the work area
 			below the system bar (<code>0, WM_BAR_H, fbw, fbh - WM_BAR_H</code>);
-			the next double-click restores the saved geometry. Dragging a
-			maximized window restores it first, and a manual resize clears the
-			maximized state. Windows can be dragged past the left, right and
+			the next double-click restores the saved geometry. Dropping a
+			title-bar drag with the pointer on the left or right screen edge
+			(<code>WM_SNAP_EDGE</code>, 2 px) snaps the window to that half of
+			the work area at full height, and the top edge maximizes it. The
+			restore geometry is saved only when a window leaves the normal state,
+			so snapping and then maximizing still restores the original size.
+			Dragging a maximized or snapped window restores it first, with the
+			grab point kept at the same fraction of the title bar, and a manual
+			resize clears the state. While a window is dragged, the screen edges
+			and the facing edges of other windows resist it: the window stays
+			flush until the pointer overshoots by <code>WM_RESIST</code> (24 px),
+			which makes side-by-side placement exact. Windows can be dragged past the left, right and
 			bottom edges; <code>WM_DRAG_VISIBLE</code> (48 px) of the title bar
 			always stays on-screen for recovery, and the top bar is never
 			overlapped. The resize grip is clamped to the full work area and
