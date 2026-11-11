@@ -113,13 +113,26 @@ int uhttp_parse_url(const char *s, struct uhttp_url *u)
 
 	i = 0;
 	if (*p == '/') {
-		while (p[i]) {
-			if (p[i] == '#')
-				break;
-			if (i + 1 >= UHTTP_PATH_MAX)
+		static const char hex[] = "0123456789ABCDEF";
+		unsigned int j = 0;
+
+		/* Percent-encode what cannot go on a request line (spaces,
+		 * controls, quotes, non-ASCII), like a browser does; scripts
+		 * build URLs such as "...&scope=openid email profile". */
+		while (p[j] && p[j] != '#') {
+			unsigned char c = (unsigned char)p[j++];
+			int esc = c <= ' ' || c >= 0x7F || c == '"' ||
+				  c == '<' || c == '>';
+
+			if (i + (esc ? 3u : 1u) >= UHTTP_PATH_MAX)
 				return UHTTP_ERR_URL;
-			u->path[i] = p[i];
-			i++;
+			if (esc) {
+				u->path[i++] = '%';
+				u->path[i++] = hex[c >> 4];
+				u->path[i++] = hex[c & 15];
+			} else {
+				u->path[i++] = (char)c;
+			}
 		}
 	}
 	u->path[i] = '\0';
@@ -160,9 +173,37 @@ static void url_build(const struct uhttp_url *u, char *out, unsigned int cap)
 	out[n] = '\0';
 }
 
+static int path_normalize_part(char *path);
+
 /* Normalize an absolute URL path in place: collapse "//", "." and "..".
- * 0 ok, -1 too long. */
+ * Only the path: a query or fragment is kept verbatim (it may carry a URL,
+ * e.g. ?redirect_uri=https://host/cb).  0 ok, -1 too long. */
 static int path_normalize(char *path)
+{
+	char rest[UHTTP_PATH_MAX];
+	unsigned int q = 0, i, n;
+	int rv;
+
+	while (path[q] && path[q] != '?' && path[q] != '#')
+		q++;
+	if (!path[q])
+		return path_normalize_part(path);
+	for (i = 0; path[q + i]; i++)
+		rest[i] = path[q + i];
+	rest[i] = '\0';
+	path[q] = '\0';
+	rv = path_normalize_part(path);
+	n = 0;
+	while (path[n])
+		n++;
+	if (rv != 0 || n + i + 1 > UHTTP_PATH_MAX)
+		return -1;
+	for (q = 0; q <= i; q++)
+		path[n + q] = rest[q];
+	return 0;
+}
+
+static int path_normalize_part(char *path)
 {
 	char tmp[UHTTP_PATH_MAX];
 	unsigned int i, o = 1, len = 0, start, seglen, j;

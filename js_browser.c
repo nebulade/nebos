@@ -20,7 +20,7 @@
  * bootstrap (AngularJS rendering ~300 cards) needs several seconds on a
  * slow CPU, so the budget is generous. */
 #define JS_RUN_LIMIT 20000
-#define JS_TIMERS 16
+#define JS_TIMERS 64
 
 struct js_timer {
 	int used;
@@ -71,6 +71,7 @@ static int node_put(js_State *state, void *p, const char *name);
 static int node_delete(js_State *state, void *p, const char *name);
 static void push_element_url(js_State *state, unsigned int node,
 			     const char *name);
+static void rellist_supports(js_State *state);
 
 /* One wrapper per DOM node: the same element must have the same object
  * identity on every access, or library caches (jQuery expando data, Sizzle)
@@ -91,7 +92,7 @@ static void push_node(js_State *state, unsigned int handle)
 	/* js_newuserdatax() pops a prototype from the top.  Wrappers inherit
 	 * from Object.prototype like real DOM nodes (toString/hasOwnProperty;
 	 * Angular calls node.toString() to sniff SVG). */
-	js_getregistry(state, "wrapproto");
+	js_getregistry(state, "nodeproto");
 	js_newuserdatax(state, "node", (void *)(uintptr_t)handle,
 			node_has, node_put, node_delete, 0);
 	js_copy(state, -1);
@@ -190,7 +191,7 @@ static unsigned int node_name(unsigned int node, char *buf, unsigned int cap)
  * per dispatch in a small event-state table and mirrored onto the event
  * object, so a submit handler can cancel the browser's default action. */
 
-#define JS_LISTENERS        64
+#define JS_LISTENERS       256
 #define JS_EVENT_SLOTS       8
 #define JS_EVENT_TEMPLATES  16
 
@@ -1993,6 +1994,51 @@ static int node_has(js_State *state, void *p, const char *name)
 		js_getglobal(state, "document");
 		return 1;
 	}
+	if (!strcmp(name, "localName")) {
+		unsigned int i;
+
+		if (n->type != BR_NODE_ELEM) {
+			js_pushnull(state);
+			return 1;
+		}
+		node_name(node, buf, sizeof(buf));
+		for (i = 0; buf[i]; i++)
+			if (buf[i] >= 'A' && buf[i] <= 'Z')
+				buf[i] = (char)(buf[i] - 'A' + 'a');
+		js_pushstring(state, buf);
+		return 1;
+	}
+	if (!strcmp(name, "namespaceURI")) {
+		unsigned int a;
+
+		if (n->type != BR_NODE_ELEM) {
+			js_pushnull(state);
+			return 1;
+		}
+		for (a = node; a && a < D->nnode; a = D->nodes[a].parent)
+			if (D->nodes[a].type == BR_NODE_ELEM &&
+			    D->nodes[a].tag == BR_TAG_SVG)
+				break;
+		js_pushstring(state, a && a < D->nnode ?
+			      "http://www.w3.org/2000/svg" :
+			      "http://www.w3.org/1999/xhtml");
+		return 1;
+	}
+	if (!strcmp(name, "isConnected")) {
+		unsigned int a = node;
+
+		while (a && a < D->nnode && D->nodes[a].parent)
+			a = D->nodes[a].parent;
+		js_pushboolean(state, a == 0 || a == D->root);
+		return 1;
+	}
+	if (!strcmp(name, "relList")) {
+		/* Only supports(): Vite's modulepreload polyfill asks it and
+		 * otherwise refetches every preloaded module through fetch(). */
+		js_newobject(state);
+		def_func(state, "supports", rellist_supports, 1);
+		return 1;
+	}
 	if (!strcmp(name, "getAttribute"))
 		{ push_func_data(state, "getAttribute", node_getattr, 1, node + 1); return 1; }
 	if (!strcmp(name, "setAttribute"))
@@ -2331,6 +2377,26 @@ static void location_set(js_State *state)
 		host.navigate(url);
 }
 
+/* assign()/replace(): navigate (the history entry is not replaced yet). */
+static void location_assign(js_State *state)
+{
+	if (host.navigate)
+		host.navigate(js_tostring(state, 1));
+	js_pushundefined(state);
+}
+
+static void location_reload(js_State *state)
+{
+	if (host.navigate && current_url)
+		host.navigate(current_url);
+	js_pushundefined(state);
+}
+
+static void location_tostring(js_State *state)
+{
+	js_pushstring(state, current_url ? current_url : "");
+}
+
 static void win_noop(js_State *state);
 
 struct loc_parts {
@@ -2431,13 +2497,13 @@ static void push_location(js_State *state)
 	LOC_FIELD(origin);
 #undef LOC_FIELD
 
-	js_newcfunction(state, win_noop, "reload", 0);
+	js_newcfunction(state, location_reload, "reload", 0);
 	js_setproperty(state, -2, "reload");
-	js_newcfunction(state, win_noop, "assign", 1);
+	js_newcfunction(state, location_assign, "assign", 1);
 	js_setproperty(state, -2, "assign");
-	js_newcfunction(state, win_noop, "replace", 1);
+	js_newcfunction(state, location_assign, "replace", 1);
 	js_setproperty(state, -2, "replace");
-	js_newcfunction(state, win_noop, "toString", 0);
+	js_newcfunction(state, location_tostring, "toString", 0);
 	js_setproperty(state, -2, "toString");
 }
 
@@ -2476,7 +2542,7 @@ static void url_put(char *out, unsigned int cap, unsigned int *n,
 /* Collapse //, /./ and /../ inside the path part of an absolute URL. */
 static void url_normalize(char *url)
 {
-	char tmp[512];
+	char tmp[1024];
 	char *path;
 	unsigned int n = 0, i = 0;
 
@@ -2490,13 +2556,15 @@ static void url_normalize(char *url)
 	}
 	if (path[0] != '/')
 		return;
-	while (path[i]) {
+	/* The path only: ?query and #fragment are copied verbatim below. */
+	while (path[i] && path[i] != '?' && path[i] != '#') {
 		unsigned int start;
 
 		while (path[i] == '/')
 			i++;
 		start = i;
-		while (path[i] && path[i] != '/')
+		while (path[i] && path[i] != '/' && path[i] != '?' &&
+		       path[i] != '#')
 			i++;
 		if (i == start)
 			continue;
@@ -2517,6 +2585,10 @@ static void url_normalize(char *url)
 	}
 	if (n == 0)
 		tmp[n++] = '/';
+	else if (i > 0 && path[i - 1] == '/' && n + 1 < sizeof(tmp))
+		tmp[n++] = '/';     /* keep "dir/" a directory */
+	while (path[i] && n + 1 < sizeof(tmp))
+		tmp[n++] = path[i++];
 	tmp[n] = '\0';
 	memcpy(path, tmp, n + 1);
 }
@@ -2777,6 +2849,113 @@ static void win_matchmedia(js_State *state)
 	def_func(state, "removeEventListener", win_noop, 2);
 }
 
+static void rellist_supports(js_State *state)
+{
+	const char *t = js_tostring(state, 1);
+
+	js_pushboolean(state, !strcmp(t, "modulepreload") ||
+		       !strcmp(t, "preload") || !strcmp(t, "stylesheet"));
+}
+
+/* ---- primitives for js_prelude.js ---- */
+
+/* __nb_http(method, url, contentType, body) -> [status, ctype, url, text].
+ * Synchronous: the host fetches through its helpers while the script
+ * waits.  A network failure throws (fetch() turns it into a TypeError). */
+static void nb_http(js_State *state)
+{
+	struct js_http_resp r;
+	const char *method = js_tostring(state, 1);
+	const char *url = js_tostring(state, 2);
+	const char *ctype = js_tostring(state, 3);
+	const char *body = js_tostring(state, 4);
+	char err[96];
+	int rv;
+
+	memset(&r, 0, sizeof(r));
+	err[0] = '\0';
+	rv = host.http ? host.http(method, url, ctype, body,
+				   (unsigned int)strlen(body), &r, err,
+				   (int)sizeof(err)) : -1;
+	/* The budget covers running JavaScript, not the network wait. */
+	js_setlimit(state, JS_RUN_LIMIT, 0);
+	if (rv != 0) {
+		free(r.body);
+		js_typeerror(state, "network error: %s",
+			     err[0] ? err : "fetch failed");
+	}
+	js_newarray(state);
+	js_pushnumber(state, r.status);
+	js_setindex(state, -2, 0);
+	js_pushstring(state, r.ctype);
+	js_setindex(state, -2, 1);
+	js_pushstring(state, r.url);
+	js_setindex(state, -2, 2);
+	js_pushlstring(state, r.body ? r.body : "", (int)r.len);
+	js_setindex(state, -2, 3);
+	free(r.body);
+}
+
+#define JS_STORAGE_MAX (32u * 1024u)
+
+/* __nb_storage(kind) -> text, __nb_storage(kind, text) stores it. */
+static void nb_storage(js_State *state)
+{
+	int kind = js_tointeger(state, 1);
+	char *buf;
+	int n;
+
+	if (js_isstring(state, 2)) {
+		if (host.storage)
+			host.storage(kind, js_tostring(state, 2), 0, 0);
+		js_pushundefined(state);
+		return;
+	}
+	buf = (char *)malloc(JS_STORAGE_MAX);
+	n = buf && host.storage ?
+	    host.storage(kind, 0, buf, (int)JS_STORAGE_MAX) : -1;
+	if (n > 0)
+		js_pushlstring(state, buf, n);
+	else
+		js_pushstring(state, "");
+	free(buf);
+}
+
+static void url_resolve(const char *base, const char *rel,
+			char *out, unsigned int cap);
+
+static void nb_resolve(js_State *state)
+{
+	char out[512];
+
+	url_resolve(js_tostring(state, 1), js_tostring(state, 2), out,
+		    sizeof(out));
+	js_pushstring(state, out);
+}
+
+extern const char js_prelude_source[];
+
+static void install_prelude(js_State *state)
+{
+	js_newcfunction(state, nb_http, "__nb_http", 4);
+	js_defglobal(state, "__nb_http", 0);
+	js_newcfunction(state, nb_storage, "__nb_storage", 2);
+	js_defglobal(state, "__nb_storage", 0);
+	js_newcfunction(state, nb_resolve, "__nb_resolve", 2);
+	js_defglobal(state, "__nb_resolve", 0);
+	js_getregistry(state, "nodeproto");
+	js_defglobal(state, "__nb_nodeproto", 0);
+	if (js_ploadstring(state, "[prelude]", js_prelude_source)) {
+		report_top(state);
+		return;
+	}
+	js_pushundefined(state);
+	if (js_pcall(state, 0))
+		report_top(state);
+	else
+		js_pop(state, 1);
+}
+
 static void install_globals(js_State *state)
 {
 	unsigned int h;
@@ -2784,6 +2963,10 @@ static void install_globals(js_State *state)
 	/* Shared prototype of the node/style/dataset wrappers. */
 	js_newobject(state);
 	js_setregistry(state, "wrapproto");
+	/* DOM node wrappers: their own prototype, so the prelude can add the
+	 * Element methods there without touching style/dataset objects. */
+	js_newobject(state);
+	js_setregistry(state, "nodeproto");
 	js_newobject(state);
 	def_func(state, "getElementById", doc_getelementbyid, 1);
 	def_func(state, "createElement", doc_create_element, 1);
@@ -2914,6 +3097,32 @@ static void install_globals(js_State *state)
 	js_pop(state, 1);
 }
 
+static int module_resolve(const char *base, const char *name, char *out,
+			  unsigned int cap)
+{
+	url_resolve(base && base[0] ? base :
+		    (current_url ? current_url : ""), name, out, cap);
+	return 0;
+}
+
+static char *module_load(const char *url, unsigned int *len)
+{
+	char *src;
+
+	if (!host.load_script)
+		return 0;
+	src = host.load_script(url, len);
+	if (J)
+		js_setlimit(J, JS_RUN_LIMIT, 0);
+	if (!src && host.report) {
+		char msg[600];
+
+		snprintf(msg, sizeof(msg), "Cannot load module %s", url);
+		host.report(msg);
+	}
+	return src;
+}
+
 int js_browser_start(struct br_doc *doc, const struct js_browser_host *h)
 {
 	if (!doc || !h)
@@ -2934,7 +3143,10 @@ int js_browser_start(struct br_doc *doc, const struct js_browser_host *h)
 		return -1;
 	js_setreport(J, report_cb);
 	js_atpanic(J, panic_cb);
+	js_setmodulehost(J, module_resolve, module_load);
 	install_globals(J);
+	js_setlimit(J, JS_RUN_LIMIT, 0);
+	install_prelude(J);
 	return 0;
 }
 
@@ -3058,6 +3270,32 @@ int js_browser_run(const char *source, const char *url)
 	}
 	js_pop(J, 1);
 	js_runjobs(J);
+	panic_armed = 0;
+	return 0;
+}
+
+/* Run a <script type="module">: imports are resolved against `url` and
+ * loaded through host.load_script. */
+int js_browser_run_module(const char *source, const char *url)
+{
+	if (!J || !D)
+		return -1;
+	js_setlimit(J, JS_RUN_LIMIT, 0);
+	panic_armed = 1;
+	if (setjmp(panic_env)) {
+		panic_armed = 0;
+		if (host.report)
+			host.report("uncaught JavaScript exception");
+		J = 0;
+		D = 0;
+		return -1;
+	}
+	if (js_ploadmodule(J, url ? url : "[module]", source)) {
+		report_top(J);
+		panic_armed = 0;
+		return -1;
+	}
+	js_pop(J, 1);
 	panic_armed = 0;
 	return 0;
 }

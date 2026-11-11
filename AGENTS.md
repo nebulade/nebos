@@ -1155,7 +1155,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   copy, then `BROWSER` on `root.img`/IDE/SATA fat mounts.  The launcher
   forwards its argument and cwd.
   `uhttp.c/h` is the shared ring-3 HTTP client extracted from curl: URL
-  parsing/resolution, redirects, chunked decoding, timeouts and TLS; curl,
+  parsing/resolution (unsafe path bytes are percent-encoded; path
+  normalization stops at `?`/`#`), redirects, chunked decoding, timeouts
+  and TLS; curl,
   the browser and chat use it.  `browser_html.c/h` is a tolerant HTML tree + the
   CSS subset: external `<link rel=stylesheet>` sheets (in document order,
   inline `<style>` last), one selector engine shared by the cascade,
@@ -1281,7 +1283,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   arena, so a large image no longer reserves a fixed 24 MB.  `<script>`
   blocks are collected by `browser_html.c`; inline bodies run directly and
   `<script src>` bodies are fetched through the same local/network path as
-  pages and CSS (512 KB cap), in document order, through the vendored QuickJS
+  pages and CSS (2 MB cap), in document order, through the vendored QuickJS
   engine (`third_party/quickjs/`, 2026-06-04, ES2025: classes, arrow
   functions, `let`/`const`, template literals, destructuring, spread,
   async/await, Promise, Map/Set, BigInt, optional chaining; linked only
@@ -1329,7 +1331,41 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   libc math/time layers.  The parsed page is painted before scripts are
   fetched and run, and remote `<script src>` bodies are cached under
   `/share/bjs-*` for the current boot.  Classic scripts run sloppy by
-  default (`"use strict"` and private class fields work).  `cloneNode`
+  default (`"use strict"` and private class fields work).
+  `<script type="module">` runs as an ES module (`js_browser_run_module`,
+  `js_ploadmodule`): QuickJS's module loader resolves each specifier to an
+  absolute URL (module name = URL, so every module is evaluated once) and
+  loads it synchronously through `host.load_script` (the boot script cache,
+  else one blocking helper fetch with input pumping off, since the loader
+  runs inside JavaScript); `import()` and `import.meta.url` work, `nomodule`
+  scripts are skipped, and the page's `<link rel="modulepreload">` targets
+  are downloaded on all helpers in parallel into the script cache before any
+  script runs.  The 20 s budget restarts after every blocking fetch, so it
+  measures script time, not the network.  Unhandled promise rejections are
+  reported (`JS_SetHostPromiseRejectionTracker`), as Vite apps boot from an
+  async IIFE.  `js_prelude.js` (embedded by `js_prelude.S`, run once per
+  state before the page's scripts) implements the Web APIs in JavaScript on
+  three C primitives (`__nb_http`, `__nb_storage`, `__nb_resolve`):
+  `fetch`/`Request`/`Response`/`Headers`, `XMLHttpRequest`, `URL`/
+  `URLSearchParams`, `TextEncoder`/`TextDecoder`, `btoa`/`atob`, `Blob`/
+  `File`/`FormData` (urlencoded only), `AbortController`,
+  `localStorage`/`sessionStorage` (a Proxy, so `localStorage.token = x`
+  works), `crypto.getRandomValues`/`randomUUID`/`subtle.digest("SHA-256")`
+  (PKCE), inert `MutationObserver`/`ResizeObserver`/`IntersectionObserver`,
+  `instanceof`-able DOM classes (`HTMLElement`, `Node`, ...), and Element
+  methods (`closest`, `append`/`prepend`/`before`/`after`, `replaceWith`,
+  `insertAdjacentHTML`, `toggleAttribute`, `*AttributeNS`) on the node
+  wrappers' own prototype.  fetch()/XHR are synchronous inside a Promise:
+  `js_host_http` submits `X <method> <len> <ctype> <url>` to a helper and
+  returns the status and body whatever the HTTP status (2 MB response, 16 KB
+  request body).  Web Storage is stored in `/share/bls<origin-hash>`
+  (local, per boot) and `/share/bss<pid>-<origin-hash>` (session, per
+  window), outside the page heap that navigation resets.  `console.*` print
+  Error stacks.  `location.assign`/`replace`/`reload` navigate.  The
+  Cloudron dashboard (`my.<domain>`: a Vite/Vue 3 app, 12 modules / 3.5 MB)
+  boots, builds its PKCE request, and its OIDC login form renders, submits
+  through `fetch()` with the interaction cookie and shows the server's
+  verdict; the `authcallback.html` code exchange runs the same way.  `cloneNode`
   copies attributes to the clone (it used to stamp them onto the previous
   node, which broke every `ng-repeat`).
   `addEventListener`/`removeEventListener`/`dispatchEvent` dispatch real DOM
@@ -2082,9 +2118,20 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `once`/`passive` options.  POST uses
     `application/x-www-form-urlencoded`; a redirected POST follows as GET,
     and `enctype=multipart/form-data` plus file inputs are unsupported.
-    Also missing: `type="module"`,
-    `defer`/`async`, `MutationObserver`/`IntersectionObserver`,
-    `XMLHttpRequest`/`fetch`, `DOMParser`, canvas/2D contexts, user-state
+    ES modules, `fetch`/`XMLHttpRequest` and Web Storage work (see the
+    browser bullet) with these limits: fetch()/XHR block the page while they
+    run (no streaming bodies, no upload progress), `FormData` is sent
+    urlencoded (no multipart/files), only `Content-Type` is forwarded from
+    request headers, response headers other than `Content-Type` are not
+    exposed, bodies are text (Latin-1/UTF-8, no binary `arrayBuffer`),
+    CORS is not enforced, and the observers never fire.  Module loading is
+    sequential apart from the modulepreload pass.  `crypto` entropy is the
+    weak Math.random/clock mix (fine for PKCE nonces, like the TLS DRBG).
+    On QEMU's NE2000 the four parallel module downloads can overrun its
+    small RX ring and stall TLS handshakes into a 10 s timeout; use e1000.
+    Also missing: `defer`/`async` ordering, `DOMParser`/
+    `document.implementation.createDocument` (DOMPurify throws, so the
+    Cloudron login footer is not rendered), canvas/2D contexts, user-state
     pseudo-classes (`:hover`, `:focus`, ...), `:nth-child(... of S)` and
     pseudo-elements other than `::before`/`::after`; generated content is
     text only (no box, background, counters or `url()` images, and

@@ -9,6 +9,16 @@
 
 struct br_doc;
 
+/* One synchronous HTTP exchange for fetch()/XMLHttpRequest.  `body` is a
+ * malloc()ed buffer owned by the caller after the call (may be NULL). */
+struct js_http_resp {
+	int status;
+	char ctype[64];
+	char url[512];          /* final URL after redirects */
+	char *body;
+	unsigned int len;
+};
+
 struct js_browser_host {
 	void (*status)(const char *msg, int error);
 	void (*report)(const char *msg);
@@ -32,6 +42,17 @@ struct js_browser_host {
 	/* Computed style for getComputedStyle(); return 1 when known. */
 	int (*computed)(unsigned int node, const char *property, char *buf,
 			int cap);
+	/* fetch()/XHR: returns 0 and fills `r`, or -1 with `err` set. */
+	int (*http)(const char *method, const char *url, const char *ctype,
+		    const char *body, unsigned int body_len,
+		    struct js_http_resp *r, char *err, int errcap);
+	/* Module source for an absolute URL, malloc()ed and NUL-terminated
+	 * (the caller frees it); NULL when it cannot be loaded. */
+	char *(*load_script)(const char *url, unsigned int *len);
+	/* Web Storage for this page's origin; kind 0 = local, 1 = session.
+	 * With `set` the text is stored (returns 0); otherwise it is read into
+	 * out (returns its length, or -1). */
+	int (*storage)(int kind, const char *set, char *out, int cap);
 	const char *page_url;   /* location.href for every script on the page */
 	unsigned int width;     /* viewport size for window.inner* */
 	unsigned int height;
@@ -43,6 +64,10 @@ void js_browser_stop(void);
 
 /* Run one script.  `url` is used in error messages and by location.href. */
 int js_browser_run(const char *source, const char *url);
+
+/* Run one <script type="module">; its imports load through
+ * host.load_script. */
+int js_browser_run_module(const char *source, const char *url);
 
 /* Run due setTimeout/setInterval callbacks; call once per UI loop. */
 void js_browser_tick(void);

@@ -937,6 +937,33 @@ static unsigned int append_text(struct br_doc *d, unsigned int parent,
 	return idx;
 }
 
+/* Raw text child (no entity decoding, whitespace kept): the body of a
+ * data-block <script> such as type="application/json", which scripts read
+ * through textContent.  Bodies longer than a text node holds are dropped. */
+static unsigned int append_raw_text(struct br_doc *d, unsigned int parent,
+				    const char *s, unsigned int len)
+{
+	unsigned int idx, i;
+
+	if (len == 0 || len > 0xFFFFu)
+		return 0;
+	if (d->text_used + len + 1 >= BR_TEXT_SIZE) {
+		d->truncated = 1;
+		return 0;
+	}
+	idx = node_append(d, parent, BR_NODE_TEXT, 0);
+	if (!idx)
+		return 0;
+	for (i = 0; i < len; i++)
+		d->text[d->text_used + i] = s[i];
+	d->text[d->text_used + len] = '\0';
+	d->nodes[idx].text_off = d->text_used;
+	d->nodes[idx].text_len = (unsigned short)len;
+	d->nodes[idx].flags = BR_NODE_PREFORMAT;
+	d->text_used += len + 1;
+	return idx;
+}
+
 /* ---- runtime DOM helpers (JavaScript bindings) ---- */
 
 static int same_string(const char *a, const char *b)
@@ -1522,6 +1549,25 @@ static void attr_note_known(struct br_doc *d, struct br_node *n,
 			    const char *name, const char *value,
 			    unsigned int len)
 {
+	int control = n->tag == BR_TAG_INPUT || n->tag == BR_TAG_BUTTON ||
+		      n->tag == BR_TAG_SELECT || n->tag == BR_TAG_TEXTAREA;
+
+	/* Form controls keep type/value/placeholder in the rel/src/alt slots,
+	 * exactly like parse_attrs(); script-built inputs (Vue sets
+	 * type="password" after createElement) must land there too. */
+	if (control && same_string(name, "type")) {
+		n->rel_off = len ? store_attr(d, value, len, 40) : 0;
+		return;
+	}
+	if (control && same_string(name, "value")) {
+		n->src_off = len ? store_attr(d, value, len, 220) : 0;
+		return;
+	}
+	if ((n->tag == BR_TAG_INPUT || n->tag == BR_TAG_TEXTAREA) &&
+	    same_string(name, "placeholder")) {
+		n->alt_off = len ? store_attr(d, value, len, 120) : 0;
+		return;
+	}
 	if (same_string(name, "id"))
 		n->id_off = len ? store_attr(d, value, len, 64) : 0;
 	else if (same_string(name, "class"))
@@ -8107,9 +8153,13 @@ static unsigned int script_src_attr(struct br_doc *d, const char *s,
 
 /* JavaScript only: skip structured-data/template script blocks (JSON-LD,
  * application/json, text/template, ...) and non-JS type values.  External
- * src scripts are allowed; the browser fetches them separately. */
+ * src scripts are allowed; the browser fetches them separately.  Returns 1
+ * for a classic script, 2 for type="module", 0 to skip (also for a
+ * `nomodule` fallback, since module scripts run). */
 static int script_is_javascript(const char *s, unsigned int len)
 {
+	int kind = 1;
+
 	unsigned int i = 0;
 
 	while (i < len) {
@@ -8149,22 +8199,28 @@ static int script_is_javascript(const char *s, unsigned int len)
 		} else if (i == ne) {
 			i++;
 		}
-		if (ne > ns && ci_eq_n(s + ns, "type", ne - ns)) {
+		if (ne - ns == 8 && ci_eq_n(s + ns, "nomodule", 8))
+			return 0;
+		if (ne - ns == 4 && ci_eq_n(s + ns, "type", 4)) {
 			unsigned int vn = has_val ? ve - vs : 0;
 
 			if (vn == 0)
-				return 1;
+				continue;
+			if (vn == 6 && ci_eq_n(s + vs, "module", 6)) {
+				kind = 2;
+				continue;
+			}
 			if ((vn == 15 && ci_eq_n(s + vs, "text/javascript", 15)) ||
 			    (vn == 22 &&
 			     ci_eq_n(s + vs, "application/javascript", 22)) ||
 			    (vn == 15 && ci_eq_n(s + vs, "text/ecmascript", 15)) ||
 			    (vn == 22 &&
 			     ci_eq_n(s + vs, "application/ecmascript", 22)))
-				return 1;
+				continue;
 			return 0;
 		}
 	}
-	return 1;
+	return kind;
 }
 
 int br_parse(struct br_doc *d, const char *html, unsigned int len)
@@ -8309,12 +8365,15 @@ int br_parse(struct br_doc *d, const char *html, unsigned int len)
 				unsigned int end = p >= 0 ? (unsigned int)p : len;
 				unsigned int idx;
 
-				if (script_is_javascript(html + attr_start,
-							 attr_end - attr_start)) {
+				int kind = script_is_javascript(html + attr_start,
+							attr_end - attr_start);
+
+				if (kind) {
 					if (d->nscripts < BR_MAX_SCRIPTS) {
 						struct br_script *script =
 							&d->scripts[d->nscripts++];
 
+						script->module = kind == 2;
 						script->off = i;
 						script->len = end > i ? end - i : 0;
 						script->src_off = script_src_attr(
@@ -8334,6 +8393,8 @@ int br_parse(struct br_doc *d, const char *html, unsigned int len)
 					parse_attrs(d, &d->nodes[idx],
 						    html + attr_start,
 						    attr_end - attr_start);
+				if (idx && !kind && end > i)
+					append_raw_text(d, idx, html + i, end - i);
 				i = p >= 0 ? (unsigned int)p + 8 : len;
 				while (i < len && html[i] != '>')
 					i++;

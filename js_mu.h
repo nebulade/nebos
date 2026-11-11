@@ -44,6 +44,18 @@ void js_setlimit(js_State *J, int limit_ms, int memlimit);
 /* Run queued Promise jobs (then/await continuations). */
 void js_runjobs(js_State *J);
 
+/* ES modules.  resolve() turns a specifier into an absolute URL relative to
+ * the importing module (return 0 on success); load() returns the module
+ * source as a malloc()ed NUL-terminated string (NULL on failure). */
+typedef int (*js_ModuleResolve)(const char *base, const char *name,
+				char *out, unsigned int cap);
+typedef char *(*js_ModuleLoad)(const char *url, unsigned int *len);
+void js_setmodulehost(js_State *J, js_ModuleResolve resolve,
+		      js_ModuleLoad load);
+/* Compile, link and evaluate a module and run the resulting jobs.  Returns
+ * 0 (undefined pushed) or 1 with the error value pushed. */
+int js_ploadmodule(js_State *J, const char *filename, const char *source);
+
 int js_ploadstring(js_State *J, const char *filename, const char *source);
 void js_loadstring(js_State *J, const char *filename, const char *source);
 int js_pcall(js_State *J, int n);

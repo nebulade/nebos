@@ -85,6 +85,8 @@ struct js_State {
 	int limited;
 	int depth;              /* nested entries from C into JavaScript */
 	void *jsstack;          /* private engine stack (MU_OWN_STACK) */
+	js_ModuleResolve mod_resolve;
+	js_ModuleLoad mod_load;
 };
 
 struct mu_ud {
@@ -622,6 +624,40 @@ static int mu_interrupt(JSRuntime *rt, void *opaque)
 	return J->limited && (int)(u_ticks_ms() - J->deadline) >= 0;
 }
 
+/* An async function or a promise chain that fails with nobody listening
+ * (Vite apps bootstrap from an async IIFE) would otherwise vanish without a
+ * trace.  The error goes to the report hook, like an uncaught exception.
+ * A handler attached later in the same job cannot be detected here, so a
+ * rejection that is handled late is still reported once. */
+static void mu_rejection(JSContext *ctx, JSValueConst promise,
+			 JSValueConst reason, int is_handled, void *opaque)
+{
+	js_State *J = (js_State *)opaque;
+	const char *msg, *stack = 0;
+	JSValue st = JS_UNDEFINED;
+	char buf[768];
+
+	(void)promise;
+	if (is_handled || !J->report)
+		return;
+	msg = JS_ToCString(ctx, reason);
+	if (JS_IsObject(reason)) {
+		st = JS_GetPropertyStr(ctx, reason, "stack");
+		if (JS_IsString(st))
+			stack = JS_ToCString(ctx, st);
+	}
+	snprintf(buf, sizeof(buf), "Uncaught (in promise) %s%s%s",
+		 msg ? msg : "error", stack ? "\n" : "", stack ? stack : "");
+	J->report(J, buf);
+	if (stack)
+		JS_FreeCString(ctx, stack);
+	JS_FreeValue(ctx, st);
+	if (msg)
+		JS_FreeCString(ctx, msg);
+	else
+		JS_FreeValue(ctx, JS_GetException(ctx));
+}
+
 js_State *js_newstate(js_Alloc alloc, void *actx, int flags)
 {
 	js_State *J;
@@ -656,6 +692,7 @@ js_State *js_newstate(js_Alloc alloc, void *actx, int flags)
 	}
 	JS_SetContextOpaque(J->ctx, J);
 	JS_SetInterruptHandler(J->rt, mu_interrupt, J);
+	JS_SetHostPromiseRejectionTracker(J->rt, mu_rejection, J);
 	J->registry = JS_NewObject(J->ctx);
 	return J;
 }
@@ -802,6 +839,124 @@ static JSValue mu_compile(js_State *J, const char *filename,
 	e.source = source;
 	mu_enter(J, &e);
 	return e.result;
+}
+
+/* ---- ES modules ----
+ *
+ * Module specifiers are resolved to absolute URLs by the host, and QuickJS
+ * caches modules by that name, so every URL is fetched and evaluated once
+ * per state, as in a browser.  The loader runs synchronously inside the
+ * engine: the host fetches the source while the script waits. */
+
+static void mu_set_import_meta(JSContext *ctx, JSModuleDef *m,
+			       const char *url)
+{
+	JSValue meta = JS_GetImportMeta(ctx, m);
+
+	if (JS_IsException(meta))
+		return;
+	JS_DefinePropertyValueStr(ctx, meta, "url", JS_NewString(ctx, url),
+				  JS_PROP_C_W_E);
+	JS_FreeValue(ctx, meta);
+}
+
+static char *mu_module_normalize(JSContext *ctx, const char *base,
+				 const char *name, void *opaque)
+{
+	js_State *J = (js_State *)opaque;
+	char buf[1024];
+	size_t n;
+	char *out;
+
+	if (!J->mod_resolve || J->mod_resolve(base, name, buf, sizeof(buf)))
+		snprintf(buf, sizeof(buf), "%s", name);
+	n = strlen(buf);
+	out = (char *)js_malloc(ctx, n + 1);
+	if (out)
+		memcpy(out, buf, n + 1);
+	return out;
+}
+
+static JSModuleDef *mu_module_loader(JSContext *ctx, const char *name,
+				     void *opaque)
+{
+	js_State *J = (js_State *)opaque;
+	unsigned int len = 0;
+	char *src;
+	JSValue f;
+	JSModuleDef *m;
+
+	src = J->mod_load ? J->mod_load(name, &len) : 0;
+	if (!src) {
+		JS_ThrowReferenceError(ctx, "could not load module '%s'", name);
+		return 0;
+	}
+	f = JS_Eval(ctx, src, len, name,
+		    JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+	free(src);
+	if (JS_IsException(f))
+		return 0;
+	m = (JSModuleDef *)JS_VALUE_GET_PTR(f);
+	mu_set_import_meta(ctx, m, name);
+	JS_FreeValue(ctx, f);
+	return m;
+}
+
+void js_setmodulehost(js_State *J, js_ModuleResolve resolve,
+		      js_ModuleLoad load)
+{
+	J->mod_resolve = resolve;
+	J->mod_load = load;
+	JS_SetModuleLoaderFunc(J->rt, mu_module_normalize, mu_module_loader, J);
+}
+
+static void mu_do_module(struct mu_entry *e)
+{
+	JSContext *ctx = e->J->ctx;
+	JSValue f;
+
+	f = JS_Eval(ctx, e->source, strlen(e->source),
+		    e->filename ? e->filename : "[module]",
+		    JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+	if (JS_IsException(f)) {
+		e->result = f;
+		return;
+	}
+	mu_set_import_meta(ctx, (JSModuleDef *)JS_VALUE_GET_PTR(f),
+			   e->filename ? e->filename : "");
+	/* Links the import graph (the loader fetches dependencies), then runs
+	 * it; the result is the evaluation promise. */
+	e->result = JS_EvalFunction(ctx, f);
+}
+
+int js_ploadmodule(js_State *J, const char *filename, const char *source)
+{
+	struct mu_entry e;
+	JSValue p;
+	int st;
+
+	memset(&e, 0, sizeof(e));
+	e.fn = mu_do_module;
+	e.filename = filename;
+	e.source = source;
+	mu_enter(J, &e);
+	p = e.result;
+	if (JS_IsException(p)) {
+		mu_push(J, JS_GetException(J->ctx));
+		return 1;
+	}
+	js_runjobs(J);
+	st = JS_PromiseState(J->ctx, p);
+	if (st == JS_PROMISE_REJECTED) {
+		JSValue r = JS_PromiseResult(J->ctx, p);
+
+		JS_FreeValue(J->ctx, p);
+		mu_push(J, r);
+		return 1;
+	}
+	JS_FreeValue(J->ctx, p);
+	mu_push(J, JS_UNDEFINED);
+	return 0;
 }
 
 int js_ploadstring(js_State *J, const char *filename, const char *source)

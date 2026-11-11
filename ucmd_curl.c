@@ -13,6 +13,7 @@
 
 #include "ucmd_lib.h"
 #include "uhttp.h"
+#include "uhttp_cookie.h"
 
 #define LINE_MAX_C 320
 
@@ -61,7 +62,7 @@ static const struct uhttp_hooks hooks = {
 /* ---- headless fetch helper for the browser ---------------------------- */
 
 #define FETCH_PATH_MAX 32
-#define FETCH_POST_MAX 4096u
+#define FETCH_POST_MAX 16384u
 #define FETCH_MAX   (2u * 1024u * 1024u)
 
 /* Each browser worker gets its own set of /share files; slot -1 keeps the
@@ -140,6 +141,28 @@ static void fetch_fail(unsigned int status, int err, const char *ctype,
 	u_syscall3(SYS_WRITE_FILE, (int)fp.meta, (int)meta, (int)n);
 }
 
+/* One cookie jar for every helper of every browser window, kept in /share
+ * (RAM, cleared at reboot) so a login session survives helper restarts and
+ * the parallel workers.  Re-read before each request and written back when
+ * the response changed it; with several helpers the last writer wins. */
+#define FETCH_JAR_PATH "/share/bcookies"
+static struct uhttp_jar fetch_jar;
+
+static void jar_load(void)
+{
+	int n = u_syscall3(SYS_READ_FILE, (int)FETCH_JAR_PATH,
+			   (int)&fetch_jar, (int)sizeof(fetch_jar));
+
+	if (n != (int)sizeof(fetch_jar))
+		uhttp_jar_init(&fetch_jar);
+}
+
+static void jar_save(void)
+{
+	u_syscall3(SYS_WRITE_FILE, (int)FETCH_JAR_PATH, (int)&fetch_jar,
+		   (int)sizeof(fetch_jar));
+}
+
 struct fetch_times {
 	unsigned int open_ms;
 	unsigned int first_ms;
@@ -172,6 +195,7 @@ static void write_meta(unsigned int seq, int with_seq, struct uhttp *h,
 
 /* Fetch one URL through a possibly reused keep-alive connection. */
 static void helper_fetch(struct uhttp *h, const char *url, unsigned int cap,
+			 const char *method, const char *ctype,
 			 const char *post, unsigned int post_len,
 			 unsigned char *buf, unsigned int *outlen,
 			 unsigned int *outtrunc, int *outerr,
@@ -189,8 +213,11 @@ static void helper_fetch(struct uhttp *h, const char *url, unsigned int cap,
 		times->first_ms = 0;
 		times->total_ms = 0;
 	}
-	uhttp_set_method(h, post_len ? "POST" : 0, post, post_len,
-			 "application/x-www-form-urlencoded");
+	if (!method)
+		method = post_len ? "POST" : 0;
+	if (!ctype || !ctype[0])
+		ctype = "application/x-www-form-urlencoded";
+	uhttp_set_method(h, method, post, post_len, ctype);
 	rv = uhttp_open(h, url, UHTTP_GZIP, 0);
 	if (rv == UHTTP_ERR_BUSY) {
 		int tries;
@@ -279,7 +306,7 @@ static void fetch_once(void)
 
 	uhttp_init(&h);
 	h.user_agent = "Mozilla/5.0 (X11; Linux i686) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
-	helper_fetch(&h, req + i, cap, 0, 0, buf, &body_len, &body_trunc, &err,
+	helper_fetch(&h, req + i, cap, 0, 0, 0, 0, buf, &body_len, &body_trunc, &err,
 		     &times);
 	if (body_len)
 		u_syscall3(SYS_WRITE_FILE, (int)fp.body, (int)buf,
@@ -330,10 +357,16 @@ static void fetch_serve(const char *arg)
 	h.user_agent = "Mozilla/5.0 (X11; Linux i686) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
 	h.keepalive = 1;
 
+	h.jar = &fetch_jar;
+
 	for (;;) {
 		unsigned int seq = 0, cap = 0, body_len = 0, body_trunc = 0;
-		unsigned int post_len = 0;
+		unsigned int post_len = 0, jar_changes;
 		int is_post = 0;
+		char method[12], ctype[96];
+
+		method[0] = '\0';
+		ctype[0] = '\0';
 		char done[16];
 		unsigned int dn = 0;
 		unsigned int i = 0;
@@ -358,7 +391,38 @@ static void fetch_serve(const char *arg)
 			}
 			while (req[i] == ' ')
 				i++;
-			if (!strncmp(req + i, "POST ", 5)) {
+			method[0] = '\0';
+			ctype[0] = '\0';
+			/* "X <method> <body length> <content type or -> <url>":
+			 * any method, for the browser's fetch()/XHR. */
+			if (!strncmp(req + i, "X ", 2)) {
+				unsigned int k = 0;
+
+				i += 2;
+				while (req[i] && req[i] != ' ' &&
+				       k + 1 < sizeof(method))
+					method[k++] = req[i++];
+				method[k] = '\0';
+				while (req[i] == ' ')
+					i++;
+				while (req[i] >= '0' && req[i] <= '9') {
+					post_len = post_len * 10 +
+						(unsigned int)(req[i] - '0');
+					i++;
+				}
+				while (req[i] == ' ')
+					i++;
+				k = 0;
+				while (req[i] && req[i] != ' ' &&
+				       k + 1 < sizeof(ctype))
+					ctype[k++] = req[i++];
+				ctype[k] = '\0';
+				if (!strcmp(ctype, "-"))
+					ctype[0] = '\0';
+				while (req[i] == ' ')
+					i++;
+				is_post = post_len > 0 || strcmp(method, "GET");
+			} else if (!strncmp(req + i, "POST ", 5)) {
 				is_post = 1;
 				i += 5;
 				while (req[i] >= '0' && req[i] <= '9') {
@@ -403,8 +467,13 @@ static void fetch_serve(const char *arg)
 			post_len = 0;
 		}
 
-		helper_fetch(&h, url, cap, is_post ? (char *)post : 0, post_len,
+		jar_load();
+		jar_changes = fetch_jar.changes;
+		helper_fetch(&h, url, cap, method[0] ? method : 0, ctype,
+			     post_len ? (char *)post : 0, post_len,
 			     buf, &body_len, &body_trunc, &err, &times);
+		if (fetch_jar.changes != jar_changes)
+			jar_save();
 		if (body_len)
 			u_syscall3(SYS_WRITE_FILE, (int)fp.body, (int)buf,
 				   (int)body_len);

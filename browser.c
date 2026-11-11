@@ -51,14 +51,16 @@ static unsigned int decode_arena_size;
 #define BR_IMG_JOB_TIMEOUT_MS 30000u
 #define BR_CSS_MAX      (832u * 1024u)
 #define BR_CSS_COMP_MAX (192u * 1024u)
-#define BR_SCRIPT_MAX   (512u * 1024u)
+/* Scripts and ES modules: Vite bundles reach ~1.7 MB (the Cloudron
+ * dashboard's main chunk); the helper's FETCH_MAX is the same 2 MB. */
+#define BR_SCRIPT_MAX   (2u * 1024u * 1024u)
 #define FETCH_ABORT     (-2)
 /* Session cache for remote stylesheets (per launch; cleared at startup). */
 #define CSS_CACHE_MAX      16
 #define CSS_CACHE_FILE_MAX (256u * 1024u)
 #define CSS_CACHE_PREFIX   "bcss-"
-#define SCRIPT_CACHE_MAX      16
-#define SCRIPT_CACHE_FILE_MAX (512u * 1024u)
+#define SCRIPT_CACHE_MAX      24
+#define SCRIPT_CACHE_FILE_MAX BR_SCRIPT_MAX
 #define SCRIPT_CACHE_PREFIX   "bjs-"
 #define BR_MAX_SHEETS   6
 #define BR_HISTORY      16
@@ -164,6 +166,9 @@ static char pending_url[BR_URL_MAX];
 #define BR_POST_MAX 4096
 static char pending_post[BR_POST_MAX];
 static unsigned int pending_post_len;
+/* The pending navigation is a POST even when its body is empty (a form
+ * without fields, e.g. the OIDC consent auto-submit). */
+static int pending_post_is;
 static unsigned int pending_action;
 static int cancel_fetch;
 static int quit;
@@ -1163,9 +1168,25 @@ static int fetch_worker_read_body(struct fetch_worker *w,
 				  int *truncated, char *err,
 				  unsigned int errcap);
 static void fetch_workers_stop_all(void);
+static int fetch_worker_submit_req(struct fetch_worker *w, const char *url,
+				   unsigned int cap, const char *method,
+				   const char *ctype, const char *post,
+				   unsigned int post_len, unsigned int node,
+				   int bg, char *err, unsigned int errcap);
 static int script_cache_has(const char *url);
 static void script_cache_put(const char *url, const unsigned char *data,
 			     unsigned int len);
+static unsigned int script_cache_hash(const char *s);
+static int fetch_worker_poll(struct fetch_worker *w, char *err,
+			     unsigned int errcap);
+static void fetch_workers_cancel_busy(void);
+static void worker_wait_ui(void);
+static int fetch_worker_status(const struct fetch_worker *w);
+
+/* Nonzero while JavaScript is suspended in a synchronous fetch()/XHR or a
+ * module load: the wait must not pump input, or a click would dispatch DOM
+ * events into the middle of the running script. */
+static int fetch_wait_passive;
 
 static void script_error(const char *what, const char *url, const char *why)
 {
@@ -1182,6 +1203,206 @@ static void script_error(const char *what, const char *url, const char *why)
 		s_append(msg, &n, why, sizeof(msg));
 	}
 	js_host_report(msg);
+}
+
+/* ---- fetch()/XHR, ES modules and Web Storage for js_browser.c ---- */
+
+/* Largest fetch()/XHR response body (the helper's FETCH_MAX) and request
+ * body (FETCH_POST_MAX in ucmd_curl.c). */
+#define JS_HTTP_MAX      (2u * 1024u * 1024u)
+#define JS_HTTP_POST_MAX (16u * 1024u)
+
+/* struct fetch_meta / fetch_worker internals come later in the file. */
+static int js_worker_http(const char *method, const char *url,
+			  const char *ctype, const char *body,
+			  unsigned int body_len, struct js_http_resp *r,
+			  char *err, int errcap);
+
+static int js_host_http(const char *method, const char *url,
+			const char *ctype, const char *body,
+			unsigned int body_len, struct js_http_resp *r,
+			char *err, int errcap)
+{
+	if (pending_action) {
+		s_copy(err, "page is navigating", (unsigned int)errcap);
+		return -1;
+	}
+	if (url[0] == '/') {
+		/* Local file: GET only. */
+		unsigned char *buf = (unsigned char *)malloc(JS_HTTP_MAX + 1);
+		int rv;
+
+		if (!buf) {
+			s_copy(err, "out of memory", (unsigned int)errcap);
+			return -1;
+		}
+		rv = u_syscall3(SYS_READ_FILE, (int)url, (int)buf,
+				(int)JS_HTTP_MAX);
+		r->status = rv < 0 ? 404 : 200;
+		r->len = rv < 0 ? 0 : (unsigned int)rv;
+		buf[r->len] = '\0';
+		r->body = (char *)buf;
+		s_copy(r->url, url, sizeof(r->url));
+		if (contains_ci(url, ".json"))
+			s_copy(r->ctype, "application/json", sizeof(r->ctype));
+		return 0;
+	}
+	if (!starts_with(url, "http://") && !starts_with(url, "https://")) {
+		s_copy(err, "unsupported URL scheme", (unsigned int)errcap);
+		return -1;
+	}
+	if (body_len > JS_HTTP_POST_MAX) {
+		s_copy(err, "request body too large", (unsigned int)errcap);
+		return -1;
+	}
+	return js_worker_http(method, url, ctype, body, body_len, r, err,
+			      errcap);
+}
+
+/* Module source for the engine's loader: the boot script cache first, then
+ * one blocking fetch with input pumping disabled (the loader runs inside
+ * JavaScript). */
+static char *js_host_load_script(const char *url, unsigned int *len)
+{
+	unsigned char *data = 0;
+	char err[64];
+	int rv;
+
+	fetch_wait_passive++;
+	set_status("Loading module...", 0, 0);
+	rv = fetch_script_text(url, &data, len, err, sizeof(err));
+	fetch_wait_passive--;
+	if (rv != 0) {
+		script_error("Cannot load module", url,
+			     rv == FETCH_ABORT ? "navigation" : err);
+		return 0;
+	}
+	return (char *)data;
+}
+
+/* Web Storage lives in /share, outside the page heap that every navigation
+ * resets: localStorage per origin for the boot, sessionStorage per origin
+ * and browser window. */
+static void js_storage_path(int kind, char *out, unsigned int cap)
+{
+	char origin[160];
+	unsigned int n = 0, i = 0, slashes = 0;
+
+	while (page_url[i] && i + 1 < sizeof(origin)) {
+		if (page_url[i] == '/' && ++slashes == 3)
+			break;
+		origin[i] = page_url[i];
+		i++;
+	}
+	origin[i] = '\0';
+	s_append(out, &n, kind ? "/share/bss" : "/share/bls", cap);
+	if (kind) {
+		s_append_dec(out, &n, (unsigned int)u_getpid(), cap);
+		s_append(out, &n, "-", cap);
+	}
+	s_append_dec(out, &n, script_cache_hash(origin), cap);
+}
+
+static int js_host_storage(int kind, const char *set, char *out, int cap)
+{
+	char path[48];
+	int rv;
+
+	js_storage_path(kind, path, sizeof(path));
+	if (set) {
+		if (!set[0] || !strcmp(set, "{}")) {
+			u_syscall1(SYS_UNLINK, (int)path);
+			return 0;
+		}
+		return u_syscall3(SYS_WRITE_FILE, (int)path, (int)set,
+				  (int)strlen(set)) < 0 ? -1 : 0;
+	}
+	rv = u_syscall3(SYS_READ_FILE, (int)path, (int)out, cap - 1);
+	if (rv < 0)
+		return -1;
+	out[rv] = '\0';
+	return rv;
+}
+
+/* <link rel="modulepreload">: download the page's module graph on all
+ * helpers at once into the boot script cache, before any script runs.  The
+ * engine's module loader is sequential (one blocking fetch per import), so
+ * without this a Vite app with a dozen chunks pays every round trip in a
+ * row.  Failures are ignored; the loader fetches what is missing. */
+#define MODULE_PRELOAD_MAX 24
+
+static void prefetch_module_preloads(void)
+{
+	static char urls[MODULE_PRELOAD_MAX][BR_URL_MAX];
+	struct fetch_worker *slot[MODULE_PRELOAD_MAX];
+	unsigned int count = 0, next = 0, done = 0, i;
+	char err[64];
+
+	for (i = 1; i < doc.nnode && count < MODULE_PRELOAD_MAX; i++) {
+		struct br_node *nd = &doc.nodes[i];
+		const char *rel, *href;
+
+		if (nd->type != BR_NODE_ELEM || nd->tag != BR_TAG_LINK)
+			continue;
+		rel = br_rel(&doc, i);
+		href = br_href(&doc, i);
+		if (!rel || !href || !href[0] || !contains_ci(rel, "modulepreload"))
+			continue;
+		if (resolve_link(page_url, href, urls[count],
+				 sizeof(urls[count])) != 0 ||
+		    urls[count][0] == '/' || script_cache_has(urls[count]))
+			continue;
+		slot[count++] = 0;
+	}
+	if (!count)
+		return;
+	set_status("Loading modules...", 0, 0);
+	while (done < count) {
+		struct fetch_worker *w;
+
+		while (next < count && (w = fetch_worker_alloc()) != 0) {
+			if (fetch_worker_submit(w, urls[next], BR_SCRIPT_MAX, 0,
+						0, 0, 0, err,
+						sizeof(err)) != 0) {
+				fetch_worker_release(w);
+				done++;
+			} else {
+				slot[next] = w;
+			}
+			next++;
+		}
+		worker_wait_ui();
+		if (cancel_fetch || pending_action) {
+			fetch_workers_cancel_busy();
+			return;
+		}
+		for (i = 0; i < next; i++) {
+			unsigned char *body;
+			int rv, tr = 0;
+
+			if (!slot[i])
+				continue;
+			rv = fetch_worker_poll(slot[i], err, sizeof(err));
+			if (rv == 0)
+				continue;
+			body = rv == 1 && fetch_worker_status(slot[i]) == 200 ?
+			       (unsigned char *)malloc(BR_SCRIPT_MAX + 1) : 0;
+			if (body) {
+				rv = fetch_worker_read_body(slot[i], body,
+					BR_SCRIPT_MAX, image_io_buf,
+					BR_PAGE_COMP_MAX, &tr, err,
+					sizeof(err));
+				if (rv > 0 && !tr)
+					script_cache_put(urls[i], body,
+							 (unsigned int)rv);
+				free(body);
+			}
+			fetch_worker_release(slot[i]);
+			slot[i] = 0;
+			done++;
+		}
+		u_sleep_ms(10);
+	}
 }
 
 /* Script prefetch state: one entry per <script> block.  Remote bodies are
@@ -1248,6 +1469,9 @@ static void run_page_scripts(void)
 	host.form_reset = js_host_form_reset;
 	host.click = js_host_click;
 	host.computed = js_host_computed;
+	host.http = js_host_http;
+	host.load_script = js_host_load_script;
+	host.storage = js_host_storage;
 	host.page_url = page_url;
 	host.width = ui.w;
 	host.height = ui.h;
@@ -1255,6 +1479,7 @@ static void run_page_scripts(void)
 		js_host_status("JavaScript: out of memory", 1);
 		return;
 	}
+	prefetch_module_preloads();
 
 	for (i = 0; i < doc.nscripts; i++) {
 		struct br_script *script = &doc.scripts[i];
@@ -1297,7 +1522,21 @@ static void run_page_scripts(void)
 			for (k = 0; k < len; k++)
 				src[k] = doc.script_src[off + k];
 			src[len] = '\0';
-			js_browser_run(src, page_url);
+			if (script->module) {
+				/* A distinct module name per inline module
+				 * (QuickJS registers modules by name); the
+				 * fragment keeps relative imports resolving
+				 * against the page. */
+				char mname[BR_URL_MAX + 16];
+				unsigned int mn = 0;
+
+				s_append(mname, &mn, page_url, sizeof(mname));
+				s_append(mname, &mn, "#module", sizeof(mname));
+				s_append_dec(mname, &mn, i, sizeof(mname));
+				js_browser_run_module(src, mname);
+			} else {
+				js_browser_run(src, page_url);
+			}
 			free(src);
 		} else if (script->src_off) {
 			const char *src_attr = doc.attrs + script->src_off;
@@ -1324,11 +1563,17 @@ static void run_page_scripts(void)
 						     script_urls[i], err);
 					continue;
 				}
-				js_browser_run((const char *)data,
-					       script_urls[i]);
+				if (script->module)
+					js_browser_run_module(
+						(const char *)data,
+						script_urls[i]);
+				else
+					js_browser_run((const char *)data,
+						       script_urls[i]);
 				free(data);
 			} else {
 				struct fetch_worker *w = script_slot[i];
+				unsigned char *body = 0;
 				int tr = 0, rv;
 
 				if (!w) {
@@ -1356,14 +1601,22 @@ static void run_page_scripts(void)
 					fetch_workers_stop_all();
 					break;
 				}
-				if (rv == 0)
-					rv = fetch_worker_read_body(w,
-						image_io_buf, BR_SCRIPT_MAX,
-						image_io_buf + BR_SCRIPT_MAX,
-						BR_IMG_FILE_MAX, &tr, err,
+				/* The body gets its own buffer (scripts are up
+				 * to 2 MB); image_io_buf takes the gzip
+				 * stream. */
+				body = rv == 0 ? (unsigned char *)malloc(
+					BR_SCRIPT_MAX + 1) : 0;
+				if (body)
+					rv = fetch_worker_read_body(w, body,
+						BR_SCRIPT_MAX, image_io_buf,
+						BR_PAGE_COMP_MAX, &tr, err,
 						sizeof(err));
-				else
+				else {
+					if (rv == 0)
+						s_copy(err, "out of memory",
+						       sizeof(err));
 					rv = -1;
+				}
 				fetch_worker_release(w);
 				script_slot[i] = 0;
 				script_submit_window(&next, ferr, sizeof(ferr));
@@ -1376,14 +1629,19 @@ static void run_page_scripts(void)
 						     script_urls[i],
 						     "script is too large");
 				else {
-					image_io_buf[rv] = '\0';
-					script_cache_put(script_urls[i],
-							 image_io_buf,
+					body[rv] = '\0';
+					script_cache_put(script_urls[i], body,
 							 (unsigned int)rv);
-					js_browser_run(
-						(const char *)image_io_buf,
-						script_urls[i]);
+					if (script->module)
+						js_browser_run_module(
+							(const char *)body,
+							script_urls[i]);
+					else
+						js_browser_run(
+							(const char *)body,
+							script_urls[i]);
 				}
+				free(body);
 			}
 		}
 		if (pending_action)
@@ -2308,12 +2566,36 @@ static struct fetch_worker *fetch_worker_alloc(void)
 	return 0;
 }
 
+static int fetch_worker_submit_req(struct fetch_worker *w, const char *url,
+				   unsigned int cap, const char *method,
+				   const char *ctype, const char *post,
+				   unsigned int post_len, unsigned int node,
+				   int bg, char *err, unsigned int errcap);
+
 static int fetch_worker_submit(struct fetch_worker *w, const char *url,
 			       unsigned int cap, const char *post,
 			       unsigned int post_len, unsigned int node,
 			       int bg, char *err, unsigned int errcap)
 {
-	static char req[768];
+	/* A body pointer with no bytes is still a POST: the classic request
+	 * line would turn it into a GET. */
+	if (post && !post_len)
+		return fetch_worker_submit_req(w, url, cap, "POST",
+			"application/x-www-form-urlencoded", post, 0, node,
+			bg, err, errcap);
+	return fetch_worker_submit_req(w, url, cap, 0, 0, post, post_len,
+				       node, bg, err, errcap);
+}
+
+/* `method` NULL keeps the classic GET / form-POST request line; otherwise
+ * the helper gets "X <method> <len> <content type> <url>" (fetch()/XHR). */
+static int fetch_worker_submit_req(struct fetch_worker *w, const char *url,
+				   unsigned int cap, const char *method,
+				   const char *ctype, const char *post,
+				   unsigned int post_len, unsigned int node,
+				   int bg, char *err, unsigned int errcap)
+{
+	static char req[1024];
 	unsigned int n = 0;
 
 	fetch_seq++;
@@ -2332,7 +2614,24 @@ static int fetch_worker_submit(struct fetch_worker *w, const char *url,
 	s_append(req, &n, " ", sizeof(req));
 	s_append_dec(req, &n, cap, sizeof(req));
 	s_append(req, &n, " ", sizeof(req));
-	if (post_len) {
+	if (method) {
+		unsigned int k;
+
+		s_append(req, &n, "X ", sizeof(req));
+		s_append(req, &n, method, sizeof(req));
+		s_append(req, &n, " ", sizeof(req));
+		s_append_dec(req, &n, post_len, sizeof(req));
+		s_append(req, &n, " ", sizeof(req));
+		if (!ctype || !ctype[0])
+			s_append(req, &n, "-", sizeof(req));
+		/* One token on the request line: drop the spaces
+		 * ("application/json; charset=utf-8" stays valid). */
+		for (k = 0; ctype && ctype[k] && n + 2 < sizeof(req); k++)
+			if (ctype[k] != ' ')
+				req[n++] = ctype[k];
+		req[n] = '\0';
+		s_append(req, &n, " ", sizeof(req));
+	} else if (post_len) {
 		s_append(req, &n, "POST ", sizeof(req));
 		s_append_dec(req, &n, post_len, sizeof(req));
 		s_append(req, &n, " ", sizeof(req));
@@ -2509,6 +2808,7 @@ static void fetch_worker_release(struct fetch_worker *w)
 	w->image_job = 0;
 }
 
+
 /* Blocking wait used by page/CSS/script fetches; keeps the UI alive. */
 static int fetch_worker_wait(struct fetch_worker *w, char *err,
 			     unsigned int errcap)
@@ -2516,7 +2816,8 @@ static int fetch_worker_wait(struct fetch_worker *w, char *err,
 	for (;;) {
 		int rv;
 
-		worker_wait_ui();
+		if (!fetch_wait_passive)
+			worker_wait_ui();
 		if (cancel_fetch || pending_action) {
 			fetch_workers_cancel_busy();
 			return FETCH_ABORT;
@@ -2565,6 +2866,68 @@ static int fetch_remote(const char *url, unsigned int cap,
 	if (rv >= 0 && (cancel_fetch || pending_action))
 		return FETCH_ABORT;
 	return rv;
+}
+
+static int fetch_worker_status(const struct fetch_worker *w)
+{
+	return w->m.status;
+}
+
+/* fetch()/XHR through a helper: one request, the status and body come back
+ * whatever the HTTP status (a 401 is an answer, not a network error). */
+static int js_worker_http(const char *method, const char *url,
+			  const char *ctype, const char *body,
+			  unsigned int body_len, struct js_http_resp *r,
+			  char *err, int errcap)
+{
+	struct fetch_worker *w = fetch_worker_alloc();
+	unsigned char *plain;
+	int rv, tr = 0;
+
+	if (!w) {
+		s_copy(err, "network busy", (unsigned int)errcap);
+		return -1;
+	}
+	if (fetch_worker_submit_req(w, url, JS_HTTP_MAX, method, ctype, body,
+				    body_len, 0, 0, err,
+				    (unsigned int)errcap) != 0) {
+		fetch_worker_release(w);
+		return -1;
+	}
+	fetch_wait_passive++;
+	rv = fetch_worker_wait(w, err, (unsigned int)errcap);
+	fetch_wait_passive--;
+	if (rv != 0) {
+		if (rv == FETCH_ABORT)
+			s_copy(err, "page is navigating", (unsigned int)errcap);
+		fetch_worker_release(w);
+		return -1;
+	}
+	r->status = w->m.status;
+	s_copy(r->ctype, w->m.ctype, sizeof(r->ctype));
+	s_copy(r->url, w->m.final[0] ? w->m.final : url, sizeof(r->url));
+	plain = (unsigned char *)malloc(JS_HTTP_MAX + 1);
+	if (!plain) {
+		fetch_worker_release(w);
+		s_copy(err, "out of memory", (unsigned int)errcap);
+		return -1;
+	}
+	if (w->m.len == 0) {
+		rv = 0;     /* 204, an empty 200: no body file */
+	} else {
+		rv = fetch_worker_read_body(w, plain, JS_HTTP_MAX,
+					    image_io_buf, BR_PAGE_COMP_MAX,
+					    &tr, err, (unsigned int)errcap);
+	}
+	fetch_worker_release(w);
+	if (rv < 0) {
+		free(plain);
+		return -1;
+	}
+	plain[rv] = '\0';
+	r->body = (char *)plain;
+	r->len = (unsigned int)rv;
+	return 0;
 }
 
 /* ---- HTTP / file fetch ---- */
@@ -3647,7 +4010,7 @@ static void load_page(const char *url, int local, int push)
 	char final[BR_URL_MAX];
 	char err[80];
 	const char *detail = 0;
-	const char *post = pending_post_len ? pending_post : 0;
+	const char *post = pending_post_is ? pending_post : 0;
 	unsigned int post_len = pending_post_len;
 	unsigned int page_open_ms = 0, page_first_ms = 0, page_total_ms = 0;
 	/* Phase timings for the status line: where a slow load spends it. */
@@ -3660,6 +4023,7 @@ static void load_page(const char *url, int local, int push)
 	nav_https_upgraded = 0;
 	final[0] = '\0';
 	pending_post_len = 0;
+	pending_post_is = 0;
 	cancel_fetch = 0;
 	preload_active = 0;
 	preload_pending = 0;
@@ -3877,6 +4241,7 @@ static void load_page(const char *url, int local, int push)
 static void load_home(int push)
 {
 	pending_post_len = 0;
+	pending_post_is = 0;
 	cancel_fetch = 0;
 	preload_active = 0;
 	preload_pending = 0;
@@ -4754,34 +5119,77 @@ static void flush_line(struct lay *l)
 								l->ui->theme.accent);
 					}
 				} else {
+					int editable =
+						r->form_kind == FORM_TEXT ||
+						r->form_kind == FORM_PASSWORD ||
+						r->form_kind == FORM_TEXTAREA;
+					int scroll = 0;
+					/* Editable fields draw the live value
+					 * (r->lit is a short copy). */
+					static char shown[FORM_VALUE_MAX + 1];
+					const char *txt = r->lit;
+					unsigned int tl = s_len(r->lit);
+
+					if (editable && fs && fs->len) {
+						unsigned int k;
+
+						if (r->form_kind == FORM_PASSWORD) {
+							for (k = 0; k < fs->len; k++)
+								shown[k] = '*';
+							shown[k] = '\0';
+							txt = shown;
+						} else {
+							txt = fs->value;
+						}
+						tl = fs->len;
+					}
+					/* The box is drawn in theme colours, so
+					 * the text is too: the page's CSS colour
+					 * (dark on a light page) would vanish on
+					 * the dark field. */
+					if (!disabled)
+						fg = editable && fs && !fs->len ?
+						     l->ui->theme.text_dim :
+						     l->ui->theme.text;
 					ngui_fill_rect(l->ui, box, bg);
 					ngui_frame(l->ui, box,
 						   focused ? l->ui->theme.accent :
 						   l->ui->theme.border);
+					/* A value wider than the field shows its
+					 * tail (where typing happens). */
+					if (editable && w > 12) {
+						int tw = (int)run_text_width(l->ui,
+							r, txt, tl);
+
+						if (tw > w - 12)
+							scroll = tw - (w - 12);
+					}
+					ngui_push_clip(l->ui, (struct ngui_rect){
+						x + 1, ry + 1,
+						w > 2 ? w - 2 : 1,
+						hh > 2 ? hh - 2 : 1 });
 					ngui_text_px_face(l->ui, run_face(r),
-							  x + 6, ry + 2,
-							  r->lit, s_len(r->lit),
-							  fg, r->font_px, r->bold,
-							  r->italic, r->mono);
-					if (focused && fs &&
-					    (r->form_kind == FORM_TEXT ||
-					     r->form_kind == FORM_PASSWORD ||
-					     r->form_kind == FORM_TEXTAREA)) {
+							  x + 6 - scroll,
+							  ry + (hh - r->font_px) / 2 - 1,
+							  txt, tl, fg, r->font_px,
+							  r->bold, r->italic, r->mono);
+					if (focused && fs && editable) {
 						int cw = 0;
 
 						if (fs->len && fs->caret)
 							cw = (int)run_text_width(
-								l->ui, r, r->lit,
+								l->ui, r, txt,
 								fs->caret < fs->len ?
 								fs->caret : fs->len);
 						ngui_fill_rect(l->ui,
 							(struct ngui_rect){
-								x + 6 + cw,
+								x + 6 + cw - scroll,
 								ry + 4, 1,
 								hh > 8 ? hh - 8 : 1
 							},
 							l->ui->theme.accent);
 					}
+					ngui_pop_clip(l->ui);
 					if (r->form_kind == FORM_SELECT) {
 						ngui_text_px(l->ui, x + w - 12,
 							     ry + 2, "v", 1, fg,
@@ -5382,6 +5790,11 @@ static void list_marker_text(char *m, unsigned int cap, int style, int idx)
 	m[n] = '\0';
 }
 
+/* Set by the layout when the control is stretched to its line: a flex item
+ * (its box width was assigned by the flex row) or a child of a flex column,
+ * whose default align-items: stretch makes inputs full width. */
+static int form_fill_line;
+
 static void add_form_run(struct lay *l, unsigned int node,
 			 const struct br_style *st, unsigned short href)
 {
@@ -5436,7 +5849,20 @@ static void add_form_run(struct lay *l, unsigned int node,
 			w = 64;
 		h = 22;
 	} else if (kind == FORM_TEXT || kind == FORM_PASSWORD) {
-		w = st->width_kind == 1 ? st->width : 120;
+		int line_w = l->line_right - l->line_left;
+
+		if (st->width_kind == 1)
+			w = st->width;
+		else if (st->width_kind == 2)
+			w = css_size(st->width_kind, st->width, line_w);
+		else if (form_fill_line || st->display == BR_DISPLAY_BLOCK)
+			w = line_w - (l->line_x - l->line_left);
+		else
+			w = 120;
+		/* Taller fields for large text (min-height/padding on login
+		 * pages): keep the box around the glyphs. */
+		if (st->font_px + 8 > h)
+			h = st->font_px + 8;
 	} else if (kind == FORM_SELECT) {
 		w = st->width_kind == 1 ? st->width : 120;
 	}
@@ -6448,9 +6874,14 @@ static void layout_block(struct lay *l, unsigned int node,
 		if (doc.nodes[node].tag == BR_TAG_INPUT &&
 		    s_eq(br_type(&doc, node), "hidden"))
 			return;
+		/* Reached as a block-level box (a flex item): the control
+		 * fills the box the caller assigned, and its line is flushed
+		 * here; flex layout resets the run list for the next item, so
+		 * a queued run would never be drawn. */
+		form_fill_line = 1;
 		add_form_run(l, node, st, link);
-		l->y += doc.nodes[node].tag == BR_TAG_TEXTAREA ? 40 :
-		       doc.nodes[node].tag == BR_TAG_BUTTON ? 22 : 20;
+		form_fill_line = 0;
+		flush_line(l);
 		return;
 	}
 	flush_line(l);
@@ -8581,8 +9012,13 @@ static void layout_children(struct lay *l, unsigned int parent,
 		if (nd->tag == BR_TAG_INPUT || nd->tag == BR_TAG_TEXTAREA ||
 		    nd->tag == BR_TAG_SELECT || nd->tag == BR_TAG_BUTTON) {
 			if (!(nd->tag == BR_TAG_INPUT &&
-			      s_eq(br_type(&doc, n), "hidden")))
+			      s_eq(br_type(&doc, n), "hidden"))) {
+				form_fill_line = pst->display ==
+						 BR_DISPLAY_FLEX &&
+						 pst->flex_col;
 				add_form_run(l, n, &cs, lk);
+				form_fill_line = 0;
+			}
 			n = nd->next;
 			continue;
 		}
@@ -9274,8 +9710,10 @@ static int form_submit_form(unsigned int node, int fire_event)
 			memcpy(pending_post, query, qn);
 		pending_post[qn] = '\0';
 		pending_post_len = qn;
+		pending_post_is = 1;
 	} else {
 		pending_post_len = 0;
+		pending_post_is = 0;
 		if (qn) {
 			unsigned int an = s_len(action);
 
@@ -9530,6 +9968,31 @@ static void form_key(int k)
 	ngui_invalidate(&ui);
 }
 
+/* The innermost laid-out box under a screen point: the smallest valid box
+ * that contains it (the last one wins a tie, i.e. the later/deeper node).
+ * Used to deliver clicks to elements that are neither links nor controls
+ * (a Vue <div role="button">, a card with a click listener). */
+static unsigned int find_box_hit(int x, int y)
+{
+	unsigned int i, best = 0, best_area = 0xFFFFFFFFu;
+
+	for (i = 1; i < doc.nnode && i < BR_MAX_NODES; i++) {
+		const struct br_layout_box *b = &layout_boxes[i];
+		unsigned int area;
+
+		if (!b->valid || b->w <= 0 || b->h <= 0 ||
+		    x < b->x || y < b->y || x >= b->x + b->w ||
+		    y >= b->y + b->h)
+			continue;
+		area = (unsigned int)b->w * (unsigned int)b->h;
+		if (area <= best_area) {
+			best = i;
+			best_area = area;
+		}
+	}
+	return best;
+}
+
 static void handle_page_click(unsigned int *action)
 {
 	int node;
@@ -9543,8 +10006,18 @@ static void handle_page_click(unsigned int *action)
 	    ui.press_y >= page_rect.y + page_rect.h)
 		return;
 	node = find_hit(ui.press_x, ui.press_y);
-	if (!node)
+	if (!node) {
+		unsigned int box;
+
+		if (!js_browser_active())
+			return;
+		box = find_box_hit(ui.press_x, ui.press_y);
+		if (box) {
+			form_blur();
+			js_browser_event(box, "click", 1, 1);
+		}
 		return;
+	}
 	if (form_is_control((unsigned int)node)) {
 		form_click((unsigned int)node);
 		return;

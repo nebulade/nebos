@@ -266,6 +266,7 @@ struct br_script {
 	unsigned int off;       /* inline body, or empty for src scripts */
 	unsigned int len;
 	unsigned int src_off;   /* src attribute in the attr arena, 0 if inline */
+	unsigned int module;    /* type="module": run as an ES module */
 };
 
 struct br_doc {
