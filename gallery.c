@@ -766,7 +766,7 @@ static void draw_buttons(struct ngui *g, struct ngui_rect card)
 	ngui_text_ellipsis(g, rect_make(x, card.y + 72, card.w - 2 * CARD_PAD,
 					16),
 			   x, card.y + 72,
-			   "Buttons fire on release inside; hover paints an accent frame.",
+			   "Buttons fire on release inside; hover lights the raised edge.",
 			   g->theme.text_dim);
 	ngui_text_ellipsis(g, rect_make(x, card.y + 94, card.w - 2 * CARD_PAD,
 					16),
