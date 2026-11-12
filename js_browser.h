@@ -76,6 +76,9 @@ int js_browser_run_module(const char *source, const char *url);
  * a click on <a href="#/apps">); it fires from the next tick. */
 void js_browser_hashchange(void);
 
+/* Dispatch a plain event (e.g. "resize") on window now. */
+void js_browser_window_event(const char *type);
+
 /* Run due setTimeout/setInterval callbacks; call once per UI loop. */
 void js_browser_tick(void);
 

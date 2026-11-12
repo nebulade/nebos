@@ -286,6 +286,9 @@ struct br_doc {
 	 * single table: the last definition wins, which matches :root. */
 	unsigned int var_name[BR_MAX_VARS];
 	unsigned int var_val[BR_MAX_VARS];
+	/* BR_VAR_ROOT: set by a :root, html, body or * rule; BR_VAR_CONFLICT: two
+	 * component rules disagree, so var() uses its fallback. */
+	unsigned char var_flags[BR_MAX_VARS];
 	unsigned short var_slot[1024];
 	unsigned int nvars;
 	/* Rule index: rightmost class/id/tag -> linked list of rule indices. */

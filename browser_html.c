@@ -594,18 +594,42 @@ static unsigned int css_var_find(struct br_doc *d, const char *name,
 	}
 }
 
+#define BR_VAR_ROOT     1
+#define BR_VAR_CONFLICT 2
+
+/* Custom properties live in one document-wide table (var() is expanded
+ * when a sheet is parsed, not per element).  Definitions on :root, html,
+ * body or * are the theme and always apply, last one winning.  A definition
+ * on any other selector is a local override: it is used while it is the
+ * only value seen for that name, and a second, different local value marks
+ * the name ambiguous so var() falls back.  Last-wins across components was
+ * wrong: Font Awesome sets --fa-width to 100% on .fa-stack-1x and 1.25em on
+ * .fa-fw, and every icon became 100% wide. */
 static void css_var_set(struct br_doc *d, const char *name,
-			unsigned int nlen, const char *val, unsigned int vlen)
+			unsigned int nlen, const char *val, unsigned int vlen,
+			int root)
 {
 	unsigned int i, noff, voff;
 
 	if (nlen < 3 || name[0] != '-' || name[1] != '-' || !vlen)
 		return;
+	i = css_var_find(d, name, nlen);
+	if (i < BR_MAX_VARS && !root) {
+		const char *old = attr_ptr(d, d->var_val[i]);
+		unsigned int k = 0;
+
+		if (d->var_flags[i] & BR_VAR_ROOT)
+			return;
+		while (k < vlen && old[k] == val[k])
+			k++;
+		if (!(k == vlen && old[k] == '\0'))
+			d->var_flags[i] |= BR_VAR_CONFLICT;
+		return;
+	}
 	noff = store_raw(d, name, nlen, 63);
 	voff = store_raw(d, val, vlen, 199);
 	if (!noff || !voff)
 		return;
-	i = css_var_find(d, name, nlen);
 	if (i >= BR_MAX_VARS) {
 		unsigned int h;
 
@@ -617,8 +641,45 @@ static void css_var_set(struct br_doc *d, const char *name,
 		while (d->var_slot[h])
 			h = (h + 1) & (VAR_HASH_SIZE - 1);
 		d->var_slot[h] = (unsigned short)(i + 1);
+		d->var_flags[i] = 0;
 	}
 	d->var_val[i] = voff;
+	if (root)
+		d->var_flags[i] = BR_VAR_ROOT;
+}
+
+/* 1 when every selector of the list targets the document root (the theme
+ * scope for custom properties): :root, html, body, * or :host, optionally
+ * with classes/attributes but no combinator. */
+static int css_root_selector(const char *s, unsigned int len)
+{
+	unsigned int i = 0;
+
+	while (i < len) {
+		unsigned int st, en;
+
+		while (i < len && (is_space(s[i]) || s[i] == ','))
+			i++;
+		if (i >= len)
+			break;
+		st = i;
+		while (i < len && s[i] != ',')
+			i++;
+		en = i;
+		while (en > st && is_space(s[en - 1]))
+			en--;
+		if (!((en - st >= 5 && ci_eq_n(s + st, ":root", 5)) ||
+		      (en - st >= 5 && ci_eq_n(s + st, ":host", 5)) ||
+		      (en - st >= 4 && ci_eq_n(s + st, "html", 4)) ||
+		      (en - st >= 4 && ci_eq_n(s + st, "body", 4)) ||
+		      s[st] == '*'))
+			return 0;
+		for (; st < en; st++)
+			if (is_space(s[st]) || s[st] == '>' || s[st] == '+' ||
+			    s[st] == '~')
+				return 0;
+	}
+	return 1;
 }
 
 /* Find the end of a declaration value: the next ';' outside quotes and
@@ -691,7 +752,7 @@ static int css_dark_selector(const char *s, unsigned int len)
 
 /* Collect --custom-property definitions from one declaration block. */
 static void css_collect_block(struct br_doc *d, const char *s,
-			      unsigned int len)
+			      unsigned int len, int root)
 {
 	unsigned int i = 0;
 
@@ -734,7 +795,7 @@ static void css_collect_block(struct br_doc *d, const char *s,
 		if (pend - pstart >= 3 && s[pstart] == '-' &&
 		    s[pstart + 1] == '-')
 			css_var_set(d, s + pstart, pend - pstart,
-				    s + vstart, vend - vstart);
+				    s + vstart, vend - vstart, root);
 	}
 }
 
@@ -3683,6 +3744,9 @@ static unsigned int css_expand_vars(struct br_doc *d, const char *s,
 		if (nlen >= 3 && s[inner] == '-' && s[inner + 1] == '-') {
 			unsigned int vi = css_var_find(d, s + inner, nlen);
 
+			if (vi < BR_MAX_VARS &&
+			    (d->var_flags[vi] & BR_VAR_CONFLICT))
+				vi = BR_MAX_VARS;
 			if (vi < BR_MAX_VARS) {
 				const char *v = attr_ptr(d, d->var_val[vi]);
 				unsigned int vn = css_expand_vars(d, v, s_len(v),
@@ -6058,7 +6122,9 @@ static void parse_css(struct br_doc *d, const char *s, unsigned int len)
 		if (sstart == send)
 			continue;
 		if (!css_dark_selector(s + sstart, send - sstart))
-			css_collect_block(d, s + bstart, bend - bstart);
+			css_collect_block(d, s + bstart, bend - bstart,
+					  css_root_selector(s + sstart,
+							    send - sstart));
 		if (css_collect_only)
 			continue;
 		parse_decls(d, s + bstart, bend - bstart, decls, &nd);

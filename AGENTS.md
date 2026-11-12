@@ -1423,7 +1423,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   the Cloudron dashboard would otherwise reload on every menu click).
   Clicks on plain elements with listeners (`div role="button"`) reach the
   innermost laid-out box under the pointer.  `<select>` exposes `options`
-  and `multiple`, and an `<option>` without `value` reports its text.  The
+  and `multiple`, and an `<option>` without `value` reports its text.
+  `offsetWidth`/`clientWidth` of an element without a laid-out box report
+  the viewport width (Vue apps measure on mount and picked a phone layout
+  for 0), and `window` gets a `resize` event after the first layout of a
+  scripted page and whenever the page width changes.  The logged-in
+  dashboard (sidebar with expandable groups, header, app grid, hash-routed
+  views) was verified in QEMU against a local stand-in that proxies the
+  public dashboard assets and mocks `/api/v1` and the OIDC endpoints.  The
   Cloudron dashboard (`my.<domain>`: a Vite/Vue 3 app, 12 modules / 3.5 MB)
   boots, builds its PKCE request, and its OIDC login form renders, submits
   through `fetch()` with the interaction cookie and shows the server's
@@ -2211,7 +2218,16 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     of descendant content, gradients/box-shadow/transitions (a gradient
     background falls back to its last solid colour), or CSS `color-mix`.
     A non-uniform `background-size` uses the width scale for both axes.
-    CSS custom properties (`var()`), flex rows with wrap/grow/gap/justify/
+    CSS custom properties (`var()`: one document-wide table, expanded when
+    a sheet is parsed; definitions on `:root`/`html`/`body`/`*`/`:host`
+    win, a component-level definition applies only while no other rule
+    gives the name a different value, otherwise `var()` uses its fallback
+    -- Font Awesome's competing `--fa-width` values made every icon 100%
+    wide), percentage heights (against the containing block's definite
+    height, `lay.cb_h`, with the viewport for `html`/`body`; used as a
+    minimum since there are no scrollable inner boxes, and auto when the
+    containing height is indefinite -- they used to resolve against the
+    width), flex rows with wrap/grow/gap/justify/
     align, two-track and `repeat(auto-fit, minmax(...))` grids, inline-block
     runs, basic proportional table columns, table rowspan/colspan/percentage
     columns and inline SVG (filled/stroked geometry, `use`/`symbol`,

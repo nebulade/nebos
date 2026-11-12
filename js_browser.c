@@ -2115,8 +2115,12 @@ static int node_has(js_State *state, void *p, const char *name)
 	    !strcmp(name, "scrollWidth") || !strcmp(name, "scrollHeight")) {
 		int x = 0, y = 0, w = 0, h = 0;
 
-		if (host.rect)
-			host.rect(node, &x, &y, &w, &h);
+		/* Before the first layout an element has no box; a block's
+		 * width is then best guessed as the viewport (Vue apps measure
+		 * offsetWidth on mount and pick a phone layout for 0).  A
+		 * resize event after layout lets them measure again. */
+		if (!host.rect || !host.rect(node, &x, &y, &w, &h))
+			w = n->type == BR_NODE_ELEM ? (int)host.width : 0;
 		js_pushnumber(state, (!strcmp(name, "offsetHeight") ||
 				      !strcmp(name, "clientHeight") ||
 				      !strcmp(name, "scrollHeight")) ? h : w);
@@ -3275,6 +3279,12 @@ static void report_top(js_State *state)
 			host.report(msg);
 	}
 	js_pop(state, 1);
+}
+
+void js_browser_window_event(const char *type)
+{
+	if (J && D)
+		js_browser_event(JS_TARGET_WINDOW, type, 0, 0);
 }
 
 void js_browser_hashchange(void)
