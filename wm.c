@@ -20,6 +20,14 @@
 
 static struct window windows[MAX_WINDOWS];
 static int wm_full_redraw;
+static unsigned int wm_content_seq;
+
+static unsigned int wm_next_content_gen(void)
+{
+	if (++wm_content_seq == 0)
+		wm_content_seq++;
+	return wm_content_seq;
+}
 
 /* Content pointer routing for canvas windows.  wm_server_poll() is
  * called by the ring-3 WM every loop, so it is the cheapest place to turn the
@@ -269,8 +277,8 @@ int wm_server_win_create(const struct win_create *in, struct win_info *out)
 	w->pw = cw + pad * 2;
 	w->ph = ch + top + pad;
 	if (popover) {
-		w->x = (int)vga_fb_width() - (int)w->pw - 8;
-		w->y = WM_BAR_H + 2;
+		w->x = (int)vga_fb_width() - (int)w->pw;
+		w->y = WM_BAR_H;
 	} else {
 		w->x = 24 + (int)i * 32;
 		w->y = WM_BAR_H + 12 + (int)i * 28;
@@ -282,7 +290,7 @@ int wm_server_win_create(const struct win_create *in, struct win_info *out)
 	}
 	wm_clamp_window(w, w->x, w->y);
 	w->focused = 0;
-	w->content_gen = 1;
+	w->content_gen = wm_next_content_gen();
 	w->mapped_kind = WM_KIND_NONE;
 	w->mapped_gen = 0;
 	w->mapped_pages = 0;
@@ -372,16 +380,19 @@ int wm_server_win_present(const struct wm_win_present *in)
 int wm_server_win_close(void)
 {
 	int idx = wm_window_for_pid(current_proc()->pid);
+	int was_focused;
 
 	if (idx < 0 || !wm_server_can_reap())
 		return -1;
+	was_focused = windows[idx].focused;
 	wm_server_unmap_index((unsigned int)idx);
 	wm_free_canvas_window((unsigned int)idx);
 	windows[idx].used = 0;
 	windows[idx].pid = 0;
 	windows[idx].focused = 0;
 	windows[idx].content_gen++;
-	wm_focus_top();
+	if (was_focused)
+		wm_focus_top();
 	wm_request_redraw();
 	return 0;
 }
@@ -508,14 +519,14 @@ int wm_server_win_scroll(struct win_scroll *out)
 	return (out->dx || out->dy) ? 1 : 0;
 }
 
-int wm_server_resize(unsigned int index, unsigned int cw, unsigned int ch)
+static int wm_resize_window(unsigned int index, unsigned int cw, unsigned int ch)
 {
 	struct window *w;
 	struct gfx_canvas nf;
 	unsigned short *nb;
 	unsigned int i, pages, pad, top;
 
-	if (!wm_server_is_wm() || index >= MAX_WINDOWS || !windows[index].used)
+	if (index >= MAX_WINDOWS || !windows[index].used)
 		return -1;
 	w = &windows[index];
 	if (!w->canvas_window || !process_is_alive(w->pid))
@@ -555,11 +566,30 @@ int wm_server_resize(unsigned int index, unsigned int cw, unsigned int ch)
 	w->resize_pending = 1;
 	w->pw = cw + pad * 2;
 	w->ph = ch + top + pad;
-	w->content_gen++;
+	w->content_gen = wm_next_content_gen();
 	/* The owner is probably parked in SYS_WIN_KEY_WAIT; wake it so it
 	 * acknowledges the resize (and reflows its content) immediately. */
 	wait_wake_one(&w->key_wq);
 	return 0;
+}
+
+int wm_server_resize(unsigned int index, unsigned int cw, unsigned int ch)
+{
+	if (!wm_server_is_wm())
+		return -1;
+	return wm_resize_window(index, cw, ch);
+}
+
+/* A canvas app resizes its own popover when it expands or collapses a
+ * section.  Refuse while the WM owns a frame: it may still be reading the
+ * old front canvas.  The app retries on its next loop. */
+int wm_server_win_resize_self(unsigned int cw, unsigned int ch)
+{
+	int idx = wm_window_for_pid(current_proc()->pid);
+
+	if (idx < 0 || wm_frame_active)
+		return -1;
+	return wm_resize_window((unsigned int)idx, cw, ch);
 }
 
 int wm_server_key_poll(void)
@@ -1201,6 +1231,7 @@ static void wm_focus_top(void)
 static void wm_close_window(unsigned int idx)
 {
 	struct window *w = &windows[idx];
+	int was_focused = w->focused;
 
 	if (wm_ptr_capture == (int)idx)
 		wm_ptr_capture = -1;
@@ -1222,7 +1253,8 @@ static void wm_close_window(unsigned int idx)
 	w->mapped_gen = 0;
 	w->mapped_pages = 0;
 	w->mapped_src = 0;
-	wm_focus_top();
+	if (was_focused)
+		wm_focus_top();
 	wm_request_redraw();
 }
 
@@ -1265,11 +1297,11 @@ static void wm_clamp_window(struct window *w, int nx, int ny)
 
 	if (w->popover) {
 		/* A popover is an overlay panel: keep all of it on screen,
-		 * below the bar. */
-		minx = 4;
-		maxx = fbw - (int)w->pw - 4;
-		miny = WM_BAR_H + 2;
-		maxy = fbh - (int)w->ph - 4;
+		 * flush under the bar and against the right edge. */
+		minx = 0;
+		maxx = fbw - (int)w->pw;
+		miny = WM_BAR_H;
+		maxy = fbh - (int)w->ph;
 		if (minx > maxx)
 			minx = maxx = 0;
 		if (miny > maxy)

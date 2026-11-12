@@ -100,6 +100,10 @@ struct ngui_scroll {
 	int drag_dy;
 };
 
+struct ngui_slider {
+	int dragging;
+};
+
 /* A flat menu panel: the surface, a body rectangle for the caller's widgets
  * and a one-line footer for status text.  There is no title bar or close
  * button; the app is dismissed by clicking outside it or pressing Esc.  Use
@@ -281,6 +285,12 @@ int  ngui_list_row_utf8(struct ngui *ui, unsigned int id, struct ngui_rect r,
 			const struct ngui_row *row);
 void ngui_signal_bars(struct ngui *ui, struct ngui_rect r, int bars,
 		      unsigned short color);
+/* A two-line quick-settings tile (rounded, active when `on`). */
+int  ngui_tile(struct ngui *ui, unsigned int id, struct ngui_rect r,
+	       const char *title, const char *subtitle, int on);
+/* Horizontal slider; writes *value and returns 1 when it changed. */
+int  ngui_slider(struct ngui *ui, unsigned int id, struct ngui_slider *s,
+		 struct ngui_rect r, int *value, int min, int max);
 int ngui_text_input(struct ngui *ui, unsigned int id, struct ngui_rect r,
 		    struct ngui_input *in);
 void ngui_input_set(struct ngui_input *in, const char *s);

@@ -28,6 +28,7 @@ int sys_win_event(struct win_event *out);
 int sys_win_scroll(struct win_scroll *out);
 int sys_wm_resize(unsigned int index, const struct wm_size *in);
 int sys_win_key_wait(unsigned int timeout_ms);
+int sys_win_resize_self(unsigned int w, unsigned int h);
 
 /* Set once the first application window (the boot terminal) has presented
  * a frame; kernel_main waits for it before the USB bring-up. */

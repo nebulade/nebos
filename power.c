@@ -742,6 +742,24 @@ const char *power_cpufreq_name(void)
 	}
 }
 
+int power_cpufreq_mode(void)
+{
+	if (!supported || !pstate_writes)
+		return -1;
+	return cpufreq_mode;
+}
+
+int power_cpufreq_set_mode(int mode)
+{
+	if (!supported || !pstate_writes)
+		return -1;
+	if (mode != POWER_CPUFREQ_AUTO && mode != POWER_CPUFREQ_MIN &&
+	    mode != POWER_CPUFREQ_MAX && mode != POWER_CPUFREQ_OFF)
+		return -1;
+	cpufreq_mode = mode;
+	return cpufreq_mode;
+}
+
 static void put_dec(unsigned int v)
 {
 	char buf[12];

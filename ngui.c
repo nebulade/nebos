@@ -1561,6 +1561,103 @@ void ngui_signal_bars(struct ngui *ui, struct ngui_rect r, int bars,
 	}
 }
 
+int ngui_tile(struct ngui *ui, unsigned int id, struct ngui_rect r,
+	      const char *title, const char *subtitle, int on)
+{
+	int hot = ui->inside && ngui_rect_contains(&r, ui->mouse_x, ui->mouse_y);
+	int press_hot = ui->pressed &&
+		ngui_rect_contains(&r, ui->press_x, ui->press_y);
+	int release_hot = ui->released &&
+		ngui_rect_contains(&r, ui->release_x, ui->release_y);
+	int fired = 0;
+	unsigned short bg, fg, sub_fg;
+
+	if (press_hot)
+		ui->active = id;
+	if (ui->pressed && ui->released && press_hot && release_hot)
+		fired = 1;
+	if (ui->released && ui->active == id) {
+		if (release_hot)
+			fired = 1;
+		ui->active = 0;
+	}
+	if (on)
+		bg = ui->theme.selection;
+	else if (hot || ui->active == id)
+		bg = ui->theme.button_hot;
+	else
+		bg = ui->theme.panel_alt;
+	ngui_fill_round_rect(ui, r, 10, 10, 10, 10, bg);
+	fg = ui->theme.text;
+	sub_fg = on ? ui->theme.text : ui->theme.text_dim;
+
+	ngui_push_clip(ui, r);
+	ngui_text_px(ui, r.x + 14, r.y + 8, title, slen(title), fg,
+		     14, 1, 0, 0);
+	if (subtitle && subtitle[0])
+		ngui_text_utf8(ui, r.x + 14, r.y + 27, subtitle, sub_fg);
+	ngui_pop_clip(ui);
+	if (hot)
+		ui->hot = id;
+	return fired;
+}
+
+int ngui_slider(struct ngui *ui, unsigned int id, struct ngui_slider *s,
+		struct ngui_rect r, int *value, int min, int max)
+{
+	int hot = ui->inside && ngui_rect_contains(&r, ui->mouse_x, ui->mouse_y);
+	int press_hot = ui->pressed &&
+		ngui_rect_contains(&r, ui->press_x, ui->press_y);
+	int changed = 0;
+	int track_y = r.y + r.h / 2 - 2;
+	int knob_x, fill_w;
+
+	if (!s || !value || max <= min)
+		return 0;
+	if (*value < min)
+		*value = min;
+	if (*value > max)
+		*value = max;
+
+	if (press_hot) {
+		s->dragging = 1;
+		ui->active = id;
+	}
+	if (s->dragging && (ui->buttons & 1)) {
+		int rel = ui->mouse_x - r.x;
+		int v;
+
+		if (rel < 0)
+			rel = 0;
+		if (rel >= r.w)
+			rel = r.w - 1;
+		v = min + rel * (max - min) / (r.w > 1 ? r.w - 1 : 1);
+		if (v != *value) {
+			*value = v;
+			changed = 1;
+		}
+	}
+	if (ui->released) {
+		s->dragging = 0;
+		if (ui->active == id)
+			ui->active = 0;
+	}
+	if (hot)
+		ui->hot = id;
+
+	ngui_fill_rect(ui, rect_make(r.x, track_y, r.w, 4),
+		       ui->theme.button);
+	fill_w = (*value - min) * r.w / (max - min);
+	if (fill_w > 0)
+		ngui_fill_rect(ui, rect_make(r.x, track_y, fill_w, 4),
+			       ui->theme.accent);
+	knob_x = r.x + (*value - min) * (r.w - 1) / (max - min);
+	ngui_fill_round_rect(ui,
+		rect_make(knob_x - 7, r.y + r.h / 2 - 7, 14, 14),
+		7, 7, 7, 7, ui->theme.text);
+	return changed;
+}
+
 int ngui_icon_button(struct ngui *ui, unsigned int id, struct ngui_rect r,
 		     enum ngui_icon icon){
 	int hot = ui->inside && ngui_rect_contains(&r, ui->mouse_x, ui->mouse_y);

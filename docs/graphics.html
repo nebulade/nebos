@@ -149,27 +149,39 @@
 			same pointer path. To the left of the rightmost AC/battery status
 			icon, a network status icon shows a
 			cable for wired Ethernet, signal bars for a connected WiFi link, a
-			USB mark for RNDIS tethering, or a red X when no link is up;
-			clicking it opens the anchored <code>bin/netmenu</code> popover.
-			Present NICs can be selected (then DHCP runs), and scanned WiFi
-			networks can be joined, asking for the WPA2 passphrase first when
-			the AP requires one. The right-aligned date/time text sits to the
-			icon's left and is also a target: it highlights on hover and opens
-			the Date &amp; Time editor (<code>bin/settime</code>) on a click.
+			USB mark for RNDIS tethering, or a red X when no link is up.
+			The whole right status area — temperature, date/time, network
+			and AC/battery items plus the gaps between them — is one button:
+			it opens the anchored <code>bin/netmenu</code> control panel (a
+			second click closes it).
+			It opens collapsed: the battery/clock summary and Quick settings
+			pills are visible, while the network, power-mode and date/time
+			settings stay hidden until their pill is clicked.  Present NICs
+			can then be selected (DHCP runs), and scanned WiFi networks can be
+			joined, asking for the WPA2 passphrase first when the AP requires
+			one.
 		</p>
 		<p>
 			A popover is a chromeless canvas window created with
 			<code>u_win_create_popover()</code> (<code>WIN_F_POPOVER</code>).
-			The WM anchors it under the status icon, treats it as always
-			topmost in painting and hit-testing, and draws no chrome at all:
+			The WM anchors it flush under the top bar at the right screen
+			edge, treats it as always topmost in painting and hit-testing,
+			and draws no chrome at all:
 			the canvas fills the whole window rectangle, with no title bar,
 			shadow, rim or rounded outer corners, so it reads as a flat menu
 			panel. The kernel uses the window origin for content-relative
 			pointer and scroll coordinates. An outside press dismisses the
 			popover and the click then continues normally; a second click on
-			the network icon toggles it. The panel itself is drawn with the
-			ngui popover components: a flat body with section captions and
-			two-line list rows, and a footer status line.
+			any status target toggles it. The panel itself is drawn with the
+			ngui components: a battery/AC and clock summary, a brightness
+			slider when the panel PWM is present, and Quick settings tiles for
+			Network, the CPU power mode (<code>SYS_CPUFREQ</code>) and Date
+			&amp; Time.  Clicking a tile expands that section in place — the
+			network devices/Wi-Fi/connection lists, the three power modes, or
+			an inline date/time editor with Set, Now and Sync NTP (no separate
+			window).  <code>SYS_WIN_RESIZE_SELF</code> grows or shrinks the
+			popover to the section, clamped to <code>SYS_SCREEN_INFO</code>'s
+			framebuffer; the section scrolls when it is taller than the screen.
 		</p>
 		<p>
 			The WM is the ring-3 process loaded from
@@ -251,14 +263,20 @@
 			region. Present copies that region from the back buffer into the
 			composited front canvas with interrupts off, so a half-drawn frame
 			can never reach the screen. Frames carry monotonic sequence
-			counters, so the WM cannot lose one.
+			counters, so the WM cannot lose one. <code>content_gen</code> comes
+			from a global counter and is unique per window creation, so a new
+			window that reuses a just-closed slot forces the WM to remap its
+			front canvas instead of reusing a stale mapping.
 		</p>
 		<p>
 			<code>SYS_WIN_CREATE</code> creates a generic canvas window.
 			<code>struct win_create.flags</code> can request
 			<code>WIN_F_POPOVER</code>, a chromeless overlay: the canvas fills
 			the window and the WM supplies only the topmost placement.
-			Input is exposed through <code>SYS_WIN_POINTER</code>
+			<code>SYS_WIN_RESIZE_SELF</code> (115) resizes the caller's canvas
+			and <code>SYS_SCREEN_INFO</code> (116) reports the framebuffer
+			size, so a popover can collapse or grow.  Input is exposed through
+			<code>SYS_WIN_POINTER</code>
 			(content-relative position, button mask, focus),
 			<code>SYS_WIN_EVENT</code>, which
 			queues press/release edges and a capture window, and
@@ -322,12 +340,12 @@
 			clipped RGB565 primitives, buttons, menu items, text fields, nine
 			procedural icons, a theme palette, layout cut helpers and scrolling
 			panes. It is linked into <code>files</code>, <code>mines</code>,
-			<code>solitaire</code>, <code>chat</code> and the real
-			<code>gallery.elf</code>.
+			<code>solitaire</code>, <code>chat</code>, the control panel and
+			the real <code>gallery.elf</code>.
 		</p>
 		<ul>
 			<li><strong>Text fields</strong> support drag-selection, double-click select-all, Ctrl+Left/Right word jumps, Ctrl+Delete/Backspace word deletion and Ctrl+A. They use the proportional face with measured caret, selection and horizontal scrolling; a field marked <code>disabled</code> ignores pointer and keyboard input, drops the focus and paints its value dimmed in the same proportional face. A field marked <code>secret</code> is measured and painted from a <code>*</code> mask (caret, selection and click positions follow the mask, Ctrl+Left/Right jump to the ends), and Tab returns <code>NGUI_INPUT_NEXT</code> together with <code>NGUI_INPUT_CANCEL</code> so forms can move the focus. Fields hold up to 511 characters (<code>NGUI_INPUT_MAX</code> 512). The terminal and editor keep the 8×16 cell grid.</li>
-			<li><strong>Popover components</strong> give a menu panel its surface: <code>ngui_popover_begin()</code> fills the canvas and returns the body and footer rectangles (no title bar or close button); <code>ngui_section()</code> draws a captioned section header with an optional right-aligned action button; <code>ngui_list_row()</code> is a two-line hover/selected row with optional signal bars and trailing text. The WM draws no outer chrome, so the app paints the whole window.</li>
+			<li><strong>Popover components</strong> give a menu panel its surface: <code>ngui_popover_begin()</code> fills the canvas and returns the body and footer rectangles (no title bar or close button); <code>ngui_section()</code> draws a captioned section header with an optional right-aligned action button; <code>ngui_list_row()</code> is a two-line hover/selected row with optional signal bars and trailing text; <code>ngui_tile()</code> is a rounded quick-settings tile and <code>ngui_slider()</code> a draggable horizontal slider. The WM draws no outer chrome, so the app paints the whole window.</li>
 			<li><strong>Clip stack</strong> keeps nested panes and popups inside their parents.</li>
 			<li><strong>Layout cuts</strong> split a rectangle into rows, columns and fixed margins without a constraint solver.</li>
 			<li><strong>No retained widget tree.</strong> Apps redraw from state every frame, which keeps the toolkit small and predictable.</li>
@@ -383,7 +401,7 @@
 			</div>
 			<div class="card">
 				<h3>clock / colors / settime</h3>
-				<p>Small canvas demos: an analog clock, a colour test window, and the Date &amp; Time editor. Clicking the top-bar date/time opens <code>settime</code>, which reads and writes the CMOS RTC and can fetch UTC from an SNTP server.</p>
+				<p>Small canvas demos: an analog clock, a colour test window, and the standalone Date &amp; Time editor (<code>settime</code>). The control panel's Date &amp; Time tile reveals its own inline editor, which reads and writes the CMOS RTC and can fetch UTC from an SNTP server.</p>
 			</div>
 			<div class="card">
 				<h3>browser</h3>
@@ -432,7 +450,7 @@
 		<ul>
 			<li><strong>Registers.</strong> <code>BLC_PWM_CTL2</code> at GPU BAR0 + <code>0x1E1250</code> (pipe A; pipe B is <code>+0x100</code>): bit 31 enables, bit 28 is polarity. <code>BLC_PWM_CTL</code> at <code>0x1E1254</code>: period in bits 31:16, duty in bits 15:0. The Cherryview PWM clock is 19.2 MHz with a fixed /16 increment, so 200 Hz is a period of 6000.</li>
 			<li><strong>Probe.</strong> <span class="file">backlight.c</span> matches Intel <code>8086:22b0</code>/<code>22b1</code>, maps the graphics MMIO BAR, reads both pipes, follows the one the firmware enabled and falls back to controller 0. It logs the chosen pipe, period, duty and raw registers to COM1.</li>
-			<li><strong>Use.</strong> The <code>backlight</code> command prints the percentage and PWM state; <code>backlight up|down</code> steps by 10%, <code>backlight 0-100</code> sets a level (clamped to 5..100), and <code>backlight probe</code> dumps both pipes' registers. F6/F7 (the ChromeOS EC action-row brightness keys) and the standard <code>E0 14</code>/<code>E0 15</code> brightness scancodes adjust it; the keys are consumed in <span class="file">io.c</span> and never reach a window.</li>
+			<li><strong>Use.</strong> The <code>backlight</code> command prints the percentage and PWM state; <code>backlight up|down</code> steps by 10%, <code>backlight 0-100</code> sets a level (clamped to 5..100), and <code>backlight probe</code> dumps both pipes' registers. <code>SYS_BACKLIGHT</code> gives ring 3 the same get/set/step, which drives the control panel's brightness slider. F6/F7 (the ChromeOS EC action-row brightness keys) and the standard <code>E0 14</code>/<code>E0 15</code> brightness scancodes adjust it; the keys are consumed in <span class="file">io.c</span> and never reach a window.</li>
 			<li><strong>Overlay.</strong> <code>SYS_WM_POLL</code> also reports the backlight percentage and a change counter. After each change the ring-3 WM (<span class="file">ucmd_wm.c</span>) draws a centered <em>Brightness</em> bubble with a sun icon, the percentage and a level bar, keeps it up for 3 s, and composits it above the windows on every pass while it is visible.</li>
 			<li><strong>Limits.</strong> Only the Cherryview/Braswell native PWM (<code>8086:22b0</code>/<code>22b1</code>) is driven. The level is not persisted; a cold boot returns to the firmware's duty.</li>
 		</ul>
@@ -447,7 +465,7 @@
 			<li><code>cpu.c</code> — SSE2 probing</li>
 			<li><code>wm.c</code>, <code>wm.h</code>, <code>wm_abi.h</code> — kernel window server and shared ABI</li>
 			<li><code>ucmd_wm.c</code>, <code>uwm_lib.c</code> — ring-3 WM</li>
-			<li><code>ucmd_netmenu.c</code> — top-bar network popover (NIC selection, DHCP, WiFi scan/passphrase)</li>
+			<li><code>ucmd_netmenu.c</code> — top-bar control panel (network/WiFi, brightness, power mode, Date &amp; Time)</li>
 			<li><code>ucmd_settime.c</code>, <code>rtc.c</code>, <code>ntp.c</code> — Date &amp; Time editor, RTC access and SNTP sync</li>
 			<li><code>gfx.c</code>, <code>gfx.h</code> — RGB565 window canvases</li>
 			<li><code>sys_wm.c</code>, <code>sys_wm.h</code> — WM/window ABI</li>

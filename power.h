@@ -28,4 +28,9 @@ void power_print(void);
 int power_cpufreq_command(const char *arg);
 const char *power_cpufreq_name(void);
 
+/* Ring-3 policy control (SYS_CPUFREQ): -1 when P-state writes are
+ * unavailable, otherwise POWER_CPUFREQ_AUTO/MIN/MAX/OFF. */
+int power_cpufreq_mode(void);
+int power_cpufreq_set_mode(int mode);
+
 #endif

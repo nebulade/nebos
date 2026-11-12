@@ -1,8 +1,10 @@
 /* Syscall dispatcher: services int 0x80 requests from ring-3. */
 
 #include "syscall.h"
+#include "backlight.h"
 #include "io.h"
 #include "paging.h"
+#include "power.h"
 #include "process.h"
 #include "rtc.h"
 #include "serial.h"
@@ -15,6 +17,7 @@
 #include "timer.h"
 #include "tty.h"
 #include "vfs.h"
+#include "vga.h"
 #include "wifi.h"
 
 static int copy_user_string(char *dst, unsigned int max, const char *src)
@@ -327,8 +330,36 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 			return -1;
 		return sys_powerinfo((struct sys_powerinfo *)a1,
 				     (unsigned int)a2);
+	case SYS_BACKLIGHT:
+		if (a1 == SYS_BACKLIGHT_GET)
+			return backlight_percent();
+		if (a1 == SYS_BACKLIGHT_SET) {
+			backlight_set_percent(a2);
+			return backlight_percent();
+		}
+		if (a1 == SYS_BACKLIGHT_STEP) {
+			backlight_step(a2);
+			return backlight_percent();
+		}
+		return -1;
+	case SYS_CPUFREQ:
+		if (a1 == SYS_CPUFREQ_GET)
+			return power_cpufreq_mode();
+		return power_cpufreq_set_mode(a1);
 	case SYS_WIN_KEY_WAIT:
 		return sys_win_key_wait((unsigned int)a1);
+	case SYS_WIN_RESIZE_SELF:
+		return sys_win_resize_self((unsigned int)a1, (unsigned int)a2);
+	case SYS_SCREEN_INFO: {
+		struct sys_screen *out = (struct sys_screen *)a1;
+
+		if (!paging_user_range_ok(current_proc()->cr3, (unsigned int)a1,
+					  sizeof(*out), 1))
+			return -1;
+		out->width = vga_fb_width();
+		out->height = vga_fb_height();
+		return 0;
+	}
 	case SYS_SCHEDINFO:
 		if (!paging_user_range_ok(current_proc()->cr3, (unsigned int)a1,
 					  sizeof(struct sys_schedinfo), 1))

@@ -118,7 +118,7 @@ static int bar_net_hot;
 static int bar_net_kind;
 static int bar_net_bars;
 static unsigned int bar_net_color = 0xFF5050u;
-static int netmenu_pid;
+static int control_pid;
 
 static void bar_notice(const char *msg)
 {
@@ -1272,8 +1272,9 @@ static int bar_net_hit(unsigned int mx, unsigned int my)
 	       (int)mx < bar_net_x + (int)bar_net_w + 3;
 }
 
-/* The AC/battery icon has no click action, but hovering it reveals the
- * percentage tooltip below it; the tooltip area keeps the hover alive. */
+/* The AC/battery icon opens the control panel on a click; hovering it also
+ * reveals the percentage tooltip below it.  The tooltip area keeps the hover
+ * alive but is not a click target. */
 static int bar_pwr_hit(unsigned int mx, unsigned int my)
 {
 	if (my >= WM_BAR_H)
@@ -1285,6 +1286,14 @@ static int bar_pwr_hit(unsigned int mx, unsigned int my)
 	return bar_pwr_x >= 0 &&
 	       (int)mx >= bar_pwr_x - 3 &&
 	       (int)mx < bar_pwr_x + BAR_PWR_W + 3;
+}
+
+/* The whole right status area is one button: the clock, temperature, network
+ * and power items plus the gaps between them.  The launcher buttons end at
+ * WM_BTN_END_X, so this never overlaps them. */
+static int bar_status_hit(unsigned int mx, unsigned int my)
+{
+	return my < WM_BAR_H && (int)mx >= WM_BTN_END_X + 4;
 }
 
 static void do_update(struct wm_status *st)
@@ -1395,27 +1404,33 @@ static void do_update(struct wm_status *st)
 			wins[i].mapped = 0;
 			continue;
 		}
-		if (!wins[i].info.used ||
-		    info.content_gen != wins[i].info.content_gen)
-			full_redraw = 1;
-		wins[i].info = info;
-		if (!wins[i].mapped ||
-		    wins[i].map.generation != info.content_gen) {
-			struct wm_map_info map;
+		{
+			int pid_changed = wins[i].info.used &&
+					  info.pid != wins[i].info.pid;
 
-			if (u_wm_map(i, &map) == 0) {
-				wins[i].map = map;
-				wins[i].mapped = 1;
-			} else {
-				wins[i].mapped = 0;
+			if (!wins[i].info.used ||
+			    info.content_gen != wins[i].info.content_gen ||
+			    pid_changed)
+				full_redraw = 1;
+			wins[i].info = info;
+			if (!wins[i].mapped || pid_changed ||
+			    wins[i].map.generation != info.content_gen) {
+				struct wm_map_info map;
+
+				if (u_wm_map(i, &map) == 0) {
+					wins[i].map = map;
+					wins[i].mapped = 1;
+				} else {
+					wins[i].mapped = 0;
+				}
 			}
 		}
 	}
-	/* Popovers are WM-anchored overlays, right-aligned to the network
-	 * status icon and just below the bar.  The WM owns the geometry, so
-	 * the app does not need a placement ABI. */
+	/* Popovers are WM-anchored overlays, flush against the bottom of the
+	 * bar and the right screen edge.  The WM owns the geometry, so the app
+	 * does not need a placement ABI. */
 	{
-		int netmenu_found = 0;
+		int control_found = 0;
 
 		for (i = 0; i < WM_MAX_WINDOWS; i++) {
 			struct wm_window_info ni;
@@ -1423,12 +1438,11 @@ static void do_update(struct wm_status *st)
 
 			if (!wins[i].info.used || !wins[i].info.popover)
 				continue;
-			if (netmenu_pid > 0 &&
-			    wins[i].info.pid == (unsigned int)netmenu_pid)
-				netmenu_found = 1;
-			nx = (bar_net_x >= 0 ? bar_net_x + (int)bar_net_w :
-			      (int)fbw - 4) - (int)wins[i].info.w;
-			ny = WM_BAR_H + 4;
+			if (control_pid > 0 &&
+			    wins[i].info.pid == (unsigned int)control_pid)
+				control_found = 1;
+			nx = (int)fbw - (int)wins[i].info.w;
+			ny = WM_BAR_H;
 			if (nx != wins[i].info.x || ny != wins[i].info.y) {
 				if (u_wm_set_geom(i, nx, ny) == 0 &&
 				    u_wm_info(i, &ni) == 1) {
@@ -1437,9 +1451,9 @@ static void do_update(struct wm_status *st)
 				}
 			}
 		}
-		if (!netmenu_found && netmenu_pid > 0 &&
-		    !u_alive((unsigned int)netmenu_pid))
-			netmenu_pid = 0;
+		if (!control_found && control_pid > 0 &&
+		    !u_alive((unsigned int)control_pid))
+			control_pid = 0;
 	}
 	/* The RTC is slow (CMOS polling) and the temperature/battery state only
 	 * changes once a second; query them at 1 Hz instead of every 10 ms. */
@@ -1635,17 +1649,17 @@ static void spawn_app_checked(const char *path)
 	}
 }
 
-/* The network icon opens one menu at a time; a second click closes it. */
-static void open_netmenu(void)
+/* Any status target opens one control panel; a second click closes it. */
+static void open_control_panel(void)
 {
 	unsigned int i;
 
-	if (netmenu_pid > 0 && u_alive((unsigned int)netmenu_pid)) {
+	if (control_pid > 0 && u_alive((unsigned int)control_pid)) {
 		for (i = 0; i < WM_MAX_WINDOWS; i++)
 			if (wins[i].info.used &&
-			    wins[i].info.pid == (unsigned int)netmenu_pid) {
+			    wins[i].info.pid == (unsigned int)control_pid) {
 				if (u_wm_close(i) == 0) {
-					netmenu_pid = 0;
+					control_pid = 0;
 					full_redraw = 1;
 				} else {
 					u_wm_focus(i);
@@ -1661,9 +1675,9 @@ static void open_netmenu(void)
 		full_redraw = 1;
 		return;
 	}
-	netmenu_pid = u_spawn("/ramfs/bin/netmenu", "", 0, "/");
-	if (netmenu_pid < 0) {
-		netmenu_pid = 0;
+	control_pid = u_spawn("/ramfs/bin/netmenu", "", 0, "/");
+	if (control_pid < 0) {
+		control_pid = 0;
 		bar_notice("spawn failed");
 		full_redraw = 1;
 	} else {
@@ -1699,8 +1713,8 @@ static void dismiss_popover_outside(unsigned int mx, unsigned int my)
 	for (i = 0; i < WM_MAX_WINDOWS; i++) {
 		if (!wins[i].info.used || !wins[i].info.popover)
 			continue;
-		if (wins[i].info.pid == (unsigned int)netmenu_pid)
-			netmenu_pid = 0;
+		if (wins[i].info.pid == (unsigned int)control_pid)
+			control_pid = 0;
 		if (u_wm_close(i) == 0) {
 			wins[i].info.used = 0;
 			wins[i].mapped = 0;
@@ -1721,13 +1735,11 @@ static void handle_mouse(struct wm_status *st)
 		int prev_title_id = last_title_id;
 		unsigned int now = u_ticks_ms();
 
-		if (!bar_net_hit(mx, my))
+		if (!bar_status_hit(mx, my))
 			dismiss_popover_outside(mx, my);
 		last_title_id = -1;
-		if (bar_net_hit(mx, my)) {
-			open_netmenu();
-		} else if (bar_clock_hit(mx, my)) {
-			spawn_app_checked("/ramfs/bin/settime");
+		if (bar_status_hit(mx, my)) {
+			open_control_panel();
 		} else if (mx >= WM_BTN_X && my >= WM_BTN_Y &&
 		    mx < WM_BTN_X + WM_BTN_W && my < WM_BTN_Y + WM_BTN_H) {
 			if (!free_window_slot()) {

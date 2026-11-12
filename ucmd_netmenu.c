@@ -1,17 +1,20 @@
-/* netmenu: the top-bar network menu.
+/* netmenu: the top-bar control panel.
  *
- * Lists the NICs the kernel reports as present (Ethernet, USB Ethernet,
- * RNDIS tethering) and the WiFi networks from a scan.  Selecting a wired or
- * USB device makes it the active netdev and runs DHCP; selecting a WiFi
- * network joins it with the passphrase saved in /data/WIFI.CFG when one is
- * known, otherwise it asks for the WPA2 passphrase, then starts the existing
- * `wifi` supplicant with a staged /share/netmenu.wifi request (the SYS_SPAWN
- * argument limit is too small for an SSID plus a long passphrase).  A Saved
- * view lists the known networks and forgets individual entries.  The
- * supplicant itself runs DHCP once the data port opens.
+ * One flat popover for the status area: battery/AC and clock in the summary,
+ * a brightness slider, the NIC list and WiFi scan/join/saved-network views,
+ * connection details and quick tiles for Wi-Fi, the P-state power mode and
+ * the Date & Time editor.  Selecting a wired or USB device makes it the
+ * active netdev and runs DHCP; selecting a WiFi network joins it with the
+ * passphrase saved in /data/WIFI.CFG when one is known, otherwise it asks for
+ * the WPA2 passphrase, then starts the existing `wifi` supplicant with a
+ * staged /share/netmenu.wifi request (the SYS_SPAWN argument limit is too
+ * small for an SSID plus a long passphrase).  A Saved view lists the known
+ * networks and forgets individual entries.  The supplicant itself runs DHCP
+ * once the data port opens.
  *
- * A small ngui canvas window; the WM places it under the network icon and
- * opens only one instance at a time. */
+ * The WM opens one instance from the network, battery or clock status area;
+ * an argument ("network"/"power"/"clock") scrolls the panel to that
+ * section. */
 
 #include "ucmd_lib.h"
 #include "ngui.h"
@@ -41,6 +44,17 @@
 #define ID_SAVED_BASE    300
 #define ID_INFO_BASE     400
 #define ID_SAVED_ROW_BASE 500
+#define ID_BRIGHT        11
+#define ID_TILE_NETWORK  12
+#define ID_TILE_POWER    13
+#define ID_TILE_DATE     14
+#define ID_DATE_FIELD    20
+#define ID_TIME_FIELD    21
+#define ID_NTP_FIELD     22
+#define ID_DATE_SET      23
+#define ID_DATE_NOW      24
+#define ID_DATE_NTP      25
+#define ID_POWER_BASE    30
 
 #define ACT_REFRESH    (1u << 0)
 #define ACT_SCAN       (1u << 1)
@@ -49,14 +63,26 @@
 #define ACT_CONNECT    (1u << 4)
 #define ACT_SAVED      (1u << 5)
 #define ACT_FORGET     (1u << 6)
+#define ACT_NET_TOGGLE  (1u << 7)
+#define ACT_POWER_TOGGLE (1u << 8)
+#define ACT_DATE_TOGGLE (1u << 9)
+#define ACT_DATE_SET   (1u << 10)
+#define ACT_DATE_NOW   (1u << 11)
+#define ACT_DATE_NTP   (1u << 12)
+#define ACT_POWER_AUTO (1u << 13)
+#define ACT_POWER_MAX  (1u << 14)
+#define ACT_POWER_MIN  (1u << 15)
 
 enum { VIEW_MAIN, VIEW_PASS, VIEW_CONNECT, VIEW_SAVED };
+enum { EXPAND_NONE, EXPAND_NETWORK, EXPAND_POWER, EXPAND_DATE };
 
 static struct ngui ui;
 static struct ngui_popover pop;
 static struct ngui_input pass_in;
+static struct ngui_input date_in, time_in, ntp_in;
 static struct ngui_scroll main_scroll;
 static struct ngui_scroll saved_scroll;
+static struct ngui_slider brightness_slider;
 
 static struct sys_netdev devs[MAX_DEVS];
 static int ndev;
@@ -69,6 +95,16 @@ static struct sys_netinfo net;
 static int net_present;
 static int wifi_checked;
 static int wifi_present;
+static int brightness = -1;
+static int cpufreq_mode = -1;
+static struct sys_powerinfo powerinfo;
+static int power_ok;
+static struct sys_datetime now;
+static int now_ok;
+static int expanded;
+static int date_loaded;
+static unsigned int screen_w = 1024, screen_h = 768;
+static int resize_pending;
 
 static int view;
 static int sel_bss = -1;
@@ -93,6 +129,10 @@ static int action_saved = -1;
 
 static void draw(void);
 static void paint_frame(void);
+static const char *power_mode_name(int mode);
+static void resize_panel(void);
+static void load_datetime_fields(int force);
+static void toggle_expand(int which);
 
 static unsigned int slen(const char *s)
 {
@@ -171,6 +211,44 @@ static char *put_mac(char *p, const unsigned char mac[6])
 static int ip_any(const unsigned char ip[4])
 {
 	return ip[0] || ip[1] || ip[2] || ip[3];
+}
+
+static char *put_2(char *p, unsigned int v)
+{
+	*p++ = (char)('0' + (v / 10) % 10);
+	*p++ = (char)('0' + v % 10);
+	return p;
+}
+
+static void format_time(char *b, const struct sys_datetime *dt)
+{
+	char *p = put_2(b, dt->hour);
+
+	*p++ = ':';
+	p = put_2(p, dt->minute);
+	*p = '\0';
+}
+
+static void format_date(char *b, const struct sys_datetime *dt)
+{
+	char *p = put_dec(b, dt->year);
+
+	*p++ = '-';
+	p = put_2(p, dt->month);
+	*p++ = '-';
+	p = put_2(p, dt->day);
+	*p = '\0';
+}
+
+static void format_time_sec(char *b, const struct sys_datetime *dt)
+{
+	char *p = put_2(b, dt->hour);
+
+	*p++ = ':';
+	p = put_2(p, dt->minute);
+	*p++ = ':';
+	p = put_2(p, dt->second);
+	*p = '\0';
 }
 
 static void ssid_name(const struct sys_wifi_bss *b, char out[33])
@@ -282,6 +360,32 @@ static void load_status(void)
 		if (devs[i].active)
 			devs[i].link = net.link;
 	}
+	power_ok = (u_power_info(&powerinfo, 0) == 0);
+	now_ok = (u_rtc_get(&now) == 0);
+	brightness = u_backlight_get();
+	cpufreq_mode = u_cpufreq_get();
+}
+
+static void load_datetime_fields(int force)
+{
+	char b[24];
+
+	if (date_loaded && !force)
+		return;
+	if (force || !now_ok) {
+		if (u_rtc_get(&now) != 0) {
+			now_ok = 0;
+			return;
+		}
+		now_ok = 1;
+	}
+	format_date(b, &now);
+	ngui_input_set(&date_in, b);
+	format_time_sec(b, &now);
+	ngui_input_set(&time_in, b);
+	if (!ntp_in.len)
+		ngui_input_set(&ntp_in, "pool.ntp.org");
+	date_loaded = 1;
 }
 
 static void load_devices(void)
@@ -617,6 +721,177 @@ static void select_bss(int i)
 	start_connect("");
 }
 
+static unsigned int days_in_month(unsigned int y, unsigned int m)
+{
+	static const unsigned char dm[12] = {
+		31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
+	};
+
+	if (m < 1 || m > 12)
+		return 0;
+	if (m == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0))
+		return 29;
+	return dm[m - 1];
+}
+
+static int parse_num(const char *s, unsigned int n, unsigned int *out)
+{
+	unsigned int v = 0, i;
+
+	if (!n)
+		return -1;
+	for (i = 0; i < n; i++) {
+		if (s[i] < '0' || s[i] > '9')
+			return -1;
+		v = v * 10 + (unsigned int)(s[i] - '0');
+	}
+	*out = v;
+	return 0;
+}
+
+static int parse_date(const char *s, unsigned int *y, unsigned int *mo,
+		      unsigned int *d)
+{
+	if (slen(s) != 10)
+		return -1;
+	if ((s[4] != '-' && s[4] != '/') ||
+	    (s[7] != '-' && s[7] != '/'))
+		return -1;
+	if (parse_num(s, 4, y) != 0 ||
+	    parse_num(s + 5, 2, mo) != 0 ||
+	    parse_num(s + 8, 2, d) != 0)
+		return -1;
+	return 0;
+}
+
+static int parse_time(const char *s, unsigned int *h, unsigned int *mi,
+		      unsigned int *sec)
+{
+	unsigned int len = slen(s);
+
+	if (len == 5) {
+		*sec = 0;
+	} else if (len == 8) {
+		if (s[5] != ':' || parse_num(s + 6, 2, sec) != 0)
+			return -1;
+	} else {
+		return -1;
+	}
+	if (s[2] != ':' ||
+	    parse_num(s, 2, h) != 0 ||
+	    parse_num(s + 3, 2, mi) != 0)
+		return -1;
+	return 0;
+}
+
+static void apply_datetime(void)
+{
+	struct sys_datetime dt;
+	unsigned int y, mo, d, h, mi, s;
+
+	if (parse_date(date_in.text, &y, &mo, &d) != 0) {
+		set_status("Date must be YYYY-MM-DD", 1);
+		return;
+	}
+	if (parse_time(time_in.text, &h, &mi, &s) != 0) {
+		set_status("Time must be HH:MM:SS", 1);
+		return;
+	}
+	if (y < 1970 || y > 2069) {
+		set_status("Year must be 1970-2069", 1);
+		return;
+	}
+	if (mo < 1 || mo > 12) {
+		set_status("Month must be 1-12", 1);
+		return;
+	}
+	if (d < 1 || d > days_in_month(y, mo)) {
+		set_status("Day is not valid for that month", 1);
+		return;
+	}
+	if (h > 23 || mi > 59 || s > 59) {
+		set_status("Time is out of range", 1);
+		return;
+	}
+
+	dt.year = y;
+	dt.month = mo;
+	dt.day = d;
+	dt.hour = h;
+	dt.minute = mi;
+	dt.second = s;
+	dt.wday = 0;
+	if (u_rtc_set(&dt) != 0) {
+		set_status("RTC write failed", 1);
+		return;
+	}
+	load_status();
+	load_datetime_fields(1);
+	set_status("Date and time updated", 0);
+}
+
+static const char *ntp_error(int r)
+{
+	switch (r) {
+	case SYS_NTP_ENONIC:
+		return "NTP: no network adapter";
+	case SYS_NTP_ENAME:
+		return "NTP: cannot resolve the server";
+	case SYS_NTP_EARP:
+		return "NTP: server is unreachable (ARP)";
+	case SYS_NTP_ETX:
+		return "NTP: transmit failed";
+	case SYS_NTP_ETIMEOUT:
+		return "NTP: server did not respond";
+	case SYS_NTP_EREPLY:
+		return "NTP: invalid server reply";
+	case SYS_NTP_EBUSY:
+		return "NTP: network is busy";
+	default:
+		return "NTP: sync failed";
+	}
+}
+
+static void sync_ntp(void)
+{
+	struct sys_datetime dt;
+	const char *server = ntp_in.text[0] ? ntp_in.text : "pool.ntp.org";
+	int r;
+
+	set_status("Syncing NTP...", 0);
+	paint_frame();
+	r = u_ntp_sync(server, 5000, &dt);
+	if (r != 0) {
+		set_status(ntp_error(r), 1);
+		return;
+	}
+	if (u_rtc_set(&dt) != 0) {
+		set_status("RTC write failed", 1);
+		return;
+	}
+	load_status();
+	load_datetime_fields(1);
+	set_status("Date and time synced", 0);
+}
+
+static void set_power_mode(int mode)
+{
+	int got = u_cpufreq_set(mode);
+
+	if (got < 0) {
+		set_status("Power mode is not available", 1);
+		return;
+	}
+	cpufreq_mode = got;
+	{
+		char msg[36], *p = sput(msg, "Power mode: ");
+
+		sput(p, power_mode_name(got));
+		set_status(msg, 0);
+	}
+	ngui_invalidate(&ui);
+}
+
 static void handle_actions(void)
 {
 	unsigned int a = actions;
@@ -627,6 +902,43 @@ static void handle_actions(void)
 	action_bss = -1;
 	action_saved = -1;
 
+	if (a & ACT_NET_TOGGLE) {
+		toggle_expand(EXPAND_NETWORK);
+		return;
+	}
+	if (a & ACT_POWER_TOGGLE) {
+		toggle_expand(EXPAND_POWER);
+		return;
+	}
+	if (a & ACT_DATE_TOGGLE) {
+		toggle_expand(EXPAND_DATE);
+		return;
+	}
+	if (a & ACT_DATE_SET) {
+		apply_datetime();
+		return;
+	}
+	if (a & ACT_DATE_NOW) {
+		load_datetime_fields(1);
+		set_status("Date and time reloaded", 0);
+		return;
+	}
+	if (a & ACT_DATE_NTP) {
+		sync_ntp();
+		return;
+	}
+	if (a & ACT_POWER_AUTO) {
+		set_power_mode(SYS_CPUFREQ_AUTO);
+		return;
+	}
+	if (a & ACT_POWER_MAX) {
+		set_power_mode(SYS_CPUFREQ_MAX);
+		return;
+	}
+	if (a & ACT_POWER_MIN) {
+		set_power_mode(SYS_CPUFREQ_MIN);
+		return;
+	}
 	if (a & ACT_BACK) {
 		if (view == VIEW_CONNECT)
 			cancel_connect();
@@ -841,20 +1153,225 @@ static void draw_wifi_list(struct ngui_rect area, int *y)
 	}
 }
 
-static void draw_main(void)
+/* Top summary: battery/AC on the left, wall clock on the right. */
+static void draw_summary(struct ngui_rect r)
 {
-	struct ngui_rect body = pop.body;
-	struct ngui_rect card, area, r;
-	struct ngui_row row;
-	char line[48], *p;
-	int i, y, content_h, shown, more;
+	char tbuf[16], dbuf[16], title[32];
+	char *p;
+	int batt = -1, charging = 0, discharging = 0, ac = -1;
+	int tw;
+	unsigned short dot;
+	const char *sub_p = "";
+	unsigned int i;
 
-	card = ngui_cut_top(&body, 64);
-	draw_status_card(card);
-	body.y += MENU_GAP;
-	body.h -= MENU_GAP;
+	if (power_ok) {
+		ac = powerinfo.ac_online;
+		for (i = 0; i < SYS_POWER_BATT_MAX; i++) {
+			struct sys_battery *b = &powerinfo.battery[i];
 
-	shown = 0;
+			if (!b->present)
+				continue;
+			if (b->percent_valid)
+				batt = (int)b->percent;
+			charging = (int)b->charging;
+			discharging = (int)b->discharging;
+			break;
+		}
+	}
+
+	if (batt >= 0) {
+		p = sput(title, "Battery ");
+		p = put_dec(p, (unsigned int)batt);
+		*p++ = '%';
+		*p = '\0';
+		if (charging)
+			sub_p = "Charging";
+		else if (discharging)
+			sub_p = "On battery";
+		else if (ac > 0)
+			sub_p = "Plugged in";
+		else
+			sub_p = "";
+		dot = batt <= 10 ? ui.theme.error :
+		      batt <= 25 ? ui.theme.warning : ui.theme.success;
+	} else if (power_ok && ac > 0) {
+		sput(title, "AC power");
+		sub_p = "No battery";
+		dot = ui.theme.success;
+	} else if (power_ok) {
+		sput(title, "Desktop");
+		sub_p = "No battery";
+		dot = ui.theme.text_dim;
+	} else {
+		sput(title, "Power");
+		sub_p = "Unavailable";
+		dot = ui.theme.warning;
+	}
+
+	ngui_fill_round_rect(&ui, r, 10, 10, 10, 10, ui.theme.panel);
+	ngui_fill_round_rect(&ui,
+		(struct ngui_rect){ r.x + 14, r.y + 23, 10, 10 },
+		5, 5, 5, 5, dot);
+	ngui_text_px(&ui, r.x + 30, r.y + 8, title, slen(title),
+		     ui.theme.text, 14, 1, 0, 0);
+	ngui_text_ellipsis_utf8(&ui,
+		(struct ngui_rect){ r.x + 30, r.y + 30, r.w / 2 - 34, 18 },
+		r.x + 30, r.y + 30, sub_p, ui.theme.text_dim);
+
+	ngui_fill_rect(&ui,
+		(struct ngui_rect){ r.x + r.w / 2, r.y + 10, 1, r.h - 20 },
+		ui.theme.button);
+
+	if (now_ok) {
+		format_time(tbuf, &now);
+		format_date(dbuf, &now);
+	} else {
+		sput(tbuf, "--:--");
+		sput(dbuf, "No clock");
+	}
+	tw = (int)ngui_text_width_ui(&ui, tbuf);
+	ngui_text_px(&ui, r.x + r.w - 14 - tw, r.y + 8, tbuf, slen(tbuf),
+		     ui.theme.text, 14, 1, 0, 0);
+	tw = (int)ngui_text_width_ui(&ui, dbuf);
+	ngui_text_px(&ui, r.x + r.w - 14 - tw, r.y + 30, dbuf, slen(dbuf),
+		     ui.theme.text_dim, 14, 0, 0, 0);
+}
+
+/* Brightness slider.  Only drawn when a panel PWM exists. */
+static void draw_brightness(struct ngui_rect r)
+{
+	struct ngui_rect slider = { r.x + 14, r.y + 26, r.w - 28, 16 };
+	char b[8], *p;
+	int v = brightness;
+	int tw;
+
+	ngui_fill_round_rect(&ui, r, 10, 10, 10, 10, ui.theme.panel);
+	ngui_text_px(&ui, r.x + 14, r.y + 6, "Brightness", 10,
+		     ui.theme.text, 14, 1, 0, 0);
+	p = put_dec(b, (unsigned int)(v < 0 ? 0 : v));
+	*p++ = '%';
+	*p = '\0';
+	tw = (int)ngui_text_width_ui(&ui, b);
+	ngui_text_px(&ui, r.x + r.w - 14 - tw, r.y + 6, b, slen(b),
+		     ui.theme.text_dim, 14, 0, 0, 0);
+	if (ngui_slider(&ui, ID_BRIGHT, &brightness_slider, slider,
+			&v, 5, 100)) {
+		int got = u_backlight_set(v);
+
+		brightness = got >= 0 ? got : v;
+	}
+}
+
+static const char *power_mode_name(int mode)
+{
+	switch (mode) {
+	case SYS_CPUFREQ_MAX:
+		return "Performance";
+	case SYS_CPUFREQ_MIN:
+		return "Power saver";
+	case SYS_CPUFREQ_OFF:
+		return "Off";
+	case SYS_CPUFREQ_FIXED:
+		return "Fixed";
+	case SYS_CPUFREQ_AUTO:
+		return "Balanced";
+	default:
+		return "Unavailable";
+	}
+}
+
+static int quick_tile_count(void)
+{
+	return 2 + (cpufreq_mode >= 0 ? 1 : 0);
+}
+
+static int quick_tile_height(int n)
+{
+	int rows = (n + 1) / 2;
+
+	return rows * 56 + (rows - 1) * MENU_GAP;
+}
+
+static void draw_tiles(struct ngui_rect area, int *yy)
+{
+	unsigned int ids[3];
+	char titles[3][16], subs[3][48];
+	int ons[3], acts[3], n = 0, i, row = 0;
+	int nrows, colw;
+
+	ids[n] = ID_TILE_NETWORK;
+	sput(titles[n], "Network");
+	if (net_present && seq(net.name, "wifi") &&
+	    wst.state >= SYS_WIFI_ST_ASSOC && wst.ssid_len) {
+		unsigned int j, len = wst.ssid_len;
+		char *sp = subs[n];
+
+		if (len > 32)
+			len = 32;
+		for (j = 0; j < len; j++)
+			*sp++ = (char)wst.ssid[j];
+		*sp = '\0';
+	} else if (net_present && seq(net.name, "wifi")) {
+		sput(subs[n], "Wi-Fi");
+	} else if (net_present) {
+		sput(subs[n], net.name);
+	} else if (wifi_present) {
+		sput(subs[n], "Wi-Fi");
+	} else {
+		sput(subs[n], "Offline");
+	}
+	ons[n] = expanded == EXPAND_NETWORK;
+	acts[n] = ACT_NET_TOGGLE;
+	n++;
+
+	if (cpufreq_mode >= 0) {
+		ids[n] = ID_TILE_POWER;
+		sput(titles[n], "Power mode");
+		sput(subs[n], power_mode_name(cpufreq_mode));
+		ons[n] = expanded == EXPAND_POWER;
+		acts[n] = ACT_POWER_TOGGLE;
+		n++;
+	}
+
+	ids[n] = ID_TILE_DATE;
+	sput(titles[n], "Date & Time");
+	if (now_ok)
+		format_time(subs[n], &now);
+	else
+		sput(subs[n], "Set clock");
+	ons[n] = expanded == EXPAND_DATE;
+	acts[n] = ACT_DATE_TOGGLE;
+	n++;
+
+	nrows = (n + 1) / 2;
+	colw = (area.w - 18 - MENU_GAP) / 2;
+	for (i = 0; i < n; i++) {
+		int col = i & 1;
+		int w = (i + 1 < n) ? colw : (col == 0 ? area.w - 18 :
+					      colw);
+		struct ngui_rect r = {
+			area.x + col * (colw + MENU_GAP),
+			*yy,
+			w,
+			56
+		};
+
+		if (r.y + r.h > area.y && r.y < area.y + area.h &&
+		    ngui_tile(&ui, ids[i], r, titles[i], subs[i], ons[i]))
+			actions |= (unsigned int)acts[i];
+		if (col == 1 || i + 1 >= n) {
+			*yy += 56;
+			row++;
+			if (row < nrows)
+				*yy += MENU_GAP;
+		}
+	}
+}
+
+static int network_content_height(void)
+{
+	int i, shown = 0, more, h;
+
 	for (i = 0; i < ndev; i++)
 		if (devs[i].kind != SYS_NETDEV_WIFI)
 			shown++;
@@ -862,51 +1379,61 @@ static void draw_main(void)
 	if (shown > 4)
 		shown = 4;
 
-	content_h = SECTION_H + (shown ? shown * DEV_ROW_H : DEV_ROW_H) +
-		    (more ? 20 : 0) + MENU_GAP + SECTION_H;
-	if (!wifi_present || scanning || nbss == 0)
-		content_h += WIFI_ROW_H;
-	else
-		content_h += nbss * WIFI_ROW_H;
+	h = SECTION_H + 64 + MENU_GAP;
+	h += SECTION_H + (shown ? shown * DEV_ROW_H : DEV_ROW_H) +
+	     (more ? 20 : 0) + MENU_GAP;
+	h += SECTION_H + ((!wifi_present || scanning || nbss == 0) ?
+			  WIFI_ROW_H : nbss * WIFI_ROW_H);
 	if (net_present)
-		content_h += MENU_GAP + SECTION_H + 4 * 30;
+		h += MENU_GAP + SECTION_H + 4 * 30;
 	if (nsaved)
-		content_h += SAVED_ROW_H + MENU_GAP;
+		h += MENU_GAP + SAVED_ROW_H;
+	return h;
+}
 
-	main_scroll.content_h = content_h;
-	area = body;
-	ngui_scroll_begin(&ui, area, &main_scroll);
-	ngui_scroll_wheel(&ui, area, &main_scroll);
-	ngui_scroll_keys(&ui, &main_scroll);
+static void draw_network_section(struct ngui_rect area, int *yy)
+{
+	struct ngui_row row;
+	struct ngui_rect r;
+	int i, shown = 0, more, n, y = *yy;
 
-	y = area.y - main_scroll.offset;
+	r = (struct ngui_rect){ area.x, y, area.w - 18, SECTION_H };
+	ngui_section(&ui, r, "Network", 0, 0);
+	y += SECTION_H;
+
+	r = (struct ngui_rect){ area.x, y, area.w - 18, 64 };
+	draw_status_card(r);
+	y += 64 + MENU_GAP;
+
+	for (i = 0; i < ndev; i++)
+		if (devs[i].kind != SYS_NETDEV_WIFI)
+			shown++;
+	more = shown > 4 ? shown - 4 : 0;
+	if (shown > 4)
+		shown = 4;
+
 	r = (struct ngui_rect){ area.x, y, area.w - 18, SECTION_H };
 	if (ngui_section(&ui, r, "Devices", ID_REFRESH, "Refresh"))
 		actions |= ACT_REFRESH;
 	y += SECTION_H;
 
-	{
-		int n = 0;
-
-		for (i = 0; i < ndev && n < shown; i++) {
-			if (devs[i].kind == SYS_NETDEV_WIFI)
-				continue;
-			r = (struct ngui_rect){ area.x, y, area.w - 18,
-						DEV_ROW_H };
-			if (r.y + r.h > area.y && r.y < area.y + area.h) {
-				row.title = devs[i].name;
-				row.subtitle = devs[i].chip;
-				row.trailing = devs[i].active ? "Connected" :
-					       (devs[i].link ? "link" : 0);
-				row.bars = -1;
-				row.selected = devs[i].active;
-				if (ngui_list_row(&ui, ID_DEV_BASE + i, r,
-						  &row))
-					action_dev = i;
-			}
-			y += DEV_ROW_H;
-			n++;
+	n = 0;
+	for (i = 0; i < ndev && n < shown; i++) {
+		if (devs[i].kind == SYS_NETDEV_WIFI)
+			continue;
+		r = (struct ngui_rect){ area.x, y, area.w - 18, DEV_ROW_H };
+		if (r.y + r.h > area.y && r.y < area.y + area.h) {
+			row.title = devs[i].name;
+			row.subtitle = devs[i].chip;
+			row.trailing = devs[i].active ? "Connected" :
+				       (devs[i].link ? "link" : 0);
+			row.bars = -1;
+			row.selected = devs[i].active;
+			if (ngui_list_row(&ui, ID_DEV_BASE + i, r, &row))
+				action_dev = i;
 		}
+		y += DEV_ROW_H;
+		n++;
 	}
 	if (!shown) {
 		const char *msg = wifi_present ?
@@ -917,7 +1444,8 @@ static void draw_main(void)
 			  ui.theme.text_dim);
 		y += DEV_ROW_H;
 	} else if (more) {
-		p = line;
+		char line[32], *p = line;
+
 		p = sput(p, "+");
 		p = put_dec(p, (unsigned int)more);
 		p = sput(p, " more devices");
@@ -940,7 +1468,6 @@ static void draw_main(void)
 		ngui_section(&ui, r, "Wi-Fi", 0, 0);
 	}
 	y += SECTION_H;
-
 	draw_wifi_list(area, &y);
 
 	if (net_present) {
@@ -999,6 +1526,263 @@ static void draw_main(void)
 			if (ngui_list_row(&ui, ID_SAVED, r, &row))
 				actions |= ACT_SAVED;
 		}
+	}
+	*yy = y;
+}
+
+static int power_content_height(void)
+{
+	return SECTION_H + 3 * 42 + MENU_GAP + 20;
+}
+
+static void draw_power_section(struct ngui_rect area, int *yy)
+{
+	static const char *labels[3] = {
+		"Balanced", "Performance", "Power saver"
+	};
+	static const char *subs[3] = {
+		"Automatic race-to-idle",
+		"Maximum non-turbo P-state",
+		"Minimum P-state"
+	};
+	static const int modes[3] = {
+		SYS_CPUFREQ_AUTO, SYS_CPUFREQ_MAX, SYS_CPUFREQ_MIN
+	};
+	static const unsigned int acts[3] = {
+		ACT_POWER_AUTO, ACT_POWER_MAX, ACT_POWER_MIN
+	};
+	struct ngui_row row;
+	struct ngui_rect r;
+	int i, y = *yy;
+
+	r = (struct ngui_rect){ area.x, y, area.w - 18, SECTION_H };
+	ngui_section(&ui, r, "Power mode", 0, 0);
+	y += SECTION_H;
+	for (i = 0; i < 3; i++) {
+		r = (struct ngui_rect){ area.x, y, area.w - 18, 42 };
+		if (r.y + r.h > area.y && r.y < area.y + area.h) {
+			row.title = labels[i];
+			row.subtitle = subs[i];
+			row.trailing = 0;
+			row.bars = -1;
+			row.selected = cpufreq_mode == modes[i];
+			if (ngui_list_row(&ui, ID_POWER_BASE + i, r, &row))
+				actions |= acts[i];
+		}
+		y += 42;
+	}
+	y += MENU_GAP;
+	ngui_text(&ui, area.x + 12, y,
+		  "Changes the P-state governor immediately.",
+		  ui.theme.text_dim);
+	y += 20;
+	*yy = y;
+}
+
+static int date_content_height(void)
+{
+	return SECTION_H + 20 + 3 * (18 + 32 + 8) + 28 + MENU_GAP + 40;
+}
+
+static void date_field(struct ngui_rect area, int *yy, const char *label,
+		       unsigned int id, struct ngui_input *in,
+		       unsigned int next_id)
+{
+	struct ngui_rect r;
+	int ev;
+
+	r = (struct ngui_rect){ area.x + 12, *yy, area.w - 42, 18 };
+	ngui_text(&ui, r.x, r.y, label, ui.theme.text_dim);
+	*yy += 18;
+	r = (struct ngui_rect){ area.x + 12, *yy, area.w - 42, 32 };
+	ev = ngui_text_input(&ui, id, r, in);
+	if (ev & NGUI_INPUT_SUBMIT)
+		actions |= id == ID_NTP_FIELD ? ACT_DATE_NTP : ACT_DATE_SET;
+	if (ev & NGUI_INPUT_NEXT)
+		ngui_set_focus(&ui, next_id);
+	if (ev & NGUI_INPUT_CANCEL)
+		ngui_set_focus(&ui, 0);
+	*yy += 32 + 8;
+}
+
+static void draw_date_section(struct ngui_rect area, int *yy)
+{
+	struct ngui_rect r, b;
+	char cur[64], *p;
+	int y = *yy;
+
+	r = (struct ngui_rect){ area.x, y, area.w - 18, SECTION_H };
+	ngui_section(&ui, r, "Date & Time", 0, 0);
+	y += SECTION_H;
+
+	p = cur;
+	p = sput(p, "Current: ");
+	if (now_ok) {
+		format_date(p, &now);
+		p += slen(p);
+		*p++ = ' ';
+		format_time_sec(p, &now);
+	} else {
+		sput(p, "unavailable");
+	}
+	ngui_text(&ui, area.x + 12, y, cur, ui.theme.text_dim);
+	y += 20;
+
+	date_field(area, &y, "Date (YYYY-MM-DD)", ID_DATE_FIELD, &date_in,
+		   ID_TIME_FIELD);
+	date_field(area, &y, "Time (HH:MM:SS)", ID_TIME_FIELD, &time_in,
+		   ID_NTP_FIELD);
+	date_field(area, &y, "NTP server (UTC)", ID_NTP_FIELD, &ntp_in,
+		   ID_DATE_FIELD);
+
+	r = (struct ngui_rect){ area.x + 12, y, 80, 28 };
+	b = r;
+	if (ngui_button(&ui, ID_DATE_SET, b, "Set"))
+		actions |= ACT_DATE_SET;
+	b.x = r.x + 88;
+	if (ngui_button(&ui, ID_DATE_NOW, b, "Now"))
+		actions |= ACT_DATE_NOW;
+	b.x = r.x + 176;
+	b.w = 110;
+	if (ngui_button(&ui, ID_DATE_NTP, b, "Sync NTP"))
+		actions |= ACT_DATE_NTP;
+	y += 28 + MENU_GAP;
+
+	ngui_text(&ui, area.x + 12, y,
+		  "Sync NTP fetches UTC and writes the RTC.",
+		  ui.theme.text_dim);
+	y += 20;
+	ngui_text(&ui, area.x + 12, y,
+		  "Year range: 1970-2069. Enter applies.",
+		  ui.theme.text_dim);
+	y += 20;
+	*yy = y;
+}
+
+static int panel_width(void)
+{
+	int w = 420;
+
+	if (w > (int)screen_w - 8)
+		w = (int)screen_w - 8;
+	if (w < 340)
+		w = 340;
+	return w;
+}
+
+static int desired_panel_height(void)
+{
+	int content, h, max;
+
+	if (view == VIEW_PASS) {
+		h = 340;
+	} else if (view == VIEW_CONNECT) {
+		h = 420;
+	} else if (view == VIEW_SAVED) {
+		h = 460;
+	} else {
+		content = SECTION_H + quick_tile_height(quick_tile_count());
+		if (expanded == EXPAND_NETWORK)
+			content += MENU_GAP + network_content_height();
+		else if (expanded == EXPAND_POWER)
+			content += MENU_GAP + power_content_height();
+		else if (expanded == EXPAND_DATE)
+			content += MENU_GAP + date_content_height();
+		h = 112 + (brightness >= 0 ? 62 : 0) + content;
+	}
+
+	max = (int)screen_h - 38;
+	if (h > max)
+		h = max;
+	if (h < 180)
+		h = 180;
+	return h;
+}
+
+static void resize_panel(void)
+{
+	static int resize_sent;
+	int want = desired_panel_height();
+
+	if (resize_pending) {
+		if (ui.h == resize_sent)
+			resize_pending = 0;
+		return;
+	}
+	if (ui.h != want) {
+		if (u_win_resize_self((unsigned int)ui.w,
+				      (unsigned int)want) == 0) {
+			resize_sent = want;
+			resize_pending = 1;
+		}
+	}
+}
+
+static void toggle_expand(int which)
+{
+	expanded = expanded == which ? EXPAND_NONE : which;
+	main_scroll.offset = 0;
+	if (expanded == EXPAND_DATE) {
+		load_datetime_fields(0);
+		ngui_set_focus(&ui, ID_DATE_FIELD);
+	} else {
+		ngui_set_focus(&ui, 0);
+	}
+	ngui_invalidate(&ui);
+}
+
+static void draw_main(void)
+{
+	struct ngui_rect body = pop.body;
+	struct ngui_rect card, bright, area;
+	int content_h, y;
+
+	card = ngui_cut_top(&body, 56);
+	draw_summary(card);
+	body.y += MENU_GAP;
+	body.h -= MENU_GAP;
+
+	if (brightness >= 0) {
+		bright = ngui_cut_top(&body, 52);
+		draw_brightness(bright);
+		body.y += MENU_GAP;
+		body.h -= MENU_GAP;
+	}
+
+	content_h = SECTION_H + quick_tile_height(quick_tile_count());
+	if (expanded == EXPAND_NETWORK)
+		content_h += MENU_GAP + network_content_height();
+	else if (expanded == EXPAND_POWER)
+		content_h += MENU_GAP + power_content_height();
+	else if (expanded == EXPAND_DATE)
+		content_h += MENU_GAP + date_content_height();
+
+	main_scroll.content_h = content_h;
+	area = body;
+	ngui_scroll_begin(&ui, area, &main_scroll);
+	ngui_scroll_wheel(&ui, area, &main_scroll);
+	ngui_scroll_keys(&ui, &main_scroll);
+
+	y = area.y - main_scroll.offset;
+	{
+		int ty = y + (SECTION_H - 17) / 2;
+
+		ngui_text_px(&ui, area.x, ty, "Quick settings",
+			     slen("Quick settings"), ui.theme.text_dim,
+			     14, 1, 0, 0);
+	}
+	y += SECTION_H;
+	draw_tiles(area, &y);
+
+	if (expanded == EXPAND_NETWORK) {
+		y += MENU_GAP;
+		draw_network_section(area, &y);
+	} else if (expanded == EXPAND_POWER) {
+		y += MENU_GAP;
+		draw_power_section(area, &y);
+	} else if (expanded == EXPAND_DATE) {
+		y += MENU_GAP;
+		draw_date_section(area, &y);
 	}
 	ngui_scroll_end(&ui, area, &main_scroll);
 }
@@ -1208,23 +1992,37 @@ void _start(const char *arg)
 {
 	struct win_info wi;
 	unsigned int last_status = 0;
+	int w, h;
 
 	(void)arg;
-	if (u_win_create_popover(404, 520, "Network", &wi) != 0 &&
-	    u_win_create_popover(380, 440, "Network", &wi) != 0 &&
-	    u_win_create_popover(340, 360, "Network", &wi) != 0) {
+	u_screen_size(&screen_w, &screen_h);
+	view = VIEW_MAIN;
+	expanded = EXPAND_NONE;
+	main_scroll.offset = 0;
+
+	load_devices();
+	load_status();
+	load_saved();
+
+	w = panel_width();
+	h = desired_panel_height();
+	if (u_win_create_popover((unsigned int)w, (unsigned int)h,
+				 "Control Center", &wi) != 0 &&
+	    u_win_create_popover((unsigned int)(w > 400 ? 400 : w),
+				 (unsigned int)(h > 540 ? 540 : h),
+				 "Control Center", &wi) != 0 &&
+	    u_win_create_popover((unsigned int)(w > 380 ? 380 : w),
+				 (unsigned int)(h > 460 ? 460 : h),
+				 "Control Center", &wi) != 0 &&
+	    u_win_create_popover(340, 360, "Control Center", &wi) != 0) {
 		u_exit(1);
 	}
 	ngui_init(&ui, (unsigned short *)wi.fb, (int)wi.width, (int)wi.height);
 	ngui_font_attach(&ui);
 	pass_in.secret = 1;
 	pass_in.placeholder = "WPA2 passphrase";
-	view = VIEW_MAIN;
-	main_scroll.offset = 0;
+	ntp_in.placeholder = "pool.ntp.org";
 
-	load_devices();
-	load_status();
-	load_saved();
 	if (wifi_present && wst.state != SYS_WIFI_ST_DOWN &&
 	    wst.state < SYS_WIFI_ST_ASSOC) {
 		start_scan();
@@ -1248,6 +2046,7 @@ void _start(const char *arg)
 			status_until = 0;
 			ngui_invalidate(&ui);
 		}
+		resize_panel();
 
 		if (ngui_begin(&ui)) {
 			draw();
@@ -1274,6 +2073,8 @@ void _start(const char *arg)
 			} else if (view == VIEW_SAVED) {
 				view = VIEW_MAIN;
 				set_status("", 0);
+			} else if (expanded != EXPAND_NONE) {
+				toggle_expand(expanded);
 			} else if (ui.focus == 0) {
 				break;
 			}

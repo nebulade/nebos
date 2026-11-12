@@ -334,6 +334,24 @@ static inline int u_win_ack_resize(void)
 	return u_syscall0(SYS_WIN_ACK_RESIZE);
 }
 
+/* Ask the kernel to grow/shrink this canvas window (a popover expanding a
+ * section); ngui_begin() acknowledges the new canvas on the next frame. */
+static inline int u_win_resize_self(unsigned int w, unsigned int h)
+{
+	return u_syscall2(SYS_WIN_RESIZE_SELF, (int)w, (int)h);
+}
+
+static inline int u_screen_size(unsigned int *w, unsigned int *h)
+{
+	struct sys_screen s;
+
+	if (u_syscall1(SYS_SCREEN_INFO, (int)&s) != 0)
+		return -1;
+	*w = s.width;
+	*h = s.height;
+	return 0;
+}
+
 static inline int u_win_pointer(struct win_pointer *out)
 {
 	return u_syscall1(SYS_WIN_POINTER, (int)out);
@@ -444,6 +462,28 @@ static inline int u_cros_sensors(struct sys_cros_sensors *out)
 static inline int u_power_info(struct sys_powerinfo *out, unsigned int flags)
 {
 	return u_syscall2(SYS_POWER_INFO, (int)out, (int)flags);
+}
+
+/* Panel brightness in percent (-1 when the machine has no PWM backlight). */
+static inline int u_backlight_get(void)
+{
+	return u_syscall2(SYS_BACKLIGHT, SYS_BACKLIGHT_GET, 0);
+}
+
+static inline int u_backlight_set(int percent)
+{
+	return u_syscall2(SYS_BACKLIGHT, SYS_BACKLIGHT_SET, percent);
+}
+
+/* CPU power mode: -1 when the CPU has no P-state control. */
+static inline int u_cpufreq_get(void)
+{
+	return u_syscall1(SYS_CPUFREQ, SYS_CPUFREQ_GET);
+}
+
+static inline int u_cpufreq_set(int mode)
+{
+	return u_syscall1(SYS_CPUFREQ, mode);
 }
 
 /* Path metadata (size, directory flag, read-only mount). */

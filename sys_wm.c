@@ -280,3 +280,8 @@ int sys_win_key_wait(unsigned int timeout_ms)
 {
 	return wm_server_key_wait(timeout_ms);
 }
+
+int sys_win_resize_self(unsigned int w, unsigned int h)
+{
+	return wm_server_win_resize_self(w, h);
+}
