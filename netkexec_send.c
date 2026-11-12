@@ -26,7 +26,9 @@
 #define MAGIC_INST 0x3249584Bu   /* "KXI2" (persist kernel + rootfs) */
 #define MAGIC_DATA 0x444E584Bu   /* "KXND" */
 #define MAGIC_ACK  0x414E584Bu   /* "KXNA" */
+#define ACK_CONTINUE      0
 #define ACK_DONE          1
+#define ACK_BADSUM        2
 #define ACK_INSTALLED     3
 #define ACK_INSTALL_FAIL  4
 
@@ -49,6 +51,18 @@ static int send_packet(int fd, const struct sockaddr_in *dst,
 {
 	return sendto(fd, buf, len, 0, (const struct sockaddr *)dst,
 		      sizeof(*dst)) == (ssize_t)len ? 0 : -1;
+}
+
+/* Milliseconds for the no-progress guard: a stalled transfer must time out
+ * even while the board keeps sending stale ACKs that do not advance the
+ * offset. */
+static unsigned long long now_ms(void)
+{
+	struct timeval tv;
+
+	gettimeofday(&tv, NULL);
+	return (unsigned long long)tv.tv_sec * 1000ULL +
+	       (unsigned long long)tv.tv_usec / 1000ULL;
 }
 
 /* Wait for an ACK ("KXNA" next_offset status).  Returns next_offset, or -1
@@ -110,6 +124,7 @@ int main(int argc, char **argv)
 	unsigned char *kdata, *pdata = 0, *data, *pkt;
 	long ksize, psize = 0, size;
 	unsigned int offset = 0, sum = 0;
+	unsigned long long progress_ms = 0;
 	int fd, i, fails = 0;
 	int payload = 0, install = 0, installed = 0, install_failed = 0;
 	const char *install_target = 0;
@@ -252,10 +267,23 @@ int main(int argc, char **argv)
 	}
 
 	/* Stop-and-wait data transfer (kernel bytes, then rootfs bytes). */
+	progress_ms = now_ms();
 	while (offset < (unsigned int)size) {
 		unsigned int chunk = (unsigned int)size - offset;
 		uint32_t status = 0;
 		long ack;
+
+		/* An ACK that does not advance the offset (the board keeps
+		 * repeating its last offset while it receives nothing) is
+		 * not progress.  Bound the time without it so a lost ARP
+		 * entry or a dead link reports a readable error instead of
+		 * retransmitting for as long as the ACKs keep coming. */
+		if (now_ms() - progress_ms > 10000ULL) {
+			fprintf(stderr,
+				"\nnetkexec: no forward progress at offset %u/%ld (board unreachable?)\n",
+				offset, size);
+			return 1;
+		}
 
 		if (chunk > DATA_MAX)
 			chunk = DATA_MAX;
@@ -277,6 +305,12 @@ int main(int argc, char **argv)
 			continue;                  /* retransmit */
 		}
 		fails = 0;
+		if (status == ACK_BADSUM) {
+			fprintf(stderr,
+				"\nnetkexec: board rejected the checksum at offset %u\n",
+				offset);
+			return 1;
+		}
 		if ((unsigned int)ack == (unsigned int)size &&
 		    status == ACK_INSTALLED) {
 			offset = (unsigned int)ack;
@@ -292,8 +326,14 @@ int main(int argc, char **argv)
 			offset = (unsigned int)ack;
 			break;
 		}
-		if (ack > (long)offset && (unsigned int)ack <= (unsigned int)size)
+		/* Only a CONTINUE ACK that advances the offset is progress;
+		 * a duplicate or a repeated offset means retransmit the same
+		 * datagram, not that the transfer is healthy. */
+		if (status == ACK_CONTINUE && (unsigned int)ack > offset &&
+		    (unsigned int)ack <= (unsigned int)size) {
 			offset = (unsigned int)ack;
+			progress_ms = now_ms();
+		}
 		printf("\rnetkexec: %3u%% (%u/%ld bytes)", offset * 100 / (unsigned)size,
 		       offset, size);
 		fflush(stdout);

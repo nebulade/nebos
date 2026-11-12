@@ -670,10 +670,33 @@ void net_decode_frame(const unsigned char *f, unsigned int len)
 
 /* ---- reply generation ---- */
 
-int net_build_reply(const unsigned char *frame, unsigned int len,
-		    unsigned char *out, unsigned int maxout)
+/* Source address for a reply received on `nd`: the configured IP, or the
+ * driver's link-local default when the peer targets that.  The ASIX
+ * management link keeps 192.168.50.2 while the active e1000e may hold a
+ * DHCP address on another subnet. */
+static int reply_src_ip(const struct netdev *nd, const unsigned char *dst,
+			unsigned char src[4])
 {
-	unsigned char mac[6];
+	unsigned int i;
+
+	if (ip_eq(dst, my_ip)) {
+		for (i = 0; i < 4; i++)
+			src[i] = my_ip[i];
+		return 1;
+	}
+	if (nd && nd->default_ip && ip_eq(dst, nd->default_ip)) {
+		for (i = 0; i < 4; i++)
+			src[i] = nd->default_ip[i];
+		return 1;
+	}
+	return 0;
+}
+
+int net_build_reply_dev(const struct netdev *nd,
+			const unsigned char *frame, unsigned int len,
+			unsigned char *out, unsigned int maxout)
+{
+	unsigned char mac[6], src_ip[4];
 	unsigned short et;
 	unsigned int i;
 
@@ -681,7 +704,10 @@ int net_build_reply(const unsigned char *frame, unsigned int len,
 		return 0;
 	et = ((unsigned short)frame[12] << 8) | frame[13];
 
-	netdev_get_mac(mac);
+	if (nd && nd->get_mac)
+		nd->get_mac(mac);
+	else
+		netdev_get_mac(mac);
 
 	/* ARP request for our IP -> ARP reply. */	if (et == ET_ARP && len >= 14 + 28) {
 		const unsigned char *a = frame + 14;
@@ -695,7 +721,7 @@ int net_build_reply(const unsigned char *frame, unsigned int len,
 			return 0;
 		if (a[4] != 6 || a[5] != 4)
 			return 0;
-		if (!ip_eq(a + 24, my_ip))                       /* target != us */
+		if (!reply_src_ip(nd, a + 24, src_ip))           /* target != us */
 			return 0;
 
 		for (i = 0; i < 6; i++)
@@ -713,7 +739,7 @@ int net_build_reply(const unsigned char *frame, unsigned int len,
 			for (i = 0; i < 6; i++)
 				r[8 + i] = mac[i];        /* sha */
 			for (i = 0; i < 4; i++)
-				r[14 + i] = my_ip[i];     /* spa */
+				r[14 + i] = src_ip[i];    /* spa */
 			for (i = 0; i < 6; i++)
 				r[18 + i] = a[8 + i];     /* tha = requester MAC */
 			for (i = 0; i < 4; i++)
@@ -737,7 +763,7 @@ int net_build_reply(const unsigned char *frame, unsigned int len,
 			return 0;
 		if (ip[9] != IPPROTO_ICMP)
 			return 0;
-		if (!ip_eq(ip + 16, my_ip))
+		if (!reply_src_ip(nd, ip + 16, src_ip))
 			return 0;
 
 		ip_len = ((unsigned short)ip[2] << 8) | ip[3];
@@ -773,7 +799,7 @@ int net_build_reply(const unsigned char *frame, unsigned int len,
 		rip[9] = IPPROTO_ICMP;
 		rip[10] = 0; rip[11] = 0;             /* checksum (computed below) */
 		for (i = 0; i < 4; i++)
-			rip[12 + i] = my_ip[i];         /* src = us */
+			rip[12 + i] = src_ip[i];        /* src = us */
 		for (i = 0; i < 4; i++)
 			rip[16 + i] = ip[12 + i];       /* dst = requester */
 
@@ -800,4 +826,10 @@ int net_build_reply(const unsigned char *frame, unsigned int len,
 	}
 
 	return 0;
+}
+
+int net_build_reply(const unsigned char *frame, unsigned int len,
+		    unsigned char *out, unsigned int maxout)
+{
+	return net_build_reply_dev(netdev_active(), frame, len, out, maxout);
 }

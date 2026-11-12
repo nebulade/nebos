@@ -396,7 +396,11 @@
 			UDP port 19288 using <code>KXN2</code>, a runtime command pack using
 			<code>KXNP</code>, and a persistent install using <code>KXI2</code>.
 			Datagrams are acknowledged with the next expected offset and verified
-			with a 32-bit checksum. <code>KXN2</code>/<code>KXNP</code> jump or
+			with a 32-bit checksum. While the receive owns the NIC it keeps
+			answering ARP/ICMP for that NIC, so the host's neighbour entry cannot
+			expire in the middle of a long upload; the host gives up after 10 s
+			without the offset advancing and reports a checksum rejection as a
+			failure. <code>KXN2</code>/<code>KXNP</code> jump or
 			swap only in RAM. <code>KXI2</code> carries a 16-byte target name;
 			the board writes P2, then the P1 kernel, patches the exact
 			<code>kernel_sectors</code>, verifies the disk, sends

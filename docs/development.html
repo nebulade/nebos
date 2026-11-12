@@ -253,9 +253,12 @@ make net-install NETINSTALL_TARGET=sata0
 make net-cmds                   # replace /ramfs only</code></pre>
 		<p>
 			The board must be idle at a shell prompt. The WM loop answers
-			ARP/ICMP, detects the <code>KXN2</code>/<code>KXNP</code> header and
-			pauses the auto-detect while a packet-level command owns the NIC or a
-			transfer is in progress. Datagrams are at most 1400 bytes.
+			ARP/ICMP while idle, detects the <code>KXN2</code>/<code>KXNP</code>
+			header and pauses the auto-detect while a packet-level command owns
+			the NIC or a transfer is in progress.  During the transfer the
+			receive loop keeps answering ARP/ICMP itself, so the host's
+			neighbour entry cannot expire mid-upload. Datagrams are at most
+			1400 bytes.
 		</p>
 		<p>
 			The board address comes from DHCP when a server is present; use

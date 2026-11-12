@@ -107,8 +107,14 @@ int net_udp_parse_any(const unsigned char *frame, unsigned int len,
 void net_decode_frame(const unsigned char *frame, unsigned int len);
 
 /* Build a reply to an ARP request or ICMP echo request addressed to us.
-   Returns reply length (> 0) or 0 if the frame needs no reply. */
+   Returns reply length (> 0) or 0 if the frame needs no reply.  The _dev
+   variant uses the given NIC's MAC and accepts its link-local default
+   address (a reply received on the management link must not carry the active
+   NIC's address); net_build_reply() uses the active NIC. */
 int net_build_reply(const unsigned char *frame, unsigned int len,
 		    unsigned char *out, unsigned int maxout);
+int net_build_reply_dev(const struct netdev *nd,
+			const unsigned char *frame, unsigned int len,
+			unsigned char *out, unsigned int maxout);
 
 #endif

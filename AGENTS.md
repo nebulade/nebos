@@ -876,7 +876,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   (`make net-dev BOARD_IP=…`): the WM loop auto-detects the header, the board
   acks every datagram with the next expected offset, verifies the checksum and
   jumps. While idle the same loop answers ARP/ICMP for our IP, so the board is
-  reachable (and MAC-resolvable) without running any command.
+  reachable (and MAC-resolvable) without running any command.  The receive
+  loop keeps answering ARP/ICMP for the receiving NIC as well, because a
+  multi-megabyte upload outlives the host's neighbour entry: unanswered
+  probes make the host drop datagrams while `sendto()` still succeeds.  The
+  host tool stops after 10 s without the offset advancing and reports an
+  `ACK_BADSUM` as a failure instead of as completion.
   `kexec_jump()` calls `smp_stop_aps()` first: every AP gets an INIT and is
   parked in the wait-for-SIPI state before the trampoline overwrites the kernel
   they were executing.  It runs with interrupts off, resets `sched_lock` (an AP
