@@ -55,7 +55,22 @@ con.assert = function (c) {
 def("self", g); def("top", g); def("parent", g); def("frames", g);
 def("isSecureContext", true);
 def("origin", g.location.origin);
-def("queueMicrotask", function (f) { Promise.resolve().then(f); });
+/* The engine's own Promise, captured before any page script runs: core-js
+ * (heise's consent script) installs a Promise polyfill that schedules its
+ * reactions through queueMicrotask, and a queueMicrotask built on the
+ * replaced global Promise would call back into the polyfill forever. */
+var NativePromise = Promise;
+def("queueMicrotask", function (f) { NativePromise.resolve().then(f); });
+/* Present so core-js keeps the native Promise (it polyfills browsers that
+ * lack unhandled-rejection events). */
+class PromiseRejectionEvent {
+	constructor(type, init) {
+		this.type = type;
+		this.promise = init && init.promise;
+		this.reason = init && init.reason;
+	}
+}
+def("PromiseRejectionEvent", PromiseRejectionEvent);
 def("requestIdleCallback", function (f) {
 	return setTimeout(function () {
 		f({ didTimeout: false, timeRemaining: function () { return 10; } });
@@ -884,16 +899,63 @@ class ResizeObserver {
 	unobserve() {}
 	disconnect() {}
 }
+/* Without scroll geometry every observed target is reported visible, once
+ * per observe(): lazy loaders and "becomes visible" components (heise's
+ * a-img) then load their content.  Capped per page against infinite-scroll
+ * sentinels that re-observe forever. */
+var ioBudget = 400;
+/* One timer drains every deferred callback: a page with hundreds of lazy
+ * images would otherwise overflow the browser's timer table. */
+var laterQ = [], laterArmed = false;
+function later(f) {
+	laterQ.push(f);
+	if (laterArmed) return;
+	laterArmed = true;
+	setTimeout(function () {
+		var q = laterQ, i;
+		laterQ = [];
+		laterArmed = false;
+		for (i = 0; i < q.length; i++)
+			try { q[i](); } catch (e) { con.error(e); }
+	}, 0);
+}
 class IntersectionObserver {
-	constructor(cb, opts) { this._cb = cb; this.root = null; this.thresholds = [0]; }
-	observe() {}
-	unobserve() {}
-	disconnect() {}
+	constructor(cb, opts) {
+		this._cb = cb;
+		this._t = [];
+		this.root = (opts && opts.root) || null;
+		this.rootMargin = (opts && opts.rootMargin) || "0px";
+		this.thresholds = [0];
+	}
+	observe(t) {
+		var self = this;
+		if (!t || this._t.indexOf(t) >= 0 || ioBudget <= 0) return;
+		ioBudget--;
+		this._t.push(t);
+		later(function () {
+			if (self._t.indexOf(t) < 0) return;
+			var r = t.getBoundingClientRect();
+			self._cb([{ target: t, isIntersecting: true,
+				intersectionRatio: 1, boundingClientRect: r,
+				intersectionRect: r, rootBounds: null,
+				time: g.performance.now() }], self);
+		});
+	}
+	unobserve(t) { this._t = this._t.filter(function (x) { return x !== t; }); }
+	disconnect() { this._t = []; }
 	takeRecords() { return []; }
 }
 def("MutationObserver", MutationObserver);
 def("ResizeObserver", ResizeObserver);
 def("IntersectionObserver", IntersectionObserver);
+/* Present with isIntersecting/intersectionRatio on the prototype so the
+ * common IntersectionObserver polyfill (bundled by heise) keeps ours. */
+class IntersectionObserverEntry {
+	constructor(init) { Object.assign(this, init); }
+	get isIntersecting() { return !!this._i; }
+	get intersectionRatio() { return this._r || 0; }
+}
+def("IntersectionObserverEntry", IntersectionObserverEntry);
 
 /* ---- DOM classes: instanceof works on the node wrappers ---- */
 function domClass(name, test) {
@@ -920,6 +982,8 @@ domClass("Text", function (o) { return o.nodeType === 3; });
 domClass("Comment", function (o) { return o.nodeType === 8; });
 domClass("DocumentFragment", function (o) { return o.nodeType === 11; });
 domClass("Document", function (o) { return o.nodeType === 9; });
+domClass("DocumentType", function (o) { return o.nodeType === 10; });
+domClass("Attr", function (o) { return o.nodeType === 2; });
 domClass("HTMLDocument", function (o) { return o.nodeType === 9; });
 domClass("HTMLInputElement", tag("INPUT"));
 domClass("HTMLTextAreaElement", tag("TEXTAREA"));
@@ -936,6 +1000,125 @@ domClass("HTMLScriptElement", tag("SCRIPT"));
 domClass("HTMLStyleElement", tag("STYLE"));
 domClass("HTMLCanvasElement", tag("CANVAS"));
 def("Window", function Window() {});
+
+/* ---- Custom Elements ----
+ * A registered class adopts an existing element: HTMLElement, used as the
+ * base constructor, returns the element being upgraded (or a fresh one for
+ * `new MyElement()`) with its prototype switched to the subclass, the way
+ * the custom-elements polyfills do it.  New elements are upgraded when
+ * created by script and by a scan after DOM changes (js_browser.c calls
+ * __nb_ce_scan from its tick); connectedCallback runs once the element is
+ * in the document.  attributeChangedCallback fires for the observed
+ * attributes present at upgrade, not for later changes. */
+var ceRegistry = new Map(), ceNames = new Map(), ceWaiters = new Map();
+var cePending = [];
+var createEl = g.document.createElement;
+function HTMLElementCtor() {
+	var el = cePending.length ? cePending[cePending.length - 1] : null;
+	if (!el) {
+		var name = ceNames.get(new.target);
+		if (!name) throw new TypeError("Illegal constructor");
+		el = createEl.call(g.document, name);
+	}
+	Object.setPrototypeOf(el, new.target.prototype);
+	return el;
+}
+HTMLElementCtor.prototype = nodeproto;
+Object.defineProperty(HTMLElementCtor, "name", { value: "HTMLElement" });
+Object.defineProperty(HTMLElementCtor, Symbol.hasInstance, {
+	value: function (o) {
+		if (this !== HTMLElementCtor)
+			return Function.prototype[Symbol.hasInstance].call(this, o);
+		return o != null && typeof o === "object" && o.nodeType === 1;
+	}
+});
+def("HTMLElement", HTMLElementCtor);
+function ceUpgrade(el) {
+	var C, obs, i;
+	if (!el || el.nodeType !== 1 || el.__nbce) return;
+	C = ceRegistry.get(el.localName);
+	if (!C) return;
+	el.__nbce = 1;
+	cePending.push(el);
+	try { new C(); } catch (e) { con.error(e); }
+	cePending.pop();
+	obs = C.observedAttributes;
+	if (obs && typeof el.attributeChangedCallback === "function")
+		for (i = 0; i < obs.length; i++)
+			if (el.hasAttribute(obs[i]))
+				try { el.attributeChangedCallback(obs[i], null, el.getAttribute(obs[i])); }
+				catch (e) { con.error(e); }
+	ceConnect(el);
+}
+function ceConnect(el) {
+	if (el.__nbceConn || !el.isConnected) return;
+	el.__nbceConn = 1;
+	if (typeof el.connectedCallback === "function") {
+		try {
+			var r = el.connectedCallback();
+			if (r && typeof r.then === "function")
+				r.then(null, function (e) { con.error(e); });
+		} catch (e) { con.error(e); }
+	}
+}
+function ceScan() {
+	ceRegistry.forEach(function (C, name) {
+		var list = g.document.querySelectorAll(name), i;
+		for (i = 0; i < list.length; i++) {
+			if (!list[i].__nbce) ceUpgrade(list[i]);
+			else ceConnect(list[i]);
+		}
+	});
+}
+def("__nb_ce_scan", function () { if (ceRegistry.size) ceScan(); });
+def("customElements", {
+	define: function (name, C) {
+		name = String(name).toLowerCase();
+		if (ceRegistry.has(name))
+			throw new DOMException("'" + name + "' is already defined", "NotSupportedError");
+		ceRegistry.set(name, C);
+		ceNames.set(C, name);
+		ceScan();
+		var w = ceWaiters.get(name);
+		if (w) { w.forEach(function (f) { f(C); }); ceWaiters.delete(name); }
+	},
+	get: function (name) { return ceRegistry.get(String(name).toLowerCase()); },
+	getName: function (C) { return ceNames.get(C) || null; },
+	whenDefined: function (name) {
+		name = String(name).toLowerCase();
+		if (ceRegistry.has(name)) return Promise.resolve(ceRegistry.get(name));
+		return new Promise(function (res) {
+			if (!ceWaiters.has(name)) ceWaiters.set(name, []);
+			ceWaiters.get(name).push(res);
+		});
+	},
+	upgrade: function (root) {
+		ceUpgrade(root);
+		if (root && root.querySelectorAll) ceScan();
+	}
+});
+g.document.createElement = function (name, opts) {
+	var el = createEl.call(g.document, name);
+	var n = String(name).toLowerCase();
+	if (ceRegistry.has(n)) ceUpgrade(el);
+	if (n === "img") imgLoadShim(el);
+	return el;
+};
+/* Script-created images never really load in the page's DOM; fire "load"
+ * once a src is set so preload-then-swap code (load a detached <img>, then
+ * copy its URL) proceeds.  The visible <img> is loaded by the browser. */
+function imgLoadShim(el) {
+	later(function () {
+		if (el.getAttribute("src"))
+			el.dispatchEvent(new Event("load"));
+	});
+}
+def("Image", function Image(w, h) {
+	var el = g.document.createElement("img");
+	if (w !== undefined) el.setAttribute("width", String(w));
+	if (h !== undefined) el.setAttribute("height", String(h));
+	return el;
+});
 def("ShadowRoot", function ShadowRoot() {});
 
 var NodeConst = g.Node;
@@ -1128,5 +1311,5 @@ g.print = function () {};
 g.postMessage = function () {};
 g.confirm = function () { return true; };
 g.prompt = function () { return null; };
-g.dispatchEvent = g.dispatchEvent || function () { return true; };
+
 })(globalThis);

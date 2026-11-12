@@ -1388,11 +1388,38 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `File`/`FormData` (urlencoded only), `AbortController`,
   `localStorage`/`sessionStorage` (a Proxy, so `localStorage.token = x`
   works), `crypto.getRandomValues`/`randomUUID`/`subtle.digest("SHA-256")`
-  (PKCE), inert `MutationObserver`/`ResizeObserver`/`IntersectionObserver`,
+  (PKCE; `queueMicrotask` uses the engine's Promise captured at startup,
+  because core-js swaps in a Promise polyfill that schedules through
+  `queueMicrotask`, and `PromiseRejectionEvent` exists so it keeps the
+  native one), inert `MutationObserver`/`ResizeObserver`, an
+  `IntersectionObserver` that reports every observed target visible once
+  (batched into one timer, capped at 400 per page; `IntersectionObserverEntry`
+  exists so the common polyfill keeps it), Custom Elements
+  (`customElements.define/get/whenDefined/upgrade`: `HTMLElement` as a base
+  constructor returns the element being upgraded with its prototype
+  switched to the subclass, as the polyfills do; upgrades run on
+  `createElement` and from a scan after any DOM change (`__nb_ce_scan`,
+  called from the tick when `host.changed` fired), `connectedCallback` runs
+  once the element is connected, `attributeChangedCallback` only for the
+  observed attributes present at upgrade), script-created `<img>` elements
+  that fire `load` once they have a `src` (preload-then-swap code),
+  `DocumentType`/`Attr` classes, `document.dispatchEvent` and
+  `window.dispatchEvent`,
   `instanceof`-able DOM classes (`HTMLElement`, `Node`, ...), and Element
   methods (`closest`, `append`/`prepend`/`before`/`after`, `replaceWith`,
   `insertAdjacentHTML`, `toggleAttribute`, `*AttributeNS`) on the node
-  wrappers' own prototype.  fetch()/XHR are synchronous inside a Promise:
+  wrappers' own prototype.  A node wrapper resolves names through the C
+  hook, then its own expandos (the backing object), then its real
+  prototype chain with the wrapper as receiver (`js_mu.c`), so prototype
+  getters/setters see the element and a Custom Element upgrade's prototype
+  takes effect.  `innerHTML`/`outerHTML` serialize the live tree (escaped
+  text, raw `script`/`style` text, quoted attributes, no end tag for void
+  elements; 2 MB cap).  Attribute values in the getAttribute list are
+  entity-decoded (`&amp; &lt; &gt; &quot; &#39; &apos;` and ASCII numeric
+  references), and text set through `innerHTML` is decoded like the page
+  parser's.  `isConnected` is true when the top ancestor is a child of the
+  document root.  The timer table holds 1024 timers and a tick runs up to
+  32 due ones (heise's components each await `setTimeout(0)`).  fetch()/XHR are synchronous inside a Promise:
   `js_host_http` submits `X <method> <len> <ctype> <url>` to a helper and
   returns the status and body whatever the HTTP status (2 MB response, 16 KB
   request body).  Web Storage is stored in `/share/bls<origin-hash>`
@@ -1422,7 +1449,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   between fragments of the same page do the same (hash-routed apps such as
   the Cloudron dashboard would otherwise reload on every menu click).
   Clicks on plain elements with listeners (`div role="button"`) reach the
-  innermost laid-out box under the pointer.  `<select>` exposes `options`
+  innermost laid-out box under the pointer; a `<button>` with element
+  content (an icon `<svg>`) is laid out like a normal element instead of a
+  "Submit" control.  An `<img>` reuses an already decoded bitmap with the
+  same URL (`br_image.url_hash`), and `.svg` sources are no longer skipped.
+  CSS `gap`/`column-gap` are parsed from the value (they used to be read
+  from the block start and were ignored).  `<select>` exposes `options`
   and `multiple`, and an `<option>` without `value` reports its text.
   `offsetWidth`/`clientWidth` of an element without a laid-out box report
   the viewport width (Vue apps measure on mount and picked a phone layout
@@ -1517,7 +1549,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   cheap header probe; `img_decode()` returns `struct img_image`; `img_draw()`
   is a clipped, scaled (box-filter down, bilinear up) RGB565 blit with alpha
   over a checkerboard or over the destination (for the browser and chat).  Progressive
-  JPEG (successive approximation), EXIF orientation, ICO/CUR, PAM and
+  JPEG (successive approximation), EXIF orientation, ICO/CUR, PAM, SVG
+  files in the browser (an SVG body is parsed into a detached subtree of
+  the page and drawn by the inline-SVG renderer into an RGB565 + alpha
+  bitmap: intrinsic size from width/height/viewBox, drawn at up to 4x for
+  small icons, `currentColor` black, no `<text>`) and
   animated GIF frames are supported as well; arithmetic JPEG/CMYK are not.
   The viewer, `ucmd_view.c`, owns a canvas window and reads its file through
   `SYS_READ_FILE`; it uses fit/1:1/zoom/pan, shows format/dimensions/size,
@@ -2193,7 +2229,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     urlencoded (no multipart/files), only `Content-Type` is forwarded from
     request headers, response headers other than `Content-Type` are not
     exposed, bodies are text (Latin-1/UTF-8, no binary `arrayBuffer`),
-    CORS is not enforced, and the observers never fire.  Module loading is
+    CORS is not enforced, Mutation/ResizeObservers never fire and the
+    IntersectionObserver always reports "visible".  Module loading is
     sequential apart from the modulepreload pass.  `crypto` entropy is the
     weak Math.random/clock mix (fine for PKCE nonces, like the TLS DRBG).
     On QEMU's NE2000 the four parallel module downloads can overrun its
@@ -2207,8 +2244,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     pseudo-elements inside flex/grid containers are not emitted).
     `getComputedStyle` returns the engine's
     known properties (display, box metrics, colours, fonts, borders,
-    background and transform state), `outerHTML` returns only the string last
-    assigned to `innerHTML`, and `style`/`dataset` cover inline state rather
+    background and transform state), and `style`/`dataset` cover inline state rather
     than computed style.  Libraries that need those APIs (jQuery plugins
     beyond Bootstrap's tooltip, Angular apps that use `$http`) still log
     errors even though the static page renders.  CSS also lacks multiple

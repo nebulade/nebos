@@ -20,7 +20,11 @@
  * bootstrap (AngularJS rendering ~300 cards) needs several seconds on a
  * slow CPU, so the budget is generous. */
 #define JS_RUN_LIMIT 20000
-#define JS_TIMERS 64
+/* Component frameworks schedule a zero-delay timer per element (heise's
+ * base component awaits setTimeout(0) in every connectedCallback): a full
+ * table silently drops timers and those components never start. */
+#define JS_TIMERS 1024
+#define JS_TIMERS_PER_TICK 32
 
 struct js_timer {
 	int used;
@@ -78,6 +82,17 @@ static void node_push_text(js_State *state, unsigned int node);
 static void url_resolve(const char *base, const char *rel,
 			char *out, unsigned int cap);
 static int hash_pending;
+/* Set by every DOM mutation (host.changed is wrapped): the tick then lets
+ * the prelude upgrade/connect new Custom Elements. */
+static int dom_dirty;
+static void (*host_changed_orig)(void);
+
+static void dom_changed(void)
+{
+	dom_dirty = 1;
+	if (host_changed_orig)
+		host_changed_orig();
+}
 
 /* One wrapper per DOM node: the same element must have the same object
  * identity on every access, or library caches (jQuery expando data, Sizzle)
@@ -675,6 +690,27 @@ static void node_removelistener(js_State *state)
 				js_currentfunctiondata(state) - 1;
 
 	add_listener(state, node, 1);
+}
+
+/* document.dispatchEvent / window.dispatchEvent (WebComponentsReady, custom
+ * app events): the same dispatcher, targeting document or window. */
+static void target_dispatchevent(js_State *state, unsigned int target)
+{
+	if (!D || !js_isobject(state, 1)) {
+		js_pushboolean(state, 1);
+		return;
+	}
+	dispatch_object(state, target, 1, "event", 1, 0);
+}
+
+static void doc_dispatchevent(js_State *state)
+{
+	target_dispatchevent(state, JS_TARGET_DOCUMENT);
+}
+
+static void win_dispatchevent(js_State *state)
+{
+	target_dispatchevent(state, JS_TARGET_WINDOW);
 }
 
 static void node_dispatchevent(js_State *state)
@@ -1404,6 +1440,166 @@ static unsigned int class_count(const char *classes)
 	return n;
 }
 
+/* ---- innerHTML / outerHTML serialization ---- */
+
+#define JS_SERIALIZE_MAX (2u * 1024u * 1024u)
+
+struct sbuf {
+	char *p;
+	unsigned int n, cap;
+	int full;
+};
+
+static void sb_put(struct sbuf *b, const char *s, unsigned int len)
+{
+	if (b->full)
+		return;
+	if (b->n + len + 1 > b->cap) {
+		unsigned int nc = b->cap ? b->cap : 1024;
+		char *np;
+
+		while (nc < b->n + len + 1)
+			nc *= 2;
+		if (nc > JS_SERIALIZE_MAX) {
+			b->full = 1;
+			return;
+		}
+		np = (char *)realloc(b->p, nc);
+		if (!np) {
+			b->full = 1;
+			return;
+		}
+		b->p = np;
+		b->cap = nc;
+	}
+	memcpy(b->p + b->n, s, len);
+	b->n += len;
+	b->p[b->n] = '\0';
+}
+
+static void sb_str(struct sbuf *b, const char *s)
+{
+	sb_put(b, s, (unsigned int)strlen(s));
+}
+
+static void sb_escaped(struct sbuf *b, const char *s, unsigned int len,
+		       int attr)
+{
+	unsigned int i, start = 0;
+
+	for (i = 0; i < len; i++) {
+		const char *rep = 0;
+
+		if (s[i] == '&')
+			rep = "&amp;";
+		else if (s[i] == '<' && !attr)
+			rep = "&lt;";
+		else if (s[i] == '>' && !attr)
+			rep = "&gt;";
+		else if (s[i] == '"' && attr)
+			rep = "&quot;";
+		else if ((unsigned char)s[i] == 0xA0)
+			rep = "&nbsp;";
+		if (!rep)
+			continue;
+		sb_put(b, s + start, i - start);
+		sb_str(b, rep);
+		start = i + 1;
+	}
+	sb_put(b, s + start, len - start);
+}
+
+static void serialize_node(struct sbuf *b, unsigned int node, int depth);
+
+static void serialize_children(struct sbuf *b, unsigned int node, int depth)
+{
+	unsigned int c;
+
+	for (c = D->nodes[node].first; c && !b->full; c = D->nodes[c].next)
+		serialize_node(b, c, depth + 1);
+}
+
+/* HTML serialization of the parsed tree (lower-case names, quoted
+ * attributes, raw text inside script/style, no end tag for void
+ * elements).  heise reads its JSON config through innerHTML; DOMPurify
+ * returns its result the same way. */
+static void serialize_node(struct sbuf *b, unsigned int node, int depth)
+{
+	struct br_node *n;
+	char name[64];
+	unsigned int i;
+	const char *p, *end;
+
+	if (!D || node >= D->nnode || depth > 200 || b->full)
+		return;
+	n = &D->nodes[node];
+	if (n->type == BR_NODE_TEXT) {
+		unsigned int par = n->parent;
+		int raw = par < D->nnode &&
+			  D->nodes[par].type == BR_NODE_ELEM &&
+			  (D->nodes[par].tag == BR_TAG_SCRIPT ||
+			   D->nodes[par].tag == BR_TAG_STYLE);
+
+		if (raw)
+			sb_put(b, D->text + n->text_off, n->text_len);
+		else
+			sb_escaped(b, D->text + n->text_off, n->text_len, 0);
+		return;
+	}
+	if (n->type == BR_NODE_COMMENT) {
+		sb_str(b, "<!--");
+		sb_put(b, D->text + n->text_off, n->text_len);
+		sb_str(b, "-->");
+		return;
+	}
+	if (n->type == BR_NODE_FRAGMENT) {
+		serialize_children(b, node, depth);
+		return;
+	}
+	node_name(node, name, sizeof(name));
+	for (i = 0; name[i]; i++)
+		if (name[i] >= 'A' && name[i] <= 'Z')
+			name[i] = (char)(name[i] - 'A' + 'a');
+	sb_str(b, "<");
+	sb_str(b, name);
+	p = D->attrs + n->extra_off;
+	end = p + n->extra_len;
+	while (n->extra_len && p + 1 < end) {
+		const char *an = p, *av;
+
+		p += strlen(p) + 1;
+		if (p >= end)
+			break;
+		av = p;
+		p += strlen(p) + 1;
+		sb_str(b, " ");
+		sb_str(b, an);
+		sb_str(b, "=\"");
+		sb_escaped(b, av, (unsigned int)strlen(av), 1);
+		sb_str(b, "\"");
+	}
+	sb_str(b, ">");
+	if (br_tag_is_void(n->tag) && !n->first)
+		return;
+	serialize_children(b, node, depth);
+	sb_str(b, "</");
+	sb_str(b, name);
+	sb_str(b, ">");
+}
+
+static void push_serialized(js_State *state, unsigned int node, int outer)
+{
+	struct sbuf b;
+
+	memset(&b, 0, sizeof(b));
+	if (outer)
+		serialize_node(&b, node, 0);
+	else
+		serialize_children(&b, node, 0);
+	js_pushlstring(state, b.p ? b.p : "", (int)b.n);
+	free(b.p);
+}
+
 static void push_attributes(js_State *state, unsigned int node)
 {
 	struct br_node *n;
@@ -2004,13 +2200,7 @@ static int node_has(js_State *state, void *p, const char *name)
 		return 1;
 	}
 	if (!strcmp(name, "innerHTML") || !strcmp(name, "outerHTML")) {
-		char key[32];
-		snprintf(key, sizeof(key), "html_%u", node + 1);
-		js_getregistry(state, key);
-		if (js_isundefined(state, -1)) {
-			js_pop(state, 1);
-			js_pushstring(state, "");
-		}
+		push_serialized(state, node, name[0] == 'o');
 		return 1;
 	}
 	if (!strcmp(name, "ownerDocument")) {
@@ -2048,11 +2238,18 @@ static int node_has(js_State *state, void *p, const char *name)
 		return 1;
 	}
 	if (!strcmp(name, "isConnected")) {
-		unsigned int a = node;
+		/* Connected when the top ancestor hangs off the document root
+		 * (index 0); script-created subtrees also have parent 0 but
+		 * are not among the root's children. */
+		unsigned int a = node, c;
+		int conn = node == 0;
 
 		while (a && a < D->nnode && D->nodes[a].parent)
 			a = D->nodes[a].parent;
-		js_pushboolean(state, a == 0 || a == D->root);
+		for (c = D->nodes[0].first; c && !conn; c = D->nodes[c].next)
+			if (c == a)
+				conn = 1;
+		js_pushboolean(state, conn);
 		return 1;
 	}
 	if (!strcmp(name, "relList")) {
@@ -3065,6 +3262,7 @@ static void install_globals(js_State *state)
 	def_func(state, "querySelectorAll", doc_queryselectorall, 1);
 	def_func(state, "addEventListener", doc_addlistener, 2);
 	def_func(state, "removeEventListener", doc_removelistener, 2);
+	def_func(state, "dispatchEvent", doc_dispatchevent, 1);
 	def_func(state, "createEvent", doc_createevent, 1);
 
 	h = br_find_tag(D, BR_TAG_HTML);
@@ -3137,6 +3335,7 @@ static void install_globals(js_State *state)
 	def_global_func(state, "getComputedStyle", win_getcomputedstyle, 1);
 	def_global_func(state, "addEventListener", win_addlistener, 2);
 	def_global_func(state, "removeEventListener", win_removelistener, 2);
+	def_global_func(state, "dispatchEvent", win_dispatchevent, 1);
 	def_global_func(state, "scrollTo", win_noop, 2);
 	def_global_func(state, "scrollBy", win_noop, 2);
 	def_global_func(state, "setTimeout", win_settimeout, 1);
@@ -3214,6 +3413,9 @@ int js_browser_start(struct br_doc *doc, const struct js_browser_host *h)
 		return -1;
 	D = doc;
 	host = *h;
+	host_changed_orig = host.changed;
+	host.changed = dom_changed;
+	dom_dirty = 0;
 	current_url = h->page_url;
 	panic_armed = 0;
 	memset(timers, 0, sizeof(timers));
@@ -3305,6 +3507,22 @@ void js_browser_tick(void)
 		if (!J)
 			return;
 	}
+	if (dom_dirty) {
+		dom_dirty = 0;
+		js_setlimit(J, JS_RUN_LIMIT, 0);
+		js_getglobal(J, "__nb_ce_scan");
+		if (js_iscallable(J, -1)) {
+			js_pushundefined(J);
+			if (js_pcall(J, 0))
+				report_top(J);
+			else
+				js_pop(J, 1);
+		} else {
+			js_pop(J, 1);
+		}
+		if (!J)
+			return;
+	}
 	now = u_ticks_ms();
 	for (i = 0; i < JS_TIMERS; i++) {
 		if (!timers[i].used ||
@@ -3331,7 +3549,7 @@ void js_browser_tick(void)
 				timers[i].used = 0;
 			}
 		}
-		if (++ran >= 4)
+		if (++ran >= JS_TIMERS_PER_TICK)
 			break;
 	}
 	js_runjobs(J);

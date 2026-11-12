@@ -400,6 +400,34 @@ static struct mu_ud *mu_ud_of(JSValueConst obj)
 	return (struct mu_ud *)JS_GetOpaque(obj, mu_ud_class);
 }
 
+/* Expandos live on the backing object; everything else comes from the
+ * wrapper's own prototype chain with the wrapper as receiver, so a getter
+ * or setter defined on a prototype sees the element as `this`, and a
+ * changed prototype (a Custom Element upgrade) takes effect. */
+static JSValue mu_ud_inherited_get(JSContext *ctx, struct mu_ud *u,
+				   JSValueConst obj, JSAtom atom,
+				   JSValueConst receiver)
+{
+	JSValue proto, v;
+	int own = JS_GetOwnProperty(ctx, 0, u->backing, atom);
+
+	if (own < 0)
+		return JS_EXCEPTION;
+	if (own)
+		return JS_GetProperty(ctx, u->backing, atom);
+	proto = JS_GetPrototype(ctx, obj);
+	if (JS_IsException(proto))
+		return proto;
+	if (!JS_IsObject(proto)) {
+		JS_FreeValue(ctx, proto);
+		return JS_UNDEFINED;
+	}
+	v = JS_GetPropertyInternal(ctx, proto, atom,
+				   JS_IsObject(receiver) ? receiver : obj, 0);
+	JS_FreeValue(ctx, proto);
+	return v;
+}
+
 static JSValue mu_ud_get(JSContext *ctx, JSValueConst obj, JSAtom atom,
 			 JSValueConst receiver)
 {
@@ -407,7 +435,6 @@ static JSValue mu_ud_get(JSContext *ctx, JSValueConst obj, JSAtom atom,
 	JSValue v;
 	int r;
 
-	(void)receiver;
 	if (!u)
 		return JS_UNDEFINED;
 	r = mu_ud_lookup(ctx, u, atom, &v);
@@ -415,7 +442,7 @@ static JSValue mu_ud_get(JSContext *ctx, JSValueConst obj, JSAtom atom,
 		return JS_EXCEPTION;
 	if (r > 0)
 		return v;
-	return JS_GetProperty(ctx, u->backing, atom);
+	return mu_ud_inherited_get(ctx, u, obj, atom, receiver);
 }
 
 static int mu_ud_has(JSContext *ctx, JSValueConst obj, JSAtom atom)
@@ -433,7 +460,18 @@ static int mu_ud_has(JSContext *ctx, JSValueConst obj, JSAtom atom)
 		JS_FreeValue(ctx, v);
 		return 1;
 	}
-	return JS_HasProperty(ctx, u->backing, atom);
+	r = JS_GetOwnProperty(ctx, 0, u->backing, atom);
+	if (r != 0)
+		return r;
+	{
+		JSValue proto = JS_GetPrototype(ctx, obj);
+
+		if (JS_IsException(proto))
+			return -1;
+		r = JS_IsObject(proto) ? JS_HasProperty(ctx, proto, atom) : 0;
+		JS_FreeValue(ctx, proto);
+	}
+	return r;
 }
 
 static int mu_ud_set(JSContext *ctx, JSValueConst obj, JSAtom atom,
@@ -444,7 +482,6 @@ static int mu_ud_set(JSContext *ctx, JSValueConst obj, JSAtom atom,
 	int savetop = J->top, r;
 
 	(void)receiver;
-	(void)flags;
 	if (!u)
 		return 0;
 	if (u->put) {
@@ -455,6 +492,26 @@ static int mu_ud_set(JSContext *ctx, JSValueConst obj, JSAtom atom,
 			return -1;
 		if (r > 0)
 			return 1;
+	}
+	r = JS_GetOwnProperty(ctx, 0, u->backing, atom);
+	if (r < 0)
+		return -1;
+	if (!r) {
+		/* A setter on the prototype chain runs with the element as
+		 * `this`; a plain new property lands on the backing object
+		 * through mu_ud_define(). */
+		JSValue proto = JS_GetPrototype(ctx, obj);
+
+		if (JS_IsException(proto))
+			return -1;
+		if (JS_IsObject(proto)) {
+			r = JS_SetPropertyInternal(ctx, proto, atom,
+						   JS_DupValue(ctx, value),
+						   obj, flags);
+			JS_FreeValue(ctx, proto);
+			return r;
+		}
+		JS_FreeValue(ctx, proto);
 	}
 	return JS_SetProperty(ctx, u->backing, atom, JS_DupValue(ctx, value));
 }
@@ -1301,3 +1358,4 @@ int js_equal(js_State *J)
 	JS_FreeCString(J->ctx, b);
 	return eq;
 }
+

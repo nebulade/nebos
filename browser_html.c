@@ -1280,9 +1280,17 @@ int br_set_inner_html(struct br_doc *d, unsigned int node,
 				i++;
 			end = i;
 			if (end > start) {
-				unsigned int h = br_create_text(d, html + start,
-								end - start);
+				/* Entities decoded like the page parser does
+				 * (createTextNode stays literal). */
+				char *tb = (char *)malloc(end - start + 1);
+				unsigned int tl = 0, h = 0;
 
+				if (tb) {
+					tl = decode_text(html + start, end - start,
+							 tb, end - start + 1, 1);
+					h = br_create_text(d, tb, tl);
+					free(tb);
+				}
 				if (h)
 					br_append_child(d, stack[sp - 1], h);
 			}
@@ -2004,6 +2012,62 @@ static void note_attr_flag(struct br_node *n, const char *name)
 /* Store a packed name/value list for getAttribute()/selectors.  This is a
  * second pass so the block stays contiguous even though the known attributes
  * above also use the shared attr arena. */
+/* Attribute value copy with the markup entities decoded (&amp; &lt; &gt;
+ * &quot; &#39; &apos; and ASCII numeric references); other bytes are kept
+ * as they are, so URLs and JSON in attributes survive.  Returns the bytes
+ * written. */
+static unsigned int attr_unescape(const char *s, unsigned int len, char *out)
+{
+	static const struct { const char *e; char c; } ents[] = {
+		{ "&amp;", '&' }, { "&lt;", '<' }, { "&gt;", '>' },
+		{ "&quot;", '"' }, { "&apos;", '\'' }, { "&#39;", '\'' },
+		{ 0, 0 }
+	};
+	unsigned int i = 0, n = 0;
+
+	while (i < len) {
+		int k, done = 0;
+
+		if (s[i] == '&') {
+			for (k = 0; ents[k].e; k++) {
+				unsigned int el = (unsigned int)strlen(ents[k].e);
+
+				if (i + el <= len && !memcmp(s + i, ents[k].e, el)) {
+					out[n++] = ents[k].c;
+					i += el;
+					done = 1;
+					break;
+				}
+			}
+			if (!done && i + 3 < len && s[i + 1] == '#') {
+				unsigned int j = i + 2, v = 0;
+				int hex = s[j] == 'x' || s[j] == 'X';
+
+				if (hex)
+					j++;
+				while (j < len && j < i + 10 &&
+				       ((s[j] >= '0' && s[j] <= '9') ||
+					(hex && ((s[j] >= 'a' && s[j] <= 'f') ||
+						 (s[j] >= 'A' && s[j] <= 'F'))))) {
+					char c = s[j++];
+
+					v = v * (hex ? 16 : 10) +
+					    (unsigned int)(c <= '9' ? c - '0' :
+					     (c | 0x20) - 'a' + 10);
+				}
+				if (j < len && s[j] == ';' && v > 0 && v < 128) {
+					out[n++] = (char)v;
+					i = j + 1;
+					done = 1;
+				}
+			}
+		}
+		if (!done)
+			out[n++] = s[i++];
+	}
+	return n;
+}
+
 static void parse_attrs_generic(struct br_doc *d, struct br_node *n,
 				const char *s, unsigned int len)
 {
@@ -2064,8 +2128,8 @@ static void parse_attrs_generic(struct br_doc *d, struct br_node *n,
 			for (k = 0; k < nl; k++)
 				d->attrs[d->attrs_used++] = name[k];
 			d->attrs[d->attrs_used++] = '\0';
-			for (k = 0; k < vlen; k++)
-				d->attrs[d->attrs_used++] = s[vstart + k];
+			d->attrs_used += attr_unescape(s + vstart, vlen,
+						d->attrs + d->attrs_used);
 			d->attrs[d->attrs_used++] = '\0';
 		}
 	}
@@ -5111,7 +5175,9 @@ static void parse_decls(struct br_doc *d, const char *s,
 				}
 			}
 		} else if (str_eq(prop, "gap") || str_eq(prop, "column-gap")) {
-			unsigned int gp = 0;
+			/* From the value, not the block start: gap was
+			 * ignored on nearly every site. */
+			unsigned int gp = vstart;
 			unsigned short gv = 0;
 			unsigned char gk = 1;
 
