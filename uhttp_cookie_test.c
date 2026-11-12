@@ -135,6 +135,20 @@ static void test_import_and_limits(void)
 	CHECK(strstr(hdr("h", "/", 0), "n0=") == NULL);
 	CHECK(strstr(hdr("h", "/", 0), "n1=") == NULL);
 	CHECK(strstr(hdr("h", "/", 0), "n2=v2") != NULL);
+
+	/* Updating a cookie makes it recently used: it survives eviction. */
+	uhttp_jar_init(&jar);
+	CHECK(uhttp_jar_set(&jar, "h", "/", "session=a") == 1);
+	for (i = 0; i < UHTTP_COOKIE_MAX - 1; i++) {
+		char c[32];
+
+		snprintf(c, sizeof(c), "x%d=v", i);
+		CHECK(uhttp_jar_set(&jar, "h", "/", c) == 1);
+	}
+	CHECK(uhttp_jar_set(&jar, "h", "/", "session=b") == 1);
+	CHECK(uhttp_jar_set(&jar, "h", "/", "late=1") == 1);
+	CHECK(strstr(hdr("h", "/", 0), "session=b") != NULL);
+	CHECK(strstr(hdr("h", "/", 0), "x0=") == NULL);
 	uhttp_jar_clear(&jar);
 	CHECK(uhttp_jar_count(&jar, "h") == 0);
 }

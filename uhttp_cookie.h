@@ -12,7 +12,9 @@
 #ifndef UHTTP_COOKIE_H
 #define UHTTP_COOKIE_H
 
-#define UHTTP_COOKIE_MAX        24
+/* Every OIDC login attempt adds four path-scoped interaction cookies that
+ * live for an hour, and the browser shares one jar across all sites. */
+#define UHTTP_COOKIE_MAX        48
 #define UHTTP_COOKIE_HOST_MAX   128
 #define UHTTP_COOKIE_PATH_MAX   160
 #define UHTTP_COOKIE_NAME_MAX   64
@@ -26,6 +28,7 @@ struct uhttp_cookie {
 	unsigned char used;
 	unsigned char secure;
 	unsigned int seq;               /* insertion order, for sending */
+	unsigned int touch;             /* last set/update, for eviction */
 };
 
 struct uhttp_jar {

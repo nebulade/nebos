@@ -251,6 +251,8 @@ static unsigned int form_dirty;
 
 static int form_descendant(unsigned int node, unsigned int form);
 static int form_submit_form(unsigned int node, int fire_event);
+static int link_fragment_nav(unsigned int node);
+static void history_push(const char *url);
 static void form_reset_event(unsigned int form);
 
 static unsigned int s_len(const char *s);
@@ -612,6 +614,45 @@ static void js_host_navigate(const char *url)
 	s_copy(pending_url, resolved, sizeof(pending_url));
 	pending_action |= ACT_NAV;
 	cancel_fetch = 1;
+}
+
+/* Same-document fragment change (location.hash, an <a href="#/x"> click,
+ * back/forward between fragments): the page URL, address bar and history
+ * follow, nothing is reloaded.  `push` adds a history entry. */
+static int page_set_fragment(const char *url, int push)
+{
+	if (!url || !url[0] || s_len(url) >= sizeof(page_url))
+		return -1;
+	s_copy(page_url, url, sizeof(page_url));
+	s_copy(url_in.text, page_url, NGUI_INPUT_MAX);
+	url_in.len = s_len(url_in.text);
+	url_in.cursor = url_in.len;
+	url_in.scroll = 0;
+	if (push)
+		history_push(page_url);
+	ngui_invalidate(&ui);
+	return 0;
+}
+
+static int js_host_set_hash(const char *url)
+{
+	return page_set_fragment(url, 1);
+}
+
+/* 1 when `url` is this page with a different #fragment (and JavaScript runs
+ * the page, so a hash router can react). */
+static int same_doc_fragment(const char *url)
+{
+	unsigned int a = 0, b = 0;
+
+	if (!js_browser_active() || !url)
+		return 0;
+	while (url[a] && url[a] != '#')
+		a++;
+	while (page_url[b] && page_url[b] != '#')
+		b++;
+	return url[a] == '#' && a == b && !strncmp(url, page_url, a) &&
+	       !s_eq(url, page_url);
 }
 
 static void js_host_changed(void)
@@ -1137,6 +1178,8 @@ static int js_host_click(unsigned int node)
 	/* element.click() fires a bubbling, cancelable click before the
 	 * default action, like a real click (delegated list handlers). */
 	if (!js_browser_event(node, "click", 1, 1))
+		return 1;
+	if (link_fragment_nav(node))
 		return 1;
 	href = br_href(&doc, node);
 	if (resolve_link(page_url, href, url, sizeof(url)) != 0)
@@ -1753,6 +1796,7 @@ static void run_page_scripts(void)
 	host.http = js_host_http;
 	host.load_script = js_host_load_script;
 	host.storage = js_host_storage;
+	host.set_hash = js_host_set_hash;
 	host.page_url = page_url;
 	host.width = ui.w;
 	host.height = ui.h;
@@ -10249,6 +10293,34 @@ static void form_key(int k)
 	ngui_invalidate(&ui);
 }
 
+/* A link to "#..." (or to this page plus a fragment) on a scripted page is
+ * a same-document navigation: update the URL and fire hashchange.  Returns
+ * 1 when handled. */
+static int link_fragment_nav(unsigned int node)
+{
+	const char *href = br_href(&doc, node);
+	char url[BR_URL_MAX];
+	unsigned int n = 0;
+
+	if (!href || !href[0] || !js_browser_active())
+		return 0;
+	if (href[0] == '#') {
+		while (page_url[n] && page_url[n] != '#' && n + 1 < sizeof(url)) {
+			url[n] = page_url[n];
+			n++;
+		}
+		url[n] = '\0';
+		s_append(url, &n, href, sizeof(url));
+	} else if (resolve_link(page_url, href, url, sizeof(url)) != 0) {
+		return 0;
+	}
+	if (!same_doc_fragment(url))
+		return href[0] == '#';
+	page_set_fragment(url, 1);
+	js_browser_hashchange();
+	return 1;
+}
+
 /* The innermost laid-out box under a screen point: the smallest valid box
  * that contains it (the last one wins a tie, i.e. the later/deeper node).
  * Used to deliver clicks to elements that are neither links nor controls
@@ -10305,6 +10377,8 @@ static void handle_page_click(unsigned int *action)
 	}
 	form_blur();
 	if (!js_browser_event((unsigned int)node, "click", 1, 1))
+		return;
+	if (link_fragment_nav((unsigned int)node))
 		return;
 	if (resolve_link(page_url, br_href(&doc, (unsigned int)node), url,
 			 sizeof(url)) != 0)
@@ -10411,13 +10485,23 @@ void _start(const char *arg)
 		if (action & ACT_BACK) {
 			if (hist_pos > 0) {
 				hist_pos--;
-				navigate(history[hist_pos], 0);
+				if (same_doc_fragment(history[hist_pos])) {
+					page_set_fragment(history[hist_pos], 0);
+					js_browser_hashchange();
+				} else {
+					navigate(history[hist_pos], 0);
+				}
 			}
 		}
 		if (action & ACT_FORWARD) {
 			if (hist_pos + 1 < hist_len) {
 				hist_pos++;
-				navigate(history[hist_pos], 0);
+				if (same_doc_fragment(history[hist_pos])) {
+					page_set_fragment(history[hist_pos], 0);
+					js_browser_hashchange();
+				} else {
+					navigate(history[hist_pos], 0);
+				}
 			}
 		}
 		if (action & ACT_RELOAD) {

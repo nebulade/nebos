@@ -157,10 +157,74 @@ static void jar_load(void)
 		uhttp_jar_init(&fetch_jar);
 }
 
+/* The jar as loaded before this request, and a scratch copy of the file. */
+static struct uhttp_jar jar_before, jar_file;
+
+static const struct uhttp_cookie *jar_lookup(const struct uhttp_jar *jar,
+					     const struct uhttp_cookie *c)
+{
+	int i;
+
+	for (i = 0; i < UHTTP_COOKIE_MAX; i++) {
+		const struct uhttp_cookie *o = &jar->c[i];
+
+		if (o->used && !strcmp(o->host, c->host) &&
+		    !strcmp(o->path, c->path) && !strcmp(o->name, c->name))
+			return o;
+	}
+	return 0;
+}
+
+/* Replay one cookie into jar_file as a Set-Cookie line (or delete it). */
+static void jar_replay(const struct uhttp_cookie *c, int del)
+{
+	static char line[UHTTP_COOKIE_NAME_MAX + UHTTP_COOKIE_VALUE_MAX +
+			 UHTTP_COOKIE_PATH_MAX + 32];
+	unsigned int n = 0;
+
+	app_str(line, &n, c->name, sizeof(line));
+	app_ch(line, &n, '=', sizeof(line));
+	if (!del)
+		app_str(line, &n, c->value, sizeof(line));
+	app_str(line, &n, "; Path=", sizeof(line));
+	app_str(line, &n, c->path, sizeof(line));
+	if (c->secure)
+		app_str(line, &n, "; Secure", sizeof(line));
+	if (del)
+		app_str(line, &n, "; Max-Age=0", sizeof(line));
+	(void)uhttp_jar_set(&jar_file, c->host, c->path, line);
+}
+
+/* Save this request's cookie changes.  Other helpers may have saved while
+ * the request ran, so the file is re-read and only what this request added,
+ * changed or deleted is applied on top (writing our whole copy back would
+ * drop their cookies). */
 static void jar_save(void)
 {
-	u_syscall3(SYS_WRITE_FILE, (int)FETCH_JAR_PATH, (int)&fetch_jar,
-		   (int)sizeof(fetch_jar));
+	int i, n;
+
+	n = u_syscall3(SYS_READ_FILE, (int)FETCH_JAR_PATH, (int)&jar_file,
+		       (int)sizeof(jar_file));
+	if (n != (int)sizeof(jar_file))
+		uhttp_jar_init(&jar_file);
+	for (i = 0; i < UHTTP_COOKIE_MAX; i++) {
+		const struct uhttp_cookie *c = &fetch_jar.c[i];
+		const struct uhttp_cookie *o;
+
+		if (!c->used)
+			continue;
+		o = jar_lookup(&jar_before, c);
+		if (!o || strcmp(o->value, c->value) || o->secure != c->secure)
+			jar_replay(c, 0);
+	}
+	for (i = 0; i < UHTTP_COOKIE_MAX; i++) {
+		const struct uhttp_cookie *o = &jar_before.c[i];
+
+		if (o->used && !jar_lookup(&fetch_jar, o))
+			jar_replay(o, 1);
+	}
+	u_syscall3(SYS_WRITE_FILE, (int)FETCH_JAR_PATH, (int)&jar_file,
+		   (int)sizeof(jar_file));
 }
 
 struct fetch_times {
@@ -468,7 +532,12 @@ static void fetch_serve(const char *arg)
 		}
 
 		jar_load();
+		memcpy(&jar_before, &fetch_jar, sizeof(jar_before));
 		jar_changes = fetch_jar.changes;
+		/* Every request: uhttp_init() after a POST clears h.jar, and a
+		 * jar-less request after the OIDC login POST drops the
+		 * interaction cookie ("authorization request has expired"). */
+		h.jar = &fetch_jar;
 		helper_fetch(&h, url, cap, method[0] ? method : 0, ctype,
 			     post_len ? (char *)post : 0, post_len,
 			     buf, &body_len, &body_trunc, &err, &times);

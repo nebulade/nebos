@@ -53,6 +53,9 @@ struct js_browser_host {
 	 * With `set` the text is stored (returns 0); otherwise it is read into
 	 * out (returns its length, or -1). */
 	int (*storage)(int kind, const char *set, char *out, int cap);
+	/* Same-document #fragment change: update the page URL in place
+	 * (history, address bar) without loading; 0 on success. */
+	int (*set_hash)(const char *url);
 	const char *page_url;   /* location.href for every script on the page */
 	unsigned int width;     /* viewport size for window.inner* */
 	unsigned int height;
@@ -68,6 +71,10 @@ int js_browser_run(const char *source, const char *url);
 /* Run one <script type="module">; its imports load through
  * host.load_script. */
 int js_browser_run_module(const char *source, const char *url);
+
+/* Queue a hashchange event on window (the host changed the fragment, e.g.
+ * a click on <a href="#/apps">); it fires from the next tick. */
+void js_browser_hashchange(void);
 
 /* Run due setTimeout/setInterval callbacks; call once per UI loop. */
 void js_browser_tick(void);

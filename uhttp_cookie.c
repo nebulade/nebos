@@ -177,6 +177,7 @@ static int store(struct uhttp_jar *jar, const char *host, const char *path,
 			return 0;
 		copy_n(c->value, sizeof(c->value), value, c_len(value));
 		c->secure = secure ? 1 : 0;
+		c->touch = ++jar->seq;
 		jar->changes++;
 		return 1;
 	}
@@ -184,11 +185,13 @@ static int store(struct uhttp_jar *jar, const char *host, const char *path,
 		if (!jar->c[i].used)
 			break;
 	if (i == UHTTP_COOKIE_MAX) {
-		/* Full: evict the oldest cookie. */
+		/* Full: evict the cookie set or updated longest ago, so a
+		 * session cookie the server keeps refreshing outlives a burst
+		 * of one-shot cookies. */
 		int j, old = 0;
 
 		for (j = 1; j < UHTTP_COOKIE_MAX; j++)
-			if (jar->c[j].seq < jar->c[old].seq)
+			if (jar->c[j].touch < jar->c[old].touch)
 				old = j;
 		i = old;
 	}
@@ -203,6 +206,7 @@ static int store(struct uhttp_jar *jar, const char *host, const char *path,
 	c->secure = secure ? 1 : 0;
 	c->used = 1;
 	c->seq = ++jar->seq;
+	c->touch = c->seq;
 	jar->changes++;
 	return 1;
 }

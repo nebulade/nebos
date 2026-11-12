@@ -1369,7 +1369,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   returns the status and body whatever the HTTP status (2 MB response, 16 KB
   request body).  Web Storage is stored in `/share/bls<origin-hash>`
   (local) and `/share/bss<pid>-<origin-hash>` (session, per window),
-  outside the page heap that navigation resets.  When `/data` is mounted
+  outside the page heap that navigation resets.  The helpers share one
+  jar, `/share/bcookies`: `h.jar` is attached before every request
+  (`uhttp_init()` after a POST clears it, which made the request after the
+  OIDC login POST go out cookie-less: "authorization request has
+  expired"), and a helper saves by re-reading the file and replaying only
+  its own request's cookie additions/changes/deletions (`jar_save()` in
+  `ucmd_curl.c`), so parallel helpers cannot clobber each other.  When `/data` is mounted
   the browser also persists the helpers' cookie jar (`/share/bcookies` ->
   `/data/BCOOKIES.BIN`) and localStorage (every origin in one
   `/data/BSTORE.DAT`: `NBLS1\n` then `<origin>\n<len>\n<json>\n` records,
@@ -1380,7 +1386,16 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   3 s (`PERSIST_MS`).  The helpers only touch `/share`.  Both files are
   plaintext bearer credentials, like `CHAT.CFG`; sessionStorage stays in
   RAM.  Without `/data` the disk accesses just fail.  `console.*` print
-  Error stacks.  `location.assign`/`replace`/`reload` navigate.  The
+  Error stacks.  `location.assign`/`replace`/`reload` navigate, except that a
+  change of only the `#fragment` stays on the page: `location.hash` is a
+  live accessor, `href`/`hash`/`assign`/`replace` and clicks on `#...` links
+  update `page_url`, the address bar and history (`host.set_hash`), and a
+  `hashchange` event fires on `window` from the next tick; back/forward
+  between fragments of the same page do the same (hash-routed apps such as
+  the Cloudron dashboard would otherwise reload on every menu click).
+  Clicks on plain elements with listeners (`div role="button"`) reach the
+  innermost laid-out box under the pointer.  `<select>` exposes `options`
+  and `multiple`, and an `<option>` without `value` reports its text.  The
   Cloudron dashboard (`my.<domain>`: a Vite/Vue 3 app, 12 modules / 3.5 MB)
   boots, builds its PKCE request, and its OIDC login form renders, submits
   through `fetch()` with the interaction cookie and shows the server's
@@ -1441,7 +1456,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   exists, otherwise `/share/chat.cfg` (or the given path), and are
   re-saved when the server rolls the cookie.  A session left in the old
   `/share/chat.cfg` is copied to `/data` once.  `uhttp_cookie.c/h` is the jar
-  (24 host-only cookies, Path prefix match, Secure, Max-Age/1970-Expires
+  (48 host-only cookies, least-recently-set eviction, Path prefix match, Secure, Max-Age/1970-Expires
   deletion); uhttp stores every `Set-Cookie` (redirects too), sends matching
   cookies on each hop, splits requests/bodies into 1024-byte TLS records or
   MSS-sized TCP sends, takes `accept`/`extra_headers`, follows up to 8
