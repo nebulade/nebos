@@ -191,7 +191,9 @@
 			kexec detection and the boot-console handoff. It starts the first
 			terminal after the storage mount
 			(<code>wm_server_boot_ready</code>) and leaves the boot console
-			visible until the WM attaches.
+			visible until the WM attaches. The console uses the same 8×16 face
+			and top-left origin as the terminal, so the first frame replaces it
+			without a size or position jump.
 		</p>
 
 		<figure class="figure">
@@ -460,6 +462,7 @@
 		<h2>Source map</h2>
 		<ul class="filelist">
 			<li><code>vga.c</code>, <code>vga.h</code> — framebuffer and damage</li>
+			<li><code>bootcon.c</code> — direct-to-LFB boot console</li>
 			<li><code>vga_copy.S</code> — copy primitives</li>
 			<li><code>blit.c</code>, <code>blit.h</code> — pixel vtable</li>
 			<li><code>cpu.c</code> — SSE2 probing</li>

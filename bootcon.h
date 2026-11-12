@@ -1,11 +1,13 @@
 /* Boot console: the earliest on-screen output.
  *
- * Draws 8x8 text straight into the boot framebuffer described at 0x600.  It
+ * Draws 8x16 text straight into the boot framebuffer described at 0x600.  It
  * needs no heap, no paging (the LFB is identity-accessible), no drivers and
  * no shadow buffer, so it can be the first C code in kernel_main.  Purpose:
  * stage tracing on machines without serial, and a last visible screen if the
  * kernel wedges before the WM paints.  The WM's first frame covers it;
- * bootcon_set_enabled(0) stops drawing before that happens.
+ * bootcon_set_enabled(0) stops drawing before that happens.  The face, cell
+ * grid and top-left origin match the BIOS loader text and the ring-3
+ * terminal, and a full screen scrolls instead of wrapping.
  */
 #ifndef BOOTCON_H
 #define BOOTCON_H
@@ -22,8 +24,7 @@ void bootcon_hex(unsigned int v);
 void bootcon_fb_info(void);
 
 /* Allocate the RAM log after the page allocator is up.  The buffer is taken
- * from the frame allocator, not BSS: the low rootfs pack limits _end to
- * 0x60000 and a 16 KB static log would overlap it. */
+ * from the frame allocator, not BSS, to keep _end below the 0x90000 wall. */
 void bootcon_log_init(void);
 /* Everything written through bootcon_puts() after bootcon_log_init(),
  * including text produced after the WM has taken over the framebuffer.  The

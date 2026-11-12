@@ -397,7 +397,9 @@
 			context-switch, and a ticking timer before AP bring-up can time out.
 		</p>
 		<ol>
-			<li>Clear BSS; initialise the boot console straight into the framebuffer.</li>
+			<li>Clear BSS; initialise the boot console straight into the
+			framebuffer (8×16 text at the top-left, scrolling when full, with
+			no heap, paging or shadow-buffer dependency).</li>
 			<li>Bring up COM1 and the network-console ring buffer.</li>
 			<li>Install the GDT/TSS and per-CPU GS base.</li>
 			<li>Parse E820, build the frame bitmap and initialise <code>kmalloc</code>.</li>
@@ -428,9 +430,11 @@
 		<p>
 			The boot trace lines written along the way (<code>boot_trace</code>,
 			<code>boot_val</code>) go to the framebuffer console and COM1, so a
-			machine without serial still shows where a boot stopped. The WM
-			disables the boot console when it attaches; <code>bootlog</code>
-			prints the saved text.
+			machine without serial still shows where a boot stopped. The
+			console uses the same 8×16 face and top-left origin as the loader
+			text and the ring-3 terminal, and scrolls the framebuffer when the
+			screen is full instead of wrapping. The WM disables it when it
+			attaches; <code>bootlog</code> prints the saved text.
 		</p>
 	</section>
 
@@ -459,6 +463,7 @@
 			<li><code>kexec.c</code>, <code>kexec_tramp.S</code> — serial reload</li>
 			<li><code>netkexec.c</code> — network reload</li>
 			<li><code>kernel.c</code> — init order</li>
+			<li><code>bootcon.c</code>, <code>font_8x16.c</code> — direct-to-LFB boot console</li>
 			<li><code>install.c</code>, <code>install.h</code> — clone, self-update and net-install writer</li>
 			<li><code>rootfs.h</code> — installed image geometry</li>
 			<li><code>kernel.ld</code> — image limits</li>

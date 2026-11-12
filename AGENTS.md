@@ -521,12 +521,16 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   The `keytest` kernel command drains the raw scancode tap in `io.c`
   (E0/make/break/decoded) for key mapping.
 - **Text console**: `fbtext.c`, `font_8x8.c/h`, `io.c/h`, `screen.c/h` — 8×8 font,
-  framebuffer glyph blitting (`fbtext_draw_cells`) and the boot-console cell
-  buffer (`screen.c`, used by `io.c`'s fallback screen and `bootcon`).  The
-  ring-3 terminal renders its own rows into its canvas; the kernel window
-  manager has no text-cell content path.  `screen_damage_*` remains for the
-  boot console's own bookkeeping.  The kernel console stays 8×8; userland
-  proportional text uses `ufont` (below).
+  framebuffer glyph blitting (`fbtext_draw_cells`) and the fallback cell
+  screen (`screen.c`, used by `io.c` when no tty owns the output).  The early
+  `bootcon.c` draws 8×16 text (the same Terminus face as the terminal)
+  directly into the LFB, top-left, with no heap/paging/shadow dependency; a
+  full screen scrolls the console pixels up one 16-pixel cell instead of
+  wrapping back to the top.  The ring-3 terminal renders its own rows into
+  its canvas; the kernel window manager has no text-cell content path.
+  `screen_damage_*` remains for the fallback screen's own bookkeeping.
+  `fbtext` and `panic` stay 8×8; userland proportional text uses `ufont`
+  (below).
 - **Wall clock**: `rtc.c/h` reads and writes the CMOS RTC.  Reads honour the
   register-B BCD/binary and 12/24-hour modes, retry around the update cycle,
   and expand the two-digit year with a 1970-2069 window (70-99 -> 1900s,
@@ -2211,8 +2215,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     (8 slots x 1 KB), and the FAT listing cache another 5 KB.  The command
     pack is out of the kernel now; after the WiFi/netmenu/install code and the
     per-connection TCP queues moved to the frame allocator, `_end` is
-    ~0x85ca0 (with the 6200/6300 DVM layer and the RTL8821AU driver),
-    ~41 KB below the `0x90000` wall, and the remaining limit is kernel code/buffers only.
+    ~0x897a0 (with the 6200/6300 DVM layer, the RTL8821AU driver and the
+    8×16 boot-console font), ~26 KB below the `0x90000` wall, and the
+    remaining limit is kernel code/buffers only.
 
 22. Browser limits: JavaScript runs inline and external classic scripts on
     QuickJS (ES2025) with the DOM surface described above (creation/mutation/selectors/
