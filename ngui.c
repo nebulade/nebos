@@ -1417,8 +1417,6 @@ int ngui_section(struct ngui *ui, struct ngui_rect r, const char *caption,
 		y = r.y;
 	ngui_text_px(ui, r.x, y, caption, slen(caption), ui->theme.text_dim,
 		     14, 1, 0, 0);
-	ngui_fill_rect(ui, rect_make(r.x, r.y + r.h - 1, r.w, 1),
-		       ui->theme.button);
 	if (action_id && action && action[0]) {
 		int tw = (int)ngui_text_width_ui(ui, action);
 		int bw = tw + 24;
