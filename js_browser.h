@@ -68,6 +68,9 @@ void js_browser_stop(void);
 /* Run one script.  `url` is used in error messages and by location.href. */
 int js_browser_run(const char *source, const char *url);
 
+/* The <script> element node about to run (0: none); document.currentScript. */
+void js_browser_set_current_script(unsigned int node);
+
 /* Run one <script type="module">; its imports load through
  * host.load_script. */
 int js_browser_run_module(const char *source, const char *url);

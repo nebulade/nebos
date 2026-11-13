@@ -1861,6 +1861,8 @@ static void run_page_scripts(void)
 	for (i = 0; i < doc.nscripts; i++) {
 		struct br_script *script = &doc.scripts[i];
 
+		/* document.currentScript for classic scripts (null for modules) */
+		js_browser_set_current_script(script->module ? 0 : script->node);
 		if (script_kind[i] == SCRIPT_INLINE) {
 			unsigned int off = script->off;
 			unsigned int len = script->len;
@@ -1999,6 +2001,7 @@ static void run_page_scripts(void)
 		if (pending_action)
 			break;
 	}
+	js_browser_set_current_script(0);
 	/* Keep the state alive for setTimeout/ready callbacks; load_page() and
 	 * load_home() stop it before the next navigation. */
 	if (doc.scripts_truncated && !js_last_error)
@@ -3903,8 +3906,10 @@ static int load_stylesheets(void)
 
 			if (!w) {
 				w = fetch_worker_alloc();
-				if (!w)
-					continue;
+				if (!w) {
+					rv = -1;
+					goto css_failed;
+				}
 				if (fetch_worker_submit(w, urls[i], BR_CSS_MAX,
 							0, 0, 0, 0, err,
 							sizeof(err)) != 0) {
@@ -3952,11 +3957,34 @@ static int load_stylesheets(void)
 				}
 				slot[next] = nw;
 			}
-			if (rv <= 0)
-				continue;
-			len = (unsigned int)rv;
-			data = image_io_buf;
-			css_cache_put(urls[i], data, len);
+css_failed:
+			if (rv <= 0) {
+				/* One synchronous retry: a dropped sheet leaves the
+				 * whole page unstyled (seen intermittently on
+				 * arstechnica's CDN). */
+				u_puts("[css] retry ");
+				u_puts(urls[i]);
+				u_puts(": ");
+				u_puts(err[0] ? err : "no worker/empty body");
+				u_putc('\n');
+				err[0] = '\0';
+				rv = fetch_css(urls[i], &data, &len, err,
+					       sizeof(err));
+				if (rv == FETCH_ABORT) {
+					fetch_workers_stop_all();
+					return FETCH_ABORT;
+				}
+				if (rv != 0 || !len) {
+					u_puts("[css] failed: ");
+					u_puts(err);
+					u_putc('\n');
+					continue;
+				}
+			} else {
+				len = (unsigned int)rv;
+				data = image_io_buf;
+				css_cache_put(urls[i], data, len);
+			}
 		}
 		if (len) {
 			br_set_font_base(urls[i]);
@@ -5405,11 +5433,21 @@ static void draw_bg_image(struct lay *l, struct ngui_rect box,
 	}
 }
 
+static void svg_size(unsigned int node, const struct br_style *st, int cw,
+		     int *out_w, int *out_h);
+static void svg_paint_box(struct ngui *ui, unsigned int node,
+			  const struct br_style *st, int x, int y, int w,
+			  int h);
+
+/* Run kinds besides text: img >= 0 an <img> bitmap, -2 a button label,
+ * RUN_SVG an inline <svg> icon (its node in off). */
+#define RUN_SVG (-3)
+
 static int run_width(const struct lay_run *r)
 {
 	if (r->img >= 0)
 		return r->iw;
-	if (r->img == -2)
+	if (r->img == -2 || r->img == RUN_SVG)
 		return r->iw;
 	return (int)r->w;
 }
@@ -5576,6 +5614,12 @@ static void flush_line(struct lay *l)
 							     r->font_px, 0, 0, 0);
 					}
 				}
+			} else if (r->img == RUN_SVG) {
+				struct br_style sst;
+
+				style_for_node(r->off, &sst);
+				svg_paint_box(l->ui, r->off, &sst, x, ry, w,
+					      r->ih);
 			} else if (r->img == -2) {
 				int hh = r->ih ? r->ih : 20;
 
@@ -5647,7 +5691,8 @@ static void flush_line(struct lay *l)
 					struct hit *h = &hits[nhits];
 					unsigned int target = r->form ?
 						r->form - 1 : r->href;
-					int hh = (r->form || r->img >= 0) ?
+					int hh = (r->form || r->img >= 0 ||
+						  r->img == RUN_SVG) ?
 						 r->ih :
 						 run_line_height(l->ui, r);
 					int merge = nhits > 0 &&
@@ -5957,6 +6002,65 @@ static void add_image_run(struct lay *l, unsigned int node,
 		layout_boxes[node].valid = 1;
 	}
 	l->line_x += dw;
+	l->run_x = l->line_x;
+	if (l->line_h < dh)
+		l->line_h = dh;
+}
+
+/* An inline (or inline-block) <svg> is a replaced element in the text
+ * line, like an <img>: comment bubbles and arrows sit next to their label
+ * instead of starting a block of their own. */
+static void add_svg_run(struct lay *l, unsigned int node,
+			const struct br_style *st, unsigned short href)
+{
+	struct lay_run *r;
+	int lw = l->line_right - l->line_left, cw, dw, dh, ml, mr;
+
+	if (lw < 8)
+		lw = 8;
+	cw = st->width_kind ? style_width_px(st, lw) : lw;
+	if (cw < 1)
+		cw = 1;
+	svg_size(node, st, cw, &dw, &dh);
+	if (dw > lw)
+		dw = lw;
+	ml = mp_px(st, 3, lw);
+	mr = mp_px(st, 1, lw);
+	if (ml < 0)
+		ml = 0;
+	if (mr < 0)
+		mr = 0;
+	if (l->line_x + ml + dw > l->line_right &&
+	    (l->nruns > 0 || l->line_x > l->line_left))
+		flush_line(l);
+	if (l->nruns >= (int)(sizeof(l->runs) / sizeof(l->runs[0])))
+		flush_line(l);
+	if (l->nruns == 0) {
+		l->line_y = l->y;
+		l->line_h = 0;
+		start_line(l, st);
+	}
+	l->line_x += ml;
+	r = &l->runs[l->nruns++];
+	memset(r, 0, sizeof(*r));
+	r->gap = (unsigned short)(l->line_x > l->run_x ?
+				  l->line_x - l->run_x : 0);
+	r->off = node;
+	r->color = st->color;
+	r->href = href;
+	r->img = RUN_SVG;
+	r->iw = (unsigned short)dw;
+	r->ih = (unsigned short)dh;
+	r->w = (unsigned short)dw;
+	r->font_px = st->font_px;
+	if (node < BR_MAX_NODES) {
+		layout_boxes[node].x = l->line_x;
+		layout_boxes[node].y = l->line_y;
+		layout_boxes[node].w = dw;
+		layout_boxes[node].h = dh;
+		layout_boxes[node].valid = 1;
+	}
+	l->line_x += dw + mr;
 	l->run_x = l->line_x;
 	if (l->line_h < dh)
 		l->line_h = dh;
@@ -7258,7 +7362,7 @@ static void image_block_size(unsigned int node, const struct br_style *st,
 {
 	struct br_node *nd = &doc.nodes[node];
 	int idx = nd->img_index;
-	int iw = 0, ih = 0, w, h;
+	int iw = 0, ih = 0, w, h, aw, ah;
 
 	if (idx >= 0 && idx < image_count && images[idx].state == 1) {
 		iw = (int)images[idx].img.w;
@@ -7273,21 +7377,51 @@ static void image_block_size(unsigned int node, const struct br_style *st,
 	else if (nd->width_attr)
 		w = nd->width_pct ? cbw * nd->width_attr / 100 :
 		    (int)nd->width_attr;
+	else if (nd->height_attr && !nd->height_pct && iw && ih)
+		w = iw * (int)nd->height_attr / ih;
 	else if (iw)
 		w = iw;
 	else
 		w = 64;
+	/* max-width/min-width against the containing block: Tailwind's
+	 * img{max-width:100%;height:auto} plus "min-w-full absolute" sizes a
+	 * 300x300 thumbnail to its 75 px avatar box. */
+	if (st->max_width_kind) {
+		int mw = st->max_width_kind == 3 ?
+			 cbw * st->max_width_calc_pct / 100 +
+			 st->max_width_calc_px :
+			 st->max_width_kind == 2 ?
+			 cbw * (int)st->max_width / 100 : (int)st->max_width;
+
+		if (mw > 0 && w > mw)
+			w = mw;
+	}
+	if (st->min_width_kind) {
+		int mn = st->min_width_kind == 3 ?
+			 cbw * st->min_width_calc_pct / 100 +
+			 st->min_width_calc_px :
+			 st->min_width_kind == 2 ?
+			 cbw * (int)st->min_width / 100 : (int)st->min_width;
+
+		if (mn > w)
+			w = mn;
+	}
 	if (w < 8)
 		w = 8;
 	if (cbw > 0 && w > cbw)
 		w = cbw;
+	/* Without a CSS height the attributes (or the bitmap) only give the
+	 * aspect ratio: a width clamped by max-width scales the height too,
+	 * instead of letterboxing the image into its attribute height. */
+	aw = nd->width_attr && !nd->width_pct ? (int)nd->width_attr : iw;
+	ah = nd->height_attr && !nd->height_pct ? (int)nd->height_attr : ih;
 	if (st->height_kind)
 		h = style_height_px(st, cbw);
+	else if (aw > 0 && ah > 0)
+		h = w * ah / aw;
 	else if (nd->height_attr)
 		h = nd->height_pct ? cbw * nd->height_attr / 100 :
 		    (int)nd->height_attr;
-	else if (iw && ih)
-		h = w * ih / iw;
 	else
 		h = 64;
 	if (h < 8)
@@ -7723,6 +7857,9 @@ static void layout_block(struct lay *l, unsigned int node,
 		else if (st->height_kind == 2 && parent_cb_h > 0)
 			l->cb_h = parent_cb_h * (int)st->height / 100 -
 				  (st->box_sizing ? deco_h : 0);
+		else if (!st->height_kind && st->aspect_w && st->aspect_h)
+			l->cb_h = content_w * (int)st->aspect_h /
+				  (int)st->aspect_w;
 		else
 			l->cb_h = 0;
 		if (l->cb_h < 0)
@@ -7792,6 +7929,16 @@ static void layout_block(struct lay *l, unsigned int node,
 		 * scroll height.  Treating them as auto avoids collapsing
 		 * the measured page to the containing block width. */
 		content_h = l->y - (top + bt + pt);
+		/* aspect-ratio: the preferred height of an auto-height box
+		 * (Tailwind aspect-video image frames); content can still
+		 * make it taller, as with min-height: auto. */
+		if (st->aspect_w && st->aspect_h && content_w > 0) {
+			int ah = content_w * (int)st->aspect_h /
+				 (int)st->aspect_w;
+
+			if (content_h < ah)
+				content_h = ah;
+		}
 	}
 	if (content_h < 0)
 		content_h = 0;
@@ -7962,6 +8109,42 @@ static int intrinsic_width(struct ngui *ui, unsigned int node,
 				line_w += iw;
 			} else {
 				line_w += 64;
+			}
+			continue;
+		}
+		if ((nd->tag == BR_TAG_INPUT || nd->tag == BR_TAG_SELECT ||
+		     nd->tag == BR_TAG_TEXTAREA) &&
+		    !s_eq(br_type(&doc, c), "hidden")) {
+			/* Form controls are replaced: CSS width applies even
+			 * when they are inline (add_form_run's sizes). */
+			int fw = cs.width_kind ? style_width_px(&cs, base) :
+				 nd->tag == BR_TAG_TEXTAREA ? 180 : 120;
+
+			if (s_eq(br_type(&doc, c), "checkbox") ||
+			    s_eq(br_type(&doc, c), "radio"))
+				fw = 16;
+			line_w += (fw > 0 ? fw : 120) +
+				  mp_px(&cs, 3, base) + mp_px(&cs, 1, base) +
+				  mp_px(&cs, 7, base) + mp_px(&cs, 5, base);
+			continue;
+		}
+		if (nd->tag == BR_TAG_SVG) {
+			/* A replaced element: its own size, like add_svg_run()
+			 * (its path children have no width). */
+			int sw, sh, sb = cs.width_kind ?
+					 style_width_px(&cs, base) : base;
+
+			svg_size(c, &cs, sb > 8 ? sb : 8, &sw, &sh);
+			sw += mp_px(&cs, 3, base) + mp_px(&cs, 1, base);
+			if (flex_row || cs.display == BR_DISPLAY_INLINE ||
+			    cs.display == BR_DISPLAY_INLINE_BLOCK) {
+				line_w += sw;
+			} else {
+				if (line_w > max_w)
+					max_w = line_w;
+				line_w = 0;
+				if (sw > max_w)
+					max_w = sw;
 			}
 			continue;
 		}
@@ -8209,6 +8392,77 @@ static int flex_item_width(struct lay *l, unsigned int n,
 	if (w > avail)
 		w = avail;
 	return w;
+}
+
+static int inline_block_flows(unsigned int node, const struct br_style *cs,
+			      int depth);
+
+/* An inline child of a text-only inline-block: the same test minus the
+ * display check (an inline <span> may have padding/background in CSS, but
+ * the inline path paints those for spans anyway). */
+static int inline_block_flows_inline(unsigned int node,
+				     const struct br_style *cs, int depth)
+{
+	unsigned int c;
+
+	if (depth > 3 || cs->pos)
+		return 0;
+	for (c = doc.nodes[node].first; c; c = doc.nodes[c].next) {
+		const struct br_node *nd = &doc.nodes[c];
+		struct br_style ch;
+
+		if (nd->type != BR_NODE_ELEM)
+			continue;
+		if (nd->tag == BR_TAG_IMG || nd->tag == BR_TAG_SVG ||
+		    br_tag_is_block(nd->tag))
+			return 0;
+		br_style_for(&doc, c, cs, &ch);
+		if (ch.display == BR_DISPLAY_NONE)
+			continue;
+		if (ch.display != BR_DISPLAY_INLINE ||
+		    !inline_block_flows_inline(c, &ch, depth + 1))
+			return 0;
+	}
+	return 1;
+}
+
+/* An inline-block that is only text in a line (a <time> in a byline, a
+ * label) with no box of its own -- no size, background, border or padding
+ * -- lays out exactly like an inline element, so it stays in the text line
+ * instead of ending it.  Boxes with any of those keep the row path. */
+static int inline_block_flows(unsigned int node, const struct br_style *cs,
+			      int depth)
+{
+	unsigned int c;
+	int i;
+
+	if (cs->width_kind || cs->height_kind || cs->min_width_kind ||
+	    cs->min_height_kind || cs->has_bg || cs->bg_image ||
+	    cs->pos || depth > 3)
+		return 0;
+	for (i = 0; i < 4; i++)
+		if (cs->border_w[i])
+			return 0;
+	for (i = 4; i < 8; i++)
+		if (mp_px(cs, i, 0) > 0)
+			return 0;
+	for (c = doc.nodes[node].first; c; c = doc.nodes[c].next) {
+		const struct br_node *nd = &doc.nodes[c];
+		struct br_style ch;
+
+		if (nd->type != BR_NODE_ELEM)
+			continue;
+		if (nd->tag == BR_TAG_IMG || nd->tag == BR_TAG_SVG ||
+		    br_tag_is_block(nd->tag))
+			return 0;
+		br_style_for(&doc, c, cs, &ch);
+		if (ch.display == BR_DISPLAY_NONE)
+			continue;
+		if (ch.display != BR_DISPLAY_INLINE ||
+		    !inline_block_flows_inline(c, &ch, depth + 1))
+			return 0;
+	}
+	return 1;
 }
 
 /* A run of display:inline-block siblings (file tags, small buttons) belongs
@@ -8636,7 +8890,8 @@ static void layout_grid_children(struct lay *l, unsigned int parent,
 }
 
 /* repeat(auto-fit, minmax(<min>, 1fr)): pick as many equal columns as fit,
- * capped at four.  Used by the project docs' card grids. */
+ * capped at four.  Used by the project docs' card grids.  A fixed
+ * repeat(N, 1fr) (Tailwind grid-cols-N) uses exactly N columns. */
 static void layout_grid_auto(struct lay *l, unsigned int parent,
 			     const struct br_style *pst, int depth,
 			     unsigned short link)
@@ -8667,6 +8922,12 @@ static void layout_grid_auto(struct lay *l, unsigned int parent,
 		ncols = 1;
 	if (ncols > 4)
 		ncols = 4;
+	if (pst->grid_auto > BR_GRID_FIXED) {
+		/* grid-template-columns: repeat(N, 1fr) */
+		ncols = pst->grid_auto - BR_GRID_FIXED;
+		while (ncols > 1 && (avail - gap * (ncols - 1)) / ncols < 48)
+			ncols--;
+	}
 	colw = (avail - gap * (ncols - 1)) / ncols;
 	if (colw < 24)
 		colw = 24;
@@ -9417,6 +9678,7 @@ static void layout_table(struct lay *l, unsigned int table,
 struct br_deferred {
 	unsigned int node;
 	int flow_y, flow_left, flow_right;
+	int parent_top;         /* the parent box top, for sticky clamping */
 	unsigned short link;
 	signed short z_index;
 	unsigned char z_set;
@@ -9526,12 +9788,13 @@ static void layout_children(struct lay *l, unsigned int parent,
 		if (nd->tag == BR_TAG_A && nd->href_off)
 			lk = (unsigned short)n;
 		if (cs.pos == 1 || cs.pos == 2 ||
-		    (cs.pos == 3 && cs.z_set)) {
-			if (cs.pos == 3 && l->draw &&
+		    ((cs.pos == 3 || cs.pos == 4) && cs.z_set)) {
+			if ((cs.pos == 3 || cs.pos == 4) && l->draw &&
 			    ndeferred < BR_MAX_DEFERRED) {
-				/* Relative z-index: measure and advance the flow
-				 * without painting, then paint it in the
-				 * deferred (stacked) pass. */
+				/* Relative or sticky z-index (a sticky site
+				 * header): measure and advance the flow without
+				 * painting, then paint it in the deferred
+				 * (stacked) pass, above the content after it. */
 				int fy = l->y, fl = l->left, fr = l->right;
 				int save_draw = l->draw;
 
@@ -9539,6 +9802,7 @@ static void layout_children(struct lay *l, unsigned int parent,
 				layout_block(l, n, &cs, depth + 1, lk);
 				l->draw = save_draw;
 				deferred[ndeferred].node = n;
+				deferred[ndeferred].parent_top = l->parent_top;
 				deferred[ndeferred].flow_y = fy;
 				deferred[ndeferred].flow_left = fl;
 				deferred[ndeferred].flow_right = fr;
@@ -9549,6 +9813,7 @@ static void layout_children(struct lay *l, unsigned int parent,
 				ndeferred++;
 			} else if (l->draw && ndeferred < BR_MAX_DEFERRED) {
 				deferred[ndeferred].node = n;
+				deferred[ndeferred].parent_top = l->parent_top;
 				deferred[ndeferred].flow_y =
 					cs.pos == 1 ? l->cb_top : l->y;
 				deferred[ndeferred].flow_left =
@@ -9622,6 +9887,14 @@ static void layout_children(struct lay *l, unsigned int parent,
 			n = nd->next;
 			continue;
 		}
+		if (nd->tag == BR_TAG_SVG &&
+		    (cs.display == BR_DISPLAY_INLINE ||
+		     cs.display == BR_DISPLAY_INLINE_BLOCK) &&
+		    !cs.float_left) {
+			add_svg_run(l, n, &cs, lk);
+			n = nd->next;
+			continue;
+		}
 		if (nd->tag == BR_TAG_VIDEO) {
 			layout_block(l, n, &cs, depth + 1, lk);
 			n = nd->next;
@@ -9629,6 +9902,12 @@ static void layout_children(struct lay *l, unsigned int parent,
 		}
 		if (cs.float_left) {
 			n = layout_float_group(l, n, pst, depth, lk);
+			continue;
+		}
+		if (cs.display == BR_DISPLAY_INLINE_BLOCK &&
+		    inline_block_flows(n, &cs, 0)) {
+			layout_children(l, n, &cs, depth + 1, lk);
+			n = nd->next;
 			continue;
 		}
 		if (cs.display == BR_DISPLAY_INLINE_BLOCK) {
@@ -9774,6 +10053,7 @@ static void render_page(int left, int right, int y0)
 			l->left = deferred[i].flow_left;
 			l->right = deferred[i].flow_right;
 			l->y = deferred[i].flow_y;
+			l->parent_top = deferred[i].parent_top;
 			l->line_x = l->left;
 			l->run_x = l->left;
 			l->line_y = l->y;

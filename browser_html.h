@@ -57,6 +57,8 @@
 #define BR_DISPLAY_FLEX   3
 #define BR_DISPLAY_GRID   4
 #define BR_DISPLAY_INLINE_BLOCK 5
+
+#define BR_GRID_FIXED 16           /* grid_auto: fixed column count base */
 /* Decl-only bit: display:inline-flex is FLEX plus st->inline_flex. */
 #define BR_DISPLAY_INLINE_FLAG 0x40
 
@@ -101,7 +103,8 @@ enum br_tag {
 	BR_TAG_ADDRESS, BR_TAG_MARK, BR_TAG_TIME, BR_TAG_ABBR, BR_TAG_CITE,
 	BR_TAG_Q, BR_TAG_S, BR_TAG_STRIKE, BR_TAG_SUB, BR_TAG_SUP,
 	BR_TAG_BGSOUND, BR_TAG_EMBED, BR_TAG_PARAM, BR_TAG_SOURCE,
-	BR_TAG_TRACK, BR_TAG_WBR, BR_TAG_AREA, BR_TAG_COL, BR_TAG_COLGROUP
+	BR_TAG_TRACK, BR_TAG_WBR, BR_TAG_AREA, BR_TAG_COL, BR_TAG_COLGROUP,
+	BR_TAG_TEMPLATE
 };
 
 struct br_style {
@@ -138,7 +141,8 @@ struct br_style {
 	unsigned char grid_ncols;   /* 1 or 2 supported */
 	unsigned char grid_gap;     /* px */
 	unsigned char grid_slot;    /* 0 auto, 1 full, 2 left, 3 right */
-	unsigned char grid_auto;    /* repeat(auto-fit, minmax(width, 1fr)) */
+	unsigned char grid_auto;    /* 1: repeat(auto-fit, minmax(width, 1fr));
+				     * BR_GRID_FIXED + N: N equal columns */
 	unsigned char pos;          /* 0 static, 1 absolute, 2 fixed, 3 relative */
 	unsigned char left_set, top_set, right_set, bottom_set;
 	signed short left, top, right, bottom;
@@ -198,6 +202,7 @@ struct br_style {
 	unsigned short stroke_w;
 	unsigned char inline_flex;  /* display:inline-flex (not inherited) */
 	unsigned short content;     /* ::before/::after content: index + 1 */
+	unsigned short aspect_w, aspect_h; /* aspect-ratio (x100), 0 = auto */
 };
 
 #define BR_PAINT_UNSET   0    /* fill: black, stroke: none */
@@ -267,6 +272,7 @@ struct br_script {
 	unsigned int len;
 	unsigned int src_off;   /* src attribute in the attr arena, 0 if inline */
 	unsigned int module;    /* type="module": run as an ES module */
+	unsigned int node;      /* the <script> element (document.currentScript) */
 };
 
 struct br_doc {

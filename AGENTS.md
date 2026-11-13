@@ -757,8 +757,19 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   a dumped status/headers/body, chunked decoding (redirects are followed,
   up to 5 hops); TLS 1.3 via `tls.c/h` + `tls_sha256.c`, `tls_chacha20.c`,
   `tls_x25519.c`, `tls_rng.c`:
-  `TLS_CHACHA20_POLY1305_SHA256` + X25519 only, stream-oriented record
-  layer, leaf SHA-256 fingerprint printed for a manual check.  Certificates
+  `TLS_CHACHA20_POLY1305_SHA256` + X25519, stream-oriented record
+  layer, leaf SHA-256 fingerprint printed for a manual check.  The same
+  ClientHello also offers TLS 1.2 (RFC 5246) for servers without 1.3
+  (arstechnica.com's load balancer): ECDHE over X25519 or P-256
+  (`tls_p256.c`, Montgomery 8x32-bit limbs, ECDH only) with
+  ChaCha20-Poly1305 (`0xCCA8/0xCCA9`) or AES-128-GCM (`0xC02F/0xC02B`;
+  `tls_gcm.c`, 4-bit GHASH tables on `wpa_crypto.c`'s AES), the extended
+  master secret when echoed, an empty client Certificate on request and
+  the P_SHA256 PRF (`tls12_prf()` in `tls_sha256.c`).  The ServerHello's
+  supported_versions picks the state machine; the TLS 1.3 middlebox CCS is
+  sent before the client Finished, not after the ClientHello (a 1.2 server
+  rejects it there).  The 1.3 key share is X25519 only (no
+  HelloRetryRequest), and the ServerKeyExchange signature is not checked.  Certificates
   are **not verified** (phase A: encryption without authentication; a
   MITM is undetected) and the DRBG (`tls_rng.c`: RDTSC jitter + ticks +
   MAC) is deliberately weak.  The crypto files are pure freestanding C
@@ -1244,8 +1255,23 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `z-index`, `transform: translate`/`scale`/`rotate` with
   `transform-origin` (paint-time box and inline-image transforms), flex rows
   with `justify-content` (including `space-evenly`)/`align-items`, two-column
-  grids, table colspan and percentage columns, and basic `float: left/right`
-  columns.
+  grids and `repeat(N, 1fr)`/`repeat(N, minmax(0,1fr))` equal-column grids
+  (Tailwind `grid-cols-N`; `grid_auto` = `BR_GRID_FIXED` + N), `aspect-ratio`
+  as the preferred height of an auto-height box (`aspect-video`/
+  `aspect-square` frames), table colspan and percentage columns, and basic
+  `float: left/right` columns.  Inline and inline-block `<svg>` icons are
+  line runs like `<img>` (`RUN_SVG`), and an inline-block holding only
+  inline text with no box of its own stays in the text line instead of
+  starting a row of boxes.  An absolutely positioned or block `<img>`
+  applies `max-width`/`min-width` against its containing block and keeps
+  the attribute aspect ratio unless CSS sets a height.  A sticky box with a
+  `z-index` (a site header) is painted in the deferred stacked pass, above
+  the content after it.  Rules are indexed by their unescaped class
+  (`.md\:flex` under `md:flex`), and `class`/`style` attributes keep up to
+  2 KB (`BR_CLASS_MAX`): Tailwind class lists are 300-600 bytes, and the old
+  120-byte cap silently dropped every responsive variant past it.  A
+  stylesheet whose helper fetch fails is retried once synchronously
+  (`[css] retry` on the log) instead of leaving the page unstyled.
   `@media (min-width/max-width)` blocks are evaluated against the browser
   canvas width when the page is parsed; `@import`/`@keyframes` are skipped.
   `@font-face` loads one regular TTF per family from a local path or HTTP URL
@@ -1370,7 +1396,15 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `pathname`/`search`/`hash`/`origin`) resolved against the page URL.
   `document` exposes `createElement`/`createTextNode`/`createComment`/
   `createDocumentFragment`/`createAttribute`, `documentElement`/`body`/
-  `head` and `readyState`; `navigator`, `history`, `matchMedia`,
+  `head`, `readyState`, `currentScript` (set by the browser before each
+  classic script from `br_script.node`; null for modules) and the live
+  `scripts`/`images`/`forms`/`links`/`embeds` collections; `<template>`
+  is inert (`BR_TAG_TEMPLATE`, display none) and the prelude moves a
+  parsed template's children into its `content` fragment before any page
+  script runs (Alpine's `x-for`/`x-if`/`x-teleport` clone it); `parentNode`
+  of a child of node 0 (the tree root is the `<html>` element itself when
+  the page starts with one) is that element, not null (`node_parent_idx`),
+  which jQuery/Sizzle need to remove their probe elements; `navigator`, `history`, `matchMedia`,
   `getComputedStyle`, `setTimeout`/`setInterval`/`clearTimeout` and
   `requestAnimationFrame` exist, and due timers run from
   `js_browser_tick()` in the browser loop.  `location` carries the split
@@ -1657,7 +1691,7 @@ TX/RX self-test), `netreset`
 set the resolver) and `host <name>` (one DNS A query).  `curl <url>` fetches
 `http://` or `https:// host[:port]/path` with a minimal HTTP GET and dumps the
 status line, headers and body (redirects are followed, up to 5 hops; numeric
-hosts skip DNS).  `https` uses the phase-A TLS 1.3 client (no certificate
+hosts skip DNS).  `https` uses the phase-A TLS 1.3/1.2 client (no certificate
 verification; the leaf fingerprint is printed).  On
 boot, if a NIC is present, a DHCP client runs with a 4 s budget (requesting the
 current address) and falls back to the static default when no server answers.
@@ -2168,7 +2202,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    with `--gc-sections`; the current full pack with the UI fonts, both
    WiFi firmwares (7265D 1,036,312 bytes, ~442 KiB gzip; 6000 454,608 bytes,
    ~204 KiB gzip), the RTL8821A firmware and tables (31,898 + 11,668
-   bytes) and `install/kernel.bin` is ~1.75 MiB gzip (~260 KB under the
+   bytes) and `install/kernel.bin` is ~1.88 MiB gzip (~120 KB under the
    cap), inflating to ~3.6 MB, which adds about
    half a second to the boot; the floppy lite pack is ~930 KiB gzip and
    deliberately omits the firmware and `install/kernel.bin`.  `libdeflate-gzip -12` is still preferred.  Over
@@ -2256,9 +2290,12 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     weak Math.random/clock mix (fine for PKCE nonces, like the TLS DRBG).
     On QEMU's NE2000 the four parallel module downloads can overrun its
     small RX ring and stall TLS handshakes into a 10 s timeout; use e1000.
-    Also missing: `defer`/`async` ordering, `DOMParser`/
-    `document.implementation.createDocument` (DOMPurify throws, so the
-    Cloudron login footer is not rendered), canvas/2D contexts, user-state
+    `DOMParser` and `document.implementation.createHTMLDocument` return an
+    inert detached document (its nodes live in the page arena; markup goes
+    through the innerHTML fragment parser, head elements included), which is
+    enough for jQuery's probe and parseHTML but not a separate XML parser.
+    Also missing: `defer`/`async` ordering,
+    `document.implementation.createDocument`, canvas/2D contexts, user-state
     pseudo-classes (`:hover`, `:focus`, ...), `:nth-child(... of S)` and
     pseudo-elements other than `::before`/`::after`; generated content is
     text only (no box, background, counters or `url()` images, and
@@ -2285,7 +2322,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     minimum since there are no scrollable inner boxes, and auto when the
     containing height is indefinite -- they used to resolve against the
     width), flex rows with wrap/grow/gap/justify/
-    align, two-track and `repeat(auto-fit, minmax(...))` grids, inline-block
+    align, two-track, `repeat(N, 1fr)` and `repeat(auto-fit, minmax(...))`
+    grids (no `grid-column` spans), `aspect-ratio`, inline-block
     runs, basic proportional table columns, table rowspan/colspan/percentage
     columns and inline SVG (filled/stroked geometry, `use`/`symbol`,
     transforms; gradients, patterns, clip paths, masks, filters, markers and

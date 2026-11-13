@@ -41,4 +41,12 @@ void hkdf_expand_label(const unsigned char secret[32], const char *label,
 		       const unsigned char *ctx, unsigned int ctx_len,
 		       unsigned char *out, unsigned int out_len);
 
+/* TLS 1.2 PRF with P_SHA256 (RFC 5246 section 5):
+ * out = P_SHA256(secret, label || seed1 || seed2); seed2 may be NULL. */
+void tls12_prf(const unsigned char *secret, unsigned int secret_len,
+	       const char *label, const unsigned char *seed1,
+	       unsigned int seed1_len, const unsigned char *seed2,
+	       unsigned int seed2_len, unsigned char *out,
+	       unsigned int out_len);
+
 #endif

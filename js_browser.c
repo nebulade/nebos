@@ -94,6 +94,8 @@ static void dom_changed(void)
 		host_changed_orig();
 }
 
+static int node_parent_idx(unsigned int node);
+
 /* One wrapper per DOM node: the same element must have the same object
  * identity on every access, or library caches (jQuery expando data, Sizzle)
  * silently split into disconnected copies. */
@@ -555,7 +557,6 @@ static int dispatch_object(js_State *state, unsigned int target,
 	unsigned int path[64];
 	char type[32];
 	int np = 0, slot, i, prevented;
-	struct br_node *nd;
 
 	if (supplied_idx)
 		js_copy(state, supplied_idx);
@@ -583,11 +584,13 @@ static int dispatch_object(js_State *state, unsigned int target,
 	path[np++] = target;
 	if (target != JS_TARGET_WINDOW && target != JS_TARGET_DOCUMENT &&
 	    D && target < D->nnode) {
-		nd = &D->nodes[target];
-		while (nd->parent && nd->parent < D->nnode &&
+		unsigned int cur = target;
+		int p;
+
+		while ((p = node_parent_idx(cur)) >= 0 &&
 		       np < (int)(sizeof(path) / sizeof(path[0]))) {
-			path[np++] = nd->parent;
-			nd = &D->nodes[nd->parent];
+			path[np++] = (unsigned int)p;
+			cur = (unsigned int)p;
 		}
 	}
 	if (target != JS_TARGET_WINDOW)
@@ -926,6 +929,25 @@ static void push_child_list(js_State *state, unsigned int node, int elements)
 		push_node(state, c + 1);
 		js_setindex(state, -2, (int)i++);
 	}
+}
+
+/* The parent element index of an attached node, or -1 when it has none
+ * (a detached subtree root, or a child of the document).  A parent field of
+ * 0 is ambiguous: node 0 is the tree root, which is the <html> element itself
+ * when the page starts with one, and detached roots also keep parent 0. */
+static int node_parent_idx(unsigned int node)
+{
+	const struct br_node *n;
+
+	if (!D || node >= D->nnode)
+		return -1;
+	n = &D->nodes[node];
+	if (n->parent)
+		return n->parent;
+	if (node == 0 || (n->flags & BR_NODE_DETACHED))
+		return -1;
+	return D->nodes[0].type == BR_NODE_ELEM &&
+	       D->nodes[0].tag == BR_TAG_HTML ? 0 : -1;
 }
 
 static unsigned int node_prev_sibling(unsigned int node)
@@ -1344,7 +1366,7 @@ static int class_has(const char *classes, const char *name)
 static void class_add(unsigned int node, const char *name, int add)
 {
 	const char *old = node_attr(node, "class");
-	char buf[256];
+	char buf[2048];                 /* BR_CLASS_MAX: Tailwind class lists */
 	unsigned int n = 0, i = 0;
 
 	if (add) {
@@ -2050,8 +2072,15 @@ static int node_has(js_State *state, void *p, const char *name)
 		return 1;
 	}
 	if (!strcmp(name, "parentNode") || !strcmp(name, "parentElement")) {
-		unsigned int p = n->parent;
-		push_node(state, p ? p + 1 : 0);
+		int p = node_parent_idx(node);
+
+		if (p >= 0)
+			push_node(state, (unsigned int)p + 1);
+		else if (name[6] == 'N' && !(n->flags & BR_NODE_DETACHED) &&
+			 n->type == BR_NODE_ELEM && n->tag == BR_TAG_HTML)
+			js_getglobal(state, "document");  /* <html>'s parent */
+		else
+			js_pushnull(state);
 		return 1;
 	}
 	if (!strcmp(name, "childNodes")) {
@@ -3288,6 +3317,8 @@ static void install_globals(js_State *state)
 	js_setproperty(state, -2, "title");
 	js_pushstring(state, "complete");
 	js_setproperty(state, -2, "readyState");
+	js_pushnull(state);
+	js_setproperty(state, -2, "currentScript");
 	js_pushstring(state, "");
 	js_setproperty(state, -2, "cookie");
 	js_pushstring(state, current_url ? current_url : "");
@@ -3553,6 +3584,19 @@ void js_browser_tick(void)
 			break;
 	}
 	js_runjobs(J);
+}
+
+void js_browser_set_current_script(unsigned int node)
+{
+	if (!J || !D)
+		return;
+	js_getglobal(J, "document");
+	if (node && node < D->nnode)
+		push_node(J, node);
+	else
+		js_pushnull(J);
+	js_setproperty(J, -2, "currentScript");
+	js_pop(J, 1);
 }
 
 int js_browser_run(const char *source, const char *url)

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Networking | NebOS Architecture</title>
-<meta name="description" content="NebOS networking: the netdev registry and NIC drivers, ARP/ICMP/UDP, DHCP, DNS, NTP, the TCP client and listener, TLS 1.3, sys_net ownership, netconsole and netkexec.">
+<meta name="description" content="NebOS networking: the netdev registry and NIC drivers, ARP/ICMP/UDP, DHCP, DNS, NTP, the TCP client and listener, TLS 1.3/1.2, sys_net ownership, netconsole and netkexec.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -46,7 +46,7 @@
 		<div class="meta">
 			<span class="pill">ARP · ICMP · UDP · TCP</span>
 			<span class="pill">DHCP · DNS · NTP</span>
-			<span class="pill">TLS 1.3 · X25519</span>
+			<span class="pill">TLS 1.3/1.2 · X25519/P-256</span>
 			<span class="pill">netconsole + netkexec</span>
 		</div>
 	</div>
@@ -95,7 +95,7 @@
 
 				<rect class="svg-box blue" x="70" y="98" width="380" height="58" rx="9"/>
 				<text class="svg-text" x="92" y="123">uhttp · tls.c</text>
-				<text class="svg-sub" x="92" y="143">HTTP/1.1 · redirects · chunked · TLS 1.3</text>
+				<text class="svg-sub" x="92" y="143">HTTP/1.1 · redirects · chunked · TLS 1.3/1.2</text>
 
 				<rect class="svg-box" x="470" y="98" width="380" height="58" rx="9"/>
 				<text class="svg-text" x="492" y="123">kernel services</text>
@@ -341,14 +341,18 @@
 	</section>
 
 	<section id="tls">
-		<h2>TLS 1.3</h2>
+		<h2>TLS 1.3 and 1.2</h2>
 		<p>
 			<span class="file">tls.c</span> is a ring-3 client with a deliberately
-			narrow cipher suite: <code>TLS_CHACHA20_POLY1305_SHA256</code> and
-			X25519 only. It is stream-oriented over the existing TCP connection
-			and prints the leaf SHA-256 fingerprint for manual comparison.
+			narrow cipher set: TLS 1.3 <code>TLS_CHACHA20_POLY1305_SHA256</code>
+			with X25519, plus a TLS 1.2 fallback for servers without 1.3. It is
+			stream-oriented over the existing TCP connection and prints the leaf
+			SHA-256 fingerprint for manual comparison.
 		</p>
 		<ul>
+			<li><strong>One ClientHello, two state machines.</strong> The hello offers 1.3 and 1.2; a ServerHello without <code>supported_versions</code> switches to the RFC 5246 flow (ServerKeyExchange, ClientKeyExchange, CCS, Finished). The 1.3 middlebox CCS is sent before the client Finished, because a 1.2 server rejects a CCS right after the hello.</li>
+			<li><strong>TLS 1.2 suites.</strong> ECDHE over X25519 or P-256 (<span class="file">tls_p256.c</span>, ECDH only) with ChaCha20-Poly1305 (<code>0xCCA8/0xCCA9</code>) or AES-128-GCM (<code>0xC02F/0xC02B</code>, <span class="file">tls_gcm.c</span> on <span class="file">wpa_crypto.c</span>'s AES); the P_SHA256 PRF and the extended master secret when the server echoes it. RSA key exchange, CBC suites and P-384 are not offered.</li>
+			<li><strong>Limits.</strong> The 1.3 key share is X25519 only (no HelloRetryRequest), and the ServerKeyExchange signature is not checked (like every certificate).</li>
 			<li><strong>Not verified.</strong> Phase A provides encryption without authentication; a MITM is undetected. <code>curl</code> warns, and the browser marks HTTPS as unverified.</li>
 			<li><strong>Weak DRBG.</strong> <span class="file">tls_rng.c</span> mixes RDTSC jitter, ticks and the MAC; it is not a hardware-backed CSPRNG.</li>
 			<li><strong>Host tests.</strong> The crypto files are pure freestanding C with host vectors (<code>make test-crypto</code>, <code>tls_test.c</code>).</li>
@@ -517,7 +521,7 @@
 			<li><code>netcore.c</code>, <code>netcore.h</code> — shared receive pump and IRQ helpers</li>
 			<li><code>dhcp.c</code>, <code>dns.c</code>, <code>ntp.c</code></li>
 			<li><code>tcp.c</code>, <code>tcp.h</code> — client table + listener</li>
-			<li><code>tls.c</code>, <code>tls_*.c</code> — TLS 1.3</li>
+			<li><code>tls.c</code>, <code>tls_*.c</code> — TLS 1.3/1.2 (<code>tls_gcm.c</code> AES-128-GCM, <code>tls_p256.c</code> P-256 ECDH)</li>
 			<li><code>sys_net.c</code> — ring-3 service</li>
 			<li><code>netlog.c</code>, <code>netkexec.c</code></li>
 			<li><code>uhttp.c</code>, <code>ucmd_curl.c</code>, <code>ucmd_websrv.c</code></li>

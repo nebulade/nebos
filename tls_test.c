@@ -2,7 +2,8 @@
  * tls_chacha20.c, tls_x25519.c).  Independent references: NIST/RFC 4231
  * for SHA-256/HMAC, RFC 5869 for HKDF, an independently generated TLS 1.3
  * expand-label chain, RFC 8439 for ChaCha20-Poly1305 and RFC 7748 for
- * X25519.  Build and run: make test-crypto */
+ * X25519, NIST SP 800-38D (GCM test cases 2/4), RFC 5903 (P-256 ECDH) and
+ * the IETF TLS 1.2 P_SHA256 PRF vector.  Build and run: make test-crypto */
 
 #include <stdio.h>
 #include <string.h>
@@ -10,6 +11,8 @@
 #include "tls_sha256.h"
 #include "tls_chacha20.h"
 #include "tls_x25519.h"
+#include "tls_gcm.h"
+#include "tls_p256.h"
 
 static int failures;
 static int checks;
@@ -231,6 +234,108 @@ static void test_x25519(void)
 	check("x25519 shared b", shared, shared_hex, 32);
 }
 
+static void test_gcm(void)
+{
+	struct gcm_key k;
+	struct gcm_ctx c;
+	unsigned char key[16], iv[12], aad[20], pt[60], ct[64], tag[16];
+	unsigned char out[60];
+	static const char *ct4 =
+		"42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e"
+		"21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091";
+	unsigned int i;
+
+	memset(key, 0, 16);
+	memset(iv, 0, 12);
+	memset(pt, 0, 16);
+	gcm_setkey(&k, key);
+	gcm_seal(&k, iv, NULL, 0, pt, 16, ct, tag);
+	check("gcm tc2 ct", ct, "0388dace60b6a392f328c2b971b2fe78", 16);
+	check("gcm tc2 tag", tag, "ab6e47d42cec13bdf53a67b21257bddf", 16);
+
+	unhex("feffe9928665731c6d6a8f9467308308", key, 16);
+	unhex("cafebabefacedbaddecaf888", iv, 12);
+	unhex("feedfacedeadbeeffeedfacedeadbeefabaddad2", aad, 20);
+	unhex("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72"
+	      "1c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39", pt, 60);
+	gcm_setkey(&k, key);
+	gcm_seal(&k, iv, aad, 20, pt, 60, ct, tag);
+	check("gcm tc4 ct", ct, ct4, 60);
+	check("gcm tc4 tag", tag, "5bc94fbc3221a5db94fae95ae7121a47", 16);
+
+	/* Streamed open in odd-sized chunks. */
+	gcm_open_init(&c, &k, iv, aad, 20);
+	for (i = 0; i < 60; i += 7)
+		gcm_open_update(&c, out + i, ct + i, 60 - i < 7 ? 60 - i : 7);
+	gcm_open_tag(&c, tag);
+	check("gcm tc4 open pt", out,
+	      "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72"
+	      "1c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39", 60);
+	check("gcm tc4 open tag", tag, "5bc94fbc3221a5db94fae95ae7121a47", 16);
+}
+
+static void test_p256(void)
+{
+	unsigned char a[32], b[32], pa[65], pb[65], s[32];
+	static const char *pa_hex =
+		"04dad0b65394221cf9b051e1feca5787d098dfe637fc90b9ef945d0c3772581180"
+		"5271a0461cdb8252d61f1c456fa3e59ab1f45b33accf5f58389e0577b8990bb3";
+	static const char *pb_hex =
+		"04d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf63"
+		"56fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab";
+	static const char *sh =
+		"d6840f6b42f6edafd13116e0e12565202fef8e9ece7dce03812464d04b9442de";
+
+	unhex("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433",
+	      a, 32);
+	unhex("c6ef9c5d78ae012a011164acb397ce2088685d8f06bf9be0b283ab46476bee53",
+	      b, 32);
+	checks++;
+	if (p256_public(a, pa) != 0)
+		failures++;
+	check("p256 pub a", pa, pa_hex, 65);
+	p256_public(b, pb);
+	check("p256 pub b", pb, pb_hex, 65);
+	memset(s, 0, 32);
+	checks++;
+	if (p256_shared(a, pb, 65, s) != 0)
+		failures++;
+	check("p256 shared a", s, sh, 32);
+	memset(s, 0, 32);
+	p256_shared(b, pa, 65, s);
+	check("p256 shared b", s, sh, 32);
+	/* n - 1: the negated generator */
+	unhex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550",
+	      a, 32);
+	p256_public(a, pa);
+	check("p256 (n-1)G", pa,
+	      "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"
+	      "b01cbd1c01e58065711814b583f061e9d431cca994cea1313449bf97c840ae0a",
+	      65);
+	/* an off-curve point is refused */
+	unhex(pb_hex, pb, 65);
+	pb[64] ^= 1;
+	checks++;
+	if (p256_shared(b, pb, 65, s) != -1) {
+		failures++;
+		printf("FAIL p256 off-curve point accepted\n");
+	}
+}
+
+static void test_prf(void)
+{
+	unsigned char secret[16], seed[16], out[100];
+
+	unhex("9bbe436ba940f017b17652849a71db35", secret, 16);
+	unhex("a0ba9f936cda311827a6f796ffd5198c", seed, 16);
+	tls12_prf(secret, 16, "test label", seed, 8, seed + 8, 8, out, 100);
+	check("tls12 prf", out,
+	      "e3f229ba727be17b8d122620557cd453c2aab21d07c3d495329b52d4e61edb5a"
+	      "6b301791e90d35c9c9a46b4e14baf9af0fa022f7077def17abfd3797c0564bab"
+	      "4fbc91666e9def9b97fce34f796789baa48082d122ee42c5a72e5a5110fff701"
+	      "87347b66", 100);
+}
+
 int main(void)
 {
 	test_sha256();
@@ -238,6 +343,9 @@ int main(void)
 	test_hkdf();
 	test_chacha();
 	test_x25519();
+	test_gcm();
+	test_p256();
+	test_prf();
 
 	printf("%s: %d checks, %d failure(s)\n",
 	       failures ? "FAIL" : "ok", checks, failures);

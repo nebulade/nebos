@@ -305,3 +305,38 @@ void hkdf_expand_label(const unsigned char secret[32], const char *label,
 
 	hkdf_expand(secret, info, o, out, out_len);
 }
+
+void tls12_prf(const unsigned char *secret, unsigned int secret_len,
+	       const char *label, const unsigned char *seed1,
+	       unsigned int seed1_len, const unsigned char *seed2,
+	       unsigned int seed2_len, unsigned char *out,
+	       unsigned int out_len)
+{
+	struct hmac_sha256_ctx h;
+	unsigned char a[32], blk[32];
+	unsigned int llen = 0, i, n;
+
+	while (label[llen])
+		llen++;
+	/* A(1) = HMAC(secret, label || seed) */
+	hmac_sha256_init(&h, secret, secret_len);
+	hmac_sha256_update(&h, label, llen);
+	hmac_sha256_update(&h, seed1, seed1_len);
+	if (seed2)
+		hmac_sha256_update(&h, seed2, seed2_len);
+	hmac_sha256_final(&h, a);
+	while (out_len) {
+		hmac_sha256_init(&h, secret, secret_len);
+		hmac_sha256_update(&h, a, 32);
+		hmac_sha256_update(&h, label, llen);
+		hmac_sha256_update(&h, seed1, seed1_len);
+		if (seed2)
+			hmac_sha256_update(&h, seed2, seed2_len);
+		hmac_sha256_final(&h, blk);
+		n = out_len < 32 ? out_len : 32;
+		for (i = 0; i < n; i++)
+			*out++ = blk[i];
+		out_len -= n;
+		hmac_sha256(secret, secret_len, a, 32, a);
+	}
+}

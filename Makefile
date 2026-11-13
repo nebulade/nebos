@@ -782,10 +782,12 @@ ucmd_view.elf: ucmd_view.o $(IMGLIB_OBJS) inflate.o ngui.o font_8x16.o $(UFONT_O
 	$(LD) -T ucmd.ld -z max-page-size=0x100 --gc-sections -nostdlib -m elf_i386 -o $@ $(filter-out ucmd.ld,$^)
 	$(OBJCOPY) --strip-all $@ $@
 
-# TLS 1.3 client library (ring-3, linked into ucmd_curl; see tls.h).  The
-# crypto files are pure freestanding C, so tls_test can exercise them on
-# the host (make test-crypto).
-TLSLIB_OBJS = tls_sha256.o tls_chacha20.o tls_x25519.o tls_rng.o tls.o
+# TLS 1.3/1.2 client library (ring-3, linked into curl, chat and the
+# browser; see tls.h).  The crypto files are pure freestanding C, so
+# tls_test can exercise them on the host (make test-crypto).  TLS 1.2 adds
+# AES-128-GCM (on wpa_crypto.c's AES) and P-256 ECDH.
+TLSLIB_OBJS = tls_sha256.o tls_chacha20.o tls_x25519.o tls_gcm.o \
+	      tls_p256.o wpa_crypto.o tls_rng.o tls.o
 
 # Shared ring-3 HTTP/TLS client (curl, the browser and chat).  The cookie
 # jar and the JSON parser are pure C with host tests (make test-chat).
@@ -882,16 +884,24 @@ tls_chacha20.o: tls_chacha20.c tls_chacha20.h
 tls_x25519.o: tls_x25519.c tls_x25519.h
 	$(CC) $(CFLAGS) $(SECTION_CFLAGS) -o $@ $<
 
+tls_gcm.o: tls_gcm.c tls_gcm.h wpa_crypto.h
+	$(CC) $(CFLAGS) $(SECTION_CFLAGS) -o $@ $<
+
+tls_p256.o: tls_p256.c tls_p256.h
+	$(CC) $(CFLAGS) $(SECTION_CFLAGS) -o $@ $<
+
 tls_rng.o: tls_rng.c tls_rng.h tls_sha256.h ucmd_lib.h syscall.h
 	$(CC) $(CFLAGS) $(SECTION_CFLAGS) -o $@ $<
 
 tls.o: tls.c tls.h tls_sha256.h tls_chacha20.h tls_x25519.h tls_rng.h \
-       ucmd_lib.h syscall.h
+       tls_gcm.h tls_p256.h ucmd_lib.h syscall.h
 	$(CC) $(CFLAGS) $(SECTION_CFLAGS) -o $@ $<
 
-tls_test: tls_test.c tls_sha256.c tls_chacha20.c tls_x25519.c \
-	  tls_sha256.h tls_chacha20.h tls_x25519.h
-	gcc -O2 -I. -o $@ tls_test.c tls_sha256.c tls_chacha20.c tls_x25519.c
+tls_test: tls_test.c tls_sha256.c tls_chacha20.c tls_x25519.c tls_gcm.c \
+	  tls_p256.c wpa_crypto.c tls_sha256.h tls_chacha20.h tls_x25519.h \
+	  tls_gcm.h tls_p256.h wpa_crypto.h
+	gcc -O2 -I. -o $@ tls_test.c tls_sha256.c tls_chacha20.c tls_x25519.c \
+	  tls_gcm.c tls_p256.c wpa_crypto.c
 
 test-crypto: tls_test
 	./tls_test

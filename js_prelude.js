@@ -1104,6 +1104,18 @@ g.document.createElement = function (name, opts) {
 	if (n === "img") imgLoadShim(el);
 	return el;
 };
+/* Document collections (live: recomputed on every access). */
+[["scripts", "script"], ["images", "img"], ["forms", "form"],
+ ["embeds", "embed"], ["links", "a[href],area[href]"]].forEach(function (p) {
+	Object.defineProperty(g.document, p[0], {
+		configurable: true,
+		get: function () {
+			return p[1].indexOf("[") >= 0 ?
+				g.document.querySelectorAll(p[1]) :
+				g.document.getElementsByTagName(p[1]);
+		}
+	});
+});
 /* Script-created images never really load in the page's DOM; fire "load"
  * once a src is set so preload-then-swap code (load a detached <img>, then
  * copy its URL) proceeds.  The visible <img> is loaded by the browser. */
@@ -1129,6 +1141,22 @@ var NodeConst = g.Node;
 
 /* Methods every node wrapper inherits (the C has-hook answers the rest). */
 var doc = g.document;
+/* <template>.content: the parser keeps a template's children in the tree
+ * (hidden); the first access moves them into a fragment, which Alpine's
+ * x-for/x-if/x-teleport clone. */
+Object.defineProperty(nodeproto, "content", { configurable: true,
+	get: function () {
+		if (this.nodeType !== 1 || this.tagName !== "TEMPLATE")
+			return undefined;
+		if (!this.__nb_tc) {
+			var f = doc.createDocumentFragment();
+
+			while (this.firstChild)
+				f.appendChild(this.firstChild);
+			this.__nb_tc = f;
+		}
+		return this.__nb_tc;
+	} });
 function toNode(n) {
 	return typeof n === "object" && n !== null ? n : doc.createTextNode(String(n));
 }
@@ -1271,14 +1299,74 @@ doc.fonts = { ready: Promise.resolve(), add: function () {},
 	      load: function () { return Promise.resolve([]); },
 	      check: function () { return true; },
 	      addEventListener: function () {} };
+/* A separate inert document (jQuery's parseHTML context, DOMPurify): its
+ * nodes live in the page's node arena but are detached, so writing to its
+ * body never touches the page.  Returning the page document here made
+ * jQuery's support probe replace the whole page body with two <form>s. */
+function nbInertDocument(title) {
+	var html = doc.createElement("html"), head = doc.createElement("head");
+	var body = doc.createElement("body"), d;
+
+	html.appendChild(head);
+	html.appendChild(body);
+	if (title !== undefined) {
+		var t = doc.createElement("title");
+		t.textContent = String(title);
+		head.appendChild(t);
+	}
+	d = {
+		nodeType: 9, nodeName: "#document", documentElement: html,
+		head: head, body: body, readyState: "complete",
+		compatMode: "CSS1Compat", characterSet: "UTF-8",
+		contentType: "text/html", defaultView: null, location: null,
+		cookie: "", URL: "about:blank", baseURI: doc.URL,
+		addEventListener: function () {},
+		removeEventListener: function () {},
+		querySelector: function (s) { return html.querySelector(s); },
+		querySelectorAll: function (s) { return html.querySelectorAll(s); },
+		getElementsByTagName: function (s) {
+			return html.getElementsByTagName(s);
+		},
+		getElementsByClassName: function (s) {
+			return html.getElementsByClassName(s);
+		},
+		getElementById: function (id) {
+			return html.querySelector("[id=\"" +
+				String(id).replace(/"/g, "\\\"") + "\"]");
+		}
+	};
+	["createElement", "createTextNode", "createComment",
+	 "createDocumentFragment", "createAttribute", "createEvent"].forEach(
+		function (m) {
+			d[m] = function () { return doc[m].apply(doc, arguments); };
+		});
+	d.createElementNS = function (ns, n) { return doc.createElement(n); };
+	d.implementation = doc.implementation;
+	Object.defineProperty(d, "title", { configurable: true,
+		get: function () {
+			var t = head.querySelector("title");
+			return t ? t.textContent : "";
+		} });
+	return d;
+}
 doc.implementation = {
 	hasFeature: function () { return true; },
-	createHTMLDocument: function () { return doc; }
+	createHTMLDocument: function (title) { return nbInertDocument(title); }
 };
+/* DOMParser on the same inert document: the markup goes through the
+ * innerHTML fragment parser into the detached body (head elements included,
+ * as an approximation). */
+if (!g.DOMParser) {
+	g.DOMParser = function DOMParser() {};
+	g.DOMParser.prototype.parseFromString = function (str) {
+		var d = nbInertDocument();
+
+		d.body.innerHTML = String(str);
+		return d;
+	};
+}
 Object.defineProperty(doc, "activeElement", {
 	get: function () { return doc.body; }, configurable: true });
-Object.defineProperty(doc, "currentScript", {
-	get: function () { return null; }, configurable: true });
 Object.defineProperty(doc, "defaultView", {
 	get: function () { return g; }, configurable: true });
 
@@ -1311,5 +1399,17 @@ g.print = function () {};
 g.postMessage = function () {};
 g.confirm = function () { return true; };
 g.prompt = function () { return null; };
+
+/* Parsed <template> children are inert in a browser: move them into each
+ * template's content fragment before the page's scripts walk the tree
+ * (Alpine would otherwise initialise them in place, in the wrong scope). */
+(function () {
+	var tl = doc.getElementsByTagName("template"), a = [], i;
+
+	for (i = 0; i < tl.length; i++)
+		a.push(tl[i]);
+	for (i = 0; i < a.length; i++)
+		void a[i].content;
+})();
 
 })(globalThis);

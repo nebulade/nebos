@@ -108,6 +108,7 @@ static const struct tag_name tag_names[] = {
 	{ "style", BR_TAG_STYLE }, { "script", BR_TAG_SCRIPT },
 	{ "meta", BR_TAG_META }, { "link", BR_TAG_LINK },
 	{ "base", BR_TAG_BASE }, { "noscript", BR_TAG_NOSCRIPT },
+	{ "template", BR_TAG_TEMPLATE },
 	{ "p", BR_TAG_P }, { "div", BR_TAG_DIV }, { "span", BR_TAG_SPAN },
 	{ "a", BR_TAG_A }, { "b", BR_TAG_B }, { "strong", BR_TAG_STRONG },
 	{ "i", BR_TAG_I }, { "em", BR_TAG_EM }, { "u", BR_TAG_U },
@@ -510,6 +511,12 @@ static unsigned int decode_text(const char *s, unsigned int len, char *out,
 
 /* Store an attribute string (entity-decoded) in the attr arena.  0 = no
  * space / empty. */
+/* Utility-class pages (Tailwind) carry 300-600 byte class lists; a short
+ * cap silently dropped every class past it (arstechnica's header lost its
+ * background, alignment and all responsive variants). */
+#define BR_CLASS_MAX      2048
+#define BR_STYLE_ATTR_MAX 2048
+
 static unsigned int store_attr(struct br_doc *d, const char *s,
 			       unsigned int len, unsigned int limit)
 {
@@ -1640,9 +1647,11 @@ static void attr_note_known(struct br_doc *d, struct br_node *n,
 	if (same_string(name, "id"))
 		n->id_off = len ? store_attr(d, value, len, 64) : 0;
 	else if (same_string(name, "class"))
-		n->class_off = len ? store_attr(d, value, len, 120) : 0;
+		n->class_off = len ? store_attr(d, value, len,
+						       BR_CLASS_MAX) : 0;
 	else if (same_string(name, "style"))
-		n->style_off = len ? store_attr(d, value, len, 240) : 0;
+		n->style_off = len ? store_attr(d, value, len,
+						       BR_STYLE_ATTR_MAX) : 0;
 	else if (same_string(name, "href"))
 		n->href_off = len ? store_attr(d, value, len, 480) : 0;
 	else if (same_string(name, "src"))
@@ -2197,11 +2206,13 @@ static void parse_attrs(struct br_doc *d, struct br_node *n,
 		if (str_eq(name, "href"))
 			n->href_off = store_attr(d, s + vstart, vlen, 480);
 		else if (str_eq(name, "class"))
-			n->class_off = store_attr(d, s + vstart, vlen, 120);
+			n->class_off = store_attr(d, s + vstart, vlen,
+						  BR_CLASS_MAX);
 		else if (str_eq(name, "id"))
 			n->id_off = store_attr(d, s + vstart, vlen, 64);
 		else if (str_eq(name, "style"))
-			n->style_off = store_attr(d, s + vstart, vlen, 240);
+			n->style_off = store_attr(d, s + vstart, vlen,
+						  BR_STYLE_ATTR_MAX);
 		else if (str_eq(name, "src"))
 			n->src_off = store_attr(d, s + vstart, vlen, 400);
 		else if (str_eq(name, "alt"))
@@ -2403,6 +2414,7 @@ enum {
 	PROP_VIS_HIDDEN, PROP_OPACITY_HIDDEN, PROP_OVERFLOW_HIDDEN,
 	PROP_FILL_MODE, PROP_FILL, PROP_STROKE_MODE, PROP_STROKE,
 	PROP_STROKE_W, PROP_FILL_RULE, PROP_CONTENT,
+	PROP_ASPECT_W, PROP_ASPECT_H,
 	PROP_COUNT
 };
 
@@ -3934,6 +3946,63 @@ static int parse_grid_track(const char *s, unsigned int len,
 	return 1;
 }
 
+/* N of "repeat(N, 1fr)" / "repeat(N, minmax(0, 1fr))", or of N >= 3
+ * space-separated "1fr" tracks; 0 for anything else (fixed or mixed tracks
+ * keep the two-column path). */
+static int grid_repeat_count(const char *s, unsigned int len)
+{
+	unsigned int i = 0;
+	int n = 0;
+
+	while (i < len && is_space(s[i]))
+		i++;
+	if (i + 7 <= len && ci_eq_n(s + i, "repeat(", 7)) {
+		i += 7;
+		while (i < len && is_space(s[i]))
+			i++;
+		while (i < len && s[i] >= '0' && s[i] <= '9') {
+			n = n * 10 + (s[i] - '0');
+			i++;
+		}
+		if (n < 1 || n > 12)
+			return 0;
+		while (i < len && (is_space(s[i]) || s[i] == ','))
+			i++;
+		if (i + 3 <= len && ci_eq_n(s + i, "1fr", 3))
+			return n;
+		if (i + 7 <= len && ci_eq_n(s + i, "minmax(", 7)) {
+			i += 7;
+			while (i < len && is_space(s[i]))
+				i++;
+			if (i < len && s[i] == '0') {
+				i++;
+				while (i < len && (is_space(s[i]) ||
+						   s[i] == ',' || s[i] == 'p' ||
+						   s[i] == 'x'))
+					i++;
+				if (i + 3 <= len && ci_eq_n(s + i, "1fr", 3))
+					return n;
+			}
+		}
+		return 0;
+	}
+	/* "1fr 1fr 1fr" */
+	for (;;) {
+		while (i < len && is_space(s[i]))
+			i++;
+		if (i >= len)
+			break;
+		if (i + 3 <= len && ci_eq_n(s + i, "1fr", 3) &&
+		    (i + 3 == len || is_space(s[i + 3]))) {
+			n++;
+			i += 3;
+		} else {
+			return 0;
+		}
+	}
+	return n >= 3 ? n : 0;
+}
+
 static int parse_grid_cols(const char *s, unsigned int len,
 			   unsigned short val[2], unsigned char kind[2])
 {
@@ -5135,7 +5204,20 @@ static void parse_decls(struct br_doc *d, const char *s,
 						break;
 					}
 			}
-			if (contains_ci_len(v, vl, "auto-fit") ||
+			if (grid_repeat_count(v, vl) >= 1) {
+				/* repeat(N, 1fr) / repeat(N, minmax(0,1fr)):
+				 * Tailwind's grid-cols-N.  N equal columns
+				 * (GRID_FIXED + N); one column is plain block
+				 * flow, which also resets a smaller breakpoint's
+				 * count. */
+				int cnt = grid_repeat_count(v, vl);
+
+				decl_add(out, nout, PROP_GRID_AUTO,
+					 cnt >= 2 ? BR_GRID_FIXED + cnt : 0,
+					 important);
+				decl_add(out, nout, PROP_GRID_NCOLS, 0,
+					 important);
+			} else if (contains_ci_len(v, vl, "auto-fit") ||
 			    contains_ci_len(v, vl, "auto-fill")) {
 				unsigned int mp = 0;
 				int found = 0;
@@ -5314,6 +5396,48 @@ static void parse_decls(struct br_doc *d, const char *s,
 				 css_collect_only ? 0 :
 				 parse_content(d, s + vstart, vend - vstart),
 				 important);
+		} else if (str_eq(prop, "aspect-ratio")) {
+			/* "16/9", "16 / 9", "1.5" (hundredths), "auto": the
+			 * preferred height of an auto-height box. */
+			unsigned int q = vstart;
+			unsigned int a[2] = { 0, 1 }, k;
+
+			for (k = 0; k < 2; k++) {
+				unsigned int whole = 0, frac = 0, sc = 1;
+
+				while (q < vend && is_space(s[q]))
+					q++;
+				if (q >= vend || ((s[q] < '0' || s[q] > '9') &&
+						  s[q] != '.'))
+					break;
+				while (q < vend && s[q] >= '0' && s[q] <= '9')
+					whole = whole * 10 +
+						(unsigned int)(s[q++] - '0');
+				if (q < vend && s[q] == '.') {
+					q++;
+					while (q < vend && s[q] >= '0' &&
+					       s[q] <= '9') {
+						if (sc < 100) {
+							frac = frac * 10 +
+							    (unsigned int)(s[q] - '0');
+							sc *= 10;
+						}
+						q++;
+					}
+				}
+				a[k] = whole * 100 + frac * (100 / sc);
+				while (q < vend && is_space(s[q]))
+					q++;
+				if (k == 0 && (q >= vend || s[q] != '/')) {
+					a[1] = 100;
+					break;
+				}
+				q++;
+			}
+			if (a[0] > 32000 || a[1] > 32000 || !a[1])
+				a[0] = a[1] = 0;
+			decl_add(out, nout, PROP_ASPECT_W, (int)a[0], important);
+			decl_add(out, nout, PROP_ASPECT_H, (int)a[1], important);
 		} else if (str_eq(prop, "box-sizing")) {
 			int bb = (vend - vstart >= 10 &&
 				  ci_eq_n(s + vstart, "border-box", 10));
@@ -6018,38 +6142,49 @@ static unsigned int rule_hash(const char *s, unsigned int len)
  * possibly match a node instead of scanning every rule. */
 static unsigned int sel_skip_group(const char *s, unsigned int i,
 				   unsigned int len);
+static unsigned int sel_ident(const char *s, unsigned int i, unsigned int len,
+			      char *out, unsigned int cap, unsigned int *olen);
 
 static void rule_index_add(struct br_doc *d, unsigned int idx,
 			   const char *key, unsigned int len)
 {
-	unsigned int i, cpos = 0, clen = 0, ipos = 0, ilen = 0;
+	/* Unescaped names: Tailwind's ".md\:flex" must be filed under
+	 * "md:flex", the class the element carries, not under "md". */
+	char cname[96], iname[96];
+	unsigned int i, clen = 0, ilen = 0;
 	unsigned short *head;
 
 	for (i = 0; i < len; i++) {
+		if (key[i] == '\\') {
+			i++;
+			continue;
+		}
 		if (key[i] == '(' || key[i] == '[') {
 			/* :not(.x) / [href="a.b"] must not pick a bucket */
 			i = sel_skip_group(key, i, len) - 1;
 			continue;
 		}
 		if (key[i] == '.' || key[i] == '#') {
-			unsigned int st = i + 1, n = 0;
+			char tmp[96];
+			unsigned int n, e;
 
-			while (st + n < len && is_ident(key[st + n]))
-				n++;
-			if (key[i] == '#') {
-				ipos = st;
-				ilen = n;
-			} else if (n) {
-				cpos = st;
-				clen = n;
+			e = sel_ident(key, i + 1, len, tmp, sizeof(tmp), &n);
+			if (n && n + 1 < sizeof(tmp)) {
+				if (key[i] == '#') {
+					memcpy(iname, tmp, n);
+					ilen = n;
+				} else {
+					memcpy(cname, tmp, n);
+					clen = n;
+				}
 			}
-			i = st + n - 1;
+			i = e - 1;
 		}
 	}
 	if (ilen)
-		head = &d->rule_bucket[rule_hash(key + ipos, ilen)];
+		head = &d->rule_bucket[rule_hash(iname, ilen)];
 	else if (clen)
-		head = &d->rule_bucket[rule_hash(key + cpos, clen)];
+		head = &d->rule_bucket[rule_hash(cname, clen)];
 	else if (len == 5 && ci_eq_n(key, ":root", 5))
 		head = &d->rule_tag[BR_TAG_HTML];
 	else if (len && is_ident(key[0])) {
@@ -7594,6 +7729,12 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 	case PROP_CONTENT:
 		st->content = (unsigned short)dcl->val;
 		break;
+	case PROP_ASPECT_W:
+		st->aspect_w = (unsigned short)dcl->val;
+		break;
+	case PROP_ASPECT_H:
+		st->aspect_h = (unsigned short)dcl->val;
+		break;
 	case PROP_NOWRAP:
 		st->nowrap = (unsigned char)(dcl->val != 0);
 		break;
@@ -7691,7 +7832,7 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 		st->flex_col = (unsigned char)(dcl->val != 0);
 		break;
 	case PROP_FLEX_WRAP:
-		st->flex_wrap = (unsigned char)(dcl->val != 0);
+		st->flex_wrap = (unsigned char)(dcl->val == 1);  /* 2: nowrap */
 		break;
 	case PROP_JUSTIFY:
 		st->justify = (unsigned char)dcl->val;
@@ -7709,7 +7850,7 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 		st->grid_slot = (unsigned char)dcl->val;
 		break;
 	case PROP_GRID_AUTO:
-		st->grid_auto = (unsigned char)(dcl->val != 0);
+		st->grid_auto = (unsigned char)dcl->val;  /* 1 auto-fit, >16 fixed */
 		break;
 	case PROP_POS:
 		st->pos = (unsigned char)dcl->val;
@@ -7851,6 +7992,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	out->justify = out->align_items = 0;
 	out->grid_ncols = out->grid_gap = out->grid_slot = 0;
 	out->grid_auto = 0;
+	out->aspect_w = out->aspect_h = 0;
 	out->pos = out->left_set = out->top_set = 0;
 	out->right_set = out->bottom_set = 0;
 	out->left = out->top = out->right = out->bottom = 0;
@@ -7886,6 +8028,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	case BR_TAG_BASE:
 	case BR_TAG_SCRIPT:
 	case BR_TAG_STYLE:
+	case BR_TAG_TEMPLATE:                   /* inert until cloned by script */
 		out->display = BR_DISPLAY_NONE;
 		break;
 	case BR_TAG_BODY:
@@ -8496,16 +8639,16 @@ int br_parse(struct br_doc *d, const char *html, unsigned int len)
 				int p = find_ci(html, len, "</script", 8, i);
 				unsigned int end = p >= 0 ? (unsigned int)p : len;
 				unsigned int idx;
+				struct br_script *script = 0;
 
 				int kind = script_is_javascript(html + attr_start,
 							attr_end - attr_start);
 
 				if (kind) {
 					if (d->nscripts < BR_MAX_SCRIPTS) {
-						struct br_script *script =
-							&d->scripts[d->nscripts++];
-
+						script = &d->scripts[d->nscripts++];
 						script->module = kind == 2;
+						script->node = 0;
 						script->off = i;
 						script->len = end > i ? end - i : 0;
 						script->src_off = script_src_attr(
@@ -8525,6 +8668,8 @@ int br_parse(struct br_doc *d, const char *html, unsigned int len)
 					parse_attrs(d, &d->nodes[idx],
 						    html + attr_start,
 						    attr_end - attr_start);
+				if (script)
+					script->node = idx;
 				if (idx && !kind && end > i)
 					append_raw_text(d, idx, html + i, end - i);
 				i = p >= 0 ? (unsigned int)p + 8 : len;
