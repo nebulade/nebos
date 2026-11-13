@@ -508,6 +508,7 @@ static int xhci_cmd(unsigned int p0, unsigned int p1, unsigned int control,
 		spin_unlock_irqrestore(&xhci_lock, flags);
 		if (rc)
 			break;
+		usb_poll_relax(t0);
 		__asm__ volatile ("pause");
 	}
 
@@ -922,6 +923,7 @@ static int control_transfer(unsigned int ctrl, unsigned int addr,
 		spin_unlock_irqrestore(&xhci_lock, flags);
 		if (rc)
 			break;
+		usb_poll_relax(t0);
 		__asm__ volatile ("pause");
 	}
 
@@ -1216,6 +1218,7 @@ static int xhci_bulk_out(unsigned int ctrl, unsigned int addr, unsigned int ep,
 		spin_unlock_irqrestore(&xhci_lock, flags);
 		if (done)
 			break;
+		usb_poll_relax(t0);
 		__asm__ volatile ("pause");
 	}
 
@@ -1264,6 +1267,7 @@ static int port_reset(unsigned int ctrl, unsigned int port)
 			ps = mmio_rd(op(XHCI_OP_PORTSC) + port * 0x10);
 			if (!(ps & PORTSC_PED))
 				break;
+			usb_poll_relax(t0);
 		}
 	}
 
@@ -1283,6 +1287,7 @@ static int port_reset(unsigned int ctrl, unsigned int port)
 		ps = mmio_rd(op(XHCI_OP_PORTSC) + port * 0x10);
 		if (ps & PORTSC_PRC)
 			break;
+		usb_poll_relax(t0);
 	}
 	if (!(ps & PORTSC_PRC)) {
 		dbg_hex("xhci: port reset timeout ", port);
@@ -1296,6 +1301,7 @@ static int port_reset(unsigned int ctrl, unsigned int port)
 		ps = mmio_rd(op(XHCI_OP_PORTSC) + port * 0x10);
 		if (ps & PORTSC_PED)
 			break;
+		usb_poll_relax(t0);
 	}
 	if (!(ps & PORTSC_PED)) {
 		dbg_hex("xhci: port not enabled ", port);

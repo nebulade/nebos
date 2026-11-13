@@ -23,13 +23,25 @@ const char *usb_hcd_name_ctrl(unsigned int ctrl);
 int usb_scan(usb_probe_fn probe);
 
 /* Delay used by the USB core and every HCD.  Inside a bus scan owned by a
- * sleepable process (lsusb, the kworker's HID rescan) it sleeps, which
- * drops the BKL so the WM and other processes keep running through port
- * resets and settle times; otherwise it busy-waits as before. */
+ * sleepable process (lsusb, the kworker's HID rescan), or a command the
+ * storage rescan issues with the bus claimed, it sleeps, which drops the
+ * BKL so the WM and other processes keep running through port resets and
+ * settle times; otherwise it busy-waits as before. */
 void usb_delay_ms(unsigned int ms);
-/* 1 while another context's scan owns the controllers (it is sleeping in
- * usb_delay_ms).  The transfer wrappers then refuse access; pollers such as
- * usbhid skip their tick. */
+/* Call from every HCD completion-poll loop (outside its spinlock) with the
+ * loop's start time: once the wait has run 2 ms, a sleepable bus owner
+ * yields (dropping the BKL for any waiter) instead of spinning with it
+ * held.  A no-op otherwise. */
+void usb_poll_relax(unsigned int t0);
+/* Claim the controllers for the calling process (nests).  Returns -1 when
+ * another context owns them.  Every USB transaction that may sleep in a
+ * wait loop must run inside a claim, so no other context can touch the
+ * controller while the owner sleeps. */
+int usb_bus_claim(void);
+void usb_bus_release(void);
+/* 1 while another context owns the controllers (a scan, or a claimed
+ * mass-storage command, possibly sleeping).  The transfer wrappers then
+ * refuse access; pollers such as usbhid skip their tick. */
 int usb_scan_foreign(void);
 
 /* Cheap periodic watcher: enumerates devices on root ports whose connect

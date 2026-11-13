@@ -416,6 +416,7 @@ static int control_transfer(unsigned int dev_addr, unsigned int mps,
 			qh.element = 0x1u;
 			return -1;
 		}
+		usb_poll_relax(t0);
 	}
 
 	qh.element = 0x1u;

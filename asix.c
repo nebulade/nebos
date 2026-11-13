@@ -96,11 +96,11 @@ static unsigned int rx_pos, rx_end;
 
 
 
+/* Sleeps inside a sleepable bus scan (the probe runs there); busy-waits
+ * in the netdev paths, which may run with interrupts off. */
 static void delay_ms(unsigned int ms)
 {
-	unsigned int t0 = get_ticks_ms();
-	while (get_ticks_ms() - t0 < ms)
-		;
+	usb_delay_ms(ms);
 }
 
 static int read_cmd(unsigned char cmd, unsigned short value,

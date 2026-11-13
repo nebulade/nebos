@@ -610,11 +610,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   first; their operations (and SYS_SPAWN of a RAM path,
   `sys_fs_enter_path()`) do not wait for `vfs_scan_busy`
   (`vfs_mount_is_ram()`), only disk paths do.  The scan runs preemptible;
-  the floppy/ATA/AHCI/SDHCI wait loops call `vfs_scan_poll(t0)` /
+  the floppy/ATA/AHCI/SDHCI wait loops (including the SDHCI command,
+  clock/reset and CMD1 power-up polls) call `vfs_scan_poll(t0)` /
   `vfs_scan_relax(ms)`, which sleep (dropping the BKL) only for the scan's
   owning process, with interrupts on and preemption enabled, and only once
   a wait passes 2 ms; at boot in the idle context and in normal I/O they
-  are no-ops.  So `storage` no longer freezes the WM.  `disk_probe()` skips
+  are no-ops.  A USB disk read by the rescan claims the USB bus
+  (`usb_bus_claim()` in `usbmsc_read/write/flush`), so its HCD waits yield
+  as well (see the USB bullet).  So `storage` no longer freezes the WM.  `disk_probe()` skips
   a floppy whose CMOS drive type (register `0x10`) is 0.
 - **Installer**: `install.c/h` — the privileged `install <target> [source|self]`
   command clones the live NebOS image or writes the running image.  A clone
@@ -980,14 +983,27 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   and USB3 root ports; halt/HCH reset sequence and BIOS/OS handoff)
   implement it.
   `lsusb.c` — the `lsusb` command (lists every controller and its tree).
-  Every HCD delay goes through `usb_delay_ms()`: inside a scan
-  (`usb_scan`/`usb_hotplug_poll`) owned by a sleepable process — `lsusb`,
-  the kworker's HID rescan/hotplug enumeration — it sleeps and drops the
-  BKL, so port resets no longer stall the system; elsewhere it busy-waits.
-  While such a scan sleeps, `usb_scan_foreign()` makes the `usb.c`
-  wrappers refuse other contexts (control/bulk transfers fail, interrupt
-  polls return 0, `usb_port_connected` reports 1) and `usbhid_poll` skips
-  its tick; USB NICs, the RTL8821AU and USB disks see a transient error.
+  A scan (`usb_scan`/`usb_hotplug_poll`) and every `usbmsc` command claim
+  the controllers for the calling process (`usb_bus_claim()`/
+  `usb_bus_release()`, nesting).  Every HCD delay, and the ASIX/RNDIS/
+  usbmsc probe delays, go through `usb_delay_ms()`, and every HCD
+  completion/port-reset poll loop calls `usb_poll_relax(t0)` outside its
+  spinlock.  When the claim belongs to a sleepable scan — `lsusb`, the
+  kworker's HID rescan/hotplug enumeration, or the `storage` rescan's
+  `vfs_mount_all()` reading a USB disk — the delay sleeps and the poll
+  yields once a wait passes 2 ms, both dropping the BKL; elsewhere
+  (pid 0 at boot, preemption off, interrupts-off syscalls, normal file I/O,
+  the installer) they busy-wait as before.  The poll yields rather than
+  sleeping 1 ms because a sleep on an idle CPU wakes on the 100 Hz idle
+  tick, which made each slow transfer cost ~10 ms.  So `lsusb` no longer
+  freezes the WM (in QEMU the longest BKL hold dropped from ~105 ms in
+  xHCI `port_reset` to under the 50 ms sampling threshold; on hardware
+  the ASIX probe alone used to spin ~450 ms).  While another context owns
+  the bus, `usb_scan_foreign()` makes the `usb.c` wrappers refuse access
+  (control/bulk transfers fail, interrupt polls return 0,
+  `usb_port_connected` reports 1), `usb_hotplug_poll` skips its pass and
+  `usbhid_poll` skips its tick; USB NICs, the RTL8821AU and USB disks see
+  a transient error.
   `usbmsc.c/h` — USB mass-storage class driver (BOT/SCSI) exposed as
   `usb0..`; its device probe is registered next to ASIX and `blk_scan()`
   registers the devices in the block registry.

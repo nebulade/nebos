@@ -412,6 +412,7 @@ static int qtd_wait(struct ehci_qtd *qtd, struct ehci_qtd *early,
 			return -1;
 		if (get_ticks_ms() - t0 >= ms)
 			return -1;
+		usb_poll_relax(t0);
 		__asm__ volatile ("pause");
 	}
 	return 0;
@@ -959,6 +960,7 @@ static int ehci_port_reset_once(unsigned int ctrl, unsigned int port)
 	while (!(rd32(port_reg(c, port)) & PORT_PE)) {
 		if (get_ticks_ms() - t0 > 200)
 			break;
+		usb_poll_relax(t0);
 	}
 	ps = rd32(port_reg(c, port));
 

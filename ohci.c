@@ -421,6 +421,7 @@ static int ohci_port_reset(unsigned int ctrl, unsigned int port)
 			break;
 		if (get_ticks_ms() - t0 > 200)
 			return -1;
+		usb_poll_relax(t0);
 	}
 	delay_ms(10);
 
@@ -526,6 +527,7 @@ static int ohci_transfer(struct ohci_ctrl *c, unsigned int addr,
 			wr(c, R_CTRL_HEAD_ED, 0);
 			return -1;
 		}
+		usb_poll_relax(t0);
 	}
 	ctrl_ed.head = (unsigned int)&ctrl_dummy;
 	wr(c, R_CTRL_HEAD_ED, 0);

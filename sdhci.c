@@ -242,6 +242,7 @@ static int sdhci_cmd(unsigned int cmd, unsigned int arg, unsigned int flags,
 			log_fail("command timeout", cmd, sts);
 			return -1;
 		}
+		vfs_scan_poll(t0);
 	}
 	wr32(SDHCI_INT_STATUS, SDHCI_INT_CMD_COMPLETE);
 
@@ -264,6 +265,7 @@ static int sdhci_cmd(unsigned int cmd, unsigned int arg, unsigned int flags,
 				log_fail("transfer timeout", cmd, sts);
 				return -1;
 			}
+			vfs_scan_poll(t0);
 		}
 		wr32(SDHCI_INT_STATUS, 0xFFFFFFFFu);
 	}
@@ -285,6 +287,7 @@ static int sdhci_clock_div(unsigned int div)
 	while (!(rd16(SDHCI_CLOCK_CONTROL) & SDHCI_CLOCK_INT_STABLE)) {
 		if (get_ticks_ms() - t0 > 100)
 			return -1;
+		vfs_scan_poll(t0);
 	}
 	wr16(SDHCI_CLOCK_CONTROL,
 	     (unsigned short)((div << 8) | SDHCI_CLOCK_INT_EN |
@@ -302,6 +305,7 @@ static int sdhci_reset_host(void)
 	while (rd8(SDHCI_SOFTWARE_RESET) & SDHCI_RESET_ALL) {
 		if (get_ticks_ms() - t0 > 100)
 			return -1;
+		vfs_scan_poll(t0);
 	}
 	return 0;
 }
@@ -486,7 +490,11 @@ static int sdhci_init(void)
 			serial_puts(SERIAL_COM1, "\n");
 			return -1;
 		}
-		tiny_delay(1);
+		/* The card can take up to ~1 s to leave its power-up busy
+		 * state: sleep between polls during the storage rescan
+		 * (tiny_delay(1) alone never reaches vfs_scan_poll's 2 ms). */
+		if (!vfs_scan_relax(1))
+			tiny_delay(1);
 	}
 	serial_puts(SERIAL_COM1, "sdhci: ocr 0x");
 	serial_puthex(SERIAL_COM1, ocr);

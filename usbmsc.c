@@ -78,12 +78,11 @@ static void put32be(unsigned char *p, unsigned int v)
 	p[3] = (unsigned char)(v & 0xFF);
 }
 
+/* Sleeps inside a bus scan or a claimed storage-rescan command (see
+ * usb_delay_ms); busy-waits everywhere else. */
 static void msc_delay(unsigned int ms)
 {
-	unsigned int t0 = get_ticks_ms();
-
-	while (get_ticks_ms() - t0 < ms)
-		;
+	usb_delay_ms(ms);
 }
 
 /* Bulk IN with a deadline.  Transfers larger than the host controller's
@@ -111,6 +110,8 @@ static int msc_bulk_in(struct usb_msc *m, unsigned char *buf, unsigned int len)
 			t0 = get_ticks_ms();
 		} else if (get_ticks_ms() - t0 > MSC_TIMEOUT_MS) {
 			return -1;
+		} else {
+			usb_poll_relax(t0);
 		}
 	}
 	return 0;
@@ -492,8 +493,8 @@ static int msc_get(unsigned int unit, struct usb_msc **out)
 	return 0;
 }
 
-int usbmsc_read(unsigned int unit, unsigned int lba, void *buf,
-		unsigned int count)
+static int msc_read_claimed(unsigned int unit, unsigned int lba, void *buf,
+			    unsigned int count)
 {
 	struct usb_msc *m;
 	unsigned char *p = (unsigned char *)buf;
@@ -544,8 +545,8 @@ int usbmsc_read(unsigned int unit, unsigned int lba, void *buf,
 	return 0;
 }
 
-int usbmsc_write(unsigned int unit, unsigned int lba, const void *buf,
-		 unsigned int count)
+static int msc_write_claimed(unsigned int unit, unsigned int lba,
+			     const void *buf, unsigned int count)
 {
 	struct usb_msc *m;
 	const unsigned char *p = (const unsigned char *)buf;
@@ -569,7 +570,7 @@ int usbmsc_write(unsigned int unit, unsigned int lba, const void *buf,
 	return 0;
 }
 
-int usbmsc_flush(unsigned int unit)
+static int msc_flush_claimed(unsigned int unit)
 {
 	struct usb_msc *m;
 
@@ -581,4 +582,42 @@ int usbmsc_flush(unsigned int unit)
 			return -1;
 	}
 	return 0;
+}
+
+/* The block-layer entry points claim the bus for the whole command, so the
+ * storage rescan may sleep in the HCD wait loops (dropping the BKL) while
+ * no other context can start a transfer on the same controller. */
+int usbmsc_read(unsigned int unit, unsigned int lba, void *buf,
+		unsigned int count)
+{
+	int r;
+
+	if (usb_bus_claim() != 0)
+		return -1;
+	r = msc_read_claimed(unit, lba, buf, count);
+	usb_bus_release();
+	return r;
+}
+
+int usbmsc_write(unsigned int unit, unsigned int lba, const void *buf,
+		 unsigned int count)
+{
+	int r;
+
+	if (usb_bus_claim() != 0)
+		return -1;
+	r = msc_write_claimed(unit, lba, buf, count);
+	usb_bus_release();
+	return r;
+}
+
+int usbmsc_flush(unsigned int unit)
+{
+	int r;
+
+	if (usb_bus_claim() != 0)
+		return -1;
+	r = msc_flush_claimed(unit);
+	usb_bus_release();
+	return r;
 }
