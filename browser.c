@@ -38,14 +38,23 @@ static unsigned int decode_arena_size;
 #define BR_STATUS_H     18
 
 #define BR_PAGE_MAX     (2u * 1024u * 1024u)
-#define BR_IMG_FILE_MAX (512u * 1024u)
+#define BR_IMG_FILE_MAX (1024u * 1024u)
 #define BR_IMG_PIX_MAX  (8u * 1024u * 1024u)
 #define BR_MAX_IMAGES   256
 /* Decoded display bitmaps share the page heap: cap their total pixels
  * (RGB565 plus an optional alpha plane) instead of their count. */
 #define BR_IMG_PIXEL_BUDGET (4u * 1024u * 1024u)
+#define BR_IMG_DISP_BUDGET  (6u * 1024u * 1024u)
 #define BR_IMG_ARENA_MAX (24u * 1024u * 1024u)
 #define BR_IMG_LAYOUT_W 1000
+/* Decode completed image jobs for at most this long per main-loop pass, then
+ * return to input/painting.  One image per pass plus a 10 ms sleep made a
+ * page of small icons trickle in. */
+#define BR_IMG_DECODE_BUDGET_MS 40u
+/* Coalesce image-driven repaints: each decode invalidates the page, and a
+ * full repaint per image made loading superlinear on image-heavy pages. */
+#define BR_IMG_REPAINT_MS 100u
+#define BR_IMG_STAT_LOG 3584
 /* An image job may hold a fetch helper this long.  The page/script
  * deadline (UHTTP_TOTAL_TIMEOUT_MS) is minutes; one unreachable image host
  * must not starve the other images of all four helpers that long. */
@@ -97,6 +106,13 @@ struct br_image {
 	int native_w, native_h;
 	unsigned int url_hash;      /* <img> source, 0 = not shareable */
 	char err[32];
+	/* Display-size cache: the box an image is actually painted in.  The
+	 * source bitmap above is deliberately capped at BR_IMG_LAYOUT_W so a
+	 * window resize can re-scale it; the cached copy is exactly dw x dh,
+	 * so every repaint is a 1:1 blit instead of a per-pixel resample. */
+	struct img_image disp;
+	unsigned int disp_pixels;
+	unsigned int disp_last;
 };
 
 static struct ngui ui;
@@ -107,6 +123,30 @@ static struct br_doc doc;
 static struct br_image images[BR_MAX_IMAGES];
 static int image_count;
 static unsigned int image_pixels;
+static unsigned int image_disp_pixels;
+static unsigned int image_disp_clock;
+
+/* Per-image pipeline timing for the status line and /share/IMGSTAT.  The
+ * numbers are what decides whether the next work is network, decode or
+ * display; keep them cheap (one tick read per phase). */
+static unsigned int img_stat_start;
+static unsigned int img_stat_wall;
+static unsigned int img_stat_net;
+static unsigned int img_stat_open;
+static unsigned int img_stat_first;
+static unsigned int img_stat_io;
+static unsigned int img_stat_dec;
+static unsigned int img_stat_scale;
+static unsigned int img_stat_paint;
+static unsigned int img_stat_reflow;
+static unsigned int img_stat_bytes;
+static int img_stat_n;
+static unsigned int img_last_dec_ms;
+static unsigned int img_last_scale_ms;
+static char img_stat_log[BR_IMG_STAT_LOG];
+static unsigned int img_stat_log_len;
+static unsigned int img_repaint_ms;
+static int img_repaint_pending;
 
 /* Painted border boxes, in page/screen coordinates (layout starts at
  * page_rect.y + 4 - scroll).  getBoundingClientRect() subtracts page_rect. */
@@ -601,6 +641,16 @@ static void set_status(const char *s, int err, unsigned int ttl_ms)
 	status_error = err;
 	status_until = ttl_ms ? u_ticks_ms() + ttl_ms : 0;
 	ngui_invalidate(&ui);
+}
+
+/* Update the status text without forcing a frame; the throttled image
+ * repaint picks it up.  Starting one helper per image used to invalidate the
+ * whole page before every decode. */
+static void set_status_quiet(const char *s)
+{
+	s_copy(status_text, s, sizeof(status_text));
+	status_error = 0;
+	status_until = 0;
 }
 
 /* ---- JavaScript ---- */
@@ -1241,7 +1291,9 @@ static int fetch_worker_submit_req(struct fetch_worker *w, const char *url,
 				   unsigned int cap, const char *method,
 				   const char *ctype, const char *post,
 				   unsigned int post_len, unsigned int node,
-				   int bg, char *err, unsigned int errcap);
+				   int bg, unsigned int dec_w,
+				   unsigned int dec_h, char *err,
+				   unsigned int errcap);
 static int script_cache_has(const char *url);
 static void script_cache_put(const char *url, const unsigned char *data,
 			     unsigned int len);
@@ -2019,14 +2071,139 @@ static void image_reset(void)
 		images[i].state = 0;
 		images[i].native_w = images[i].native_h = 0;
 		images[i].err[0] = '\0';
+		/* heap_clear() ran before us, so these pointers are stale: drop
+		 * them without calling free(). */
+		memset(&images[i].disp, 0, sizeof(images[i].disp));
+		images[i].disp_pixels = 0;
+		images[i].disp_last = 0;
 	}
 	image_count = 0;
 	image_pixels = 0;
+	image_disp_pixels = 0;
+	image_disp_clock = 0;
+	memset(img_stat_log, 0, sizeof(img_stat_log));
+	img_stat_log_len = 0;
+	img_stat_start = 0;
+	img_stat_wall = 0;
+	img_stat_net = img_stat_open = img_stat_first = 0;
+	img_stat_io = img_stat_dec = img_stat_scale = 0;
+	img_stat_paint = img_stat_reflow = 0;
+	img_stat_bytes = 0;
+	img_stat_n = 0;
+	img_last_dec_ms = img_last_scale_ms = 0;
+	img_repaint_ms = 0;
+	img_repaint_pending = 0;
 	preload_active = 0;
 	preload_pending = 0;
 	preload_wait = 0;
 	preload_node = 0;
 	preload_loaded = 0;
+}
+
+/* Ask for a repaint, but not more often than BR_IMG_REPAINT_MS while images
+ * are arriving.  The main loop draws once per dirty frame; without this a
+ * page of N images did N full layout+paint passes. */
+static void image_repaint(void)
+{
+	unsigned int now = u_ticks_ms();
+
+	if (!img_repaint_ms || (now - img_repaint_ms) >= BR_IMG_REPAINT_MS) {
+		img_repaint_ms = now;
+		img_repaint_pending = 0;
+		ngui_invalidate(&ui);
+	} else {
+		img_repaint_pending = 1;
+	}
+}
+
+static void image_disp_drop(struct br_image *bi)
+{
+	if (bi->disp.px)
+		free(bi->disp.px);
+	if (bi->disp.alpha)
+		free(bi->disp.alpha);
+	memset(&bi->disp, 0, sizeof(bi->disp));
+	if (bi->disp_pixels) {
+		if (image_disp_pixels >= bi->disp_pixels)
+			image_disp_pixels -= bi->disp_pixels;
+		bi->disp_pixels = 0;
+	}
+}
+
+/* Free the least recently used display caches until need pixels fit.  The
+ * source bitmap (bi->img) is never evicted; a later draw rescales it again. */
+static int image_disp_room(unsigned int need)
+{
+	while (image_disp_pixels + need > BR_IMG_DISP_BUDGET) {
+		unsigned int oldest = ~0u;
+		int i, victim = -1;
+
+		for (i = 0; i < image_count; i++) {
+			if (!images[i].disp.px)
+				continue;
+			if (images[i].disp_last < oldest) {
+				oldest = images[i].disp_last;
+				victim = i;
+			}
+		}
+		if (victim < 0)
+			return -1;
+		image_disp_drop(&images[victim]);
+	}
+	return 0;
+}
+
+/* Return a bitmap at exactly dw x dh, building it once from the capped source
+ * bitmap.  Callers then draw with scale 1 and img_draw's copy fast path. */
+static struct img_image *image_display_get(struct br_image *bi, int dw, int dh)
+{
+	struct img_blit b;
+	unsigned int px;
+
+	if (!bi || bi->state != 1 || !bi->img.px || dw < 1 || dh < 1)
+		return 0;
+	if (dw == (int)bi->img.w && dh == (int)bi->img.h)
+		return &bi->img;
+	if (dw > 4096 || dh > 4096)
+		return &bi->img;
+	if (bi->disp.px && bi->disp.w == (unsigned int)dw &&
+	    bi->disp.h == (unsigned int)dh) {
+		bi->disp_last = ++image_disp_clock;
+		return &bi->disp;
+	}
+	px = (unsigned int)dw * (unsigned int)dh;
+	if (px > BR_IMG_DISP_BUDGET || image_disp_room(px) != 0)
+		return &bi->img;
+	image_disp_drop(bi);
+	bi->disp.px = (unsigned short *)malloc(px * 2u);
+	if (!bi->disp.px)
+		return &bi->img;
+	if (bi->img.alpha) {
+		bi->disp.alpha = (unsigned char *)malloc(px);
+		if (!bi->disp.alpha) {
+			free(bi->disp.px);
+			bi->disp.px = 0;
+			return &bi->img;
+		}
+	}
+	bi->disp.w = (unsigned int)dw;
+	bi->disp.h = (unsigned int)dh;
+	bi->disp.format = bi->img.format;
+	bi->disp.flags = 0;
+	memset(&b, 0, sizeof(b));
+	b.dst = bi->disp.px;
+	b.dst_w = dw;
+	b.dst_h = dh;
+	b.clip_w = dw;
+	b.clip_h = dh;
+	b.scale = ((unsigned int)dw << 16) / bi->img.w;
+	b.dst_a = bi->disp.alpha;
+	b.flags = bi->disp.alpha ? IMG_BLIT_SAVE_ALPHA : 0;
+	img_draw(&bi->img, &b);
+	bi->disp_pixels = px;
+	image_disp_pixels += px;
+	bi->disp_last = ++image_disp_clock;
+	return &bi->disp;
 }
 
 /* Decode into the shared arena, then copy/scale the result into a display
@@ -2068,7 +2245,8 @@ static int svg_decode_image(const unsigned char *data, unsigned int len,
 			    struct br_image *bi, int box_w, int box_h);
 
 static int decode_image_data(const unsigned char *data, unsigned int len,
-			     struct br_image *bi, int box_w, int box_h)
+			     struct br_image *bi, int box_w, int box_h,
+			     int fit_w, int fit_h)
 {
 	struct img_info info;
 	struct img_options opt;
@@ -2076,14 +2254,19 @@ static int decode_image_data(const unsigned char *data, unsigned int len,
 	struct img_image decoded;
 	unsigned char *arena;
 	unsigned int est, bytes, i;
+	unsigned int t0;
 	unsigned short *px;
 	unsigned char *alpha = 0;
 	int dw, dh, r;
 
 	bi->url_hash = 0;
+	img_last_dec_ms = 0;
+	img_last_scale_ms = 0;
 	if (img_sniff(data, len, &info) != 0) {
 		if (svg_text_sniff(data, len))
-			return svg_decode_image(data, len, bi, box_w, box_h);
+			return svg_decode_image(data, len, bi,
+				box_w > 0 && box_h > 0 ? box_w : fit_w,
+				box_w > 0 && box_h > 0 ? box_h : fit_h);
 		s_copy(bi->err, "unknown image format", sizeof(bi->err));
 		return -1;
 	}
@@ -2099,7 +2282,13 @@ static int decode_image_data(const unsigned char *data, unsigned int len,
 	}
 	img_mem_init(&mem, arena, est);
 	opt.max_pixels = BR_IMG_PIX_MAX;
+	opt.max_w = fit_w > 0 ? (unsigned int)fit_w :
+		    (box_w > 0 ? (unsigned int)box_w : 0);
+	opt.max_h = fit_h > 0 ? (unsigned int)fit_h :
+		    (box_h > 0 ? (unsigned int)box_h : 0);
+	t0 = u_ticks_ms();
 	r = img_decode(data, len, &opt, &mem, &decoded);
+	img_last_dec_ms = u_ticks_ms() - t0;
 	if (r != 0) {
 		s_copy(bi->err, img_error_string(r), sizeof(bi->err));
 		goto fail;
@@ -2108,11 +2297,33 @@ static int decode_image_data(const unsigned char *data, unsigned int len,
 		s_copy(bi->err, "empty image", sizeof(bi->err));
 		goto fail;
 	}
-	bi->native_w = (int)decoded.w;
-	bi->native_h = (int)decoded.h;
+	/* The JPEG decoder may have reduced the IDCT output; the layout still
+	 * needs the intrinsic dimensions from the header. */
+	bi->native_w = info.width ? (int)info.width : (int)decoded.w;
+	bi->native_h = info.height ? (int)info.height : (int)decoded.h;
 
 	dw = (int)decoded.w;
 	dh = (int)decoded.h;
+	/* An <img> with a CSS/attribute box only ever needs a bitmap that big:
+	 * decoding 1200x800 and then box-filtering it to 1000x666, only to
+	 * paint it at 400x267, doubled the decode-time scaling work.  cap both
+	 * axes with one scale so the aspect ratio is preserved. */
+	if (fit_w > 0 || fit_h > 0) {
+		unsigned int scw = fit_w > 0 ?
+			((unsigned int)fit_w << 16) / decoded.w : ~0u;
+		unsigned int sch = fit_h > 0 ?
+			((unsigned int)fit_h << 16) / decoded.h : ~0u;
+		unsigned int sc = scw < sch ? scw : sch;
+
+		if (sc < 0x10000u) {
+			dw = (int)((decoded.w * sc + 0xFFFFu) >> 16);
+			dh = (int)((decoded.h * sc + 0xFFFFu) >> 16);
+			if (dw < 1)
+				dw = 1;
+			if (dh < 1)
+				dh = 1;
+		}
+	}
 	if (box_w > 0 && box_h > 0) {
 		/* cover: scale so both box sides are filled, never up */
 		unsigned int sw = ((unsigned int)box_w << 16) / decoded.w;
@@ -2179,7 +2390,9 @@ static int decode_image_data(const unsigned char *data, unsigned int len,
 		b.bg2 = b.bg;
 		b.dst_a = alpha;
 		b.flags = alpha ? IMG_BLIT_SAVE_ALPHA : IMG_BLIT_OVER_DST;
+		t0 = u_ticks_ms();
 		img_draw(&decoded, &b);
+		img_last_scale_ms = u_ticks_ms() - t0;
 	}
 
 	bi->img.format = decoded.format;
@@ -2646,6 +2859,12 @@ struct fetch_meta {
 	unsigned int open_ms;
 	unsigned int first_ms;
 	unsigned int total_ms;
+	/* Optional decoded bitmap produced by the helper (image jobs). */
+	unsigned int dw, dh, nw, nh;
+	unsigned int alpha;
+	unsigned int px_len;
+	unsigned int dec_ms;
+	int dec_err;
 	char encoding[16];
 	char ctype[64];
 	char final[BR_URL_MAX];
@@ -2670,11 +2889,14 @@ struct fetch_worker {
 	unsigned int seq;
 	unsigned int deadline;
 	int retried;
+	unsigned int dec_w, dec_h;
+	int dec_retried;
 	char req[FETCH_PATH_MAX];
 	char body[FETCH_PATH_MAX];
 	char meta[FETCH_PATH_MAX];
 	char done[FETCH_PATH_MAX];
 	char post[FETCH_PATH_MAX];
+	char px[FETCH_PATH_MAX];
 	/* Optional preload job attached to this worker. */
 	unsigned int node;
 	int bg;
@@ -2779,6 +3001,7 @@ static void fetch_pool_init(void)
 		fetch_path(w->meta, sizeof(w->meta), "meta", fetch_session, i);
 		fetch_path(w->done, sizeof(w->done), "done", fetch_session, i);
 		fetch_path(w->post, sizeof(w->post), "post", fetch_session, i);
+		fetch_path(w->px, sizeof(w->px), "px", fetch_session, i);
 	}
 }
 
@@ -2932,7 +3155,9 @@ static int fetch_worker_submit_req(struct fetch_worker *w, const char *url,
 				   unsigned int cap, const char *method,
 				   const char *ctype, const char *post,
 				   unsigned int post_len, unsigned int node,
-				   int bg, char *err, unsigned int errcap);
+				   int bg, unsigned int dec_w,
+				   unsigned int dec_h, char *err,
+				   unsigned int errcap);
 
 static int fetch_worker_submit(struct fetch_worker *w, const char *url,
 			       unsigned int cap, const char *post,
@@ -2944,9 +3169,20 @@ static int fetch_worker_submit(struct fetch_worker *w, const char *url,
 	if (post && !post_len)
 		return fetch_worker_submit_req(w, url, cap, "POST",
 			"application/x-www-form-urlencoded", post, 0, node,
-			bg, err, errcap);
+			bg, 0, 0, err, errcap);
 	return fetch_worker_submit_req(w, url, cap, 0, 0, post, post_len,
-				       node, bg, err, errcap);
+				       node, bg, 0, 0, err, errcap);
+}
+
+/* Image job: ask the helper to decode at these display bounds as well. */
+static int fetch_worker_submit_image(struct fetch_worker *w, const char *url,
+				     unsigned int cap, unsigned int node,
+				     int bg, unsigned int dec_w,
+				     unsigned int dec_h, char *err,
+				     unsigned int errcap)
+{
+	return fetch_worker_submit_req(w, url, cap, 0, 0, 0, 0, node, bg,
+				       dec_w, dec_h, err, errcap);
 }
 
 /* `method` NULL keeps the classic GET / form-POST request line; otherwise
@@ -2955,7 +3191,9 @@ static int fetch_worker_submit_req(struct fetch_worker *w, const char *url,
 				   unsigned int cap, const char *method,
 				   const char *ctype, const char *post,
 				   unsigned int post_len, unsigned int node,
-				   int bg, char *err, unsigned int errcap)
+				   int bg, unsigned int dec_w,
+				   unsigned int dec_h, char *err,
+				   unsigned int errcap)
 {
 	static char req[1024];
 	unsigned int n = 0;
@@ -2970,13 +3208,22 @@ static int fetch_worker_submit_req(struct fetch_worker *w, const char *url,
 	w->m.error = 0;
 	w->node = node;
 	w->bg = bg;
+	w->dec_w = dec_w;
+	w->dec_h = dec_h;
+	w->dec_retried = 0;
 	s_copy(w->url, url, sizeof(w->url));
 
 	s_append_dec(req, &n, w->seq, sizeof(req));
 	s_append(req, &n, " ", sizeof(req));
 	s_append_dec(req, &n, cap, sizeof(req));
 	s_append(req, &n, " ", sizeof(req));
-	if (method) {
+	if (dec_w || dec_h) {
+		s_append(req, &n, "D ", sizeof(req));
+		s_append_dec(req, &n, dec_w, sizeof(req));
+		s_append(req, &n, " ", sizeof(req));
+		s_append_dec(req, &n, dec_h, sizeof(req));
+		s_append(req, &n, " ", sizeof(req));
+	} else if (method) {
 		unsigned int k;
 
 		s_append(req, &n, "X ", sizeof(req));
@@ -3054,6 +3301,19 @@ static int fetch_worker_read_meta(struct fetch_worker *w, char *err,
 		w->m.open_ms = meta_uint(&p);
 		w->m.first_ms = meta_uint(&p);
 		w->m.total_ms = meta_uint(&p);
+	}
+	w->m.dw = w->m.dh = w->m.nw = w->m.nh = 0;
+	w->m.alpha = w->m.px_len = w->m.dec_ms = 0;
+	w->m.dec_err = 0;
+	if (*p) {
+		w->m.dw = meta_uint(&p);
+		w->m.dh = meta_uint(&p);
+		w->m.nw = meta_uint(&p);
+		w->m.nh = meta_uint(&p);
+		w->m.alpha = meta_uint(&p);
+		w->m.px_len = meta_uint(&p);
+		w->m.dec_err = (int)meta_uint(&p);
+		w->m.dec_ms = meta_uint(&p);
 	}
 	if (w->m.error) {
 		s_copy(err, uhttp_error_string(w->m.error), errcap);
@@ -3164,10 +3424,14 @@ static void fetch_worker_release(struct fetch_worker *w)
 	u_syscall1(SYS_UNLINK, (int)w->meta);
 	u_syscall1(SYS_UNLINK, (int)w->body);
 	u_syscall1(SYS_UNLINK, (int)w->post);
+	u_syscall1(SYS_UNLINK, (int)w->px);
 	u_syscall1(SYS_UNLINK, (int)w->req);
 	w->busy = 0;
 	w->ready = 0;
 	w->image_job = 0;
+	w->dec_w = 0;
+	w->dec_h = 0;
+	w->dec_retried = 0;
 }
 
 
@@ -3251,7 +3515,7 @@ static int js_worker_http(const char *method, const char *url,
 		return -1;
 	}
 	if (fetch_worker_submit_req(w, url, JS_HTTP_MAX, method, ctype, body,
-				    body_len, 0, 0, err,
+				    body_len, 0, 0, 0, 0, err,
 				    (unsigned int)errcap) != 0) {
 		fetch_worker_release(w);
 		return -1;
@@ -3809,7 +4073,7 @@ static int decode_direct_image(const unsigned char *data, unsigned int len,
 {
 	if (image_count >= BR_MAX_IMAGES)
 		return -1;
-	if (decode_image_data(data, len, &images[0], 0, 0) != 0)
+	if (decode_image_data(data, len, &images[0], 0, 0, 0, 0) != 0)
 		return -1;
 	doc.nodes[node].img_index = 0;
 	image_count = 1;
@@ -4008,6 +4272,18 @@ static void preload_begin(void)
 	preload_node = 0;
 	preload_loaded = 0;
 	preload_scroll = 0;
+	img_stat_start = u_ticks_ms();
+	img_stat_wall = 0;
+	img_stat_net = img_stat_open = img_stat_first = 0;
+	img_stat_io = img_stat_dec = img_stat_scale = 0;
+	img_stat_paint = img_stat_reflow = 0;
+	img_stat_bytes = 0;
+	img_stat_n = 0;
+	img_stat_log_len = 0;
+	if (img_stat_log[0])
+		img_stat_log[0] = '\0';
+	img_repaint_ms = 0;
+	img_repaint_pending = 0;
 }
 
 /* Styles are computed top-down during layout, but images inside a hidden
@@ -4037,6 +4313,8 @@ static int node_hidden(unsigned int node)
 }
 
 static struct br_style base_style(void);
+static int style_width_px(const struct br_style *st, int base);
+static int style_height_px(const struct br_style *st, int base);
 
 static void style_for_node(unsigned int node, struct br_style *out)
 {
@@ -4076,14 +4354,169 @@ static void preload_job_error(struct fetch_worker *w)
 			doc.nodes[w->node].bg_img_index = -2;
 		else
 			doc.nodes[w->node].img_index = -2;
-		ngui_invalidate(&ui);
+		image_repaint();
 	}
+}
+
+/* Is the image's box anywhere near the visible page?  A decode below the
+ * fold changes the layout (scroll extent) but not a single on-screen pixel,
+ * so it does not need a repaint.  top/h come from the last layout; treat an
+ * unknown box as visible to stay safe. */
+static int image_preload_visible(unsigned int node, int bg)
+{
+	int top, h, scroll;
+
+	if (node >= BR_MAX_NODES || node >= doc.nnode || page_rect.h <= 0)
+		return 1;
+	if (bg) {
+		top = (int)block_top[node];
+		h = (int)block_h[node];
+	} else {
+		top = (int)img_top[node];
+		h = (int)img_h[node];
+	}
+	if (!top && !h)
+		return 1;
+	scroll = (int)page_scroll.offset;
+	if (top > scroll + page_rect.h + 160)
+		return 0;
+	if (top + h + 160 < scroll)
+		return 0;
+	return 1;
+}
+
+/* Upper bounds for the bitmap an <img> will paint.  Zero means "unbounded";
+ * decode_image_data applies one scale to both axes so the aspect ratio is
+ * preserved.  This is what keeps a 1200x800 photo that CSS paints at 400 px
+ * from being decoded and box-filtered to the 1000 px layout cap first. */
+static void image_fit_size(unsigned int node, int *out_w, int *out_h)
+{
+	struct br_style st;
+	struct br_node *nd;
+	unsigned int p;
+	int cw, w = 0, h = 0;
+
+	*out_w = *out_h = 0;
+	if (node >= doc.nnode)
+		return;
+	nd = &doc.nodes[node];
+	style_for_node(node, &st);
+	cw = page_rect.w > 24 ? page_rect.w - 24 : 0;
+	p = doc.nodes[node].parent;
+	if (p && p < BR_MAX_NODES && layout_boxes[p].valid &&
+	    layout_boxes[p].w > 0 && layout_boxes[p].w < cw)
+		cw = layout_boxes[p].w;
+	if (st.width_kind)
+		w = style_width_px(&st, cw);
+	else if (nd->width_attr)
+		w = nd->width_pct ? cw * (int)nd->width_attr / 100 :
+		    (int)nd->width_attr;
+	if (st.height_kind)
+		h = style_height_px(&st, cw);
+	else if (nd->height_attr)
+		h = nd->height_pct ? cw * (int)nd->height_attr / 100 :
+		    (int)nd->height_attr;
+	if (st.max_width_kind) {
+		int mw = st.max_width_kind == 3 ?
+			 cw * st.max_width_calc_pct / 100 +
+			 st.max_width_calc_px :
+			 st.max_width_kind == 2 ?
+			 cw * (int)st.max_width / 100 :
+			 (int)st.max_width;
+
+		if (mw > 0 && (w == 0 || w > mw))
+			w = mw;
+	}
+	if (st.max_height_kind) {
+		int mh = st.max_height_kind == 3 ?
+			 cw * st.max_height_calc_pct / 100 +
+			 st.max_height_calc_px :
+			 st.max_height_kind == 2 ?
+			 cw * (int)st.max_height / 100 :
+			 (int)st.max_height;
+
+		if (mh > 0 && (h == 0 || h > mh))
+			h = mh;
+	}
+	if (w > BR_IMG_LAYOUT_W)
+		w = BR_IMG_LAYOUT_W;
+	if (h > 4096)
+		h = 4096;
+	if (w < 0)
+		w = 0;
+	if (h < 0)
+		h = 0;
+	*out_w = w;
+	*out_h = h;
+}
+
+static void preload_accept_image(unsigned int node, int bg, const char *url)
+{
+	/* An <img> bitmap only depends on its URL, so the next <img> with the
+	 * same source reuses it (heise repeats one comment icon 85 times).
+	 * Backgrounds are scaled to their box and are not shared. */
+	images[image_count].url_hash =
+		!bg && url ? script_cache_hash(url) | 1u : 0;
+	if (bg)
+		doc.nodes[node].bg_img_index = (short)image_count;
+	else
+		doc.nodes[node].img_index = (short)image_count;
+	image_count++;
+	preload_loaded++;
+	/* A background bitmap never changes its box, so keep the (expensive)
+	 * measured layout and only repaint the pixels. */
+	if (bg)
+		page_cache_valid = 0;
+	else
+		layout_valid = 0;
+	if (image_preload_visible(node, bg))
+		image_repaint();
+}
+
+/* Install a bitmap decoded by the fetch helper.  The helper already applied
+ * the display bounds (and the JPEG reduced IDCT), so this is a read + copy
+ * on the UI thread instead of a decode. */
+static int preload_store_helper(unsigned int node, int bg,
+				unsigned char *px, unsigned int pxlen,
+				unsigned int dw, unsigned int dh,
+				int alpha, unsigned int nw, unsigned int nh,
+				const char *url)
+{
+	struct br_image *bi;
+	unsigned int npx;
+
+	if (image_count >= BR_MAX_IMAGES || !px || !dw || !dh ||
+	    dw > 4096 || dh > 4096) {
+		free(px);
+		return -1;
+	}
+	npx = dw * dh;
+	if (image_pixels + npx > BR_IMG_PIXEL_BUDGET ||
+	    pxlen < npx * 2u + (alpha ? npx : 0)) {
+		free(px);
+		return -1;
+	}
+	bi = &images[image_count];
+	bi->img.format = 0;
+	bi->img.w = dw;
+	bi->img.h = dh;
+	bi->img.px = (unsigned short *)px;
+	bi->img.alpha = alpha ? px + npx * 2u : 0;
+	bi->img.flags = 0;
+	bi->native_w = nw ? (int)nw : (int)dw;
+	bi->native_h = nh ? (int)nh : (int)dh;
+	bi->state = 1;
+	image_pixels += npx;
+	preload_accept_image(node, bg, url);
+	return 0;
 }
 
 static void preload_decode(unsigned int node, int bg,
 			   const unsigned char *data, unsigned int len,
 			   const char *url)
 {
+	int fit_w = 0, fit_h = 0;
+
 	if (image_count >= BR_MAX_IMAGES) {
 		if (bg)
 			doc.nodes[node].bg_img_index = -2;
@@ -4091,31 +4524,72 @@ static void preload_decode(unsigned int node, int bg,
 			doc.nodes[node].img_index = -2;
 		return;
 	}
+	if (!bg)
+		image_fit_size(node, &fit_w, &fit_h);
 	if (decode_image_data(data, len, &images[image_count],
 			      bg && node < BR_MAX_NODES &&
 			      layout_boxes[node].valid ? layout_boxes[node].w : 0,
 			      bg && node < BR_MAX_NODES &&
-			      layout_boxes[node].valid ? layout_boxes[node].h : 0) == 0) {
-		/* An <img> bitmap only depends on its URL, so the next
-		 * <img> with the same source reuses it (heise repeats one
-		 * comment icon 85 times).  Backgrounds are scaled to their
-		 * box and are not shared. */
-		images[image_count].url_hash =
-			!bg && url ? script_cache_hash(url) | 1u : 0;
-		if (bg)
-			doc.nodes[node].bg_img_index = (short)image_count;
-		else
-			doc.nodes[node].img_index = (short)image_count;
-		image_count++;
-		preload_loaded++;
-		layout_valid = 0;
+			      layout_boxes[node].valid ? layout_boxes[node].h : 0,
+			      fit_w, fit_h) == 0) {
+		preload_accept_image(node, bg, url);
 	} else {
 		if (bg)
 			doc.nodes[node].bg_img_index = -2;
 		else
 			doc.nodes[node].img_index = -2;
+		layout_valid = 0;
 	}
-	ngui_invalidate(&ui);
+	if (image_preload_visible(node, bg))
+		image_repaint();
+}
+
+/* A local file image bypasses the helpers: count its decode so a page opened
+ * from /share or /data still produces the same timing breakdown. */
+static void img_stat_local(int before, unsigned int bytes, unsigned int io_ms)
+{
+	img_stat_n++;
+	img_stat_bytes += bytes;
+	img_stat_io += io_ms;
+	if (image_count > before) {
+		struct br_image *bi = &images[image_count - 1];
+
+		img_stat_dec += img_last_dec_ms;
+		img_stat_scale += img_last_scale_ms;
+		if (img_stat_log_len + 100 < sizeof(img_stat_log)) {
+			unsigned int n = img_stat_log_len;
+
+			s_append(img_stat_log, &n, "local ", sizeof(img_stat_log));
+			s_append_dec(img_stat_log, &n, bytes,
+				     sizeof(img_stat_log));
+			s_append(img_stat_log, &n, " ", sizeof(img_stat_log));
+			s_append_dec(img_stat_log, &n, img_last_dec_ms,
+				     sizeof(img_stat_log));
+			s_append(img_stat_log, &n, " ", sizeof(img_stat_log));
+			s_append_dec(img_stat_log, &n, img_last_scale_ms,
+				     sizeof(img_stat_log));
+			s_append(img_stat_log, &n, " ", sizeof(img_stat_log));
+			s_append_dec(img_stat_log, &n,
+				     (unsigned int)bi->native_w,
+				     sizeof(img_stat_log));
+			s_append(img_stat_log, &n, "x", sizeof(img_stat_log));
+			s_append_dec(img_stat_log, &n,
+				     (unsigned int)bi->native_h,
+				     sizeof(img_stat_log));
+			s_append(img_stat_log, &n, " ", sizeof(img_stat_log));
+			s_append_dec(img_stat_log, &n, bi->img.w,
+				     sizeof(img_stat_log));
+			s_append(img_stat_log, &n, "x", sizeof(img_stat_log));
+			s_append_dec(img_stat_log, &n, bi->img.h,
+				     sizeof(img_stat_log));
+			s_append(img_stat_log, &n, " a", sizeof(img_stat_log));
+			s_append_dec(img_stat_log, &n,
+				     bi->img.alpha ? 1u : 0u,
+				     sizeof(img_stat_log));
+			s_append(img_stat_log, &n, "\n", sizeof(img_stat_log));
+			img_stat_log_len = n;
+		}
+	}
 }
 
 /* Harvest one completed worker.  Returns 1 when a job was finished. */
@@ -4123,24 +4597,149 @@ static int preload_finish_worker(struct fetch_worker *w)
 {
 	char err[64];
 	int rv, tr = 0;
+	unsigned int t0, io_ms;
+	int before;
+	int used_px = 0;
 
 	rv = fetch_worker_poll(w, err, sizeof(err));
 	if (rv < 0) {
+		/* A helper from an older pack does not understand the image
+		 * decode request; retry once without it and decode in-process. */
+		if (w->image_job && w->dec_w && !w->dec_retried &&
+		    fetch_worker_submit_req(w, w->url, BR_IMG_FILE_MAX,
+					    0, 0, 0, 0, w->node, w->bg,
+					    0, 0, err, sizeof(err)) == 0) {
+			w->image_job = 1;
+			w->dec_retried = 1;
+			w->deadline = u_ticks_ms() + BR_IMG_JOB_TIMEOUT_MS;
+			return 0;
+		}
 		preload_job_error(w);
+		if (img_stat_log_len + 64 < sizeof(img_stat_log)) {
+			unsigned int n = img_stat_log_len;
+			char u[48];
+
+			s_copy(u, w->url, sizeof(u));
+			s_append(img_stat_log, &n, u, sizeof(img_stat_log));
+			s_append(img_stat_log, &n, " error\n",
+				 sizeof(img_stat_log));
+			img_stat_log_len = n;
+		}
+		img_stat_n++;
 		fetch_worker_release(w);
 		return 1;
 	}
 	if (rv == 0)
 		return 0;
 
-	rv = fetch_worker_read_body(w, image_file_buf, BR_IMG_FILE_MAX,
-				    image_comp_buf, BR_IMG_FILE_MAX,
-				    &tr, err, sizeof(err));
-	if (rv >= 0)
-		preload_decode(w->node, w->bg, image_file_buf,
-			       (unsigned int)rv, w->url);
-	else
-		preload_job_error(w);
+	t0 = u_ticks_ms();
+	rv = -1;
+	before = image_count;
+	if (w->m.px_len && !w->m.dec_err && w->m.dw && w->m.dh &&
+	    w->m.px_len <= 8u * 1024u * 1024u) {
+		unsigned char *px = (unsigned char *)malloc(w->m.px_len);
+		int pr = -1;
+
+		if (px)
+			pr = u_syscall3(SYS_READ_FILE, (int)w->px, (int)px,
+					(int)w->m.px_len);
+		if (pr == (int)w->m.px_len) {
+			if (preload_store_helper(w->node, w->bg, px,
+						 w->m.px_len, w->m.dw,
+						 w->m.dh, (int)w->m.alpha,
+						 w->m.nw, w->m.nh,
+						 w->url) == 0) {
+				rv = (int)w->m.len;
+				img_last_dec_ms = w->m.dec_ms;
+				img_last_scale_ms = 0;
+				used_px = 1;
+			} else {
+				px = 0;     /* the helper freed it */
+			}
+		}
+		if (px && !(pr == (int)w->m.px_len))
+			free(px);
+	}
+	io_ms = u_ticks_ms() - t0;
+	if (rv < 0) {
+		t0 = u_ticks_ms();
+		rv = fetch_worker_read_body(w, image_file_buf, BR_IMG_FILE_MAX,
+					    image_comp_buf, BR_IMG_FILE_MAX,
+					    &tr, err, sizeof(err));
+		io_ms += u_ticks_ms() - t0;
+		before = image_count;
+		if (rv >= 0)
+			preload_decode(w->node, w->bg, image_file_buf,
+				       (unsigned int)rv, w->url);
+		else
+			preload_job_error(w);
+	}
+
+	img_stat_n++;
+	img_stat_net += w->m.total_ms;
+	img_stat_open += w->m.open_ms;
+	img_stat_first += w->m.first_ms;
+	img_stat_io += io_ms;
+	img_stat_bytes += rv > 0 ? (unsigned int)rv : 0;
+	img_stat_dec += w->m.dec_ms;
+	if (rv >= 0 && !used_px) {
+		img_stat_dec += img_last_dec_ms;
+		img_stat_scale += img_last_scale_ms;
+	}
+	if (img_stat_log_len + 160 < sizeof(img_stat_log)) {
+		unsigned int n = img_stat_log_len;
+		char u[48];
+
+		s_copy(u, w->url, sizeof(u));
+		s_append(img_stat_log, &n, u, sizeof(img_stat_log));
+		s_append(img_stat_log, &n, " ", sizeof(img_stat_log));
+		s_append_dec(img_stat_log, &n,
+			     rv > 0 ? (unsigned int)rv : 0,
+			     sizeof(img_stat_log));
+		s_append(img_stat_log, &n, " ", sizeof(img_stat_log));
+		s_append_dec(img_stat_log, &n, w->m.open_ms,
+			     sizeof(img_stat_log));
+		s_append(img_stat_log, &n, " ", sizeof(img_stat_log));
+		s_append_dec(img_stat_log, &n, w->m.first_ms,
+			     sizeof(img_stat_log));
+		s_append(img_stat_log, &n, " ", sizeof(img_stat_log));
+		s_append_dec(img_stat_log, &n, w->m.total_ms,
+			     sizeof(img_stat_log));
+		s_append(img_stat_log, &n, " ", sizeof(img_stat_log));
+		s_append_dec(img_stat_log, &n, io_ms, sizeof(img_stat_log));
+		s_append(img_stat_log, &n, " ", sizeof(img_stat_log));
+		s_append_dec(img_stat_log, &n,
+			     rv >= 0 ? img_last_dec_ms : 0,
+			     sizeof(img_stat_log));
+		s_append(img_stat_log, &n, " ", sizeof(img_stat_log));
+		s_append_dec(img_stat_log, &n,
+			     rv >= 0 ? img_last_scale_ms : 0,
+			     sizeof(img_stat_log));
+		if (image_count > before) {
+			struct br_image *bi = &images[image_count - 1];
+
+			s_append(img_stat_log, &n, " ", sizeof(img_stat_log));
+			s_append_dec(img_stat_log, &n,
+				     (unsigned int)bi->native_w,
+				     sizeof(img_stat_log));
+			s_append(img_stat_log, &n, "x", sizeof(img_stat_log));
+			s_append_dec(img_stat_log, &n,
+				     (unsigned int)bi->native_h,
+				     sizeof(img_stat_log));
+			s_append(img_stat_log, &n, " ", sizeof(img_stat_log));
+			s_append_dec(img_stat_log, &n, bi->img.w,
+				     sizeof(img_stat_log));
+			s_append(img_stat_log, &n, "x", sizeof(img_stat_log));
+			s_append_dec(img_stat_log, &n, bi->img.h,
+				     sizeof(img_stat_log));
+			s_append(img_stat_log, &n, " a", sizeof(img_stat_log));
+			s_append_dec(img_stat_log, &n,
+				     bi->img.alpha ? 1u : 0u,
+				     sizeof(img_stat_log));
+		}
+		s_append(img_stat_log, &n, "\n", sizeof(img_stat_log));
+		img_stat_log_len = n;
+	}
 	fetch_worker_release(w);
 	return 1;
 }
@@ -4202,16 +4801,23 @@ static int preload_fill_jobs(void)
 						if (url[0] == '/') {
 							unsigned char *data = 0;
 							unsigned int len = 0;
+							unsigned int t0;
+							int before;
 
 							preload_node = i + 1;
+							before = image_count;
+							t0 = u_ticks_ms();
 							if (fetch_image(url,
 									BR_IMG_FILE_MAX,
 									&data, &len,
 									err,
-									sizeof(err)) == 0)
+									sizeof(err)) == 0) {
 								preload_decode(i, 1, data, len, 0);
-							else
+								img_stat_local(before, len,
+									u_ticks_ms() - t0);
+							} else {
 								nd->bg_img_index = -2;
+							}
 							continue;
 						}
 						w = fetch_worker_alloc();
@@ -4285,20 +4891,26 @@ static int preload_fill_jobs(void)
 				nd->img_index = (short)k;
 				layout_valid = 0;
 				preload_node = i + 1;
-				ngui_invalidate(&ui);
+				image_repaint();
 				continue;
 			}
 		}
 		if (url[0] == '/') {
 			unsigned char *data = 0;
 			unsigned int len = 0;
+			unsigned int t0;
+			int before;
 
 			preload_node = i + 1;
+			before = image_count;
+			t0 = u_ticks_ms();
 			if (fetch_image(url, BR_IMG_FILE_MAX, &data, &len,
-					err, sizeof(err)) == 0)
+					err, sizeof(err)) == 0) {
 				preload_decode(i, 0, data, len, url);
-			else
+				img_stat_local(before, len, u_ticks_ms() - t0);
+			} else {
 				nd->img_index = -2;
+			}
 			continue;
 		}
 
@@ -4315,13 +4927,24 @@ static int preload_fill_jobs(void)
 				     (unsigned int)preload_loaded + 1,
 				     sizeof(msg));
 			s_append(msg, &n, "...", sizeof(msg));
-			set_status(msg, 0, 0);
+			set_status_quiet(msg);
+			image_repaint();
 		}
-		if (fetch_worker_submit(w, url, BR_IMG_FILE_MAX, 0, 0, i, 0,
-					err, sizeof(err)) != 0) {
-			nd->img_index = -2;
-			fetch_worker_release(w);
-			continue;
+		{
+			int fit_w = 0, fit_h = 0;
+
+			image_fit_size(i, &fit_w, &fit_h);
+			if (!fit_w)
+				fit_w = BR_IMG_LAYOUT_W;
+			if (fetch_worker_submit_image(w, url, BR_IMG_FILE_MAX,
+						      i, 0,
+						      (unsigned int)fit_w,
+						      (unsigned int)fit_h,
+						      err, sizeof(err)) != 0) {
+				nd->img_index = -2;
+				fetch_worker_release(w);
+				continue;
+			}
 		}
 		w->image_job = 1;
 		w->deadline = u_ticks_ms() + BR_IMG_JOB_TIMEOUT_MS;
@@ -4331,9 +4954,87 @@ static int preload_fill_jobs(void)
 	return started;
 }
 
+/* Report where the image batch spent its time: status bar for the headline,
+ * /share/IMGSTAT for the per-image breakdown (cat it from a terminal). */
+static void img_stats_report(void)
+{
+	char msg[80];
+	static char out[BR_IMG_STAT_LOG + 512];
+	unsigned int n = 0, o = 0;
+
+	if (!img_stat_n)
+		return;
+	img_stat_wall = img_stat_start ?
+		u_ticks_ms() - img_stat_start : 1;
+	if (!img_stat_wall)
+		img_stat_wall = 1;
+	/* Compact on-screen form; /share/IMGSTAT has the full breakdown. */
+	s_append(msg, &n, "img ", sizeof(msg));
+	s_append_dec(msg, &n, (unsigned int)img_stat_n, sizeof(msg));
+	s_append(msg, &n, " ", sizeof(msg));
+	s_append_dec(msg, &n, img_stat_wall, sizeof(msg));
+	s_append(msg, &n, "ms net ", sizeof(msg));
+	s_append_dec(msg, &n, img_stat_net, sizeof(msg));
+	s_append(msg, &n, " dec ", sizeof(msg));
+	s_append_dec(msg, &n, img_stat_dec, sizeof(msg));
+	s_append(msg, &n, " sc ", sizeof(msg));
+	s_append_dec(msg, &n, img_stat_scale, sizeof(msg));
+	s_append(msg, &n, " paint ", sizeof(msg));
+	s_append_dec(msg, &n, img_stat_paint, sizeof(msg));
+	/* Keep the page's phase breakdown and append the image summary when
+	 * it fits; never hide a JS error or a truncation notice. */
+	if (!post_status_error && !contains_ci(post_status_text, "truncated")) {
+		unsigned int plen = s_len(post_status_text);
+
+		if (!plen) {
+			s_copy(post_status_text, msg, sizeof(post_status_text));
+		} else if (plen + s_len(msg) + 4 < sizeof(post_status_text)) {
+			unsigned int pn = plen;
+
+			s_append(post_status_text, &pn, " | ",
+				 sizeof(post_status_text));
+			s_append(post_status_text, &pn, msg,
+				 sizeof(post_status_text));
+		} else {
+			s_copy(post_status_text, msg, sizeof(post_status_text));
+		}
+		post_status_ttl = 12000;
+	}
+
+	s_append(out, &o, "browser image stats\n", sizeof(out));
+	s_append(out, &o, "n=", sizeof(out));
+	s_append_dec(out, &o, (unsigned int)img_stat_n, sizeof(out));
+	s_append(out, &o, " wall=", sizeof(out));
+	s_append_dec(out, &o, img_stat_wall, sizeof(out));
+	s_append(out, &o, " net=", sizeof(out));
+	s_append_dec(out, &o, img_stat_net, sizeof(out));
+	s_append(out, &o, " open=", sizeof(out));
+	s_append_dec(out, &o, img_stat_open, sizeof(out));
+	s_append(out, &o, " first=", sizeof(out));
+	s_append_dec(out, &o, img_stat_first, sizeof(out));
+	s_append(out, &o, " io=", sizeof(out));
+	s_append_dec(out, &o, img_stat_io, sizeof(out));
+	s_append(out, &o, " dec=", sizeof(out));
+	s_append_dec(out, &o, img_stat_dec, sizeof(out));
+	s_append(out, &o, " scale=", sizeof(out));
+	s_append_dec(out, &o, img_stat_scale, sizeof(out));
+	s_append(out, &o, " paint=", sizeof(out));
+	s_append_dec(out, &o, img_stat_paint, sizeof(out));
+	s_append(out, &o, " reflow=", sizeof(out));
+	s_append_dec(out, &o, img_stat_reflow, sizeof(out));
+	s_append(out, &o, " bytes=", sizeof(out));
+	s_append_dec(out, &o, img_stat_bytes, sizeof(out));
+	s_append(out, &o, "\nurl bytes open first total io dec scale native bitmap\n",
+		 sizeof(out));
+	s_append(out, &o, img_stat_log, sizeof(out));
+	u_syscall3(SYS_WRITE_FILE, (int)"/share/IMGSTAT", (int)out,
+		   (int)s_len(out));
+}
+
 static void preload_step(void)
 {
 	int i;
+	unsigned int t0;
 
 	if (!preload_active)
 		return;
@@ -4346,16 +5047,18 @@ static void preload_step(void)
 
 	preload_fill_jobs();
 
-	/* Decode at most one completed image per main-loop pass.  A full-size
-	 * JPEG decode blocks this single-threaded UI for a long time, and
-	 * harvesting a batch back-to-back starved the TCP pump (and therefore
-	 * every other image download) on slow CPUs: requests looked stuck
-	 * while four decodes ran in a row. */
+	/* Decode completed images in a short batch instead of one per pass.
+	 * A pass used to decode one image and then sleep 10 ms, so a page of
+	 * small icons trickled in at the decode rate.  The budget keeps a
+	 * single huge JPEG from monopolising the UI while small images
+	 * finish together. */
+	t0 = u_ticks_ms();
 	for (i = 0; i < FETCH_WORKERS; i++) {
 		if (!fetch_workers[i].busy)
 			continue;
-		if (preload_finish_worker(&fetch_workers[i]))
-			return;
+		if (preload_finish_worker(&fetch_workers[i]) &&
+		    u_ticks_ms() - t0 >= BR_IMG_DECODE_BUDGET_MS)
+			break;
 	}
 
 	if (preload_active && preload_node >= doc.nnode &&
@@ -4368,6 +5071,11 @@ static void preload_step(void)
 		/* Keep the now idle helpers and their connections; a later
 		 * navigation reuses them.  They exit after ten idle seconds,
 		 * and losing window focus stops them at once. */
+		if (img_repaint_pending) {
+			img_repaint_pending = 0;
+			ngui_invalidate(&ui);
+		}
+		img_stats_report();
 		set_status(post_status_text, post_status_error, post_status_ttl);
 		ngui_invalidate(&ui);
 	}
@@ -5404,19 +6112,24 @@ static void draw_bg_image(struct lay *l, struct ngui_rect box,
 	b.clip_y = cy1;
 	b.clip_w = cx2 - cx1;
 	b.clip_h = cy2 - cy1;
-	b.scale = scale;
 	b.bg = ui.theme.bg;
 	b.bg2 = ui.theme.bg;
-	b.flags = IMG_BLIT_OVER_DST;
+	b.dst_a = 0;
 
 	{
-		int row_x = x;
+		struct img_image *src = image_display_get(bi, tw, th);
+		int row_x;
 
+		if (!src)
+			src = &bi->img;
+		b.scale = ((unsigned int)tw << 16) / src->w;
+		b.flags = src->alpha ? IMG_BLIT_OVER_DST : 0;
+		row_x = x;
 		for (;;) {
 			for (;;) {
 				b.x = x;
 				b.y = y;
-				img_draw(&bi->img, &b);
+				img_draw(src, &b);
 				if (!rep_x || ++tiles > 512)
 					break;
 				x += tw;
@@ -5644,7 +6357,12 @@ static void flush_line(struct lay *l)
 						r->origin_y, r->origin_x_kind,
 						r->origin_y_kind);
 				} else if (bi->state == 1) {
+					struct img_image *src =
+						image_display_get(bi, r->iw, r->ih);
 					struct img_blit b;
+
+					if (!src)
+						src = &bi->img;
 					b.dst = l->ui->px;
 					b.dst_w = l->ui->w;
 					b.dst_h = l->ui->h;
@@ -5655,11 +6373,13 @@ static void flush_line(struct lay *l)
 					b.x = x;
 					b.y = ry;
 					b.scale = ((unsigned int)r->iw << 16) /
-						  bi->img.w;
+						  src->w;
 					b.bg = ui.theme.bg;
 					b.bg2 = ui.theme.bg;
-					b.flags = IMG_BLIT_OVER_DST;
-					img_draw(&bi->img, &b);
+					b.dst_a = 0;
+					b.flags = src->alpha ?
+						IMG_BLIT_OVER_DST : 0;
+					img_draw(src, &b);
 				}
 			} else {
 				const char *s = r->has_lit ? r->lit :
@@ -7436,8 +8156,11 @@ static void draw_image_block(struct lay *l, unsigned int node, int x, int y,
 	int idx = doc.nodes[node].img_index;
 
 	if (idx >= 0 && idx < image_count && images[idx].state == 1) {
+		struct img_image *src = image_display_get(&images[idx], dw, dh);
 		struct img_blit b;
 
+		if (!src)
+			src = &images[idx].img;
 		b.dst = l->ui->px;
 		b.dst_w = l->ui->w;
 		b.dst_h = l->ui->h;
@@ -7447,11 +8170,14 @@ static void draw_image_block(struct lay *l, unsigned int node, int x, int y,
 		b.clip_h = page_rect.h;
 		b.x = x;
 		b.y = y;
-		b.scale = ((unsigned int)dw << 16) / images[idx].img.w;
+		b.scale = ((unsigned int)dw << 16) / src->w;
 		b.bg = ui.theme.bg;
 		b.bg2 = ui.theme.bg;
-		b.flags = IMG_BLIT_OVER_DST;
-		img_draw(&images[idx].img, &b);
+		b.dst_a = 0;
+		/* OVER_DST is only needed for an alpha source; an opaque one can
+		 * take img_draw's 1:1 copy path. */
+		b.flags = src->alpha ? IMG_BLIT_OVER_DST : 0;
+		img_draw(src, &b);
 	} else if (l->draw) {
 		ngui_fill_rect(l->ui, (struct ngui_rect){x, y, dw, dh},
 			       0xD69A);
@@ -10187,6 +10913,7 @@ static void draw_page(struct ngui_rect page)
 	unsigned short *saved_px;
 	unsigned short page_bg = ui.theme.bg;
 	int saved_w, saved_h, use_buf;
+	unsigned int t0 = u_ticks_ms();
 
 	page_rect = page;
 	{
@@ -10217,6 +10944,8 @@ static void draw_page(struct ngui_rect page)
 	    page_cache_x == page.x && page_cache_y == page.y &&
 	    page_cache_w == page.w && page_cache_h == page.h) {
 		blit_page(page, page_backbuf, pagebuf_w);
+		if (img_stat_n)
+			img_stat_paint += u_ticks_ms() - t0;
 		return;
 	}
 	ngui_fill_rect(&ui, page, page_bg);
@@ -10250,8 +10979,12 @@ static void draw_page(struct ngui_rect page)
 	right = page.x + page.w - 16;
 	if (!layout_valid || left != layout_left || right != layout_right ||
 	    layout_nnode != doc.nnode) {
+		unsigned int tm = u_ticks_ms();
+
 		layout_view_h = page.h - 8;
 		layout_content_h = measure_page(left, right);
+		if (img_stat_n)
+			img_stat_reflow += u_ticks_ms() - tm;
 		layout_valid = 1;
 		layout_left = left;
 		layout_right = right;
@@ -10265,6 +10998,7 @@ static void draw_page(struct ngui_rect page)
 	ch = layout_content_h;
 	page_scroll.content_h = ch;
 	page_scroll.view_h = page.h;
+	t0 = u_ticks_ms();
 	ngui_scroll_begin(&ui, page, &page_scroll);
 	ngui_scroll_wheel(&ui, page, &page_scroll);
 	render_page(left, right, page.y + 4 - page_scroll.offset);
@@ -10291,6 +11025,8 @@ static void draw_page(struct ngui_rect page)
 	} else {
 		page_cache_valid = 0;
 	}
+	if (img_stat_n)
+		img_stat_paint += u_ticks_ms() - t0;
 }
 
 static void draw_status(struct ngui_rect r)

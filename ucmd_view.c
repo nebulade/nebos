@@ -467,7 +467,7 @@ void _start(const char *arg)
 {
 	struct img_info info;
 	struct win_info wi;
-	struct img_options opt;
+	struct img_options opt = {0};
 	struct sys_stat st;
 	unsigned int n, fcap, est;
 	int r;

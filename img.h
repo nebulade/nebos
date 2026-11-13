@@ -50,6 +50,10 @@ struct img_info {
 struct img_options {
 	/* 0 = no additional limit beyond the arena / sanity checks. */
 	unsigned int max_pixels;
+	/* Optional output bounds.  The JPEG decoder picks a reduced IDCT
+	 * scale when it can (1/2, 1/4, 1/8); other decoders ignore these and
+	 * are scaled by the caller.  0 = unbounded. */
+	unsigned int max_w, max_h;
 };
 
 struct img_mem {

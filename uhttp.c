@@ -4,6 +4,8 @@
 #include "uhttp.h"
 #include "tls.h"
 
+#include <string.h>
+
 /* ---- tiny string helpers ---- */
 
 static unsigned int s_len(const char *s)
@@ -930,7 +932,6 @@ int uhttp_read(struct uhttp *h, void *vbuf, unsigned int max,
 {
 	unsigned char *out = (unsigned char *)vbuf;
 	unsigned int n = 0;
-	int c;
 
 	if (h->error)
 		return h->error;
@@ -987,17 +988,31 @@ int uhttp_read(struct uhttp *h, void *vbuf, unsigned int max,
 					h->chunk_state = 1;
 				}
 			} else if (h->chunk_state == 1) {
-				c = reader_getc(h, timeout_ms);
-				if (c < 0) {
-					if (h->eof)
-						h->peer_close = 1;
-					if (n)
-						break;
-					return h->error ? h->error : 0;
+				unsigned int avail, want;
+
+				if (h->pos >= h->len) {
+					if (!reader_fill(h, timeout_ms)) {
+						if (h->eof)
+							h->peer_close = 1;
+						if (n)
+							break;
+						return h->error ? h->error : 0;
+					}
 				}
-				out[n++] = (unsigned char)c;
-				h->body_read++;
-				if (--h->chunk_left == 0)
+				avail = h->len - h->pos;
+				want = max - n;
+				if (want > h->chunk_left)
+					want = h->chunk_left;
+				if (want > avail)
+					want = avail;
+				if (!want)
+					continue;
+				memcpy(out + n, h->buf + h->pos, want);
+				h->pos += want;
+				n += want;
+				h->body_read += want;
+				h->chunk_left -= want;
+				if (h->chunk_left == 0)
 					h->chunk_state = 2;
 			} else if (h->chunk_state == 2) {
 				(void)reader_getc(h, timeout_ms); /* CR */
@@ -1015,21 +1030,39 @@ int uhttp_read(struct uhttp *h, void *vbuf, unsigned int max,
 				}
 			}
 		} else {
+			unsigned int avail, want;
+
 			if (h->resp.have_length &&
 			    h->body_read >= h->resp.content_length) {
 				h->eof = 1;
 				break;
 			}
-			c = reader_getc(h, timeout_ms);
-			if (c < 0) {
-				if (h->eof)
-					h->peer_close = 1;
-				if (n)
-					break;
-				return h->error ? h->error : 0;
+			if (h->pos >= h->len) {
+				if (!reader_fill(h, timeout_ms)) {
+					if (h->eof)
+						h->peer_close = 1;
+					if (n)
+						break;
+					return h->error ? h->error : 0;
+				}
 			}
-			out[n++] = (unsigned char)c;
-			h->body_read++;
+			avail = h->len - h->pos;
+			want = max - n;
+			if (h->resp.have_length) {
+				unsigned int left = h->resp.content_length -
+						    h->body_read;
+
+				if (want > left)
+					want = left;
+			}
+			if (want > avail)
+				want = avail;
+			if (!want)
+				continue;
+			memcpy(out + n, h->buf + h->pos, want);
+			h->pos += want;
+			n += want;
+			h->body_read += want;
 		}
 	}
 	return (int)n;

@@ -1127,7 +1127,7 @@ static void draw_wifi_list(struct ngui_rect area, int *y)
 
 	for (i = 0; i < nbss; i++) {
 		struct sys_wifi_bss *b = &bss[i];
-		struct ngui_rect r = { area.x, *y, area.w - 18, WIFI_ROW_H };
+		struct ngui_rect r = { area.x, *y, area.w, WIFI_ROW_H };
 
 		if (r.y + r.h > area.y && r.y < area.y + area.h) {
 			ssid_name(b, ssid);
@@ -1344,10 +1344,10 @@ static void draw_tiles(struct ngui_rect area, int *yy)
 	n++;
 
 	nrows = (n + 1) / 2;
-	colw = (area.w - 18 - MENU_GAP) / 2;
+	colw = (area.w - MENU_GAP) / 2;
 	for (i = 0; i < n; i++) {
 		int col = i & 1;
-		int w = (i + 1 < n) ? colw : (col == 0 ? area.w - 18 :
+		int w = (i + 1 < n) ? colw : (col == 0 ? area.w :
 					      colw);
 		struct ngui_rect r = {
 			area.x + col * (colw + MENU_GAP),
@@ -1397,11 +1397,11 @@ static void draw_network_section(struct ngui_rect area, int *yy)
 	struct ngui_rect r;
 	int i, shown = 0, more, n, y = *yy;
 
-	r = (struct ngui_rect){ area.x, y, area.w - 18, SECTION_H };
+	r = (struct ngui_rect){ area.x, y, area.w, SECTION_H };
 	ngui_section(&ui, r, "Network", 0, 0);
 	y += SECTION_H;
 
-	r = (struct ngui_rect){ area.x, y, area.w - 18, 64 };
+	r = (struct ngui_rect){ area.x, y, area.w, 64 };
 	draw_status_card(r);
 	y += 64 + MENU_GAP;
 
@@ -1412,7 +1412,7 @@ static void draw_network_section(struct ngui_rect area, int *yy)
 	if (shown > 4)
 		shown = 4;
 
-	r = (struct ngui_rect){ area.x, y, area.w - 18, SECTION_H };
+	r = (struct ngui_rect){ area.x, y, area.w, SECTION_H };
 	if (ngui_section(&ui, r, "Devices", ID_REFRESH, "Refresh"))
 		actions |= ACT_REFRESH;
 	y += SECTION_H;
@@ -1421,7 +1421,7 @@ static void draw_network_section(struct ngui_rect area, int *yy)
 	for (i = 0; i < ndev && n < shown; i++) {
 		if (devs[i].kind == SYS_NETDEV_WIFI)
 			continue;
-		r = (struct ngui_rect){ area.x, y, area.w - 18, DEV_ROW_H };
+		r = (struct ngui_rect){ area.x, y, area.w, DEV_ROW_H };
 		if (r.y + r.h > area.y && r.y < area.y + area.h) {
 			row.title = devs[i].name;
 			row.subtitle = devs[i].chip;
@@ -1456,7 +1456,7 @@ static void draw_network_section(struct ngui_rect area, int *yy)
 	}
 
 	y += MENU_GAP;
-	r = (struct ngui_rect){ area.x, y, area.w - 18, SECTION_H };
+	r = (struct ngui_rect){ area.x, y, area.w, SECTION_H };
 	if (wifi_present && wst.state >= SYS_WIFI_ST_ASSOC) {
 		if (ngui_section(&ui, r, "Wi-Fi", ID_DISCONNECT,
 				 "Disconnect"))
@@ -1478,7 +1478,7 @@ static void draw_network_section(struct ngui_rect area, int *yy)
 		int di;
 
 		y += MENU_GAP;
-		r = (struct ngui_rect){ area.x, y, area.w - 18, SECTION_H };
+		r = (struct ngui_rect){ area.x, y, area.w, SECTION_H };
 		ngui_section(&ui, r, "Connection", 0, 0);
 		y += SECTION_H;
 		for (di = 0; di < 4; di++) {
@@ -1497,7 +1497,7 @@ static void draw_network_section(struct ngui_rect area, int *yy)
 				vp = put_mac(vp, net.mac);
 			*vp = '\0';
 
-			r = (struct ngui_rect){ area.x, y, area.w - 18, 30 };
+			r = (struct ngui_rect){ area.x, y, area.w, 30 };
 			if (r.y + r.h > area.y && r.y < area.y + area.h) {
 				row.title = labels[di];
 				row.subtitle = 0;
@@ -1514,7 +1514,7 @@ static void draw_network_section(struct ngui_rect area, int *yy)
 		char nbuf[12], *np = nbuf;
 
 		y += MENU_GAP;
-		r = (struct ngui_rect){ area.x, y, area.w - 18, SAVED_ROW_H };
+		r = (struct ngui_rect){ area.x, y, area.w, SAVED_ROW_H };
 		if (r.y + r.h > area.y && r.y < area.y + area.h) {
 			np = put_dec(np, (unsigned int)nsaved);
 			*np = '\0';
@@ -1555,11 +1555,11 @@ static void draw_power_section(struct ngui_rect area, int *yy)
 	struct ngui_rect r;
 	int i, y = *yy;
 
-	r = (struct ngui_rect){ area.x, y, area.w - 18, SECTION_H };
+	r = (struct ngui_rect){ area.x, y, area.w, SECTION_H };
 	ngui_section(&ui, r, "Power mode", 0, 0);
 	y += SECTION_H;
 	for (i = 0; i < 3; i++) {
-		r = (struct ngui_rect){ area.x, y, area.w - 18, 42 };
+		r = (struct ngui_rect){ area.x, y, area.w, 42 };
 		if (r.y + r.h > area.y && r.y < area.y + area.h) {
 			row.title = labels[i];
 			row.subtitle = subs[i];
@@ -1591,10 +1591,10 @@ static void date_field(struct ngui_rect area, int *yy, const char *label,
 	struct ngui_rect r;
 	int ev;
 
-	r = (struct ngui_rect){ area.x + 12, *yy, area.w - 42, 18 };
+	r = (struct ngui_rect){ area.x + 12, *yy, area.w - 24, 18 };
 	ngui_text(&ui, r.x, r.y, label, ui.theme.text_dim);
 	*yy += 18;
-	r = (struct ngui_rect){ area.x + 12, *yy, area.w - 42, 32 };
+	r = (struct ngui_rect){ area.x + 12, *yy, area.w - 24, 32 };
 	ev = ngui_text_input(&ui, id, r, in);
 	if (ev & NGUI_INPUT_SUBMIT)
 		actions |= id == ID_NTP_FIELD ? ACT_DATE_NTP : ACT_DATE_SET;
@@ -1611,7 +1611,7 @@ static void draw_date_section(struct ngui_rect area, int *yy)
 	char cur[64], *p;
 	int y = *yy;
 
-	r = (struct ngui_rect){ area.x, y, area.w - 18, SECTION_H };
+	r = (struct ngui_rect){ area.x, y, area.w, SECTION_H };
 	ngui_section(&ui, r, "Date & Time", 0, 0);
 	y += SECTION_H;
 
@@ -1924,7 +1924,7 @@ static void draw_saved(void)
 			row.x = list.x;
 			row.y = list.y - saved_scroll.offset +
 				i * SAVED_LIST_ROW_H;
-			row.w = list.w - 16;
+			row.w = list.w;
 			row.h = SAVED_LIST_ROW_H;
 			if (row.y + row.h <= list.y ||
 			    row.y >= list.y + list.h)
@@ -1999,6 +1999,8 @@ void _start(const char *arg)
 	view = VIEW_MAIN;
 	expanded = EXPAND_NONE;
 	main_scroll.offset = 0;
+	main_scroll.hide_bar = 1;
+	saved_scroll.hide_bar = 1;
 
 	load_devices();
 	load_status();

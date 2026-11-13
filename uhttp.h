@@ -18,7 +18,7 @@
 #define UHTTP_PATH_MAX       1024   /* path + query (OIDC URLs are long) */
 #define UHTTP_LOC_MAX        1280
 #define UHTTP_LINE_MAX       1536   /* Location / Set-Cookie header lines */
-#define UHTTP_READER_MAX     2048
+#define UHTTP_READER_MAX     16384
 #define UHTTP_REQ_MAX        4096   /* request line + headers */
 #define UHTTP_MAX_REDIRECTS  8
 #define UHTTP_IDLE_TIMEOUT_MS  10000

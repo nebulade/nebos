@@ -2222,7 +2222,9 @@ void ngui_scroll_begin(struct ngui *ui, struct ngui_rect r,
 	scroll_clamp(s);
 	if (!ui->buttons)
 		s->dragging = 0;
-	if (scrolls) {
+	if (s->hide_bar)
+		s->dragging = 0;
+	if (!s->hide_bar && scrolls) {
 		int th = scroll_thumb_h(&r, s);
 		int ty = scroll_thumb_y(&r, s);
 
@@ -2295,7 +2297,7 @@ void ngui_scroll_end(struct ngui *ui, struct ngui_rect r,
 		     struct ngui_scroll *s)
 {
 	ngui_pop_clip(ui);
-	if (!scrollable(s))
+	if (s->hide_bar || !scrollable(s))
 		return;
 	{
 		struct ngui_rect bar = rect_make(r.x + r.w - 15, r.y, 14, r.h);

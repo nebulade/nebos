@@ -98,6 +98,7 @@ struct ngui_scroll {
 	int view_h;
 	int dragging;
 	int drag_dy;
+	int hide_bar;                 /* wheel/keys only; draw no scrollbar */
 };
 
 struct ngui_slider {

@@ -94,9 +94,12 @@ void img_draw(const struct img_image *im, const struct img_blit *b)
 	if (lx >= rx || ty >= by)
 		return;
 
-	/* 1:1, opaque, neat copy. */
+	/* 1:1, opaque: a straight copy.  OVER_DST and CHECKER only describe
+	 * the colour behind transparent pixels, and an opaque source never
+	 * blends, so an image drawn over the page can still take this path
+	 * (the browser sets OVER_DST on every image). */
 	if (b->scale == 65536u && !im->alpha &&
-	    !(b->flags & (IMG_BLIT_CHECKER | IMG_BLIT_OVER_DST))) {
+	    !(b->flags & IMG_BLIT_SAVE_ALPHA)) {
 		for (y = ty; y < by; y++) {
 			int sy = y - b->y;
 			const unsigned short *src = im->px + (unsigned int)sy * im->w;
@@ -104,6 +107,68 @@ void img_draw(const struct img_image *im, const struct img_blit *b)
 
 			for (x = lx; x < rx; x++)
 				dst[x] = src[x - b->x];
+		}
+		return;
+	}
+
+	/* 1:1 with alpha: blend in RGB565 directly.  get_px() and blend()
+	 * expand every channel to 8 bits and divide by 255; this path only
+	 * needs one multiply-add per channel and is what transparent logos
+	 * and icons hit on every scroll/paint once the bitmap is cached at
+	 * the display size. */
+	if (b->scale == 65536u && im->alpha &&
+	    !(b->flags & IMG_BLIT_SAVE_ALPHA)) {
+		for (y = ty; y < by; y++) {
+			int sy = y - b->y;
+			const unsigned short *src = im->px +
+				(unsigned int)sy * im->w;
+			const unsigned char *sa = im->alpha +
+				(unsigned int)sy * im->w;
+			unsigned short *dst = b->dst +
+				(unsigned int)y * b->dst_w;
+
+			for (x = lx; x < rx; x++) {
+				unsigned int a = sa[x - b->x];
+				unsigned short s = src[x - b->x];
+				unsigned short d;
+
+				if (b->flags & IMG_BLIT_OVER_DST)
+					d = dst[x];
+				else if (b->flags & IMG_BLIT_CHECKER)
+					d = ((x >> 3) ^ (y >> 3)) & 1 ?
+						(unsigned short)b->bg2 :
+						(unsigned short)b->bg;
+				else
+					d = (unsigned short)b->bg;
+				if (a == 0) {
+					dst[x] = d;
+					continue;
+				}
+				if (a == 255) {
+					dst[x] = s;
+					continue;
+				}
+				{
+					unsigned int sr = (s >> 11) & 31;
+					unsigned int sg = (s >> 5) & 63;
+					unsigned int sb = s & 31;
+					unsigned int dr = (d >> 11) & 31;
+					unsigned int dg = (d >> 5) & 63;
+					unsigned int db = d & 31;
+					unsigned int r = (sr * a +
+							  dr * (255 - a) +
+							  127) / 255;
+					unsigned int g = (sg * a +
+							  dg * (255 - a) +
+							  127) / 255;
+					unsigned int bl = (sb * a +
+							   db * (255 - a) +
+							   127) / 255;
+
+					dst[x] = (unsigned short)((r << 11) |
+								  (g << 5) | bl);
+				}
+			}
 		}
 		return;
 	}

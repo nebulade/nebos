@@ -151,8 +151,11 @@ int img_decode(const void *data, unsigned int len,
 		r = IMG_ERR_UNSUPPORTED;
 		break;
 	}
-	if (r == 0 && (!out->px || out->w != info.width ||
-		       out->h != info.height))
+	if (r == 0 && (!out->px || out->w == 0 || out->h == 0))
+		return IMG_ERR_CORRUPT;
+	/* A decoder may legitimately return a reduced bitmap (the JPEG IDCT
+	 * scale); it must never be larger than the intrinsic size. */
+	if (r == 0 && (out->w > info.width || out->h > info.height))
 		return IMG_ERR_CORRUPT;
 	return r;
 }

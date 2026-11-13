@@ -64,7 +64,7 @@ static int test_lossless(const struct img_exp *e)
 	unsigned char *data = filebuf;
 	unsigned int n;
 	struct img_mem mem;
-	struct img_options opt;
+	struct img_options opt = {0};
 	struct img_info info;
 	struct img_image im;
 	int r;
@@ -161,7 +161,7 @@ static int test_jpeg(const char *name)
 	unsigned int n, rw, rh;
 	unsigned char *ref;
 	struct img_mem mem;
-	struct img_options opt;
+	struct img_options opt = {0};
 	struct img_info info;
 	struct img_image im;
 	int r, x, y;
@@ -224,12 +224,106 @@ static int test_jpeg(const char *name)
 	return 0;
 }
 
+static int test_jpeg_scaled(const char *name)
+{
+	char path[256];
+	unsigned int n, w, h;
+	unsigned short *full;
+	struct img_mem mem;
+	struct img_options opt = {0};
+	struct img_image im;
+	int r, div, x, y;
+
+	snprintf(path, sizeof(path), "testdata/images/%s", name);
+	if (read_file(path, filebuf, sizeof(filebuf), &n))
+		return 1;
+	img_mem_init(&mem, arena, sizeof(arena));
+	memset(&im, 0, sizeof(im));
+	if (img_decode(filebuf, n, &opt, &mem, &im) != 0)
+		return 1;
+	w = im.w;
+	h = im.h;
+	full = (unsigned short *)malloc((size_t)w * h * 2);
+	if (!full)
+		return 1;
+	memcpy(full, im.px, (size_t)w * h * 2);
+
+	for (div = 2; div <= 4; div *= 2) {
+		unsigned int ow = (w + div - 1) / div;
+		unsigned int oh = (h + div - 1) / div;
+		unsigned int mr = 0, mg = 0, mb = 0, mx = 0;
+		unsigned long long count = 0;
+
+		img_mem_init(&mem, arena, sizeof(arena));
+		opt.max_pixels = 0;
+		opt.max_w = w / div;
+		opt.max_h = h / div;
+		memset(&im, 0, sizeof(im));
+		r = img_decode(filebuf, n, &opt, &mem, &im);
+		if (r != 0 || im.w != ow || im.h != oh) {
+			printf("FAIL %s 1/%d: %s %ux%u (want %ux%u)\n",
+			       name, div, r ? img_error_string(r) : "size",
+			       im.w, im.h, ow, oh);
+			free(full);
+			return 1;
+		}
+		for (y = 0; y < (int)oh; y++) {
+			for (x = 0; x < (int)ow; x++) {
+				unsigned int sum[3] = {0, 0, 0};
+				unsigned int cnt = 0;
+				unsigned short p = im.px[y * im.w + x];
+				unsigned int sr = (p >> 11) & 31;
+				unsigned int sg = (p >> 5) & 63;
+				unsigned int sb = p & 31;
+				int dx, dy;
+
+				for (dy = 0; dy < div; dy++)
+					for (dx = 0; dx < div; dx++) {
+						unsigned int xx = x * div + dx;
+						unsigned int yy = y * div + dy;
+						unsigned short q;
+
+						if (xx >= w || yy >= h)
+							continue;
+						q = full[yy * w + xx];
+						sum[0] += (q >> 11) & 31;
+						sum[1] += (q >> 5) & 63;
+						sum[2] += q & 31;
+						cnt++;
+					}
+				{
+					unsigned int dr = (unsigned int)abs((int)sr - (int)(sum[0] / cnt));
+					unsigned int dg = (unsigned int)abs((int)sg - (int)(sum[1] / cnt));
+					unsigned int db = (unsigned int)abs((int)sb - (int)(sum[2] / cnt));
+
+					mr += dr; mg += dg; mb += db; count++;
+					if (dr > mx) mx = dr;
+					if (dg > mx) mx = dg;
+					if (db > mx) mx = db;
+				}
+			}
+		}
+		if (count) {
+			unsigned int mean = (mr + mg + mb) / (unsigned int)(count * 3);
+
+			if (mean > 3 || mx > 20) {
+				printf("FAIL %s 1/%d: mean %u max %u\n",
+				       name, div, mean, mx);
+				free(full);
+				return 1;
+			}
+		}
+	}
+	free(full);
+	return 0;
+}
+
 static void test_truncated(const char *name)
 {
 	char path[256];
 	unsigned int n, step, len;
 	struct img_mem mem;
-	struct img_options opt;
+	struct img_options opt = {0};
 	struct img_image im;
 	unsigned int i;
 
@@ -353,7 +447,7 @@ static int test_unsupported(void)
 {
 	unsigned int n;
 	struct img_mem mem;
-	struct img_options opt;
+	struct img_options opt = {0};
 	struct img_image im;
 
 	if (read_file("testdata/images/cmyk.jpg", filebuf, sizeof(filebuf), &n))
@@ -388,6 +482,24 @@ int main(void)
 			failures++;
 		test_truncated(img_jpeg[i]);
 	}
+	if (test_jpeg_scaled("j420.jpg"))
+		failures++;
+	if (test_jpeg_scaled("j422.jpg"))
+		failures++;
+	if (test_jpeg_scaled("j444.jpg"))
+		failures++;
+	if (test_jpeg_scaled("jgray.jpg"))
+		failures++;
+	if (test_jpeg_scaled("jrst.jpg"))
+		failures++;
+	if (test_jpeg_scaled("prog.jpg"))
+		failures++;
+	if (test_jpeg_scaled("progrst.jpg"))
+		failures++;
+	if (test_jpeg_scaled("prog444.jpg"))
+		failures++;
+	if (test_jpeg_scaled("prog422.jpg"))
+		failures++;
 	test_truncated("anim.gif");
 	if (failures) {
 		printf("%d image test(s) failed\n", failures);

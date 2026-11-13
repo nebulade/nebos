@@ -29,6 +29,17 @@ static const unsigned char zigzag[64] = {
 #define FIX_2_053119869  16819
 #define FIX_2_562915447  20995
 #define FIX_3_072711026  25172
+/* Scaled (4x4/2x2) IDCT constants, IJG/Loeffler. */
+#define FIX_0_211164243  1730
+#define FIX_0_509795579  4176
+#define FIX_0_601344887  4926
+#define FIX_0_720959822  5906
+#define FIX_0_850430095  6967
+#define FIX_1_061594337  8697
+#define FIX_1_272758580  10426
+#define FIX_1_451774981  11893
+#define FIX_2_172734803  17799
+#define FIX_3_624509785  29692
 
 static int descale(int x, int n)
 {
@@ -187,6 +198,199 @@ static void idct_block(const int *in, unsigned char *out)
 	}
 }
 
+#define SCALED_OUT(v, n) do { \
+	int _v = descale((v), (n)) + 128; \
+	if (_v < 0) _v = 0; \
+	if (_v > 255) _v = 255; \
+	*out++ = (unsigned char)_v; \
+} while (0)
+
+/* Reduced 4x4 output from the low-frequency coefficients.  This is the
+ * Loeffler/IGJ scaled IDCT: an 8-point column pass and a 4-point row pass,
+ * ignoring the coefficients the 4x4 output cannot represent.  It is the
+ * same result as decoding to 8x8 and box-filtering, at roughly a quarter
+ * of the work. */
+static void idct_block_4x4(const int *in, unsigned char *out)
+{
+	int ws[8 * 4];
+	int ctr;
+
+	for (ctr = 0; ctr < 8; ctr++) {
+		int *w = ws + ctr;
+
+		if (ctr == 4)
+			continue;
+		if (in[1 * 8 + ctr] == 0 && in[2 * 8 + ctr] == 0 &&
+		    in[3 * 8 + ctr] == 0 && in[5 * 8 + ctr] == 0 &&
+		    in[6 * 8 + ctr] == 0 && in[7 * 8 + ctr] == 0) {
+			int dc = in[ctr] << PASS1_BITS;
+
+			w[0 * 8] = w[1 * 8] = w[2 * 8] = w[3 * 8] = dc;
+			continue;
+		}
+		{
+			int tmp0, tmp2, tmp10, tmp12;
+			int z1, z2, z3, z4;
+
+			tmp0 = in[0 * 8 + ctr] << (CONST_BITS + 1);
+			z2 = in[2 * 8 + ctr];
+			z3 = in[6 * 8 + ctr];
+			tmp2 = z2 * FIX_1_847759065 +
+			       z3 * -FIX_0_765366865;
+			tmp10 = tmp0 + tmp2;
+			tmp12 = tmp0 - tmp2;
+
+			z1 = in[7 * 8 + ctr];
+			z2 = in[5 * 8 + ctr];
+			z3 = in[3 * 8 + ctr];
+			z4 = in[1 * 8 + ctr];
+			tmp0 = z1 * -FIX_0_211164243 +
+			       z2 * FIX_1_451774981 +
+			       z3 * -FIX_2_172734803 +
+			       z4 * FIX_1_061594337;
+			tmp2 = z1 * -FIX_0_509795579 +
+			       z2 * -FIX_0_601344887 +
+			       z3 * FIX_0_899976223 +
+			       z4 * FIX_2_562915447;
+
+			w[0 * 8] = descale(tmp10 + tmp2,
+					   CONST_BITS - PASS1_BITS + 1);
+			w[3 * 8] = descale(tmp10 - tmp2,
+					   CONST_BITS - PASS1_BITS + 1);
+			w[1 * 8] = descale(tmp12 + tmp0,
+					   CONST_BITS - PASS1_BITS + 1);
+			w[2 * 8] = descale(tmp12 - tmp0,
+					   CONST_BITS - PASS1_BITS + 1);
+		}
+	}
+
+	for (ctr = 0; ctr < 4; ctr++) {
+		int *w = ws + ctr * 8;
+
+		if (w[1] == 0 && w[2] == 0 && w[3] == 0 &&
+		    w[5] == 0 && w[6] == 0 && w[7] == 0) {
+			int dc = descale(w[0], PASS1_BITS + 3) + 128;
+
+			if (dc < 0) dc = 0;
+			if (dc > 255) dc = 255;
+			out[0] = out[1] = out[2] = out[3] = (unsigned char)dc;
+			out += 4;
+			continue;
+		}
+		{
+			int tmp0, tmp2, tmp10, tmp12;
+			int z1, z2, z3, z4;
+
+			tmp0 = w[0] << (CONST_BITS + 1);
+			tmp2 = w[2] * FIX_1_847759065 +
+			       w[6] * -FIX_0_765366865;
+			tmp10 = tmp0 + tmp2;
+			tmp12 = tmp0 - tmp2;
+
+			z1 = w[7];
+			z2 = w[5];
+			z3 = w[3];
+			z4 = w[1];
+			tmp0 = z1 * -FIX_0_211164243 +
+			       z2 * FIX_1_451774981 +
+			       z3 * -FIX_2_172734803 +
+			       z4 * FIX_1_061594337;
+			tmp2 = z1 * -FIX_0_509795579 +
+			       z2 * -FIX_0_601344887 +
+			       z3 * FIX_0_899976223 +
+			       z4 * FIX_2_562915447;
+
+			SCALED_OUT(tmp10 + tmp2,
+				   CONST_BITS + PASS1_BITS + 3 + 1);
+			SCALED_OUT(tmp12 + tmp0,
+				   CONST_BITS + PASS1_BITS + 3 + 1);
+			SCALED_OUT(tmp12 - tmp0,
+				   CONST_BITS + PASS1_BITS + 3 + 1);
+			SCALED_OUT(tmp10 - tmp2,
+				   CONST_BITS + PASS1_BITS + 3 + 1);
+		}
+	}
+}
+
+/* 2x2 output (1/4 scale). */
+static void idct_block_2x2(const int *in, unsigned char *out)
+{
+	int ws[8 * 2];
+	int ctr;
+
+	for (ctr = 0; ctr < 8; ctr++) {
+		int *w = ws + ctr;
+		int tmp0, tmp10;
+
+		if (ctr == 2 || ctr == 4 || ctr == 6)
+			continue;
+		if (in[1 * 8 + ctr] == 0 && in[3 * 8 + ctr] == 0 &&
+		    in[5 * 8 + ctr] == 0 && in[7 * 8 + ctr] == 0) {
+			int dc = in[ctr] << PASS1_BITS;
+
+			w[0] = w[8] = dc;
+			continue;
+		}
+		tmp10 = in[0 * 8 + ctr] << (CONST_BITS + 2);
+		tmp0 = in[7 * 8 + ctr] * -FIX_0_720959822 +
+		       in[5 * 8 + ctr] * FIX_0_850430095 +
+		       in[3 * 8 + ctr] * -FIX_1_272758580 +
+		       in[1 * 8 + ctr] * FIX_3_624509785;
+		w[0] = descale(tmp10 + tmp0, CONST_BITS - PASS1_BITS + 2);
+		w[8] = descale(tmp10 - tmp0, CONST_BITS - PASS1_BITS + 2);
+	}
+
+	for (ctr = 0; ctr < 2; ctr++) {
+		int *w = ws + ctr * 8;
+
+		if (w[1] == 0 && w[3] == 0 && w[5] == 0 && w[7] == 0) {
+			int dc = descale(w[0], PASS1_BITS + 3) + 128;
+
+			if (dc < 0) dc = 0;
+			if (dc > 255) dc = 255;
+			out[0] = out[1] = (unsigned char)dc;
+			out += 2;
+			continue;
+		}
+		{
+			int tmp0, tmp10;
+
+			tmp10 = w[0] << (CONST_BITS + 2);
+			tmp0 = w[7] * -FIX_0_720959822 +
+			       w[5] * FIX_0_850430095 +
+			       w[3] * -FIX_1_272758580 +
+			       w[1] * FIX_3_624509785;
+			SCALED_OUT(tmp10 + tmp0,
+				   CONST_BITS + PASS1_BITS + 3 + 2);
+			SCALED_OUT(tmp10 - tmp0,
+				   CONST_BITS + PASS1_BITS + 3 + 2);
+		}
+	}
+}
+
+/* 1x1 output (1/8 scale): just the DC average. */
+static void idct_block_1x1(const int *in, unsigned char *out)
+{
+	int dc = descale(in[0], 3) + 128;
+
+	if (dc < 0) dc = 0;
+	if (dc > 255) dc = 255;
+	out[0] = (unsigned char)dc;
+}
+
+static void idct_block_out(unsigned int scale, const int *blk,
+			   unsigned char *p)
+{
+	if (scale == 1)
+		idct_block(blk, p);
+	else if (scale == 2)
+		idct_block_4x4(blk, p);
+	else if (scale == 4)
+		idct_block_2x2(blk, p);
+	else
+		idct_block_1x1(blk, p);
+}
+
 struct jpeg_huff {
 	unsigned char bits[17];
 	unsigned char vals[256];
@@ -211,7 +415,10 @@ struct jpeg {
 	const unsigned char *d;
 	unsigned int n, pos;
 	unsigned int w, h;        /* raw dimensions */
+	unsigned int sw, sh;      /* raw dimensions after the IDCT scale */
 	unsigned int out_w, out_h;/* after EXIF orientation */
+	unsigned int scale;       /* 1, 2, 4 or 8: output is w/scale */
+	unsigned int want_w, want_h; /* caller's fit bounds, 0 = none */
 	unsigned int ncomp;
 	struct jpeg_comp comp[3];
 	unsigned int max_h, max_v;
@@ -719,17 +926,20 @@ static int jpeg_scan(struct jpeg *j, unsigned int ns, const unsigned int *sc,
 								int blk[64];
 								unsigned char p[64];
 								unsigned int xx, yy;
+								unsigned int s =
+									8 / j->scale;
 
 								if (jpeg_block(j, c, blk))
 									return -1;
-								idct_block(blk, p);
-								for (yy = 0; yy < 8; yy++)
-									for (xx = 0; xx < 8; xx++) {
-										unsigned int px = mx * c->h * 8 + bx * 8 + xx;
-										unsigned int py = my * c->v * 8 + by * 8 + yy;
+								idct_block_out(j->scale,
+									       blk, p);
+								for (yy = 0; yy < s; yy++)
+									for (xx = 0; xx < s; xx++) {
+										unsigned int px = mx * c->h * s + bx * s + xx;
+										unsigned int py = my * c->v * s + by * s + yy;
 
 										c->plane[py * c->pw + px] =
-											p[yy * 8 + xx];
+											p[yy * s + xx];
 									}
 							}
 						}
@@ -823,6 +1033,33 @@ static int jpeg_sof(struct jpeg *j, unsigned int marker, int *error)
 	}
 	j->mcus_x = (j->w + 8 * j->max_h - 1) / (8 * j->max_h);
 	j->mcus_y = (j->h + 8 * j->max_v - 1) / (8 * j->max_v);
+	{
+		unsigned int d = 1;
+
+		if (j->want_w || j->want_h) {
+			unsigned int dmax = 8;
+
+			if (j->want_w) {
+				unsigned int q = j->w / j->want_w;
+
+				if (q < dmax)
+					dmax = q;
+			}
+			if (j->want_h) {
+				unsigned int q = j->h / j->want_h;
+
+				if (q < dmax)
+					dmax = q;
+			}
+			if (dmax >= 8)
+				d = 8;
+			else if (dmax >= 4)
+				d = 4;
+			else if (dmax >= 2)
+				d = 2;
+		}
+		j->scale = d;
+	}
 	for (i = 0; i < j->ncomp; i++) {
 		j->comp[i].bw = j->mcus_x * j->comp[i].h;
 		j->comp[i].bh = j->mcus_y * j->comp[i].v;
@@ -830,14 +1067,16 @@ static int jpeg_sof(struct jpeg *j, unsigned int marker, int *error)
 				(8 * j->max_h);
 		j->comp[i].sh = (j->h * j->comp[i].v + 8 * j->max_v - 1) /
 				(8 * j->max_v);
-		j->comp[i].pw = j->comp[i].bw * 8;
-		j->comp[i].ph = j->comp[i].bh * 8;
+		j->comp[i].pw = j->comp[i].bw * (8 / j->scale);
+		j->comp[i].ph = j->comp[i].bh * (8 / j->scale);
 	}
-	j->out_w = j->w;
-	j->out_h = j->h;
+	j->sw = (j->w + j->scale - 1) / j->scale;
+	j->sh = (j->h + j->scale - 1) / j->scale;
+	j->out_w = j->sw;
+	j->out_h = j->sh;
 	if (j->orientation >= 5) {
-		j->out_w = j->h;
-		j->out_h = j->w;
+		j->out_w = j->sh;
+		j->out_h = j->sw;
 	}
 	return 0;
 }
@@ -879,6 +1118,7 @@ static void jpeg_reconstruct(struct jpeg *j)
 	for (ci = 0; ci < j->ncomp; ci++) {
 		struct jpeg_comp *c = &j->comp[ci];
 		const unsigned char *q = j->qt[c->tq];
+		unsigned int s = 8 / j->scale;
 
 		for (by = 0; by < c->bh; by++) {
 			for (bx = 0; bx < c->bw; bx++) {
@@ -889,12 +1129,12 @@ static void jpeg_reconstruct(struct jpeg *j)
 
 				for (k = 0; k < 64; k++)
 					blk[zigzag[k]] = (int)coef[k] * q[k];
-				idct_block(blk, p);
-				for (yy = 0; yy < 8; yy++)
-					for (xx = 0; xx < 8; xx++)
-						c->plane[(by * 8 + yy) * c->pw +
-							 bx * 8 + xx] =
-							p[yy * 8 + xx];
+				idct_block_out(j->scale, blk, p);
+				for (yy = 0; yy < s; yy++)
+					for (xx = 0; xx < s; xx++)
+						c->plane[(by * s + yy) * c->pw +
+							 bx * s + xx] =
+							p[yy * s + xx];
 			}
 		}
 	}
@@ -924,7 +1164,7 @@ static void jpeg_output(struct jpeg *j, struct img_image *out)
 		for (ox = 0; ox < j->out_w; ox++) {
 			unsigned int x, y, yy, r, g, b;
 
-			jpeg_map_pixel(j->orientation, ox, oy, j->w, j->h,
+			jpeg_map_pixel(j->orientation, ox, oy, j->sw, j->sh,
 				       &x, &y);
 			yy = j->comp[0].plane[y * j->comp[0].pw + x];
 			if (j->ncomp == 1) {
@@ -1131,6 +1371,8 @@ int img_decode_jpeg(const unsigned char *d, unsigned int n,
 	j->pos = 2;
 	j->rst_next = 0;
 	j->orientation = jpeg_exif_orientation(d, n);
+	j->want_w = opt ? opt->max_w : 0;
+	j->want_h = opt ? opt->max_h : 0;
 
 	while (j->pos < n) {
 		int mk = jpeg_marker(j);
