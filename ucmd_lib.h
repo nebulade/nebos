@@ -6,6 +6,14 @@
 #include "syscall.h"
 #include "wm_abi.h"
 
+#ifdef UCMD_HOST
+/* The Linux host harness implements the same little syscall ABI in
+ * host/syscall.c; no ring transition is involved. */
+int u_syscall0(int num);
+int u_syscall1(int num, int a1);
+int u_syscall2(int num, int a1, int a2);
+int u_syscall3(int num, int a1, int a2, int a3);
+#else
 static inline int u_syscall1(int num, int a1)
 {
 	int ret;
@@ -45,6 +53,7 @@ static inline int u_syscall3(int num, int a1, int a2, int a3)
 			  : "memory");
 	return ret;
 }
+#endif /* !UCMD_HOST */
 
 static inline void u_putc(char c)
 {

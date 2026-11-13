@@ -875,6 +875,84 @@ browser.elf: browser.o browser_html.o svg_raster.o js_browser.o js_prelude.o uht
 	$(OBJCOPY) --strip-all $@ $@
 
 
+# ---------------------------------------------------------------------------
+# Linux host browser harness (browser-host / host-curl).
+#
+# The browser talks to the same small SYS_* ABI as on NebOS; host/syscall.c
+# implements it with Linux files, BSD sockets, fork/exec and an SDL3 window.
+# The target images and browser.elf are not involved.  Build 32-bit so the
+# pointer-through-int syscall ABI and the ring-3 allocator behave like the
+# board.  SDL3 is only a development dependency for the window backend.
+HOST_CC ?= gcc
+HOST_BUILD = host/build
+HOST_CFLAGS = -m32 -O1 -g -Wall -Wextra -Wno-unused-parameter \
+              -Wno-sign-compare -Wno-unused-function -Wno-format-truncation \
+              -fno-strict-aliasing -fno-omit-frame-pointer -I. -Ihost/include \
+              -Ithird_party/quickjs -I/usr/include/SDL3 -DUCMD_HOST \
+              -DJS_MU_HOST -D__nebos__ -D_GNU_SOURCE \
+              -DCONFIG_VERSION='"2026-06-04"'
+# The ring-3 allocator is reused on the host: rename its entry points so
+# glibc and SDL keep their own malloc.  libc/malloc.c and every app object
+# must use the same set.
+HOST_MALLOC_DEFS = -Dmalloc=libc_malloc -Dfree=libc_free \
+                   -Dcalloc=libc_calloc -Drealloc=libc_realloc \
+                   -Dmalloc_usable_size=libc_malloc_usable_size \
+                   -Dheap_reset=libc_heap_reset
+HOST_APP_CFLAGS = $(HOST_CFLAGS) $(HOST_MALLOC_DEFS)
+HOST_LDFLAGS = -m32 -no-pie -L/usr/lib32
+HOST_LDLIBS = -lSDL3 -lm -lpthread -ldl
+
+HOST_IMGLIB_SRCS = img.c img_mem.c img_blit.c img_png.c img_bmp.c img_gif.c \
+                   img_jpeg.c img_tga.c img_pnm.c img_ico.c img_pam.c \
+                   img_gif_anim.c img_file.c
+HOST_TLS_SRCS = tls_sha256.c tls_chacha20.c tls_x25519.c tls_gcm.c \
+                tls_p256.c wpa_crypto.c tls_rng.c tls.c
+HOST_QUERY_SRCS = third_party/quickjs/quickjs.c third_party/quickjs/cutils.c \
+                  third_party/quickjs/dtoa.c third_party/quickjs/libregexp.c \
+                  third_party/quickjs/libunicode.c
+
+HOST_BROWSER_APP_SRCS = browser.c browser_html.c svg_raster.c js_browser.c \
+                        uhttp.c uhttp_cookie.c ngui.c font_8x16.c \
+                        ufont.c ufont_ttf.c ufont_draw.c ufont_file.c \
+                        $(HOST_IMGLIB_SRCS) inflate.c $(HOST_TLS_SRCS) \
+                        js_mu.c libc/malloc.c $(HOST_QUERY_SRCS)
+HOST_CURL_APP_SRCS = ucmd_curl.c uhttp.c uhttp_cookie.c \
+                     $(HOST_IMGLIB_SRCS) inflate.c $(HOST_TLS_SRCS) \
+                     libc/malloc.c
+
+HOST_COMMON_SRCS = host/host.c host/syscall.c host/fs.c host/net.c \
+                   host/proc.c host/heap.c host/window.c \
+                   host/window_sdl3.c host/window_headless.c
+HOST_COMMON_OBJS = $(addprefix $(HOST_BUILD)/,$(HOST_COMMON_SRCS:.c=.o))
+HOST_BROWSER_APP_OBJS = $(addprefix $(HOST_BUILD)/,$(HOST_BROWSER_APP_SRCS:.c=.o))
+HOST_CURL_APP_OBJS = $(addprefix $(HOST_BUILD)/,$(HOST_CURL_APP_SRCS:.c=.o))
+HOST_BROWSER_OBJS = $(HOST_BUILD)/host/main.o $(HOST_COMMON_OBJS) \
+                    $(HOST_BROWSER_APP_OBJS) $(HOST_BUILD)/js_prelude.o
+HOST_CURL_OBJS = $(HOST_BUILD)/host/curl_main.o $(HOST_COMMON_OBJS) \
+                 $(HOST_CURL_APP_OBJS)
+
+$(HOST_BUILD)/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_APP_CFLAGS) $(HOST_EXTRA) -c -o $@ $<
+
+# Host support files use glibc malloc directly, never the renamed arena.
+$(HOST_BUILD)/host/%.o: host/%.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -c -o $@ $<
+
+$(HOST_BUILD)/js_prelude.o: js_prelude.S js_prelude.js
+	@mkdir -p $(dir $@)
+	$(HOST_CC) -m32 -c -o $@ $<
+
+$(HOST_BUILD)/browser.o: HOST_EXTRA = -D_start=browser_start
+$(HOST_BUILD)/ucmd_curl.o: HOST_EXTRA = -D_start=curl_start
+
+browser-host: host-curl $(HOST_BROWSER_OBJS)
+	$(HOST_CC) $(HOST_LDFLAGS) -o $@ $(filter-out host-curl,$^) $(HOST_LDLIBS)
+
+host-curl: $(HOST_CURL_OBJS)
+	$(HOST_CC) $(HOST_LDFLAGS) -o $@ $^ $(HOST_LDLIBS)
+
 tls_sha256.o: tls_sha256.c tls_sha256.h
 	$(CC) $(CFLAGS) $(SECTION_CFLAGS) -o $@ $<
 
@@ -1420,3 +1498,4 @@ net-install: kernel.bin rootfs-full.bin netkexec_send
 
 clean:
 	rm -f boot.o vesa_stage.o entry.o kernel.o timer.o switch.o sched.o process.o mm.o kmalloc.o paging.o elf.o tss.o syscall.o sys_wm.o syscall_stub.o screen.o io.o tty.o rtc.o terminal.o wm.o hello.o reboot.o poweroff.o fat.o disk.o serial.o serial_ring_buf.o serial_loop.o vga.o blit.o cpu.o thermal.o it87.o tpec.o ec.o cros_ec.o power_src.o power.o vga_copy.o gfxbench.o gpu.o backlight.o ati.o cirrus.o intel.o nvidia.o nv50.o radeon.o mtrr.o font_8x8.o font_8x16.o fbtext.o gfx.o display.o mouse.o i2c.o touchpad.o touchpad_gesture.o uhci.o ohci.o ehci.o xhci.o asix.o rndis.o usb.o usbmsc.o usbhid.o lsusb.o panic.o bootcon.o blkdev.o sdhci.o ata.o ahci.o fatdetect.o fatformat.o format.o install.o vfs.o sys_fs.o sys_info.o sys_mem.o inflate.o idle.o kexec.o kexec_tramp.o dbg.o lspci.o peek.o ne2000.o r8168.o e1000e.o netdev.o net.o netcore.o netkexec.o netlog.o dhcp.o dns.o ntp.o tcp.o acpi.o lapic.o smp.o ap_tramp.o ap_tramp.elf ap_tramp.bin ap_tramp_embed.o mbr.o boot.elf kernel.elf mbr.elf boot.bin mbr.bin kernel.bin boot.bin.tmp boot.bin.patched image.bin floppy.img usb.img final.bin root.img hello.elf cmds.pack cmds_pack_gz.bin cmds-lite.pack cmds_lite_gz.bin firmware/*.ucode cmds_pack.o rootfs.bin rootfs-full.bin cmds.img mkrootfs ramfs.o share.o payload.o mkpack uwm_lib.o ngui.o img.o img_mem.o img_blit.o img_png.o img_bmp.o img_gif.o img_jpeg.o img_tga.o img_pnm.o img_ico.o img_pam.o img_gif_anim.o img_file.o browser.o browser_html.o svg_raster.o svg_test uhttp.o browser.elf img_test img_test_asan *.boot.tmp $(addsuffix .o,$(UCMDS)) $(addsuffix .elf,$(UCMDS)) gallery.o gallery.elf $(TLSLIB_OBJS) tls_test kexec_send netkexec_send netmonitor BOOTX64.EFI esp.img usb-efi.img efi/main.o efi/payload.o efi/tramp.o efi/tramp.elf efi/tramp.bin efi/efi_entry.h libc.a libc/*.o malloc_test format_test math_test div64_test setjmp_test js_test js_browser.o js_mu.o $(QJS_OBJS) ufont.o ufont_ttf.o ufont_draw.o ufont_file.o ufont_test ufont_test_asan touchpad_gesture_test ujson_test uhttp_cookie_test chat_login_test chat_login.o ujson.o uhttp_cookie.o iwl_trans.o iwl_mvm.o iwl_dvm.o wifi_fw.o rtl8821au.o wifi.o ccmp.o ccmp_test mkrtwtbl firmware/*.tbl firmware/*.bin wpa.o wpa_crypto.o wpa_test
+	rm -rf host/build browser-host host-curl

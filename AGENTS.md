@@ -68,6 +68,7 @@ make run-uefi   # boot usb-efi.img under OVMF (x86-64 UEFI; serial log in /tmp/o
 make test-uefi  # headless OVMF boot test (greps the serial log for the boot line)
 make test-install # installer test: clone, reinstall, install self, /data, BIOS/UEFI boot
 make rootfs     # build cmds.img (the 8 MB rootfs partition image)
+make browser-host # Linux SDL3 host harness (browser-host + host-curl); dev-only
 make nowm       # diagnostic kernel with no WM; the boot console stays visible
 make dev        # serial kernel + rootfs reload (KXE2)
 make kernel-dev # serial kernel-only reload (keeps the running rootfs)
@@ -94,6 +95,15 @@ make clean
 
 - Build flags (in `Makefile`): `-m32 -march=i586 -ffreestanding -fno-pie -nostdlib
   -fno-stack-protector -mno-sse -mno-sse2 -mno-mmx -O2`.
+- `make browser-host` is a development-only harness, not part of the images: it
+  builds `browser.c`, ngui, the image/TLS stack and QuickJS as a 32-bit Linux
+  program against the same `SYS_*` ABI (`host/syscall.c`, an SDL3 window,
+  host files/sockets and `fork/exec` for `curl __serve`).  Run
+  `./browser-host [--size WxH] [--root DIR] URL|FILE`, or
+  `./browser-host --headless --wait 3000 --shot out.ppm URL` to render the
+  compat ladder without a display.  It needs the multilib `lib32-sdl3`,
+  `lib32-wayland` and `lib32-libxkbcommon`; host sockets replace the NebOS TCP
+  stack and the kernel/WM paths are not exercised.
 - QEMU guests default to 512 MB (`QEMU_MEM`, e.g. `make run QEMU_MEM=1G`),
   matching `MM_MAX_PHYS` in `phys.h`; all run and UEFI targets pass `-m`.
 - The command pack is the system rootfs: `cmds.pack` (NBPAK1), gzip-compressed
