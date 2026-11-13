@@ -197,9 +197,12 @@ void nvidia_init(unsigned int bus, unsigned int dev, unsigned int device_id)
 		serial_puts(SERIAL_COM1, "\n");
 	}
 
-	/* Read-only look at the display engine (EVO channels, object table,
-	 * cursor state) for boards with no serial console (netmon mirror). */
-	nv50_probe();
+	/* Read-only look at the nv50-family display engine (EVO channels,
+	 * object table, cursor state).  The register layout is nv50-specific;
+	 * Maxwell and later parts must not be poked through it. */
+	if (nv_present && (nv_chipset == 0xaa || nv_chipset == 0xac ||
+			    nv_chipset == 0xaf))
+		nv50_probe();
 }
 
 int nvidia_available(void)
@@ -275,7 +278,7 @@ unsigned int nvidia_lfb_in_vram(void)
 
 	paging_map_ram(vram, vsize);
 
-	/* Marker at LFB + 8 MB: past any 1280x1024x32 frame. */
+	/* Marker at LFB + 8 MB: past any 1920x1080x32 frame. */
 	{
 		volatile unsigned int *p =
 			(volatile unsigned int *)(lfb + 0x00800000u);

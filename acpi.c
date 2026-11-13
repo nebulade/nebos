@@ -43,6 +43,8 @@ static unsigned int ids[ACPI_MAX_CPUS];
 static unsigned int ncpu;
 static unsigned int bsp_apic;
 static unsigned int lapic_base;
+static unsigned int ioapic_bases[ACPI_MAX_IOAPICS];
+static unsigned int nioapics;
 static int acpi_ok;
 /* FADT "century" register (offset 108), 0 when absent.  The RTC uses it to
  * keep the two-digit CMOS year in the right century; rtc.c only writes it
@@ -256,6 +258,12 @@ static void parse_madt(const struct acpi_sdt *madt)
 			/* Processor Local APIC: flags bit 0 = enabled. */
 			if ((p[i + 4] & 1) && ncpu < ACPI_MAX_CPUS)
 				ids[ncpu++] = p[i + 3];
+		} else if (type == 1 && elen >= 12) {
+			/* I/O APIC: id, 32-bit MMIO base, GSI base. */
+			unsigned int base = *(const unsigned int *)(p + i + 4);
+
+			if (base && nioapics < ACPI_MAX_IOAPICS)
+				ioapic_bases[nioapics++] = base;
 		} else if (type == 5 && elen >= 12) {
 			/* Local APIC Address Override (64-bit). */
 			unsigned int lo = *(const unsigned int *)(p + i + 4);
@@ -277,6 +285,7 @@ int acpi_init(void)
 
 	acpi_ok = 0;
 	ncpu = 0;
+	nioapics = 0;
 	rtc_century_reg = 0;
 	bsp_apic = cpuid_apic_id();
 	if (bsp_apic == 0xFFFFFFFFu)
@@ -333,6 +342,16 @@ unsigned int acpi_lapic_base(void)
 	return lapic_base;
 }
 
+unsigned int acpi_ioapic_count(void)
+{
+	return acpi_ok ? nioapics : 0;
+}
+
+unsigned int acpi_ioapic_base(unsigned int index)
+{
+	return (acpi_ok && index < nioapics) ? ioapic_bases[index] : 0;
+}
+
 unsigned int acpi_rtc_century_reg(void)
 {
 	return rtc_century_reg;
@@ -356,4 +375,9 @@ void acpi_dump(void)
 		serial_putdec(SERIAL_COM1, ids[i]);
 	}
 	serial_puts(SERIAL_COM1, "\n");
+	for (i = 0; i < nioapics; i++) {
+		serial_puts(SERIAL_COM1, "acpi: ioapic ");
+		serial_puthex(SERIAL_COM1, ioapic_bases[i]);
+		serial_puts(SERIAL_COM1, "\n");
+	}
 }

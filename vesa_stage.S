@@ -279,8 +279,9 @@ walk_modes:
 	cmpb  $16, 0x2219
 	jb    walk_modes
 
-	/* TODO: Remove this width cap when display scaling is improved. */
-	cmpw  $1280, 0x2212
+	/* 1920x1080x32 fits the 8 MB shadow reserve and the 4 MB window
+	 * canvas slot; wider modes would need a larger shadow. */
+	cmpw  $1920, 0x2212
 	ja    walk_modes
 
 	/* Check: fits in VRAM. */
@@ -290,6 +291,24 @@ walk_modes:
 	jz    2f
 	incw  %dx
 2:	cmpw  vram_64k, %dx
+	ja    walk_modes
+
+	/* Keep the 32bpp shadow inside the 8 MB reserve at 0x100000:
+	 * pitch * height must not exceed 8 MB.  This rejects 1920x1200
+	 * (9.2 MB) while allowing 1920x1080 (8.29 MB). */
+	movzwl 0x2210, %eax	/* bytes per scanline */
+	movzwl 0x2214, %edx	/* height */
+	imull %edx, %eax
+	cmpl  $0x800000, %eax
+	ja    walk_modes
+
+	/* The WM maps every window's RGB565 canvas in a 4 MB slot.  A
+	 * 1920x1200 canvas needs 4.6 MB, so cap the mode at 2 M pixels
+	 * (1920x1080 = 2.07 M fits). */
+	movzwl 0x2212, %eax	/* width */
+	movzwl 0x2214, %edx	/* height */
+	imull %edx, %eax
+	cmpl  $0x200000, %eax
 	ja    walk_modes
 
 	/* Score = width * height + bpp. */

@@ -8,6 +8,7 @@
 #include "cros_ec.h"
 #include "idle.h"
 #include "io.h"
+#include "ioapic.h"
 #include "lapic.h"
 #include "panic.h"
 #include "kmalloc.h"
@@ -242,11 +243,12 @@ extern unsigned char __bss_start[], __bss_end[];
 static int kworker_pid = -1;
 
 /* Parts of the system that must keep running independently of the WM:
- * input routing, cursor blink, kexec recovery, netlog flushing, gfx-session
- * cleanup and the shadow-buffer flush. */
+ * input routing, thermal polling, cursor blink, kexec recovery, netlog
+ * flushing, gfx-session cleanup and the shadow-buffer flush. */
 static void system_housekeeping(void)
 {
 	process_reap_dead();
+	thermal_housekeeping();
 	mouse_poll_update();
 #ifndef NOWM
 	wm_pump_keyboard();
@@ -462,6 +464,9 @@ void kernel_main(void)
 	 * leaves the machine at one CPU. */
 	acpi_init();
 	acpi_dump();
+	/* The kernel keeps the 8259 on LAPIC LINT0; firmware-left IOAPIC
+	 * entries would otherwise deliver into the PIC/LAPIC vector space. */
+	ioapic_mask_all();
 	boot_trace("acpi");
 	boot_val("acpi cpus", acpi_cpu_count());
 	io_init();

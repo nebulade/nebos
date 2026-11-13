@@ -5,6 +5,7 @@
 #include "io.h"
 #include "process.h"
 #include "sched.h"
+#include "serial.h"
 #include "timer.h"
 #include "usb.h"
 #include "usb_hcd.h"
@@ -337,11 +338,28 @@ int usb_control_out_data(unsigned int ctrl, unsigned int addr,
 				     len, 0);
 }
 
+/* Always-on failure trail (COM1/netmon): a device that never enumerates
+   must not be silent, since boot-time input may depend on it. */
+static void usb_fail(const char *what, unsigned int ctrl, unsigned int port,
+		     unsigned int addr)
+{
+	serial_puts(SERIAL_COM1, "usb: ");
+	serial_puts(SERIAL_COM1, what);
+	serial_puts(SERIAL_COM1, " ctrl ");
+	serial_putdec(SERIAL_COM1, ctrl);
+	serial_puts(SERIAL_COM1, " port ");
+	serial_putdec(SERIAL_COM1, port);
+	serial_puts(SERIAL_COM1, " addr ");
+	serial_putdec(SERIAL_COM1, addr);
+	serial_putc(SERIAL_COM1, '\n');
+}
+
 /* Read the configuration descriptor and hand every interface with an
-   interrupt-IN endpoint to the active probe. */
-static void probe_config(unsigned int ctrl, unsigned int addr, unsigned int mps,
-			 int low, unsigned int port, unsigned int vendor,
-			 unsigned int product)
+   interrupt-IN endpoint to the active probe.  Returns 1 when the device
+   answered and its configuration was parsed. */
+static int probe_config(unsigned int ctrl, unsigned int addr, unsigned int mps,
+			int low, unsigned int port, unsigned int vendor,
+			unsigned int product)
 {
 	struct usb_iface_info info;
 	unsigned int total, i;
@@ -351,20 +369,20 @@ static void probe_config(unsigned int ctrl, unsigned int addr, unsigned int mps,
 			   REQ_GET_DESCRIPTOR,
 			   (unsigned short)(DESC_CONFIG << 8), 0,
 			   conf_hdr, 9) < 0) {
-		dbg("usb:   config descriptor header failed\n");
-		return;
+		usb_fail("config header failed", ctrl, port, addr);
+		return 0;
 	}
 	total = (unsigned int)conf_hdr[2] | ((unsigned int)conf_hdr[3] << 8);
 	if (total < 9)
-		return;
+		return 0;
 	if (total > USB_CONFIG_MAX)
 		total = USB_CONFIG_MAX;
 	if (usb_control_in(ctrl, addr, mps, low, RT_DEV2HOST_STD,
 			   REQ_GET_DESCRIPTOR,
 			   (unsigned short)(DESC_CONFIG << 8), 0,
 			   conf_buf, total) < 0) {
-		dbg("usb:   config descriptor read failed\n");
-		return;
+		usb_fail("config read failed", ctrl, port, addr);
+		return 0;
 	}
 	dbg_dec("usb:   config descriptor len ", total);
 
@@ -445,19 +463,20 @@ static void probe_config(unsigned int ctrl, unsigned int addr, unsigned int mps,
 	}
 	if (have_iface && info.ep_addr && current_probe)
 		current_probe(&info);
+	return 1;
 }
 
 static void enumerate_hub(unsigned int ctrl, unsigned int addr, unsigned int mps,
 			  int low, unsigned int port, unsigned int depth);
-static void enumerate_device(unsigned int ctrl, unsigned int addr,
-			     unsigned int mps, int low, unsigned int port,
-			     unsigned int depth);
-static void enumerate_new_device(unsigned int ctrl, unsigned int port, int low,
-				 unsigned int depth);
+static int enumerate_device(unsigned int ctrl, unsigned int addr,
+			    unsigned int mps, int low, unsigned int port,
+			    unsigned int depth);
+static int enumerate_new_device(unsigned int ctrl, unsigned int port, int low,
+				unsigned int depth);
 
-static void enumerate_device(unsigned int ctrl, unsigned int addr,
-			     unsigned int mps, int low, unsigned int port,
-			     unsigned int depth)
+static int enumerate_device(unsigned int ctrl, unsigned int addr,
+			    unsigned int mps, int low, unsigned int port,
+			    unsigned int depth)
 {
 	unsigned int vendor, product, cls, subcls, proto;
 
@@ -465,12 +484,12 @@ static void enumerate_device(unsigned int ctrl, unsigned int addr,
 			   REQ_GET_DESCRIPTOR,
 			   (unsigned short)(DESC_DEVICE << 8), 0,
 			   dev_desc, 18) < 0) {
-		dbg("usb:   device descriptor read failed\n");
+		usb_fail("device descriptor failed", ctrl, port, addr);
 		if (print_devices) {
 			indent(depth);
 			io_putstr("(device descriptor read failed)\n");
 		}
-		return;
+		return 0;
 	}
 
 	vendor  = dev_desc[8]  | ((unsigned int)dev_desc[9]  << 8);
@@ -509,11 +528,15 @@ static void enumerate_device(unsigned int ctrl, unsigned int addr,
 		io_putstr("]\n");
 	}
 
-	if ((current_probe || print_devices) && cls != 0x09)
-		probe_config(ctrl, addr, mps, low, port, vendor, product);
-
-	if (cls == 0x09)
+	if (cls == 0x09) {
 		enumerate_hub(ctrl, addr, mps, low, port, depth + 1);
+		return 1;
+	}
+
+	if (current_probe || print_devices)
+		return probe_config(ctrl, addr, mps, low, port, vendor, product);
+
+	return 1;
 }
 
 static void enumerate_hub(unsigned int ctrl, unsigned int addr, unsigned int mps,
@@ -637,8 +660,8 @@ static void enumerate_hub(unsigned int ctrl, unsigned int addr, unsigned int mps
 	}
 }
 
-static void enumerate_new_device(unsigned int ctrl, unsigned int port, int low,
-				 unsigned int depth)
+static int enumerate_new_device(unsigned int ctrl, unsigned int port, int low,
+				unsigned int depth)
 {
 	unsigned int mps;
 	unsigned int addr = next_addr[ctrl];
@@ -648,38 +671,48 @@ static void enumerate_new_device(unsigned int ctrl, unsigned int port, int low,
 			indent(depth);
 			io_putstr("(too many devices)\n");
 		}
-		return;
+		return 0;
 	}
+
+	/* Some low/full-speed devices need a little more settle time after
+	 * the port reset than the OHCI spec's 10 ms.  Without this the 970A's
+	 * OHCI mouse was intermittently dropped before its first control
+	 * transfer. */
+	msleep(20);
 
 	/* Traditional ("old") enumeration scheme: assign the address before
 	 * reading the descriptor.  The xHCI Default-state EP0 transfer is
 	 * unreliable on this hardware, while a slot in the Addressed state
-	 * works.  The device's real max packet size is not known yet, so the
-	 * high/full-speed guess is 64 (low speed is always 8). */
-	mps = low ? 8 : 64;
+	 * works.  The device's real max packet size is not known yet, so use
+	 * the default 8-byte pipe for the first SET_ADDRESS/GET_DESCRIPTOR.
+	 * A full-speed device may have an 8-byte EP0 (the 64-byte guess made
+	 * the 970A's OHCI drop a mouse during descriptor read), and a
+	 * high-speed device accepts the short transfer and reports its real
+	 * bMaxPacketSize0 in the descriptor. */
+	mps = 8;
 	if (usb_control_out(ctrl, 0, mps, low, RT_HOST2DEV_STD,
 			    REQ_SET_ADDRESS, (unsigned short)addr, 0) < 0) {
-		dbg("usb:   SET_ADDRESS failed\n");
+		usb_fail("SET_ADDRESS failed", ctrl, port, 0);
 		if (print_devices) {
 			indent(depth);
 			io_putstr("(SET_ADDRESS failed)\n");
 		}
-		return;
+		return 0;
 	}
 	next_addr[ctrl] = addr + 1;
-	msleep(5);
+	msleep(20);
 
 	/* First 8 bytes at the assigned address (learn max packet size). */
 	if (usb_control_in(ctrl, addr, mps, low, RT_DEV2HOST_STD,
 			   REQ_GET_DESCRIPTOR,
 			   (unsigned short)(DESC_DEVICE << 8), 0,
 			   desc8, 8) < 0) {
-		dbg("usb:   no response at the assigned address\n");
+		usb_fail("descriptor8 failed", ctrl, port, addr);
 		if (print_devices) {
 			indent(depth);
 			io_putstr("(device descriptor read failed)\n");
 		}
-		return;
+		return 0;
 	}
 
 	mps = desc8[7];
@@ -687,7 +720,30 @@ static void enumerate_new_device(unsigned int ctrl, unsigned int port, int low,
 		mps = 8;
 
 	dbg_dec("usb:   enumerated device, addr ", addr);
-	enumerate_device(ctrl, addr, mps, low, port, depth);
+	return enumerate_device(ctrl, addr, mps, low, port, depth);
+}
+
+/* A port reset hands the device to its companion controller, and the first
+ * control transfer after it is occasionally ignored by the SB950 OHCI
+ * (every TD stays NotAccessed for the full 2 s timeout).  A fresh port
+ * reset and a short settle makes the retry work, so keep trying a couple
+ * of times instead of leaving the port without a device until the next
+ * connect-change. */
+static int enum_port_retry(unsigned int ctrl, unsigned int port,
+			   const struct usb_hcd_ops *ops, unsigned int local)
+{
+	unsigned int try;
+
+	for (try = 0;; try++) {
+		if (enumerate_new_device(ctrl, port,
+					 ops->port_low_speed(local, port), 1))
+			return 1;
+		if (try >= 2)
+			return 0;
+		msleep(30);
+		if (ops->port_reset(local, port) != 0)
+			return 0;
+	}
 }
 
 static void add_ctrl(const struct usb_hcd_ops *ops, unsigned int count)
@@ -836,6 +892,7 @@ int usb_bulk_supported(unsigned int ctrl)
 int usb_scan(usb_probe_fn probe)
 {
 	unsigned int c, p;
+	unsigned int seen[USB_MAX_CTRL];
 
 	if (scan_busy || usb_bus_claim() != 0)
 		return -2;
@@ -852,6 +909,8 @@ int usb_scan(usb_probe_fn probe)
 	generation++;
 	current_probe = probe;
 	print_devices = (probe == 0);
+	for (c = 0; c < USB_MAX_CTRL; c++)
+		seen[c] = 0;
 
 	for (c = 0; c < n_usb_ctrls; c++) {
 		const struct usb_hcd_ops *ops = usb_ctrls[c].ops;
@@ -892,13 +951,38 @@ int usb_scan(usb_probe_fn probe)
 				continue;
 			}
 			dbg("usb:   port reset ok\n");
-			enumerate_new_device(c, p,
-					     ops->port_low_speed(local, p), 1);
+			if (enum_port_retry(c, p, ops, local) && p < 32)
+				seen[c] |= 1u << p;
 		}
 
 		if (print_devices && ops->print_ports) {
 			io_putstr("    After scan:\n");
 			ops->print_ports(local);
+		}
+	}
+
+	/* EHCI is scanned first so it can hand low/full-speed devices back to
+	 * their OHCI companion.  That handback can leave the companion port
+	 * briefly reporting "disconnected" exactly while the OHCI pass runs
+	 * (the 970A's mouse was missed that way).  A delayed second OHCI-only
+	 * pass catches ports that stayed connected but produced no device. */
+	msleep(60);
+	for (c = 0; c < n_usb_ctrls; c++) {
+		const struct usb_hcd_ops *ops = usb_ctrls[c].ops;
+		unsigned int local = usb_ctrls[c].local;
+
+		if (ops != &usb_ohci_ops)
+			continue;
+		for (p = 0; p < ops->port_count(local) && p < 32; p++) {
+			if (seen[c] & (1u << p))
+				continue;
+			if (!ops->port_connected(local, p))
+				continue;
+			ops->port_take_change(local, p);
+			if (ops->port_reset(local, p) != 0)
+				continue;
+			dbg("usb:   companion retry\n");
+			enum_port_retry(c, p, ops, local);
 		}
 	}
 
@@ -937,8 +1021,7 @@ int usb_hotplug_poll(usb_probe_fn probe)
 				continue;
 			if (ops->port_reset(local, p) != 0)
 				continue;
-			enumerate_new_device(c, p,
-					     ops->port_low_speed(local, p), 1);
+			enum_port_retry(c, p, ops, local);
 			n++;
 		}
 	}

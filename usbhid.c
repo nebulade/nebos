@@ -44,6 +44,7 @@ struct hid_dev {
 	unsigned int ctrl, addr, ep, mps, port;
 	int low;
 	unsigned int err;         /* consecutive transfer errors */
+	unsigned int disc;        /* consecutive "port disconnected" reads */
 	/* keyboard report-diff state */
 	unsigned char prev[6];
 	unsigned char prev_mod;
@@ -267,6 +268,7 @@ static void dev_attach(struct hid_dev *d, unsigned int slot)
 	if (usb_int_in_start(d->ctrl, slot, d->addr, d->ep, d->mps, d->low) != 0)
 		return;
 	d->err = 0;
+	d->disc = 0;
 	d->present = 1;
 	d->prev_mod = 0;
 	for (i = 0; i < 6; i++)
@@ -288,6 +290,10 @@ static void dev_detach(struct hid_dev *d, unsigned int slot)
 	usb_int_in_stop(slot);
 	d->present = 0;
 	d->claimed = 0;
+	/* A false port-loss leaves the device attached but unreachable (no
+	 * CSC to wake the hotplug watcher).  A clean full rescan re-arms
+	 * everything, and is the only reliable recovery on this SB950. */
+	need_rescan = 1;
 	last_watch = get_ticks_ms() - WATCH_MS;   /* watch again soon */
 	serial_puts(SERIAL_COM1, d->kind == KIND_MOUSE
 				   ? "usbhid: mouse detached (addr "
@@ -365,13 +371,19 @@ static int dev_poll(struct hid_dev *d, unsigned int slot, unsigned char *buf,
 
 	if (!d->present)
 		return 0;
+	/* CCS can glitch for a frame on the SB950; a single read must not
+	 * detach a working device.  Require three consecutive misses. */
 	if (d->port != 0xFFu && !usb_port_connected(d->ctrl, d->port)) {
-		dev_detach(d, slot);
+		if (++d->disc >= 3)
+			dev_detach(d, slot);
 		return 0;
 	}
+	d->disc = 0;
 	n = usb_int_in_poll(slot, buf, len);
 	if (n < 0) {
-		if (++d->err >= 5)
+		/* The HCD re-arms on every error; a short burst is normal on
+		 * a marginal low-speed link and must not kill the device. */
+		if (++d->err >= 50)
 			dev_detach(d, slot);
 		return 0;
 	}

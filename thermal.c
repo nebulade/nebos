@@ -14,6 +14,7 @@
  */
 #include "thermal.h"
 #include "cpu.h"
+#include "pci.h"
 #include "sched.h"
 #include "serial.h"
 #include "timer.h"
@@ -22,9 +23,18 @@
 #define MSR_IA32_TEMPERATURE_TARGET  0x1A2
 
 static int thermal_state = -1;  /* -1 unprobed, 0 unsupported, 1 DTS */
+static int thermal_amd;         /* 1 = AMD D18F3xA4 instead of Intel DTS */
 static int thermal_tjmax_c = 100;
 static unsigned int thermal_tjmax_raw;   /* last MSR 0x1A2 sample */
 static int thermal_tjmax_msr;            /* TjMax came from the MSR */
+
+/* AMD family 15h models below 60h (Bulldozer/Piledriver/Steamroller) report
+ * Tctl in D18F3xA4: bits 31:21 are the raw temperature in 0.125 C units and
+ * bits 17:16 select the -49 C range offset (k10temp's pre-Zen path). */
+#define AMD_NB_DEV        0x18
+#define AMD_NB_FUNC       3
+#define AMD_REPORTED_TEMP 0xA4
+#define AMD_TJMAX_C       70
 
 static void cpuid_leaf(unsigned int leaf, unsigned int sub,
 		       unsigned int *a, unsigned int *b, unsigned int *c,
@@ -134,6 +144,30 @@ static void read_brand(char out[49])
 	}
 }
 
+static int amd_temp_c(void)
+{
+	unsigned int id, val, raw, mc;
+
+	id = pci_cfg_read32(0, AMD_NB_DEV, AMD_NB_FUNC, 0x00);
+	if (id == 0xFFFFFFFFu || id == 0)
+		return -1;
+	val = pci_cfg_read32(0, AMD_NB_DEV, AMD_NB_FUNC, AMD_REPORTED_TEMP);
+	if (val == 0xFFFFFFFFu || val == 0)
+		return -1;
+	raw = (val >> 21) & 0x7FFu;
+	if (raw == 0 || raw == 0x7FFu)
+		return -1;
+	mc = raw * 125u;
+	if ((val & 0x30000u) == 0x30000u) {
+		if (mc < 49000u)
+			return -1;
+		mc -= 49000u;
+	}
+	if (mc > 125000u)
+		return -1;
+	return (int)((mc + 500u) / 1000u);
+}
+
 static int pick_tjmax(unsigned int model, unsigned int stepping,
 		      const char *brand)
 {
@@ -162,6 +196,7 @@ void thermal_init(void)
 	int msr_probed = 0;
 
 	thermal_state = 0;
+	thermal_amd = 0;
 	thermal_tjmax_c = 100;
 	if (!cpu_has_cpuid())
 		goto out;
@@ -171,12 +206,10 @@ void thermal_init(void)
 	((unsigned int *)vendor)[1] = d;
 	((unsigned int *)vendor)[2] = c;
 	vendor[12] = '\0';
-	if (!str_eq(vendor, "GenuineIntel") || max_leaf < 1)
+	if (max_leaf < 1)
 		goto out;
 
 	cpuid_leaf(1, 0, &a, &b, &c, &d);
-	if (!(d & (1u << 5)))          /* MSR support */
-		goto out;
 	family = (a >> 8) & 0xF;
 	model = (a >> 4) & 0xF;
 	stepping = a & 0xF;
@@ -184,6 +217,25 @@ void thermal_init(void)
 		family += (a >> 20) & 0xFF;
 	if (family == 0x6 || family == 0xF)
 		model += ((a >> 16) & 0xF) << 4;
+
+	if (str_eq(vendor, "AuthenticAMD")) {
+		int t;
+
+		if (family != 0x15 || model >= 0x60)
+			goto out;
+		t = amd_temp_c();
+		if (t < -20 || t > 125)
+			goto out;
+		thermal_tjmax_c = AMD_TJMAX_C;
+		thermal_amd = 1;
+		thermal_state = 1;
+		goto out;
+	}
+
+	if (!str_eq(vendor, "GenuineIntel"))
+		goto out;
+	if (!(d & (1u << 5)))          /* MSR support */
+		goto out;
 	if (family != 0x6 || !model_has_dts(model))
 		goto out;
 	if (max_leaf < 6)
@@ -209,7 +261,12 @@ void thermal_init(void)
 	thermal_state = 1;
 
 out:
-	if (thermal_state) {
+	if (thermal_state && thermal_amd) {
+		serial_puts(SERIAL_COM1,
+			    "thermal: AMD family 15h, D18F3xA4, TjMax ");
+		serial_putdec(SERIAL_COM1, (unsigned int)thermal_tjmax_c);
+		serial_puts(SERIAL_COM1, " C\n");
+	} else if (thermal_state) {
 		serial_puts(SERIAL_COM1, "thermal: Intel DTS, model ");
 		serial_putdec(SERIAL_COM1, model);
 		serial_puts(SERIAL_COM1, " stepping ");
@@ -227,7 +284,8 @@ out:
 		}
 		serial_puts(SERIAL_COM1, "\n");
 	} else {
-		serial_puts(SERIAL_COM1, "thermal: no Intel DTS, disabled\n");
+		serial_puts(SERIAL_COM1,
+			    "thermal: no supported temperature sensor, disabled\n");
 	}
 }
 
@@ -236,6 +294,12 @@ int thermal_read_this_cpu(void)
 	unsigned int raw;
 	int t;
 
+	if (thermal_state < 0)
+		thermal_init();
+	if (!thermal_state)
+		return -1;
+	if (thermal_amd)
+		return amd_temp_c();
 	if (thermal_status_this_cpu(&raw) != 0)
 		return -1;
 	t = thermal_tjmax_c - (int)((raw >> 16) & 0x7F);
@@ -250,7 +314,7 @@ int thermal_status_this_cpu(unsigned int *status)
 
 	if (thermal_state < 0)
 		thermal_init();
-	if (!thermal_state)
+	if (!thermal_state || thermal_amd)
 		return -1;
 	__asm__ volatile ("rdmsr" : "=a"(lo), "=d"(hi)
 			  : "c"(MSR_IA32_THERM_STATUS));
@@ -265,12 +329,40 @@ void thermal_tick(void)
 	struct cpu *c = this_cpu();
 	unsigned int ms = (c->id == 0) ? timer_tick_ms() : c->tick_ms;
 
+	if (thermal_state < 0)
+		thermal_init();
+	if (!thermal_state || thermal_amd)
+		return;
+
 	/* The timer period drops to 10 ms while a CPU is idle, so count
 	 * milliseconds rather than ticks to keep the 1 Hz sample rate. */
 	if ((c->temp_div += ms) < 1000)
 		return;
 	c->temp_div = 0;
 	c->temp_c = thermal_read_this_cpu();
+}
+
+void thermal_housekeeping(void)
+{
+	static unsigned int last_ms;
+	unsigned int now, i;
+	int t;
+
+	if (thermal_state < 0)
+		thermal_init();
+	if (!thermal_state || !thermal_amd)
+		return;
+
+	now = get_ticks_ms();
+	if (last_ms && now - last_ms < 1000)
+		return;
+	last_ms = now;
+
+	/* D18F3xA4 is a package/northbridge value, not per core.  Publish it
+	 * to every CPU so thermal_max_c() and the top bar see it. */
+	t = amd_temp_c();
+	for (i = 0; i < cpu_count && i < MAX_CPUS; i++)
+		cpus[i].temp_c = t;
 }
 
 int thermal_max_c(void)

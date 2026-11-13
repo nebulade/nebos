@@ -73,14 +73,19 @@
 			<code>0x600</code>: LFB base, pitch, width, height, bits per pixel
 			and an RGBX flag for GOP's byte order. The legacy VESA stage chooses
 			a mode with at least 16 bpp, a linear framebuffer, it must fit the
-			card's VRAM, and width at most 1280 pixels. The UEFI loader imposes
-			its own GOP constraints.
+			card's VRAM, at most 1920 pixels wide, and its shadow (pitch ×
+			height) must fit the 8 MB reserve. 1920×1080 is the practical
+			maximum: its 8.29 MB shadow fits, and its 4.15 MB RGB565 canvas
+			fits the 4 MB window slot; 1920×1200 is rejected because its
+			canvas would need 4.6 MB. The UEFI loader applies the same GOP
+			limits.
 		</p>
 		<p>
 			<span class="file">vga.c</span> owns the visible surface. On a
 			normal boot the render target is a RAM shadow buffer at
-			<code>0x100000</code>, not the LFB; the 8 MB reserve leaves room for
-			future modes. A surface carries width, height, pitch, format and a
+			<code>0x100000</code>, not the LFB; the 8 MB reserve holds a
+			1920×1080×32 frame (8.29 MB) with about 94 KB to spare. A surface
+			carries width, height, pitch, format and a
 			pixel-pointer, so the same drawing code can target a window layer or
 			a canvas.
 		</p>
@@ -181,7 +186,9 @@
 			an inline date/time editor with Set, Now and Sync NTP (no separate
 			window).  <code>SYS_WIN_RESIZE_SELF</code> grows or shrinks the
 			popover to the section, clamped to <code>SYS_SCREEN_INFO</code>'s
-			framebuffer; the section scrolls when it is taller than the screen.
+			framebuffer; the section scrolls with the wheel, touchpad or page
+			keys when it is taller than the screen, without drawing a
+			scrollbar.
 		</p>
 		<p>
 			The WM is the ring-3 process loaded from
@@ -287,13 +294,17 @@
 			(<code>+dy</code> is later content). A click that starts
 			in a window still receives its release after the pointer leaves.
 			The ngui helper <code>ngui_scroll_wheel()</code> applies the delta
-			to a pane when the pointer is over it.
+			to a pane when the pointer is over it; a pane can set
+			<code>hide_bar</code> to keep wheel/key scrolling without a visible
+			scrollbar (the control panel does this so every card uses the full
+			width).
 			The WM process itself is special: it maps the screen shadow at
 			<code>0x58000000</code> and each front canvas at
 			<code>0x59000000 + index × 4 MB</code>, which is how it composites
 			without reading another process's memory. The 4 MB slot covers a
-			full-screen 1280×1024 canvas minus the chrome; the old 2 MB slot
-			capped a full-height window at roughly 1050 px wide.
+			full-screen 1920×1080 RGB565 canvas (4.15 MB) minus the chrome;
+			the old 2 MB slot capped a full-height window at roughly 1050 px
+			wide.
 			<code>SYS_WM_RESIZE</code> (WM side) and
 			<code>SYS_WIN_ACK_RESIZE</code> (client side) swap in a resized
 			canvas; the content size is bounded by the framebuffer, so a
@@ -391,7 +402,7 @@
 			</div>
 			<div class="card">
 				<h3>chat</h3>
-				<p>Cloudron Chat client: native OIDC login, channel/DM sidebar with unread badges and presence dots, a wrapped timeline with avatars, day headers and reply snippets, a composer and browse/new-DM pickers. The top-bar <em>Chat</em> button launches it.</p>
+				<p>Cloudron Chat client: native OIDC login, channel/DM sidebar with unread badges and presence dots, a wrapped timeline with avatars, day headers and reply snippets, a composer and browse/new-DM pickers. Media downloads use a warm <code>curl __serve</code> helper; message images are also decoded there (480&times;320 bounds), while avatars decode at 32&times;32 on the chat thread, so the window keeps drawing. Saved sessions resume from <code>/data</code>. The top-bar <em>Chat</em> button launches it.</p>
 			</div>
 			<div class="card">
 				<h3>solitaire</h3>
@@ -423,9 +434,10 @@
 		</p>
 		<ul>
 			<li><strong>Formats.</strong> PNG, baseline and progressive JPEG, animated GIF, BMP, TGA, PNM, ICO/CUR and PAM. The browser also takes SVG files (<code>&lt;img src="logo.svg"&gt;</code>, CSS backgrounds): the markup is parsed into a detached subtree and drawn by its inline-SVG renderer into an RGB565 + alpha bitmap.</li>
-			<li><strong>Drawing.</strong> <code>img_draw()</code> is a clipped, scaled RGB565 blit: box-filter downscale, bilinear upscale, alpha over a checkerboard or over the destination.</li>
+			<li><strong>Drawing.</strong> <code>img_draw()</code> is a clipped, scaled RGB565 blit: box-filter downscale, bilinear upscale, alpha over a checkerboard or over the destination.  A 1:1 opaque source takes a row copy, and a 1:1 alpha source blends in RGB565 without the 8-bit round trip.</li>
+			<li><strong>Display-size decode.</strong> <code>struct img_options</code> carries optional <code>max_w</code>/<code>max_h</code> bounds.  JPEG honours them with a scaled IDCT (1/2 4x4, 1/4 2x2, 1/8 1x1, Loeffler/IGJ), so a 1200x800 photo painted at 400&times;267 is decoded at roughly 600&times;400 instead of full size and then box-filtered.  PNG/GIF/other codecs ignore the bounds and the caller scales them with <code>img_draw()</code>.  The browser's <code>curl __serve</code> helper runs this decode for remote <code>&lt;img&gt;</code> and publishes the finished RGB565+alpha bitmap, so the UI thread only copies it.</li>
 			<li><strong>Orientation.</strong> EXIF orientation is applied; arithmetic JPEG and CMYK are rejected.</li>
-			<li><strong>Cost.</strong> Downscaling runs on the CPU. The viewer caches one image; the browser keeps a display bitmap but still rescales on repaint; the chat client caches up to 480x320 message images and 32x32 circular avatars.</li>
+			<li><strong>Cost.</strong> Downscaling runs on the CPU.  The browser decodes at the CSS/attribute box and caches one display-size bitmap per image, so a repaint is a 1:1 blit; the viewer caches one image; the chat client caches 480&times;320 message images and 32&times;32 circular avatars.  <code>/share/IMGSTAT</code> records the browser's net, io, decode, scale, paint and reflow times.</li>
 		</ul>
 	</section>
 
@@ -433,7 +445,7 @@
 		<h2>GPU quirks</h2>
 		<ul>
 			<li><strong>ATI Mach64.</strong> A CRTC fixup is applied after mode set. The legacy CRTC is skipped under UEFI.</li>
-			<li><strong>NVIDIA.</strong> VBE-only. The legacy VGA CRTC is never touched. On the ION, the framebuffer is stolen DRAM behind a BAR3 aperture; <span class="file">nvidia.c</span> finds the stolen range and writes through a cached alias once a WC MTRR covers it.</li>
+			<li><strong>NVIDIA.</strong> VBE/GOP only; the kernel never touches the legacy VGA CRTC. On the ION, the framebuffer is stolen DRAM behind a BAR3 aperture; <span class="file">nvidia.c</span> finds the stolen range and writes through a cached alias once a WC MTRR covers it. The nv50 display-engine probe is gated to the ION/nv50 chipsets so Maxwell parts (the GM206 GTX 960) are not poked through nv50 registers.  On AMD family 15h the WC MTRR path uses only a free variable entry, leaves <code>MTRRdefType</code> untouched and writes a zero high mask (the LFB is below 4 GB); this is validated on the 970A-DS3P.</li>
 			<li><strong>Intel.</strong> The Ironlake-era path supports a hardware cursor where available; the software cursor is the common fallback. Cherryview/Braswell also exposes the panel backlight (below).</li>
 			<li><strong>UEFI.</strong> <code>vga.c</code> honours the RGBX flag and skips the VBE-only ATI CRTC reset and NVIDIA stolen-VRAM alias. <span class="file">mouse.c</span> forces the software cursor.</li>
 		</ul>

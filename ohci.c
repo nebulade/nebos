@@ -50,13 +50,19 @@
 #define CTL_HCFS     0x000000C0u
 #define HCFS_RESUME  0x00000040u
 #define HCFS_OPER    0x00000080u
+#define CTL_IR       0x00000100u   /* SMM owns the controller */
 
 /* R_COMMAND bits. */
 #define CMD_HCR 0x00000001u
 #define CMD_CLF 0x00000002u
+#define CMD_OCR 0x00000008u   /* request ownership from the SMM */
 
 /* R_INT_STATUS bits. */
 #define INTR_WDH 0x00000002u
+#define INTR_RHSC 0x00000040u
+
+/* HCCA: DoneHead is the 33rd dword. */
+#define HCCA_DONE_HEAD 0x84u
 
 /* R_RH_DESC_A bits. */
 #define RHA_PSM    0x00000100u
@@ -143,17 +149,24 @@ struct ohci_ctrl {
 	int int_armed[USB_HCD_INT_SLOTS];
 };
 
-static struct ohci_ctrl ctrls[USB_HCD_MAX_CTRL];
 static unsigned int n_ctrls;
-
-/* Control-transfer scratch: transfers are serialized, so one ED/TD set for
-   all instances is enough.  A dummy TD anchors the tail of each queue (the
-   controller stops when HeadP == TailP; the dummy is never processed). */
-static struct ohci_ed ctrl_ed;
-static struct ohci_td ctrl_tds[OHCI_MAX_TD];
-static struct ohci_td ctrl_dummy;
-static unsigned char setup_buf[8] __attribute__((aligned(16)));
 static int ctl_busy;
+
+/* DMA structures are filled by the CPU and read/written by the controller.
+ * The SB950's OHCI does not snoop dirty CPU cache lines, so paging_init()
+ * maps this page uncacheable (see paging.c).  One ED/TD set is shared by
+ * all control transfers (they are serialized by ctl_busy). */
+struct ohci_dma {
+	struct ohci_ed ctrl_ed;
+	struct ohci_td ctrl_tds[OHCI_MAX_TD];
+	struct ohci_td ctrl_dummy;
+	unsigned char setup_buf[8] __attribute__((aligned(16)));
+	struct ohci_ctrl ctrls[USB_HCD_MAX_CTRL];
+};
+
+unsigned char ohci_dma_page[4096] __attribute__((aligned(4096)));
+static struct ohci_dma *const dma = (struct ohci_dma *)ohci_dma_page;
+typedef char ohci_dma_fits_page[(sizeof(struct ohci_dma) <= 4096) ? 1 : -1];
 
 static void ohci_int_in_stop(unsigned int slot);
 
@@ -167,6 +180,27 @@ static void wr(struct ohci_ctrl *c, unsigned int ofs, unsigned int val)
 	c->regs[ofs >> 2] = val;
 }
 
+/* The EDs/TDs live in cacheable RAM while the controller DMAs them.  Store
+ * ordering against the MMIO doorbell is not free: without a full barrier the
+ * HC can read an ED before the (WB) head-pointer store is visible, see
+ * HeadP == TailP, skip the transfer and never retire the TD.  That was the
+ * SB950 mouse's intermittent "cursor stops, no error" failure.  MFENCE needs
+ * SSE2, so use the i486-compatible locked no-op. */
+static void ohci_barrier(void)
+{
+	__asm__ volatile ("lock; addl $0, 0(%%esp)" ::: "memory");
+}
+
+/* The descriptors are uncacheable, but the caller's control data buffer is
+ * ordinary write-back memory.  Flush dirty OUT data before the HC reads it
+ * and drop stale lines before reading the DMA-written IN data.  Control
+ * transfers are rare (enumeration, SCSI commands), so WBINVD is cheap here;
+ * the polled HID path never calls it. */
+static void ohci_flush(void)
+{
+	__asm__ volatile ("wbinvd" ::: "memory");
+}
+
 static void delay_ms(unsigned int ms)
 {
 	usb_delay_ms(ms);    /* sleeps inside a sleepable scan */
@@ -175,6 +209,66 @@ static void delay_ms(unsigned int ms)
 static unsigned int port_reg(unsigned int port)
 {
 	return R_RH_PORT_FIRST + 4u * port;
+}
+
+/* Polled driver: retired TDs are harvested from their CC fields, so the
+ * done list itself is discarded.  WDH must still be acknowledged, or the
+ * HC stops refreshing HCCA.DoneHead and (on this SB950) occasionally
+ * stops fetching a freshly filled control list. */
+static void ohci_ack_done(struct ohci_ctrl *c)
+{
+	if (rd(c, R_INT_STATUS) & (INTR_WDH | INTR_RHSC)) {
+		if (rd(c, R_INT_STATUS) & INTR_WDH)
+			((volatile unsigned int *)c->hcca)[HCCA_DONE_HEAD / 4] = 0;
+		wr(c, R_INT_STATUS, INTR_WDH | INTR_RHSC);
+	}
+}
+
+/* AMD SB600/SB700/SB800/SB950 SMBus device.  Its config 0x64 bit 15 gates
+ * the southbridge USB SMI: the firmware keeps legacy USB emulation alive
+ * with it, and with it enabled the SMM can intercept/take back the OHCI
+ * controllers after the OS has programmed them.  Linux/FreeBSD disable it
+ * once the USB host drivers own the ports. */
+static void amd_sb_usb_smi_disable(void)
+{
+	static int done;
+	unsigned int bus, dev, func;
+
+	if (done)
+		return;
+	done = 1;
+
+	/* The southbridge SMBus function is always on PCI bus 0.  Scanning
+	 * only that bus keeps the probe cheap on Intel/QEMU machines, where
+	 * it finds nothing. */
+	bus = 0;
+	for (dev = 0; dev < 32; dev++) {
+		unsigned int id = pci_cfg_read32(bus, dev, 0, 0x00);
+		unsigned int htype, nfunc;
+
+		if (id == 0xFFFFFFFFu || id == 0)
+			continue;
+		htype = (pci_cfg_read32(bus, dev, 0, 0x0C) >> 16) & 0xFFu;
+		nfunc = (htype & 0x80u) ? 8u : 1u;
+		for (func = 0; func < nfunc; func++) {
+			unsigned int idf = pci_cfg_read32(bus, dev, func, 0x00);
+			unsigned int val;
+
+			if (idf == 0xFFFFFFFFu || idf == 0)
+				continue;
+			if ((idf & 0xFFFFu) != 0x1002u ||
+			    ((idf >> 16) & 0xFFFFu) != 0x4385u)
+				continue;
+			val = pci_cfg_read32(bus, dev, func, 0x64);
+			if (val & 0x8000u) {
+				pci_cfg_write32(bus, dev, func, 0x64,
+						val & ~0x8000u);
+				serial_puts(SERIAL_COM1,
+					"ohci: disabled AMD SB USB SMI\n");
+			}
+			return;
+		}
+	}
 }
 
 static int ohci_setup_one(unsigned int bus, unsigned int dev, unsigned int func)
@@ -202,7 +296,7 @@ static int ohci_setup_one(unsigned int bus, unsigned int dev, unsigned int func)
 	/* Disable legacy SMI emulation (same idea as the UHCI driver). */
 	pci_cfg_write16(bus, dev, func, 0xC0, 0);
 
-	c = &ctrls[n_ctrls];
+	c = &dma->ctrls[n_ctrls];
 	c->regs = (volatile unsigned int *)bar;
 	c->bus = bus;
 	c->dev = dev;
@@ -216,6 +310,32 @@ static int ohci_setup_one(unsigned int bus, unsigned int dev, unsigned int func)
 		serial_puthex(SERIAL_COM1, rd(c, R_REVISION));
 		serial_puts(SERIAL_COM1, ")\n");
 		return -1;
+	}
+
+	/* On AMD southbridges the firmware SMM can still own the controller.
+	 * Request ownership (HcCommandStatus.OCR) and clear HcControl.IR
+	 * before resetting; otherwise the controller ignores our commands
+	 * until the SMM decides to release it.  On Intel/QEMU IR is already
+	 * clear, so this is a no-op. */
+	{
+		unsigned int ctl = rd(c, R_CONTROL);
+
+		if (ctl & CTL_IR) {
+			serial_puts(SERIAL_COM1,
+				    "ohci: SMM owns controller, requesting change\n");
+			wr(c, R_COMMAND, CMD_OCR);
+			wr(c, R_CONTROL, ctl & ~CTL_IR);
+			t0 = get_ticks_ms();
+			while (rd(c, R_CONTROL) & CTL_IR) {
+				if (get_ticks_ms() - t0 > 200)
+					break;
+				delay_ms(1);
+			}
+			serial_puts(SERIAL_COM1,
+				    (rd(c, R_CONTROL) & CTL_IR) ?
+				    "ohci: SMM did not release\n" :
+				    "ohci: ownership acquired\n");
+		}
 	}
 
 	c->hcca = mm_alloc_page();
@@ -243,6 +363,7 @@ static int ohci_setup_one(unsigned int bus, unsigned int dev, unsigned int func)
 	}
 	for (i = 0; i < 32; i++)
 		((unsigned int *)c->hcca)[i] = (unsigned int)&c->int_ed[0];
+	ohci_barrier();
 
 	/* Host controller reset. */
 	wr(c, R_COMMAND, CMD_HCR);
@@ -260,7 +381,7 @@ static int ohci_setup_one(unsigned int bus, unsigned int dev, unsigned int func)
 	wr(c, R_HCCA, c->hcca);
 	wr(c, R_INT_DISABLE, 0xFFFFFFFFu);
 	wr(c, R_INT_STATUS, 0xFFFFFFFFu);   /* clear pending */
-	wr(c, R_DONE_HEAD, 0);
+	((unsigned int *)c->hcca)[HCCA_DONE_HEAD / 4] = 0;
 
 	/* Root hub: port count and power. */
 	rha = rd(c, R_RH_DESC_A);
@@ -292,7 +413,9 @@ static int ohci_setup_one(unsigned int bus, unsigned int dev, unsigned int func)
 	   periodic + control lists enabled. */
 	wr(c, R_CONTROL, HCFS_RESUME);
 	delay_ms(20);
+	ohci_barrier();
 	wr(c, R_CONTROL, HCFS_OPER | CTL_PLE | CTL_CLE);
+	ohci_barrier();
 
 	n_ctrls++;
 
@@ -337,6 +460,8 @@ static int ohci_init(void)
 	if (n_ctrls)
 		return (int)n_ctrls;
 
+	amd_sb_usb_smi_disable();
+
 	for (bus = 0; bus < 256 && n_ctrls < USB_HCD_MAX_CTRL; bus++) {
 		for (dev = 0; dev < 32; dev++) {
 			for (func = 0; func < 8; func++) {
@@ -366,7 +491,7 @@ static unsigned int ohci_count(void)
 static void ohci_info(unsigned int ctrl, unsigned int *bus, unsigned int *dev,
 		      unsigned int *func, unsigned int *base, int *mmio)
 {
-	struct ohci_ctrl *c = &ctrls[ctrl];
+	struct ohci_ctrl *c = &dma->ctrls[ctrl];
 	*bus = c->bus;
 	*dev = c->dev;
 	*func = c->func;
@@ -376,22 +501,22 @@ static void ohci_info(unsigned int ctrl, unsigned int *bus, unsigned int *dev,
 
 static unsigned int ohci_port_count(unsigned int ctrl)
 {
-	return ctrls[ctrl].ports;
+	return dma->ctrls[ctrl].ports;
 }
 
 static int ohci_port_connected(unsigned int ctrl, unsigned int port)
 {
-	return (rd(&ctrls[ctrl], port_reg(port)) & PS_CCS) ? 1 : 0;
+	return (rd(&dma->ctrls[ctrl], port_reg(port)) & PS_CCS) ? 1 : 0;
 }
 
 static int ohci_port_low_speed(unsigned int ctrl, unsigned int port)
 {
-	return (rd(&ctrls[ctrl], port_reg(port)) & PS_LSDA) ? 1 : 0;
+	return (rd(&dma->ctrls[ctrl], port_reg(port)) & PS_LSDA) ? 1 : 0;
 }
 
 static int ohci_port_take_change(unsigned int ctrl, unsigned int port)
 {
-	struct ohci_ctrl *c = &ctrls[ctrl];
+	struct ohci_ctrl *c = &dma->ctrls[ctrl];
 	unsigned int ofs = port_reg(port);
 
 	if (!(rd(c, ofs) & PS_CSC))
@@ -402,7 +527,7 @@ static int ohci_port_take_change(unsigned int ctrl, unsigned int port)
 
 static int ohci_port_reset(unsigned int ctrl, unsigned int port)
 {
-	struct ohci_ctrl *c = &ctrls[ctrl];
+	struct ohci_ctrl *c = &dma->ctrls[ctrl];
 	unsigned int ofs = port_reg(port);
 	unsigned int t0, st;
 
@@ -455,16 +580,16 @@ static int ohci_transfer(struct ohci_ctrl *c, unsigned int addr,
 		mps = 64;
 
 	for (i = 0; i < 8; i++)
-		setup_buf[i] = setup[i];
+		dma->setup_buf[i] = setup[i];
 
 	/* SETUP stage (DATA0). */
-	td_set(&ctrl_tds[n++], TD_DP(TD_DP_SETUP) | TD_T_DATA0,
-	       (unsigned int)setup_buf, (unsigned int)setup_buf + 7);
+	td_set(&dma->ctrl_tds[n++], TD_DP(TD_DP_SETUP) | TD_T_DATA0,
+	       (unsigned int)dma->setup_buf, (unsigned int)dma->setup_buf + 7);
 
 	/* DATA stage: one TD for the whole buffer, DATA1 (like Linux; the
 	   controller splits it into MPS-sized packets itself). */
 	if (len > 0) {
-		td_set(&ctrl_tds[n++],
+		td_set(&dma->ctrl_tds[n++],
 		       TD_R | TD_DP(dir_in ? TD_DP_IN : TD_DP_OUT) |
 		       TD_T_DATA1,
 		       (unsigned int)data, (unsigned int)(data + len - 1));
@@ -472,24 +597,27 @@ static int ohci_transfer(struct ohci_ctrl *c, unsigned int addr,
 	}
 
 	/* STATUS stage (DATA1, opposite direction, no data). */
-	td_set(&ctrl_tds[n++],
+	td_set(&dma->ctrl_tds[n++],
 	       TD_DP(dir_in ? TD_DP_OUT : TD_DP_IN) | TD_T_DATA1, 0, 0);
 
 	/* Chain the TDs and anchor the tail on the dummy TD. */
 	for (i = 0; i + 1 < n; i++)
-		ctrl_tds[i].next = (unsigned int)&ctrl_tds[i + 1];
-	ctrl_tds[n - 1].next = (unsigned int)&ctrl_dummy;
-	ctrl_dummy.flags = TD_NOTACCESSED << TD_CC_SHIFT;
-	ctrl_dummy.cbp = 0;
-	ctrl_dummy.next = 0;
-	ctrl_dummy.be = 0;
+		dma->ctrl_tds[i].next = (unsigned int)&dma->ctrl_tds[i + 1];
+	dma->ctrl_tds[n - 1].next = (unsigned int)&dma->ctrl_dummy;
+	dma->ctrl_dummy.flags = TD_NOTACCESSED << TD_CC_SHIFT;
+	dma->ctrl_dummy.cbp = 0;
+	dma->ctrl_dummy.next = 0;
+	dma->ctrl_dummy.be = 0;
 
-	ctrl_ed.flags = ED_FA(addr) | ED_EN(0) | ED_MPS(mps) | (low ? ED_S : 0);
-	ctrl_ed.tail = (unsigned int)&ctrl_dummy;
-	ctrl_ed.head = (unsigned int)&ctrl_tds[0];
-	ctrl_ed.next = 0;
+	ohci_barrier();
+	dma->ctrl_ed.flags = ED_FA(addr) | ED_EN(0) | ED_MPS(mps) | (low ? ED_S : 0);
+	dma->ctrl_ed.tail = (unsigned int)&dma->ctrl_dummy;
+	dma->ctrl_ed.head = (unsigned int)&dma->ctrl_tds[0];
+	dma->ctrl_ed.next = 0;
+	ohci_barrier();
+	ohci_flush();
 
-	wr(c, R_CTRL_HEAD_ED, (unsigned int)&ctrl_ed);
+	wr(c, R_CTRL_HEAD_ED, (unsigned int)&dma->ctrl_ed);
 	wr(c, R_COMMAND, CMD_CLF);
 
 	/* Poll until every TD has left "not accessed".  A NAKed TD stays
@@ -498,8 +626,10 @@ static int ohci_transfer(struct ohci_ctrl *c, unsigned int addr,
 	for (;;) {
 		int done = 1, err = 0;
 
+		ohci_flush();
+		ohci_ack_done(c);
 		for (i = 0; i < n; i++) {
-			unsigned int cc = (ctrl_tds[i].flags & TD_CC_MASK)
+			unsigned int cc = (dma->ctrl_tds[i].flags & TD_CC_MASK)
 					  >> TD_CC_SHIFT;
 			if (cc == TD_NOTACCESSED) {
 				done = 0;
@@ -515,27 +645,77 @@ static int ohci_transfer(struct ohci_ctrl *c, unsigned int addr,
 			}
 		}
 		if (err) {
-			ctrl_ed.head = (unsigned int)&ctrl_dummy;
+			serial_puts(SERIAL_COM1, "ohci: xfer err addr ");
+			serial_putdec(SERIAL_COM1, addr);
+			serial_puts(SERIAL_COM1, " mps ");
+			serial_putdec(SERIAL_COM1, mps);
+			serial_puts(SERIAL_COM1, " low ");
+			serial_putdec(SERIAL_COM1, (unsigned int)low);
+			serial_puts(SERIAL_COM1, "\n");
+			dma->ctrl_ed.head = (unsigned int)&dma->ctrl_dummy;
 			wr(c, R_CTRL_HEAD_ED, 0);
 			return -1;
 		}
 		if (done)
 			break;
 		if (get_ticks_ms() - t0 > 2000) {
-			serial_puts(SERIAL_COM1, "ohci: xfer timeout\n");
-			ctrl_ed.head = (unsigned int)&ctrl_dummy;
+			serial_puts(SERIAL_COM1, "ohci: xfer timeout addr ");
+			serial_putdec(SERIAL_COM1, addr);
+			serial_puts(SERIAL_COM1, " mps ");
+			serial_putdec(SERIAL_COM1, mps);
+			serial_puts(SERIAL_COM1, " low ");
+			serial_putdec(SERIAL_COM1, (unsigned int)low);
+			for (i = 0; i < n; i++) {
+				serial_puts(SERIAL_COM1, " td");
+				serial_putdec(SERIAL_COM1, i);
+				serial_puts(SERIAL_COM1, " cc ");
+				serial_putdec(SERIAL_COM1,
+					      (dma->ctrl_tds[i].flags & TD_CC_MASK) >>
+					      TD_CC_SHIFT);
+			}
+			/* Controller state: a frozen frame number or a
+			 * cleared CLE/IR says whether the HC is running and
+			 * owns the controller at all. */
+			serial_puts(SERIAL_COM1, " ctl ");
+			serial_puthex(SERIAL_COM1, rd(c, R_CONTROL));
+			serial_puts(SERIAL_COM1, " cmd ");
+			serial_puthex(SERIAL_COM1, rd(c, R_COMMAND));
+			serial_puts(SERIAL_COM1, " int ");
+			serial_puthex(SERIAL_COM1, rd(c, R_INT_STATUS));
+			serial_puts(SERIAL_COM1, " fm ");
+			serial_puthex(SERIAL_COM1, rd(c, R_FM_NUMBER));
+			serial_puts(SERIAL_COM1, " head ");
+			serial_puthex(SERIAL_COM1, rd(c, R_CTRL_HEAD_ED));
+			serial_puts(SERIAL_COM1, " ed ");
+			serial_puthex(SERIAL_COM1, dma->ctrl_ed.flags);
+			serial_putc(SERIAL_COM1, ' ');
+			serial_puthex(SERIAL_COM1, dma->ctrl_ed.tail);
+			serial_putc(SERIAL_COM1, ' ');
+			serial_puthex(SERIAL_COM1, dma->ctrl_ed.head);
+			serial_putc(SERIAL_COM1, ' ');
+			serial_puthex(SERIAL_COM1, dma->ctrl_ed.next);
+			serial_puts(SERIAL_COM1, " t0 ");
+			serial_puthex(SERIAL_COM1, dma->ctrl_tds[0].flags);
+			serial_putc(SERIAL_COM1, ' ');
+			serial_puthex(SERIAL_COM1, dma->ctrl_tds[0].cbp);
+			serial_putc(SERIAL_COM1, ' ');
+			serial_puthex(SERIAL_COM1, dma->ctrl_tds[0].next);
+			serial_putc(SERIAL_COM1, ' ');
+			serial_puthex(SERIAL_COM1, dma->ctrl_tds[0].be);
+			serial_puts(SERIAL_COM1, "\n");
+			dma->ctrl_ed.head = (unsigned int)&dma->ctrl_dummy;
 			wr(c, R_CTRL_HEAD_ED, 0);
 			return -1;
 		}
 		usb_poll_relax(t0);
 	}
-	ctrl_ed.head = (unsigned int)&ctrl_dummy;
+	dma->ctrl_ed.head = (unsigned int)&dma->ctrl_dummy;
 	wr(c, R_CTRL_HEAD_ED, 0);
 
 	/* Bytes actually received: the TD's CBP advances with the data
 	   (the controller clears it to 0 when the whole buffer arrived). */
 	if (len > 0 && dir_in && n_data == 1) {
-		unsigned int cbp = ctrl_tds[1].cbp;
+		unsigned int cbp = dma->ctrl_tds[1].cbp;
 
 		if (cbp == 0)
 			return (int)len;
@@ -555,7 +735,7 @@ static int ohci_control_transfer(unsigned int ctrl, unsigned int addr,
 	if (ctrl >= n_ctrls || ctl_busy)
 		return -1;
 	ctl_busy = 1;
-	r = ohci_transfer(&ctrls[ctrl], addr, mps, low_speed, setup, data, len,
+	r = ohci_transfer(&dma->ctrls[ctrl], addr, mps, low_speed, setup, data, len,
 			  dir_in);
 	ctl_busy = 0;
 	return r;
@@ -574,10 +754,14 @@ static void ohci_int_arm(struct ohci_ctrl *c, unsigned int slot)
 	c->int_td[slot].be = (unsigned int)c->int_buf[slot] +
 			     c->int_mps[slot] - 1;
 
+	/* Publish the TD before the ED points at it, and the new head before
+	 * the controller's next pass. */
+	ohci_barrier();
 	c->int_ed[slot].head = (unsigned int)&c->int_td[slot] |
 			       (c->int_toggle[slot] ? ED_C : 0);
 	c->int_ed[slot].tail = (unsigned int)&c->int_dummy[slot];
 	/* int_ed[slot].next keeps the chain to the other slots. */
+	ohci_barrier();
 
 	c->int_armed[slot] = 1;
 }
@@ -590,7 +774,7 @@ static int ohci_int_in_start(unsigned int ctrl, unsigned int slot,
 
 	if (ctrl >= n_ctrls || slot >= USB_HCD_INT_SLOTS)
 		return -1;
-	c = &ctrls[ctrl];
+	c = &dma->ctrls[ctrl];
 
 	ohci_int_in_stop(slot);
 
@@ -614,19 +798,24 @@ static int ohci_int_in_poll(unsigned int slot, unsigned char *buf,
 	if (slot >= USB_HCD_INT_SLOTS)
 		return 0;
 	for (i = 0; i < n_ctrls; i++) {
-		if (ctrls[i].int_armed[slot]) {
-			c = &ctrls[i];
+		if (dma->ctrls[i].int_armed[slot]) {
+			c = &dma->ctrls[i];
 			break;
 		}
 	}
 	if (!c)
 		return 0;
 
+	ohci_ack_done(c);
+	ohci_barrier();
 	cc = (c->int_td[slot].flags & TD_CC_MASK) >> TD_CC_SHIFT;
 	if (cc == TD_NOTACCESSED) {
 		if (c->int_ed[slot].head & ED_H) {
 			/* Halted by the controller without a CC update:
 			   clear it and stay armed. */
+			serial_puts(SERIAL_COM1, "ohci: int halt slot ");
+			serial_putdec(SERIAL_COM1, slot);
+			serial_puts(SERIAL_COM1, "\n");
 			ohci_int_arm(c, slot);
 			return -1;
 		}
@@ -634,6 +823,11 @@ static int ohci_int_in_poll(unsigned int slot, unsigned char *buf,
 	}
 	if (cc != 0) {
 		/* Report the error but stay armed (toggle preserved). */
+		serial_puts(SERIAL_COM1, "ohci: int err slot ");
+		serial_putdec(SERIAL_COM1, slot);
+		serial_puts(SERIAL_COM1, " cc ");
+		serial_putdec(SERIAL_COM1, cc);
+		serial_puts(SERIAL_COM1, "\n");
 		ohci_int_arm(c, slot);
 		return -1;
 	}
@@ -658,13 +852,14 @@ static void ohci_int_in_stop(unsigned int slot)
 	if (slot >= USB_HCD_INT_SLOTS)
 		return;
 	for (i = 0; i < n_ctrls; i++) {
-		struct ohci_ctrl *c = &ctrls[i];
+		struct ohci_ctrl *c = &dma->ctrls[i];
 
 		if (!c->int_armed[slot])
 			continue;
 		c->int_armed[slot] = 0;
 		c->int_ed[slot].head = (unsigned int)&c->int_dummy[slot];
 		c->int_ed[slot].tail = (unsigned int)&c->int_dummy[slot];
+		ohci_barrier();
 	}
 }
 

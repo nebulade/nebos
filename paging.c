@@ -9,6 +9,7 @@
  */
 
 #include "paging.h"
+#include "bootcon.h"
 #include "cpu.h"
 #include "mm.h"
 #include "mtrr.h"
@@ -40,11 +41,13 @@
 #define PDE_PCD      0x010
 #define PDE_PS       0x080   /* 4 MB page */
 
-/* How much of the LFB to map.  16 MB covers any mode up to 1280x1024x32
- * (~5 MB) with margin, and is independent of the BIOS's VRAM report. */
+/* How much of the LFB to map.  16 MB covers any mode up to 1920x1080x32
+ * (~8.3 MB) with margin, and is independent of the BIOS's VRAM report. */
 #define LFB_MAP_SIZE 0x1000000
 
 static unsigned int *page_dir;
+
+static void uc_page_cr3(unsigned int cr3, unsigned int va);
 
 static void rdmsr(unsigned int msr, unsigned int *lo, unsigned int *hi)
 {
@@ -166,10 +169,12 @@ void paging_init(void)
 	unsigned int i;
 	const volatile struct vga_boot_fb_info *fb = VGA_BOOT_FB;
 
+	bootcon_puts("paging: prepare\n");
 	paging_prepare_cpu();
 	/* Opaque asm hides the fixed 0x600 pointer from -Warray-bounds. */
 	__asm__ volatile ("" : "+r"(fb));
 
+	bootcon_puts("paging: alloc\n");
 	page_dir = (unsigned int *)mm_alloc_page();
 	if (!page_dir) {
 		serial_puts(SERIAL_COM1, "paging: out of memory\n");
@@ -188,6 +193,18 @@ void paging_init(void)
 	for (i = 0; i < MM_MAX_PHYS / 0x400000; i++)
 		page_dir[i] = (i << 22) | PDE_PS | PDE_WRITABLE | PDE_PRESENT;
 
+	/* The OHCI ED/TD/interrupt-buffer page is DMA'd by the SB950's legacy
+	 * USB controller, which does not snoop dirty CPU cache lines.  Split
+	 * the containing 4 MB page now, before paging is enabled, so every
+	 * process directory clones the uncacheable mapping. */
+	{
+		extern unsigned char ohci_dma_page[];
+		unsigned int va = (unsigned int)ohci_dma_page;
+
+		if ((va >> 22) == 0)
+			uc_page_cr3((unsigned int)page_dir, va);
+	}
+
 	/* Identity-map the framebuffer and make VRAM writes batch.  Use the
 	 * actual framebuffer size (not the whole mapping) so the WC range
 	 * cannot swallow unrelated MMIO, and install the MTRR *before* choosing
@@ -200,8 +217,10 @@ void paging_init(void)
 
 		if (want == 0 || want > LFB_MAP_SIZE)
 			want = LFB_MAP_SIZE;
+		bootcon_puts("paging: mtrr\n");
 		lfb_wc_ok = mtrr_set_wc(fb->lfb_base, want,
 					&lfb_wc_base, &lfb_wc_size);
+		bootcon_puts("paging: map\n");
 		lfb_apply_pages(page_dir);
 		/* Tell the truth about VRAM writes: with cacheable pages the WC
 		 * MTRR applies (fast bursts); otherwise every dword is a separate
@@ -213,6 +232,7 @@ void paging_init(void)
 
 	/* Load CR3, enable PSE, then PG + WP.  The jump flushes the prefetch
 	 * queue after the paging flip. */
+	bootcon_puts("paging: enable\n");
 	__asm__ volatile (
 		"movl %0, %%cr3\n\t"
 		"movl %%cr4, %%eax\n\t"
@@ -227,6 +247,7 @@ void paging_init(void)
 		: "r"((unsigned int)page_dir)
 		: "eax", "memory");
 
+	bootcon_puts("paging: on\n");
 	serial_puts(SERIAL_COM1, "paging: enabled (identity map)\n");
 }
 
@@ -399,4 +420,36 @@ void paging_map_mmio_cr3(unsigned int cr3, unsigned int phys_base, unsigned int 
 void paging_map_mmio(unsigned int phys_base, unsigned int size)
 {
 	paging_map_mmio_cr3((unsigned int)page_dir, phys_base, size);
+}
+
+/* Split the 4 MB page containing `va` in one directory and set PCD on that
+ * 4 KB page.  The kernel identity map is WB; legacy OHCI DMA on the SB950
+ * does not reliably snoop dirty descriptor lines, so the ED/TD page must
+ * bypass the cache. */
+static void uc_page_cr3(unsigned int cr3, unsigned int va)
+{
+	unsigned int *pd = (unsigned int *)cr3;
+	unsigned int pde = va >> 22;
+	unsigned int pte = (va >> 12) & 0x3FFu;
+	unsigned int entry = pd[pde];
+	unsigned int *pt;
+	unsigned int i;
+
+	if (!(entry & PDE_PRESENT))
+		return;
+	if (entry & PDE_PS) {
+		unsigned int base = entry & 0xFFC00000u;
+		unsigned int flags = (entry & 0xFFFu) & ~PDE_PS;
+		unsigned int table = mm_alloc_page();
+
+		if (!table)
+			return;
+		pt = (unsigned int *)table;
+		for (i = 0; i < 1024; i++)
+			pt[i] = (base + i * 0x1000u) | flags;
+		pd[pde] = table | flags;
+	} else {
+		pt = (unsigned int *)(entry & 0xFFFFF000u);
+	}
+	pt[pte] |= PDE_PCD;
 }

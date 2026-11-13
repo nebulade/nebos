@@ -56,6 +56,17 @@ static int cpu_has_mtrr(void)
 	return (edx & (1u << 12)) != 0;
 }
 
+static int cpu_is_amd(void)
+{
+	unsigned int eax = 0, ebx, ecx, edx;
+
+	__asm__ volatile ("cpuid"
+		: "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx));
+	/* "AuthenticAMD" */
+	return ebx == 0x68747541u && edx == 0x69746E65u &&
+	       ecx == 0x444D4163u;
+}
+
 /* Mask bits for physical address bits 32..35+.  Those are reserved (writing
  * 1 to an unimplemented bit faults) so ask CPUID for the real width.  All
  * ones for the implemented high bits means "must match PHYSBASE", which is
@@ -150,6 +161,97 @@ static void dump_mtrrs(unsigned int vcnt)
 	}
 }
 
+/* AMD family 15h WC path.  The Intel path's read-modify-write of
+ * MSR_MTRRdefType is what reset the 970A-DS3P during the first paging init.
+ * AMD only has eight variable MTRRs, and the LFB is below 4 GB, so this path
+ * never touches MTRRdefType and writes a zero high mask (all 32..63 address
+ * bits are don't-care); that avoids every reserved-bit write while still
+ * covering the framebuffer range.  Only a free entry is used. */
+static int mtrr_set_wc_amd(unsigned int base, unsigned int size,
+			   unsigned int *wc_base, unsigned int *wc_size)
+{
+	unsigned int lo, hi, mlo, mhi;
+	unsigned int vcnt, i, use = ~0u;
+	unsigned int region_size, align, physmask;
+
+	rdmsr(MSR_MTRRCAP, &lo, &hi);
+	vcnt = lo & 0xFF;
+	if (vcnt > 8)
+		vcnt = 8;
+	if (vcnt == 0)
+		return 0;
+
+	rdmsr(MSR_MTRR_DEF_TYPE, &lo, &hi);
+	if (!(lo & MTRR_VALID)) {
+		serial_puts(SERIAL_COM1, "mtrr: AMD MTRR disabled by BIOS\n");
+		return 0;
+	}
+
+	region_size = 0x1000;
+	while (region_size < size) {
+		region_size <<= 1;
+		if (region_size == 0)
+			return 0;
+	}
+	align = base & (~base + 1u);
+	if (align == 0 || align > 0x80000000u)
+		align = 0x80000000u;
+	if (region_size > align)
+		region_size = align;
+	if (region_size < 0x1000)
+		return 0;
+	base &= ~(region_size - 1);
+
+	for (i = 0; i < vcnt; i++) {
+		unsigned int esize;
+
+		rdmsr(MSR_MTRR_PHYSBASE0 + 2 * i, &lo, &hi);
+		rdmsr(MSR_MTRR_PHYSMASK0 + 2 * i, &mlo, &mhi);
+		if (!(mlo & MTRR_VALID) || (lo & 0xFF) != MTRR_TYPE_WC ||
+		    (lo & 0xFFFFF000u) != base)
+			continue;
+		esize = ((~mlo) & 0xFFFFF000u) + 0x1000;
+		if (esize < region_size)
+			continue;
+		serial_puts(SERIAL_COM1,
+			    "mtrr: AMD LFB already write-combining\n");
+		if (wc_base)
+			*wc_base = base;
+		if (wc_size)
+			*wc_size = esize;
+		return 1;
+	}
+
+	for (i = 0; i < vcnt; i++) {
+		rdmsr(MSR_MTRR_PHYSMASK0 + 2 * i, &mlo, &mhi);
+		if (!(mlo & MTRR_VALID)) {
+			use = i;
+			break;
+		}
+	}
+	if (use == ~0u) {
+		serial_puts(SERIAL_COM1,
+			    "mtrr: AMD no free variable entry; skipping WC\n");
+		return 0;
+	}
+
+	physmask = (~(region_size - 1) & 0xFFFFF000u) | MTRR_VALID;
+	wrmsr(MSR_MTRR_PHYSBASE0 + 2 * use, base | MTRR_TYPE_WC, 0);
+	wrmsr(MSR_MTRR_PHYSMASK0 + 2 * use, physmask, 0);
+
+	serial_puts(SERIAL_COM1, "mtrr: AMD LFB WC [");
+	serial_puthex(SERIAL_COM1, base);
+	serial_puts(SERIAL_COM1, " +");
+	serial_puthex(SERIAL_COM1, region_size);
+	serial_puts(SERIAL_COM1, "]\n");
+
+	if (wc_base)
+		*wc_base = base;
+	if (wc_size)
+		*wc_size = region_size;
+	return 1;
+}
+
 int mtrr_set_wc(unsigned int base, unsigned int size,
 		unsigned int *wc_base, unsigned int *wc_size)
 {
@@ -161,6 +263,12 @@ int mtrr_set_wc(unsigned int base, unsigned int size,
 
 	if (!cpu_has_mtrr() || size == 0)
 		return 0;
+
+	/* AMD's MTRR register layout and BIOS setup differ enough from the
+	 * Intel path that the latter reset the 970A-DS3P.  Use the separate
+	 * free-entry/zero-high-mask path. */
+	if (cpu_is_amd())
+		return mtrr_set_wc_amd(base, size, wc_base, wc_size);
 
 	rdmsr(MSR_MTRRCAP, &lo, &hi);
 	vcnt = lo & 0xFF;

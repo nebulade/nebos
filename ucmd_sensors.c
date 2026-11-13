@@ -1,4 +1,4 @@
-/* sensors: CPU DTS plus the board's hardware monitor.
+/* sensors: CPU temperature plus the board's hardware monitor.
  *
  * Board sources: the IT87xx Super I/O (AT3IONT-I, three temperatures and fan
  * tachometers), the ThinkPad embedded controller (X201, temperatures at EC
@@ -53,9 +53,9 @@ static void show_dts(void)
 	struct sys_cputemp ct;
 	unsigned int i;
 
-	u_puts("dts ");
+	u_puts("cpu ");
 	if (u_cpu_temp(&ct) != 0 || ct.temp_c < 0) {
-		u_puts("unavailable (no Intel DTS)\n");
+		u_puts("unavailable (no supported sensor)\n");
 		return;
 	}
 	u_puts("max ");

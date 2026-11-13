@@ -815,7 +815,9 @@ void vga_fb_flush(void)
 
 int vga_fb_lfb_wc(void)
 {
-	return lfb_is_wc;
+	/* `lfb_is_wc` only tracks the ION stolen-VRAM alias; the normal
+	 * MTRR-backed path is recorded in paging.c.  Report either. */
+	return lfb_is_wc || paging_lfb_wc();
 }
 
 int vga_shadow_is_active(void)

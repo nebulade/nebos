@@ -253,7 +253,7 @@ static int gop_init(EFI_SYSTEM_TABLE *st, EFI_GRAPHICS_OUTPUT_PROTOCOL **out_gop
 		if (info->HorizontalResolution < 320 ||
 		    info->VerticalResolution < 200)
 			continue;
-		if (info->HorizontalResolution > 1280 ||
+		if (info->HorizontalResolution > 1920 ||
 		    info->VerticalResolution > 65535)
 			continue;
 		if (info->PixelsPerScanLine < info->HorizontalResolution)
@@ -286,7 +286,7 @@ static int gop_init(EFI_SYSTEM_TABLE *st, EFI_GRAPHICS_OUTPUT_PROTOCOL **out_gop
 	    info->PixelFormat != EFI_PIXEL_RGBX)
 		return 0;
 	if (info->HorizontalResolution < 320 ||
-	    info->HorizontalResolution > 1280 ||
+	    info->HorizontalResolution > 1920 ||
 	    info->VerticalResolution < 200 ||
 	    info->VerticalResolution > 65535 ||
 	    info->PixelsPerScanLine < info->HorizontalResolution ||
@@ -501,7 +501,10 @@ static void write_fbinfo(const struct fb_saved *fb)
 	info->bpp = (unsigned char)fb->bpp;
 	info->lfb_base = (unsigned int)fb->base;
 	{
-		UINT64 blocks = fb->size >> 16;
+		/* GOP reports the mode buffer size, not total VRAM.  Round up
+		 * so the kernel's VBE-era height clamp (vram_64k * 64K /
+		 * pitch) cannot shave rows off a 1920x1080 frame. */
+		UINT64 blocks = (fb->size + 0xFFFFull) >> 16;
 
 		info->vram_64k = (unsigned short)(blocks > 0xFFFF ? 0xFFFF :
 						  blocks);
@@ -728,6 +731,8 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		com1_puts("\n");
 	} else {
 		com1_puts("nebos-efi: no usable GOP mode, booting headless\n");
+		conout_puts(st,
+			    "NebOS EFI loader: no usable GOP mode, booting headless\n");
 	}
 
 	rsdp = find_rsdp(st);

@@ -300,7 +300,7 @@ void _start(void)
 			put_uint((unsigned int)ct.tjmax_c);
 			u_puts(" C)\n");
 		} else {
-			u_puts("temp unavailable (no Intel DTS)\n");
+			u_puts("temp unavailable (no supported sensor)\n");
 		}
 	}
 	u_puts("eist ");

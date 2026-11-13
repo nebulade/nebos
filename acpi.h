@@ -7,6 +7,7 @@
 #define ACPI_H
 
 #define ACPI_MAX_CPUS 8
+#define ACPI_MAX_IOAPICS 4
 
 /* Returns 1 when a usable MADT with at least one local APIC entry was found.
  * acpi_cpu_count() then includes the BSP as entry 0. */
@@ -16,6 +17,8 @@ unsigned int acpi_cpu_count(void);
 unsigned int acpi_cpu_apic_id(unsigned int index);
 unsigned int acpi_bsp_apic_id(void);
 unsigned int acpi_lapic_base(void);
+unsigned int acpi_ioapic_count(void);
+unsigned int acpi_ioapic_base(unsigned int index);
 
 /* CMOS register holding the RTC century byte from the FADT, or 0 when the
  * firmware does not provide one (old non-ACPI hardware). */
