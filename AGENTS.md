@@ -2089,10 +2089,20 @@ briefly reporting disconnected.
   bounded wait for the BIOS-owned semaphore to clear, and only programs
   `CONFIG`/`DCBAAP`/scratchpads/`CRCR`/`ERST` once the post-reset controller
   is halted.  Port reset clears stale change latches, waits for `PRC` then
-  `PED`, and adds the 10 ms USB2 reset-recovery delay.  The BSR Address
-  Device uses the port-speed EP0 max packet size (64 for high/full speed,
-  8 for low speed); using 8 for a high-speed slot leaves EP0 unusable on
-  real xHCs.  Enumeration uses the traditional scheme: **SET_ADDRESS before
+  `PED`, and adds the 10 ms USB2 reset-recovery delay.  Only a USB2 port
+  is disabled (PED write) before the reset: on a SuperSpeed port that puts
+  the link into SS.Disabled, which a hot reset does not leave.  Address
+  Device programs the speed's fixed EP0 max packet size (8 low, 64 high,
+  512 SuperSpeed) whatever the core passes; only a full-speed EP0 takes the
+  core's 8-byte first guess and is then corrected with an **Evaluate
+  Context** once the core reads the real `bMaxPacketSize0`.  Without that
+  the VIA VL805 (`1106:3483`) on the 970A-DS3P kept an 8-byte EP0 for a
+  high-speed stick, and the 18-byte descriptor read failed with Babble
+  Detected, so a USB-booted stick never became `usb0` for `install`.  The
+  Setup TRB's Transfer Type field is only set on xHCI >= 1.0 (reserved in
+  0.96).  The init line (`xhci: <pci id> hci <ver> ...`) and every failed
+  control transfer (request, completion code, PORTSC, slot/EP0 state) are
+  always logged to COM1/netmon.  Enumeration uses the traditional scheme: **SET_ADDRESS before
   the first descriptor read**.  The xHCI SET_ADDRESS intercept creates the
   slot in the Enabled state and issues Address Device with **BSR=0**
   directly (Enabled -> Addressed), never leaving the slot in the Default
