@@ -9,7 +9,7 @@
 #define BR_MAX_NODES     16384
 #define BR_TEXT_SIZE     524288
 #define BR_ATTR_SIZE     4194304
-#define BR_CSS_SIZE      65536
+#define BR_CSS_SIZE      262144  /* inline <style> text; google.com has ~94 KB */
 #define BR_MAX_RULES     8192
 #define BR_RULE_FALLBACK 256
 #define BR_MAX_FACES     8
@@ -22,6 +22,9 @@
 #define BR_DECLS         48
 #define BR_TITLE_MAX     96
 #define BR_MAX_SCRIPTS   32
+/* href/src values: google.com links its main script with a ~3.7 KB URL.
+ * Matches BR_URL_MAX in browser.c and UHTTP_PATH_MAX. */
+#define BR_URL_ATTR_MAX  4095
 
 /* Node types. */
 #define BR_NODE_TEXT     0
@@ -118,6 +121,7 @@ struct br_style {
 	unsigned char bg_size_kind; /* 0 auto/stretch, 1 px, 2 percent, 3 cover, 4 contain */
 	unsigned short bg_size_w, bg_size_h;
 	unsigned char has_bg;
+	unsigned char bg_set;       /* author set background (colour or transparent) */
 	unsigned char font_px;      /* 8..48 */
 	unsigned short font_raw;    /* font-size before unit resolution */
 	unsigned char font_unit;    /* 0 inherited, 1 px, 2 em, 3 rem, 4 % */
@@ -138,6 +142,7 @@ struct br_style {
 	unsigned char flex_wrap;    /* flex-wrap: wrap */
 	unsigned char justify;      /* 0 start, 1 center, 2 end, 3 between, 4 around */
 	unsigned char align_items;  /* 0 start/stretch, 1 center, 2 end */
+	unsigned char align_self;   /* 0 auto, else align_items + 1 */
 	unsigned char grid_ncols;   /* 1 or 2 supported */
 	unsigned char grid_gap;     /* px */
 	unsigned char grid_slot;    /* 0 auto, 1 full, 2 left, 3 right */

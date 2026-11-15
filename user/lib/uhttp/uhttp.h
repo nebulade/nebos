@@ -15,11 +15,11 @@
 #include "uhttp_cookie.h"
 
 #define UHTTP_HOST_MAX       128
-#define UHTTP_PATH_MAX       1024   /* path + query (OIDC URLs are long) */
-#define UHTTP_LOC_MAX        1280
-#define UHTTP_LINE_MAX       1536   /* Location / Set-Cookie header lines */
+#define UHTTP_PATH_MAX       4096   /* path + query (google.com JS ~3.7 KB) */
+#define UHTTP_LOC_MAX        4352
+#define UHTTP_LINE_MAX       4608   /* Location / Set-Cookie header lines */
 #define UHTTP_READER_MAX     16384
-#define UHTTP_REQ_MAX        4096   /* request line + headers */
+#define UHTTP_REQ_MAX        8192   /* request line + headers */
 #define UHTTP_MAX_REDIRECTS  8
 #define UHTTP_IDLE_TIMEOUT_MS  10000
 /* Backstop only: the idle timeout above catches a stalled peer, so slow but

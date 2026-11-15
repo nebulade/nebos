@@ -1627,7 +1627,21 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `value`/`checked`/`selectedIndex` properties read/write the live control
   state.  Forms expose `elements`/`length`/`submit()`/`reset()`; typing and
   checkbox/select changes fire `input` and `change`, and submit/reset fire
-  their cancellable events.  Flex/grid, basic tables, inline SVG and CSS
+  their cancellable events.  A control with author CSS (background, border
+  or radius -- `background:transparent;border:none` counts, which is why
+  `background: transparent|none` is a real cascaded value, `PROP_BG_NONE`)
+  is painted with that background/border/radius and text colour and sized
+  from its padding, height, min-width and margins (buttons border-box);
+  unstyled controls keep the ngui theme look.  Scripting is always on, so
+  `<noscript>` is a raw-text, `display:none` element: google.com's
+  noscript meta refresh plus `table,div,span,p{display:none}` used to hide
+  the whole page.  URLs (`BR_URL_MAX`, `href`/`src` attributes, the helper
+  request/meta files, `UHTTP_PATH_MAX`) hold 4 KB: google.com's script URL
+  is ~3.7 KB.  Inline `<style>` text is collected up to 256 KB
+  (`BR_CSS_SIZE`; google.com inlines ~94 KB).  Media features with a known
+  answer are evaluated (`forced-colors: none`, normal contrast,
+  `hover: hover`, `pointer: fine`); unknown ones stay true.  Flex/grid,
+  basic tables, inline SVG and CSS
   variables are supported (see known issue 22 for the remaining CSS and DOM
   gaps).  `SYS_SPAWN`
   loads FAT ELFs through `kmalloc` now (the old 16 KB `fat_load_buf` is gone)
@@ -1685,7 +1699,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   deletion); uhttp stores every `Set-Cookie` (redirects too), sends matching
   cookies on each hop, splits requests/bodies into 1024-byte TLS records or
   MSS-sized TCP sends, takes `accept`/`extra_headers`, follows up to 8
-  redirects with 1 KB paths and 1.5 KB header lines, and treats 1xx/204/304
+  redirects with 4 KB paths and 4.5 KB header lines, and treats 1xx/204/304
   as bodyless.  `ujson.c/h` is the arena JSON DOM parser (caller-owned node
   and string pools, \uXXXX/surrogates to UTF-8, depth 48).  Host tests:
   `make test-chat`; `tools/mock_chat.py` mocks Chat + the OIDC provider on
@@ -2487,7 +2501,12 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     painting without moving flow (and joins the deferred stack when it has a
     z-index), and `position:sticky` supports top and
     bottom offsets and clamps to the containing block.  `prefers-color-scheme`
-    media queries are ignored so the page's base palette is used.  Block
+    media queries are ignored so the page's base palette is used, and
+    `forced-colors`/`prefers-contrast`/`hover`/`pointer` are answered for a
+    normal-contrast mouse screen.  A flex row narrower than 160 px is still a
+    row when its items fit, and `align-self` overrides the row's
+    `align-items`; a clamped `max-width` makes `margin: auto` centre the
+    box.  Block
     `width`/`max-width`/`min-width`, content-box `height` with `min`/`max`,
     `box-sizing: border-box`, `margin: 0 auto` and `calc(percent ± px)`
     work in widths, margins/padding, heights and min/max;

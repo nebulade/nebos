@@ -180,9 +180,11 @@ static int path_normalize_part(char *path);
 /* Normalize an absolute URL path in place: collapse "//", "." and "..".
  * Only the path: a query or fragment is kept verbatim (it may carry a URL,
  * e.g. ?redirect_uri=https://host/cb).  0 ok, -1 too long. */
+/* Path buffers are static (4 KB each): these helpers are leaves and ring-3
+ * processes are single-threaded, so they need not live on the 128 KB stack. */
 static int path_normalize(char *path)
 {
-	char rest[UHTTP_PATH_MAX];
+	static char rest[UHTTP_PATH_MAX];
 	unsigned int q = 0, i, n;
 	int rv;
 
@@ -207,7 +209,7 @@ static int path_normalize(char *path)
 
 static int path_normalize_part(char *path)
 {
-	char tmp[UHTTP_PATH_MAX];
+	static char tmp[UHTTP_PATH_MAX];
 	unsigned int i, o = 1, len = 0, start, seglen, j;
 	int trailing;
 
@@ -257,7 +259,7 @@ static int path_normalize_part(char *path)
 /* Apply a Location header to the current URL. */
 static int url_apply_location(struct uhttp_url *u, const char *loc)
 {
-	char joined[UHTTP_PATH_MAX];
+	static char joined[UHTTP_PATH_MAX];
 	char scheme[8];
 	unsigned int i, dirlen = 1, n = 0;
 
@@ -270,7 +272,7 @@ static int url_apply_location(struct uhttp_url *u, const char *loc)
 		if (s_len(scheme) + s_len(loc) + 1 > UHTTP_LOC_MAX)
 			return -1;
 		{
-			char full[UHTTP_LOC_MAX];
+			static char full[UHTTP_LOC_MAX];
 			unsigned int k = 0;
 			while (scheme[k]) {
 				full[k] = scheme[k];
@@ -313,7 +315,7 @@ static int url_apply_location(struct uhttp_url *u, const char *loc)
 int uhttp_resolve(const char *base, const char *href, char *out,
 		  unsigned int cap)
 {
-	struct uhttp_url u;
+	static struct uhttp_url u;
 
 	if (!base || !href || !out || cap == 0)
 		return UHTTP_ERR_URL;

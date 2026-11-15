@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>073 noscript with scripting enabled</title>
+<style>
+  body { background: #ffffff; color: #202020; font-family: sans-serif;
+         margin: 12px; font-size: 18px; }
+  #result { background: #c8f0c8; color: #000000; padding: 8px; margin-top: 12px; }
+</style>
+</head>
+<body>
+<h1>073 &mdash; noscript</h1>
+<p>Scripting is on, so <code>&lt;noscript&gt;</code> content is raw text:
+   its style and meta refresh must not apply (google.com hides every div
+   this way).  The green NOSCRIPT-OK line must be visible and no
+   "NOSCRIPT-FAIL" text may appear.</p>
+<noscript><meta http-equiv="refresh" content="0;url=about:blank"><style>div,p{display:none}</style><span>NOSCRIPT-FAIL</span></noscript>
+<div id="result">NOSCRIPT-OK</div>
+</body>
+</html>

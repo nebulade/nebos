@@ -241,7 +241,7 @@ static void fetch_decode(const unsigned char *data, unsigned int len,
 static void fetch_fail(unsigned int status, int err, const char *ctype,
 		       const char *enc, const char *final)
 {
-	char meta[768];
+	static char meta[UHTTP_PATH_MAX + UHTTP_HOST_MAX + 256];
 	unsigned int n = 0;
 
 	app_dec(meta, &n, status, sizeof(meta)); app_ch(meta, &n, '\n', sizeof(meta));
@@ -351,7 +351,7 @@ static void write_meta(unsigned int seq, int with_seq, struct uhttp *h,
 		       int err, unsigned int body_len, unsigned int body_trunc,
 		       const struct fetch_times *t, const struct fetch_px *px)
 {
-	char meta[1024];
+	static char meta[UHTTP_PATH_MAX + UHTTP_HOST_MAX + 1024];
 	unsigned int n = 0;
 
 	if (with_seq) {
@@ -455,7 +455,7 @@ static void helper_fetch(struct uhttp *h, const char *url, unsigned int cap,
 static void fetch_once(void)
 {
 	static struct uhttp h;
-	char req[768];
+	static char req[UHTTP_PATH_MAX + UHTTP_HOST_MAX + 256];
 	struct fetch_times times;
 
 	fetch_paths_init(0, -1);
@@ -512,7 +512,7 @@ static void fetch_once(void)
 static void fetch_serve(const char *arg)
 {
 	static struct uhttp h;
-	char req[768];
+	static char req[UHTTP_PATH_MAX + UHTTP_HOST_MAX + 256];
 	struct fetch_times times;
 	unsigned char *buf, *post;
 	unsigned int last_seq = 0, idle = 0, session = 0;

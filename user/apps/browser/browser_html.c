@@ -409,7 +409,8 @@ static void decode_entity(const char *s, unsigned int len, unsigned int *pos,
 	if (ok && code) {
 		if (code == 0x00A0)
 			emit(out, cap, n, ' ');
-		else if (code == 0x2013 || code == 0x2014)
+		else if ((code >= 0x2010 && code <= 0x2015) ||
+			 code == 0x2212)          /* hyphens, dashes */
 			emit(out, cap, n, '-');
 		else if (code == 0x2018 || code == 0x2019)
 			emit(out, cap, n, '\'');
@@ -484,7 +485,7 @@ static unsigned int decode_text(const char *s, unsigned int len, char *out,
 					  (((unsigned char)s[i + 1] & 0x3F) << 6) |
 					  ((unsigned char)s[i + 2] & 0x3F);
 			i += 3;
-			if (cp == 0x2013 || cp == 0x2014) {
+			if ((cp >= 0x2010 && cp <= 0x2015) || cp == 0x2212) {
 				emit(out, cap, &n, '-');
 			} else if (cp == 0x2018 || cp == 0x2019) {
 				emit(out, cap, &n, '\'');
@@ -1653,9 +1654,9 @@ static void attr_note_known(struct br_doc *d, struct br_node *n,
 		n->style_off = len ? store_attr(d, value, len,
 						       BR_STYLE_ATTR_MAX) : 0;
 	else if (same_string(name, "href"))
-		n->href_off = len ? store_attr(d, value, len, 480) : 0;
+		n->href_off = len ? store_attr(d, value, len, BR_URL_ATTR_MAX) : 0;
 	else if (same_string(name, "src"))
-		n->src_off = len ? store_attr(d, value, len, 400) : 0;
+		n->src_off = len ? store_attr(d, value, len, BR_URL_ATTR_MAX) : 0;
 	else if (same_string(name, "alt"))
 		n->alt_off = len ? store_attr(d, value, len, 120) : 0;
 	else if (same_string(name, "rel"))
@@ -2204,7 +2205,8 @@ static void parse_attrs(struct br_doc *d, struct br_node *n,
 		}
 		note_attr_flag(n, name);
 		if (str_eq(name, "href"))
-			n->href_off = store_attr(d, s + vstart, vlen, 480);
+			n->href_off = store_attr(d, s + vstart, vlen,
+						 BR_URL_ATTR_MAX);
 		else if (str_eq(name, "class"))
 			n->class_off = store_attr(d, s + vstart, vlen,
 						  BR_CLASS_MAX);
@@ -2214,7 +2216,8 @@ static void parse_attrs(struct br_doc *d, struct br_node *n,
 			n->style_off = store_attr(d, s + vstart, vlen,
 						  BR_STYLE_ATTR_MAX);
 		else if (str_eq(name, "src"))
-			n->src_off = store_attr(d, s + vstart, vlen, 400);
+			n->src_off = store_attr(d, s + vstart, vlen,
+						BR_URL_ATTR_MAX);
 		else if (str_eq(name, "alt"))
 			n->alt_off = store_attr(d, s + vstart, vlen, 120);
 		else if (str_eq(name, "color"))
@@ -2373,7 +2376,8 @@ static int in_svg(const struct br_doc *d, unsigned int node)
 }
 
 enum {
-	PROP_COLOR, PROP_BG, PROP_BG_IMAGE, PROP_BG_REPEAT,
+	PROP_COLOR, PROP_BG, PROP_BG_NONE, PROP_ALIGN_SELF, PROP_BG_IMAGE,
+	PROP_BG_REPEAT,
 	PROP_BG_POS_X_KIND, PROP_BG_POS_X, PROP_BG_POS_Y_KIND, PROP_BG_POS_Y,
 	PROP_BG_SIZE_KIND, PROP_BG_SIZE_W, PROP_BG_SIZE_H,
 	PROP_FONT_PX, PROP_FONT_UNIT,
@@ -4551,7 +4555,7 @@ static void content_put(char *out, unsigned int *n, unsigned int cap,
 {
 	const char *sub = 0;
 
-	if (cp == 0x2013 || cp == 0x2014 || cp == 0x2212)
+	if ((cp >= 0x2010 && cp <= 0x2015) || cp == 0x2212)
 		sub = "-";
 	else if (cp == 0x2018 || cp == 0x2019 || cp == 0x201A)
 		sub = "'";
@@ -4844,7 +4848,14 @@ static void parse_decls(struct br_doc *d, const char *s,
 					decl_add(out, nout, PROP_BG_REPEAT, 3,
 						 important);
 			}
-			if (parse_color(s + vstart, vend - vstart, &c))
+			/* `transparent`/`none` are real values: they must
+			 * beat a lower-specificity colour (and tell form
+			 * controls the author styled them). */
+			if (color_is_transparent(s + vstart, vend - vstart) ||
+			    (vend - vstart == 4 &&
+			     ci_eq_n(s + vstart, "none", 4)))
+				decl_add(out, nout, PROP_BG_NONE, 1, important);
+			else if (parse_color(s + vstart, vend - vstart, &c))
 				decl_add(out, nout, PROP_BG, c, important);
 			else if (is_bg &&
 				 find_color_last(s + vstart, vend - vstart, &c))
@@ -5033,6 +5044,22 @@ static void parse_decls(struct br_doc *d, const char *s,
 						 "end"))
 				j = 2;
 			decl_add(out, nout, PROP_JUSTIFY, j, important);
+		} else if (str_eq(prop, "align-self")) {
+			/* 0 auto (the container's align-items), else
+			 * align-items + 1. */
+			int a = 1;
+
+			if (contains_ci_len(s + vstart, vend - vstart, "auto"))
+				a = 0;
+			else if (contains_ci_len(s + vstart, vend - vstart,
+						 "center"))
+				a = 2;
+			else if (contains_ci_len(s + vstart, vend - vstart,
+						 "flex-end") ||
+				 contains_ci_len(s + vstart, vend - vstart,
+						 "end"))
+				a = 3;
+			decl_add(out, nout, PROP_ALIGN_SELF, a, important);
 		} else if (str_eq(prop, "align-items")) {
 			int a = 0;
 
@@ -6054,6 +6081,41 @@ static int media_feature_matches(const char *s, unsigned int len)
 		 * is dark (like the project docs) then stay dark instead of
 		 * flipping to their light media override. */
 		return 0;
+	}
+	{
+		/* Environment features with a known answer: a mouse-driven
+		 * screen with normal contrast and no forced colours.  Google
+		 * puts `border:1px solid CanvasText` on its buttons inside
+		 * `(forced-colors:active)`. */
+		static const struct { const char *name, *yes; } env[] = {
+			{ "forced-colors", "none" },
+			{ "-ms-high-contrast", "" },
+			{ "prefers-contrast", "no-preference" },
+			{ "inverted-colors", "none" },
+			{ "any-hover", "hover" },
+			{ "hover", "hover" },
+			{ "any-pointer", "fine" },
+			{ "pointer", "fine" },
+		};
+		unsigned int k;
+
+		for (k = 0; k < sizeof(env) / sizeof(env[0]); k++) {
+			unsigned int nl = s_len(env[k].name), j;
+
+			if (len < nl || !ci_eq_n(s, env[k].name, nl) ||
+			    (len > nl && s[nl] != ':' && !is_space(s[nl])))
+				continue;
+			for (j = nl; j < len && s[j] != ':'; j++)
+				;
+			if (j >= len)           /* boolean form: (hover) */
+				return env[k].yes[0] &&
+				       !ci_eq_n(env[k].yes, "none", 4);
+			j++;
+			while (j < len && is_space(s[j]))
+				j++;
+			return env[k].yes[0] && len - j == s_len(env[k].yes) &&
+			       ci_eq_n(s + j, env[k].yes, len - j);
+		}
 	}
 	if (len >= 9 && ci_eq_n(s, "min-width", 9)) {
 		for (i = 9; i < len && s[i] != ':'; i++)
@@ -7563,6 +7625,11 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 	case PROP_BG:
 		st->bg = (unsigned short)dcl->val;
 		st->has_bg = 1;
+		st->bg_set = 1;
+		break;
+	case PROP_BG_NONE:
+		st->has_bg = 0;
+		st->bg_set = 1;
 		break;
 	case PROP_BG_IMAGE:
 		st->bg_image = (unsigned short)dcl->val;
@@ -7840,6 +7907,9 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 	case PROP_ALIGN_ITEMS:
 		st->align_items = (unsigned char)dcl->val;
 		break;
+	case PROP_ALIGN_SELF:
+		st->align_self = (unsigned char)dcl->val;
+		break;
 	case PROP_GRID_NCOLS:
 		st->grid_ncols = (unsigned char)dcl->val;
 		break;
@@ -7930,6 +8000,9 @@ static void cascade_decl(struct br_style *st, const struct br_decl *dcl,
 
 	if (p >= PROP_COUNT)
 		return;
+	/* A transparent background competes with a colour for one slot. */
+	if (p == PROP_BG_NONE)
+		p = PROP_BG;
 	if (dcl->important) {
 		if (spec >= best_imp[p]) {
 			apply_decl(st, dcl);
@@ -7955,6 +8028,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 
 	*out = *parent;
 	out->has_bg = 0;
+	out->bg_set = 0;
 	out->bg_image = 0;
 	out->bg_repeat = 0;
 	out->bg_pos_x_kind = out->bg_pos_y_kind = 0;
@@ -7989,7 +8063,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 		out->mp_calc_px[i] = 0;
 	}
 	out->flex_grow = out->flex_col = out->flex_wrap = 0;
-	out->justify = out->align_items = 0;
+	out->justify = out->align_items = out->align_self = 0;
 	out->grid_ncols = out->grid_gap = out->grid_slot = 0;
 	out->grid_auto = 0;
 	out->aspect_w = out->aspect_h = 0;
@@ -8028,6 +8102,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	case BR_TAG_BASE:
 	case BR_TAG_SCRIPT:
 	case BR_TAG_STYLE:
+	case BR_TAG_NOSCRIPT:                   /* scripting is always on */
 	case BR_TAG_TEMPLATE:                   /* inert until cloned by script */
 		out->display = BR_DISPLAY_NONE;
 		break;
@@ -8421,7 +8496,7 @@ static unsigned int script_src_attr(struct br_doc *d, const char *s,
 			ve = i;
 		}
 		if (ne > ns && ci_eq_n(s + ns, "src", ne - ns))
-			return store_attr(d, s + vs, ve - vs, 400);
+			return store_attr(d, s + vs, ve - vs, BR_URL_ATTR_MAX);
 	}
 	return 0;
 }
@@ -8673,6 +8748,34 @@ int br_parse(struct br_doc *d, const char *html, unsigned int len)
 				if (idx && !kind && end > i)
 					append_raw_text(d, idx, html + i, end - i);
 				i = p >= 0 ? (unsigned int)p + 8 : len;
+				while (i < len && html[i] != '>')
+					i++;
+				if (i < len)
+					i++;
+				continue;
+			}
+			/* Scripting is always enabled, so <noscript> is a
+			 * raw-text element (HTML "in head/in body, scripting
+			 * flag set"): its markup must not reach the DOM or the
+			 * cascade.  google.com puts a meta refresh and
+			 * `table,div,span,p{display:none}` in one, which hid
+			 * the whole page and left only the "click here" link. */
+			if (tag == BR_TAG_NOSCRIPT && !selfclose) {
+				int p = find_ci(html, len, "</noscript", 10, i);
+				unsigned int end = p >= 0 ? (unsigned int)p : len;
+				unsigned int idx;
+
+				idx = node_append(d, stack[sp], BR_NODE_ELEM,
+						  (unsigned char)tag);
+				if (idx) {
+					parse_attrs(d, &d->nodes[idx],
+						    html + attr_start,
+						    attr_end - attr_start);
+					if (end > i)
+						append_raw_text(d, idx, html + i,
+								end - i);
+				}
+				i = p >= 0 ? (unsigned int)p + 10 : len;
 				while (i < len && html[i] != '>')
 					i++;
 				if (i < len)

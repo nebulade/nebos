@@ -1560,7 +1560,8 @@ static void serialize_node(struct sbuf *b, unsigned int node, int depth)
 		int raw = par < D->nnode &&
 			  D->nodes[par].type == BR_NODE_ELEM &&
 			  (D->nodes[par].tag == BR_TAG_SCRIPT ||
-			   D->nodes[par].tag == BR_TAG_STYLE);
+			   D->nodes[par].tag == BR_TAG_STYLE ||
+			   D->nodes[par].tag == BR_TAG_NOSCRIPT);
 
 		if (raw)
 			sb_put(b, D->text + n->text_off, n->text_len);
