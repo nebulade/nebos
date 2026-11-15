@@ -321,17 +321,17 @@
 	<section id="sources">
 		<h2>Source map</h2>
 		<ul class="filelist">
-			<li><code>mm.c</code>, <code>mm.h</code> — E820 + bitmap allocator</li>
-			<li><code>phys.h</code> — shared 512 MB physical ceiling</li>
-			<li><code>kmalloc.c</code>, <code>kmalloc.h</code> — kernel heap</li>
-			<li><code>libc/malloc.c</code>, <code>libc/ucmd_mem.c</code> — ring-3 heap and <code>SYS_MEM_*</code> backend</li>
-			<li><code>libc/string.c</code>, <code>libc/stdlib.c</code> — ring-3 libc support</li>
-			<li><code>paging.c</code>, <code>paging.h</code> — identity map</li>
-			<li><code>mtrr.c</code> — write-combining MTRRs</li>
-			<li><code>process.c</code>, <code>process.h</code> — stacks and user layout</li>
-			<li><code>ramfs.c</code> — pack copy / inflate</li>
-			<li><code>efi/main.c</code> — firmware map conversion</li>
-			<li><code>kernel.ld</code> — low-memory image limits</li>
+			<li><code>kernel/mm.c</code>, <code>kernel/mm.h</code> — E820 + bitmap allocator</li>
+			<li><code>include/phys.h</code> — shared 512 MB physical ceiling</li>
+			<li><code>kernel/kmalloc.c</code>, <code>kernel/kmalloc.h</code> — kernel heap</li>
+			<li><code>user/lib/libc/malloc.c</code>, <code>user/lib/libc/ucmd_mem.c</code> — ring-3 heap and <code>SYS_MEM_*</code> backend</li>
+			<li><code>user/lib/libc/string.c</code>, <code>user/lib/libc/stdlib.c</code> — ring-3 libc support</li>
+			<li><code>kernel/paging.c</code>, <code>kernel/paging.h</code> — identity map</li>
+			<li><code>kernel/mtrr.c</code> — write-combining MTRRs</li>
+			<li><code>kernel/process.c</code>, <code>kernel/process.h</code> — stacks and user layout</li>
+			<li><code>kernel/ramfs.c</code> — pack copy / inflate</li>
+			<li><code>boot/efi/main.c</code> — firmware map conversion</li>
+			<li><code>kernel/kernel.ld</code> — low-memory image limits</li>
 		</ul>
 	</section>
 </main>

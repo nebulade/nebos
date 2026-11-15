@@ -513,21 +513,21 @@
 	<section id="sources">
 		<h2>Source map</h2>
 		<ul class="filelist">
-			<li><code>netdev.c</code>, <code>netdev.h</code> — registry</li>
-			<li><code>e1000e.c</code>, <code>r8168.c</code>, <code>ne2000.c</code>, <code>asix.c</code>, <code>rndis.c</code></li>
-			<li><code>wifi.c</code>, <code>wifi_fw.c</code>, <code>iwl_mvm.c</code>, <code>iwl_dvm.c</code>, <code>iwl_trans.c</code>, <code>rtl8821au.c</code> — Intel 7265D/3165 and 6200/6300 WiFi, Realtek RTL8821AU USB WiFi</li>
-			<li><code>wpa.c</code>, <code>wpa_crypto.c</code>, <code>ucmd_wifi.c</code> — WPA2-PSK supplicant and the <code>wifi</code> command (<code>make test-wpa</code>)</li>
-			<li><code>ucmd_netmenu.c</code>, <code>wifi_cfg.h</code>, <code>wifi_store.c/h</code> — top-bar control panel, staged WiFi connect request and the saved-network list</li>
-			<li><code>net.c</code>, <code>net.h</code> — ARP cache/ICMP/UDP/IP</li>
-			<li><code>netcore.c</code>, <code>netcore.h</code> — shared receive pump and IRQ helpers</li>
-			<li><code>dhcp.c</code>, <code>dns.c</code>, <code>ntp.c</code></li>
-			<li><code>tcp.c</code>, <code>tcp.h</code> — client table + listener</li>
-			<li><code>tls.c</code>, <code>tls_*.c</code> — TLS 1.3/1.2 (<code>tls_gcm.c</code> AES-128-GCM, <code>tls_p256.c</code> P-256 ECDH)</li>
-			<li><code>sys_net.c</code> — ring-3 service</li>
-			<li><code>netlog.c</code>, <code>netkexec.c</code></li>
-			<li><code>uhttp.c</code>, <code>ucmd_curl.c</code>, <code>ucmd_websrv.c</code></li>
-			<li><code>uhttp_cookie.c</code>, <code>ujson.c</code> — cookie jar, JSON parser</li>
-			<li><code>chat_login.c</code>, <code>ucmd_chat.c</code> — OIDC login driver, chat client</li>
+			<li><code>kernel/netdev.c</code>, <code>kernel/netdev.h</code> — registry</li>
+			<li><code>kernel/e1000e.c</code>, <code>kernel/r8168.c</code>, <code>kernel/ne2000.c</code>, <code>kernel/asix.c</code>, <code>kernel/rndis.c</code></li>
+			<li><code>kernel/wifi.c</code>, <code>kernel/wifi_fw.c</code>, <code>kernel/iwl_mvm.c</code>, <code>kernel/iwl_dvm.c</code>, <code>kernel/iwl_trans.c</code>, <code>kernel/rtl8821au.c</code> — Intel 7265D/3165 and 6200/6300 WiFi, Realtek RTL8821AU USB WiFi</li>
+			<li><code>user/lib/wifi/wpa.c</code>, <code>user/lib/tls/wpa_crypto.c</code>, <code>user/apps/wifi/ucmd_wifi.c</code> — WPA2-PSK supplicant and the <code>wifi</code> command (<code>make test-wpa</code>)</li>
+			<li><code>user/apps/netmenu/ucmd_netmenu.c</code>, <code>include/wifi_cfg.h</code>, <code>user/lib/wifi/wifi_store.c/h</code> — top-bar control panel, staged WiFi connect request and the saved-network list</li>
+			<li><code>kernel/net.c</code>, <code>kernel/net.h</code> — ARP cache/ICMP/UDP/IP</li>
+			<li><code>kernel/netcore.c</code>, <code>kernel/netcore.h</code> — shared receive pump and IRQ helpers</li>
+			<li><code>kernel/dhcp.c</code>, <code>kernel/dns.c</code>, <code>kernel/ntp.c</code></li>
+			<li><code>kernel/tcp.c</code>, <code>kernel/tcp.h</code> — client table + listener</li>
+			<li><code>user/lib/tls/tls.c</code>, <code>user/lib/tls/tls_*.c</code> — TLS 1.3/1.2 (<code>user/lib/tls/tls_gcm.c</code> AES-128-GCM, <code>user/lib/tls/tls_p256.c</code> P-256 ECDH)</li>
+			<li><code>kernel/sys_net.c</code> — ring-3 service</li>
+			<li><code>kernel/netlog.c</code>, <code>kernel/netkexec.c</code></li>
+			<li><code>user/lib/uhttp/uhttp.c</code>, <code>user/apps/curl/ucmd_curl.c</code>, <code>user/apps/websrv/ucmd_websrv.c</code></li>
+			<li><code>user/lib/uhttp/uhttp_cookie.c</code>, <code>user/lib/ujson/ujson.c</code> — cookie jar, JSON parser</li>
+			<li><code>user/apps/chat/chat_login.c</code>, <code>user/apps/chat/ucmd_chat.c</code> — OIDC login driver, chat client</li>
 			<li><code>tools/mock_chat.py</code>, <code>tools/qmp_chat_test.py</code> — mock server, QEMU end-to-end test</li>
 		</ul>
 	</section>

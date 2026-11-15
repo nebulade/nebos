@@ -273,7 +273,8 @@
 
 		<p>
 			The pack build is part of the normal Makefile. Add a
-			<code>ucmd_&lt;name&gt;.c</code> to <code>UCMDS</code> and the pack,
+			<code>user/apps/&lt;name&gt;/ucmd_&lt;name&gt;.c</code> and its name to
+			<code>UCMDS</code> and the pack,
 			the mount and the PATH listing pick it up automatically. Runtime
 			replacement uses <code>make cmds-dev</code> or
 			<code>make net-cmds</code> and validates the pack before swapping it.
@@ -415,18 +416,18 @@
 	<section id="sources">
 		<h2>Source map</h2>
 		<ul class="filelist">
-			<li><code>vfs.c</code>, <code>vfs.h</code> — mounts and dispatch</li>
-			<li><code>fat.c</code>, <code>fat.h</code> — FAT12/16/32</li>
-			<li><code>ramfs.c</code>, <code>ramfs.h</code> — pack inflate</li>
-			<li><code>share.c</code>, <code>share.h</code> — /share</li>
-			<li><code>sys_fs.c</code> — ring-3 file service</li>
-			<li><code>mkpack.c</code>, <code>mkrootfs.c</code>, <code>rootfs.h</code></li>
-			<li><code>inflate.c</code> — DEFLATE/gzip</li>
-			<li><code>ucmd_websrv.c</code> — HTTP/WebDAV</li>
-			<li><code>fatdetect.c</code>, <code>fatformat.c</code> — format</li>
-			<li><code>usbmsc.c</code>, <code>usbmsc.h</code> — USB mass-storage block devices</li>
-			<li><code>install.c</code>, <code>install.h</code> — clone, self-update and net-install writer</li>
-			<li><code>rootfs.h</code> — installed image geometry and NBROOT1 header</li>
+			<li><code>kernel/vfs.c</code>, <code>kernel/vfs.h</code> — mounts and dispatch</li>
+			<li><code>kernel/fat.c</code>, <code>kernel/fat.h</code> — FAT12/16/32</li>
+			<li><code>kernel/ramfs.c</code>, <code>kernel/ramfs.h</code> — pack inflate</li>
+			<li><code>kernel/share.c</code>, <code>kernel/share.h</code> — /share</li>
+			<li><code>kernel/sys_fs.c</code> — ring-3 file service</li>
+			<li><code>tools/mkpack.c</code>, <code>tools/mkrootfs.c</code>, <code>include/rootfs.h</code></li>
+			<li><code>common/inflate.c</code> — DEFLATE/gzip</li>
+			<li><code>user/apps/websrv/ucmd_websrv.c</code> — HTTP/WebDAV</li>
+			<li><code>kernel/fatdetect.c</code>, <code>kernel/fatformat.c</code> — format</li>
+			<li><code>kernel/usbmsc.c</code>, <code>kernel/usbmsc.h</code> — USB mass-storage block devices</li>
+			<li><code>kernel/install.c</code>, <code>kernel/install.h</code> — clone, self-update and net-install writer</li>
+			<li><code>include/rootfs.h</code> — installed image geometry and NBROOT1 header</li>
 		</ul>
 	</section>
 </main>

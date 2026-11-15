@@ -20,5 +20,5 @@ pack_image_end:
 .globl tramp_blob_start
 .globl tramp_blob_end
 tramp_blob_start:
-.incbin "efi/tramp.bin"
+.incbin "tramp.bin"
 tramp_blob_end:

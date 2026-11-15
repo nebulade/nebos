@@ -452,21 +452,21 @@
 	<section id="sources">
 		<h2>Source map</h2>
 		<ul class="filelist">
-			<li><code>boot.S</code> — boot sector</li>
-			<li><code>mbr.S</code> — USB/HDD MBR</li>
-			<li><code>vesa_stage.S</code> — real-mode VESA stage</li>
-			<li><code>entry.S</code> — canonical kernel entry</li>
-			<li><code>bootinfo.h</code> — 0x500 block</li>
-			<li><code>vga.h</code> — 0x600 framebuffer block</li>
-			<li><code>efi/main.c</code> — UEFI loader</li>
-			<li><code>efi/tramp.S</code> — long-mode exit</li>
-			<li><code>kexec.c</code>, <code>kexec_tramp.S</code> — serial reload</li>
-			<li><code>netkexec.c</code> — network reload</li>
-			<li><code>kernel.c</code> — init order</li>
-			<li><code>bootcon.c</code>, <code>font_8x16.c</code> — direct-to-LFB boot console</li>
-			<li><code>install.c</code>, <code>install.h</code> — clone, self-update and net-install writer</li>
-			<li><code>rootfs.h</code> — installed image geometry</li>
-			<li><code>kernel.ld</code> — image limits</li>
+			<li><code>boot/boot.S</code> — boot sector</li>
+			<li><code>boot/mbr.S</code> — USB/HDD MBR</li>
+			<li><code>boot/vesa_stage.S</code> — real-mode VESA stage</li>
+			<li><code>kernel/entry.S</code> — canonical kernel entry</li>
+			<li><code>include/bootinfo.h</code> — 0x500 block</li>
+			<li><code>kernel/vga.h</code> — 0x600 framebuffer block</li>
+			<li><code>boot/efi/main.c</code> — UEFI loader</li>
+			<li><code>boot/efi/tramp.S</code> — long-mode exit</li>
+			<li><code>kernel/kexec.c</code>, <code>kernel/kexec_tramp.S</code> — serial reload</li>
+			<li><code>kernel/netkexec.c</code> — network reload</li>
+			<li><code>kernel/kernel.c</code> — init order</li>
+			<li><code>kernel/bootcon.c</code>, <code>common/font_8x16.c</code> — direct-to-LFB boot console</li>
+			<li><code>kernel/install.c</code>, <code>kernel/install.h</code> — clone, self-update and net-install writer</li>
+			<li><code>include/rootfs.h</code> — installed image geometry</li>
+			<li><code>kernel/kernel.ld</code> — image limits</li>
 			<li><code>Makefile</code> — image sizes and layout rules</li>
 		</ul>
 	</section>

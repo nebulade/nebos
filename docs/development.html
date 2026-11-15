@@ -52,6 +52,7 @@
 		<h2>On this page</h2>
 		<ul>
 			<li><a href="#toolchain">Toolchain</a></li>
+			<li><a href="#tree">Source tree</a></li>
 			<li><a href="#pipeline">Build pipeline</a></li>
 			<li><a href="#targets">Make targets</a></li>
 			<li><a href="#serial">Serial reload</a></li>
@@ -77,11 +78,56 @@
 			<li><strong>Compiler.</strong> <code>gcc</code> with 32-bit multilib, <code>as</code>, <code>ld</code>, <code>objcopy</code>.</li>
 			<li><strong>Kernel flags.</strong> <code>-m32 -march=i586 -ffreestanding -fno-pie -nostdlib -fno-stack-protector -mno-sse -mno-sse2 -mno-mmx -O2</code>.</li>
 			<li><strong>Warnings.</strong> The build uses <code>-Wall -Wextra</code>; a new warning is a bug, not noise.</li>
-			<li><strong>User commands.</strong> Linked at <code>0x40000000</code> with <code>ucmd.ld</code>, stripped, and packed as <code>bin/&lt;name&gt;</code>.</li>
+			<li><strong>User commands.</strong> Linked at <code>0x40000000</code> with <code>user/ucmd.ld</code>, stripped, and packed as <code>bin/&lt;name&gt;</code>.</li>
 			<li><strong>UEFI.</strong> <code>x86_64-w64-mingw32-gcc</code> builds <code>BOOTX64.EFI</code>; <code>make all</code> does not require it.</li>
 			<li><strong>Images.</strong> <code>mtools</code> builds <code>root.img</code> and the ESP.</li>
 			<li><strong>WiFi firmware.</strong> The pack includes <code>firmware/iwlwifi-7265D-29.ucode</code> (Chromebook) and <code>firmware/iwlwifi-6000-4.ucode</code> (X201), decompressed with <code>zstd</code> from the host's linux-firmware (<code>WIFI_FW_7265D=</code> / <code>WIFI_FW_6000=/path/to/file[.zst]</code> override the search). A missing file only prints a note and leaves that card without firmware; the floppy images always use the firmware-less <code>cmds-lite.pack</code>.</li>
 		</ul>
+	</section>
+
+	<section id="tree">
+		<h2>Source tree</h2>
+		<p>
+			One top-level Makefile builds every directory.  Intermediate objects
+			go to <code>build/</code>, mirroring the source paths, with
+			compiler-generated header dependencies (<code>-MMD</code>); the images
+			and the files the dev workflow sends or inspects
+			(<code>kernel.elf</code>, <code>kernel.bin</code>, <code>floppy.img</code>,
+			<code>usb.img</code>, <code>usb-efi.img</code>, <code>BOOTX64.EFI</code>,
+			<code>cmds.pack</code>, <code>cmds_pack_gz.bin</code>,
+			<code>browser.elf</code>, <code>gallery.elf</code>) stay at the top level.
+		</p>
+		<div class="table-wrap">
+			<table>
+				<thead>
+					<tr><th>Directory</th><th>Contents</th><th>Include path</th></tr>
+				</thead>
+				<tbody>
+					<tr><td><code>boot/</code></td><td>Boot sector, MBR, VESA stage; <code>boot/efi/</code> UEFI loader</td><td><code>include/</code>, <code>kernel/</code> (EFI: <code>vga.h</code>)</td></tr>
+					<tr><td><code>kernel/</code></td><td>Kernel, drivers, services, <code>kernel.ld</code>; host tests for <code>ccmp</code> and the touchpad gestures</td><td><code>include/</code>, <code>common/</code>, <code>kernel/</code></td></tr>
+					<tr><td><code>common/</code></td><td>Freestanding code linked into both kernel and userland: <code>inflate.c</code>, <code>font_8x16.c</code></td><td>itself</td></tr>
+					<tr><td><code>include/</code></td><td>Shared ABI headers: <code>syscall.h</code>, <code>wm_abi.h</code>, <code>bootinfo.h</code>, <code>phys.h</code>, <code>rootfs.h</code>, <code>version.h</code>, <code>wifi_cfg.h</code>, <code>rtl8821a_tbl.h</code></td><td>—</td></tr>
+					<tr><td><code>user/</code></td><td><code>ucmd_lib.h</code>, <code>ucmd.ld</code></td><td><code>include/</code>, <code>common/</code>, <code>user/</code>, every <code>user/lib/*</code>; libc headers by default</td></tr>
+					<tr><td><code>user/apps/&lt;name&gt;/</code></td><td>One ring-3 program each, entry file <code>ucmd_&lt;name&gt;.c</code> plus its private modules (the browser, chat, gallery)</td><td>as <code>user/</code></td></tr>
+					<tr><td><code>user/lib/&lt;lib&gt;/</code></td><td><code>libc</code>, <code>ngui</code>, <code>ufont</code>, <code>img</code>, <code>tls</code> (crypto + TLS), <code>uhttp</code>, <code>ujson</code>, <code>uwm</code>, <code>wifi</code> (saved networks, WPA2), each with its host tests</td><td>as <code>user/</code></td></tr>
+					<tr><td><code>tools/</code></td><td>Host tools (<code>mkpack</code>, <code>mkrootfs</code>, <code>mkrtwtbl</code>, <code>kexec_send</code>, <code>netkexec_send</code>, <code>netmonitor</code>, <code>flash.sh</code>) and the QMP test scripts</td><td><code>include/</code></td></tr>
+					<tr><td><code>host/</code></td><td>Linux SDL3 browser harness</td><td>as <code>user/</code></td></tr>
+				</tbody>
+			</table>
+		</div>
+		<p>
+			The kernel never includes a userland header.  The one userland file
+			that reaches into the kernel is <code>user/apps/term/ucmd_term.c</code>
+			(<code>IO_KEY_*</code> and <code>VFS_PATH_MAX</code>), which gets
+			<code>-Ikernel</code> explicitly.  A new command is a directory
+			<code>user/apps/&lt;name&gt;/</code> with <code>ucmd_&lt;name&gt;.c</code>
+			and an entry in <code>UCMDS</code>; one that links libraries gets an
+			explicit <code>.elf</code> rule in the Makefile.  Per-object flags
+			(<code>-Os</code>, function sections, no libc headers) are
+			target-specific variables on the <code>.o</code>, and make does not
+			track them: after changing one, delete the object or run
+			<code>make clean</code>.
+		</p>
 	</section>
 
 	<section id="pipeline">
@@ -93,15 +139,15 @@
 
 				<rect class="svg-box blue" x="20" y="20" width="250" height="64" rx="9"/>
 				<text class="svg-text" x="40" y="46">kernel sources</text>
-				<text class="svg-sub" x="40" y="66">*.c · *.S · linker scripts</text>
+				<text class="svg-sub" x="40" y="66">boot/ · kernel/ · common/</text>
 
 				<rect class="svg-box blue" x="20" y="116" width="250" height="64" rx="9"/>
 				<text class="svg-text" x="40" y="142">ring-3 sources</text>
-				<text class="svg-sub" x="40" y="162">ucmd_*.c · ngui · browser</text>
+				<text class="svg-sub" x="40" y="162">user/apps/* · user/lib/*</text>
 
 				<rect class="svg-box blue" x="20" y="212" width="250" height="64" rx="9"/>
 				<text class="svg-text" x="40" y="238">UEFI loader</text>
-				<text class="svg-sub" x="40" y="258">efi/*.c · tramp.S</text>
+				<text class="svg-sub" x="40" y="258">boot/efi/*.c · tramp.S</text>
 
 				<path class="svg-line blue" d="M270 52h62"/>
 				<path class="svg-line blue" d="M326 46l7 6-7 6"/>
@@ -323,7 +369,7 @@ make net-cmds                   # replace /ramfs only</code></pre>
 	<section id="conventions">
 		<h2>Conventions &amp; gotchas</h2>
 		<ul>
-			<li><strong>Freestanding C.</strong> The kernel has no libc, <code>malloc</code> or <code>printf</code>; use <code>io_putstr</code>, <code>io_putchar</code> and <code>io_puthex</code>. Ring-3 commands may link <code>libc.a</code> from <span class="file">libc/</span>; link it explicitly and compile the app with <code>-Ilibc/include</code>.</li>
+			<li><strong>Freestanding C.</strong> The kernel has no libc, <code>malloc</code> or <code>printf</code>; use <code>io_putstr</code>, <code>io_putchar</code> and <code>io_puthex</code>. Ring-3 commands may link <code>libc.a</code> from <span class="file">user/lib/libc/</span>; ring-3 objects see its headers (<code>-Iuser/lib/libc/include</code>) by default.</li>
 			<li><strong>Fresh memory is not zeroed.</strong> Clear structures whose fields are read before being written. QEMU starts RAM clear and hides the bug.</li>
 			<li><strong>Keep the memory map in sync.</strong> Hardcoded addresses appear in assembly, C headers and linker scripts; changing one without the others breaks boot or loading.</li>
 			<li><strong>Ring-3 data segments.</strong> An IRET to ring 3 nulls DS/ES/FS/GS whose DPL is below CPL 3. Kernel stubs must restore selector <code>0x23</code> with <code>IRQ_RETURN_DS</code>. QEMU does not model this; only real hardware fails.</li>
@@ -371,20 +417,20 @@ make net-cmds                   # replace /ramfs only</code></pre>
 		<h2>Source map</h2>
 		<ul class="filelist">
 			<li><code>Makefile</code> — targets and image rules</li>
-			<li><code>libc/</code>, <code>libc.a</code> — optional ring-3 libc and its host test</li>
-			<li><code>third_party/quickjs/</code> (see its <code>VENDOR</code>), <code>js_mu.c/h</code>, <code>js_browser.c/h</code> — vendored JavaScript engine, its MuJS-style stack API and the browser bindings; <code>js_test.c</code> host tests</li>
-			<li><code>host/</code> — Linux SDL3 browser harness: <code>syscall.c</code> implements the <code>SYS_*</code> ABI, <code>window_sdl3.c</code> the Wayland window/input, <code>fs.c</code>/<code>net.c</code>/<code>proc.c</code> the host file, socket and <code>curl __serve</code> services, and <code>window_headless.c</code> the screenshot mode; <span class="file">ucmd_lib.h</span> selects the host prototypes with <code>UCMD_HOST</code></li>
-			<li><code>ufont.c</code>, <code>ufont_ttf.c</code>, <code>fonts/</code> — UI font engine and subsets; <code>ufont_test.c</code> host test</li>
-			<li><code>kexec.c</code>, <code>kexec_send.c</code> — serial reload</li>
-			<li><code>netkexec.c</code>, <code>netkexec_send.c</code> — network reload</li>
-			<li><code>netlog.c</code>, <code>netmonitor.c</code> — UDP console</li>
-			<li><code>dbg.c</code> — serial debug monitor</li>
-			<li><code>io.c</code>, <code>terminal.c</code> — scancode decoder/tap and the kernel command registry</li>
-			<li><code>panic.c</code> — fatal exception dump</li>
-			<li><code>kernel.ld</code>, <code>ucmd.ld</code> — link limits</li>
+			<li><code>user/lib/libc/</code>, <code>libc.a</code> — optional ring-3 libc and its host test</li>
+			<li><code>third_party/quickjs/</code> (see its <code>VENDOR</code>), <code>user/apps/browser/js_mu.c/h</code>, <code>user/apps/browser/js_browser.c/h</code> — vendored JavaScript engine, its MuJS-style stack API and the browser bindings; <code>user/apps/browser/js_test.c</code> host tests</li>
+			<li><code>host/</code> — Linux SDL3 browser harness: <code>host/syscall.c</code> implements the <code>SYS_*</code> ABI, <code>host/window_sdl3.c</code> the Wayland window/input, <code>host/fs.c</code>/<code>host/net.c</code>/<code>host/proc.c</code> the host file, socket and <code>curl __serve</code> services, and <code>host/window_headless.c</code> the screenshot mode; <span class="file">ucmd_lib.h</span> selects the host prototypes with <code>UCMD_HOST</code></li>
+			<li><code>user/lib/ufont/ufont.c</code>, <code>user/lib/ufont/ufont_ttf.c</code>, <code>fonts/</code> — UI font engine and subsets; <code>user/lib/ufont/ufont_test.c</code> host test</li>
+			<li><code>kernel/kexec.c</code>, <code>tools/kexec_send.c</code> — serial reload</li>
+			<li><code>kernel/netkexec.c</code>, <code>tools/netkexec_send.c</code> — network reload</li>
+			<li><code>kernel/netlog.c</code>, <code>tools/netmonitor.c</code> — UDP console</li>
+			<li><code>kernel/dbg.c</code> — serial debug monitor</li>
+			<li><code>kernel/io.c</code>, <code>kernel/terminal.c</code> — scancode decoder/tap and the kernel command registry</li>
+			<li><code>kernel/panic.c</code> — fatal exception dump</li>
+			<li><code>kernel/kernel.ld</code>, <code>user/ucmd.ld</code> — link limits</li>
 			<li><code>tools/</code> — QMP USB and installer tests</li>
-			<li><code>wpa_test.c</code> — WPA2 supplicant host test (<code>make test-wpa</code>)</li>
-			<li><code>wifi_store_test.c</code> — saved WiFi list host test (<code>make test-wifi-store</code>)</li>
+			<li><code>user/lib/wifi/wpa_test.c</code> — WPA2 supplicant host test (<code>make test-wpa</code>)</li>
+			<li><code>user/lib/wifi/wifi_store_test.c</code> — saved WiFi list host test (<code>make test-wifi-store</code>)</li>
 			<li><code>AGENTS.md</code> — developer notes and maintenance rule</li>
 		</ul>
 	</section>

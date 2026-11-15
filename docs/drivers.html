@@ -712,34 +712,34 @@
 	<section id="sources">
 		<h2>Source map</h2>
 		<ul class="filelist">
-			<li><code>pci.c</code>, <code>pci.h</code> — enumeration</li>
-			<li><code>blkdev.c</code> — block registry</li>
-			<li><code>sdhci.c</code>, <code>sdhci.h</code> — Intel Braswell eMMC</li>
-			<li><code>disk.c</code> — floppy / DMA</li>
-			<li><code>ata.c</code>, <code>ahci.c</code> — PATA/SATA</li>
-			<li><code>usb.c</code>, <code>usb_hcd.h</code> — USB core</li>
-			<li><code>uhci.c</code>, <code>ohci.c</code>, <code>ehci.c</code>, <code>xhci.c</code></li>
-			<li><code>usbmsc.c</code>, <code>usbmsc.h</code> — USB BOT/SCSI mass storage</li>
-			<li><code>rndis.c</code>, <code>rndis.h</code> — USB RNDIS tethering</li>
-			<li><code>iwl_trans.c</code>, <code>iwl_trans.h</code> — Intel WiFi PCIe transport (7000 and 6000 families)</li>
-			<li><code>iwl_mvm.c</code>, <code>iwl_mvm.h</code> — 7265D/3165 firmware commands (MVM)</li>
-			<li><code>iwl_dvm.c</code>, <code>iwl_dvm.h</code> — 6200/6300 firmware commands (DVM)</li>
-			<li><code>wifi_fw.c</code>, <code>wifi_fw.h</code> — WiFi backend dispatch (Intel MVM/DVM, RTL8821AU)</li>
-			<li><code>rtl8821au.c</code>, <code>rtl8821au.h</code> — Realtek RTL8821AU USB WiFi</li>
-			<li><code>mkrtwtbl.c</code>, <code>rtl8821a_tbl.h</code>, <code>third_party/rtw88/</code> — RTL8821A register tables → <code>firmware/rtl8821a.tbl</code></li>
-			<li><code>wifi.c</code>, <code>wifi.h</code> — 802.11 station, <code>wifi</code> netdev, <code>SYS_WIFI</code></li>
-			<li><code>ccmp.c</code>, <code>ccmp.h</code> — software CCMP (AES-CCM): RX fallback, RTL8821AU TX</li>
-			<li><code>install.c</code> — live-image clone installer</li>
-			<li><code>backlight.c</code>, <code>backlight.h</code> — Cherryview/Braswell panel PWM</li>
-			<li><code>usbhid.c</code>, <code>mouse.c</code>, <code>io.c</code> — input</li>
-			<li><code>i2c.c</code>, <code>i2c.h</code> — DesignWare/LPSS I2C master</li>
-			<li><code>touchpad.c</code>, <code>touchpad.h</code> — Elan HID-over-I2C touchpad</li>
-			<li><code>touchpad_gesture.c</code>, <code>touchpad_gesture.h</code> — device-independent contact gestures (tap, right-click zones, scroll)</li>
-			<li><code>touchpad_gesture_test.c</code> — host test (<code>make test-touchpad</code>)</li>
-			<li><code>serial.c</code>, <code>serial_ring_buf.c</code></li>
-			<li><code>thermal.c</code>, <code>it87.c</code>, <code>tpec.c</code>, <code>ec.c</code>, <code>cros_ec.c</code>, <code>power_src.c</code>, <code>mtrr.c</code></li>
-			<li><code>rtc.c</code> — CMOS wall clock read/write</li>
-			<li><code>panic.c</code>, <code>timer.S</code> — fatal exceptions</li>
+			<li><code>kernel/pci.h</code> — enumeration</li>
+			<li><code>kernel/blkdev.c</code> — block registry</li>
+			<li><code>kernel/sdhci.c</code>, <code>kernel/sdhci.h</code> — Intel Braswell eMMC</li>
+			<li><code>kernel/disk.c</code> — floppy / DMA</li>
+			<li><code>kernel/ata.c</code>, <code>kernel/ahci.c</code> — PATA/SATA</li>
+			<li><code>kernel/usb.c</code>, <code>kernel/usb_hcd.h</code> — USB core</li>
+			<li><code>kernel/uhci.c</code>, <code>kernel/ohci.c</code>, <code>kernel/ehci.c</code>, <code>kernel/xhci.c</code></li>
+			<li><code>kernel/usbmsc.c</code>, <code>kernel/usbmsc.h</code> — USB BOT/SCSI mass storage</li>
+			<li><code>kernel/rndis.c</code>, <code>kernel/rndis.h</code> — USB RNDIS tethering</li>
+			<li><code>kernel/iwl_trans.c</code>, <code>kernel/iwl_trans.h</code> — Intel WiFi PCIe transport (7000 and 6000 families)</li>
+			<li><code>kernel/iwl_mvm.c</code>, <code>kernel/iwl_mvm.h</code> — 7265D/3165 firmware commands (MVM)</li>
+			<li><code>kernel/iwl_dvm.c</code>, <code>kernel/iwl_dvm.h</code> — 6200/6300 firmware commands (DVM)</li>
+			<li><code>kernel/wifi_fw.c</code>, <code>kernel/wifi_fw.h</code> — WiFi backend dispatch (Intel MVM/DVM, RTL8821AU)</li>
+			<li><code>kernel/rtl8821au.c</code>, <code>kernel/rtl8821au.h</code> — Realtek RTL8821AU USB WiFi</li>
+			<li><code>tools/mkrtwtbl.c</code>, <code>include/rtl8821a_tbl.h</code>, <code>third_party/rtw88/</code> — RTL8821A register tables → <code>firmware/rtl8821a.tbl</code></li>
+			<li><code>kernel/wifi.c</code>, <code>kernel/wifi.h</code> — 802.11 station, <code>wifi</code> netdev, <code>SYS_WIFI</code></li>
+			<li><code>kernel/ccmp.c</code>, <code>kernel/ccmp.h</code> — software CCMP (AES-CCM): RX fallback, RTL8821AU TX</li>
+			<li><code>kernel/install.c</code> — live-image clone installer</li>
+			<li><code>kernel/backlight.c</code>, <code>kernel/backlight.h</code> — Cherryview/Braswell panel PWM</li>
+			<li><code>kernel/usbhid.c</code>, <code>kernel/mouse.c</code>, <code>kernel/io.c</code> — input</li>
+			<li><code>kernel/i2c.c</code>, <code>kernel/i2c.h</code> — DesignWare/LPSS I2C master</li>
+			<li><code>kernel/touchpad.c</code>, <code>kernel/touchpad.h</code> — Elan HID-over-I2C touchpad</li>
+			<li><code>kernel/touchpad_gesture.c</code>, <code>kernel/touchpad_gesture.h</code> — device-independent contact gestures (tap, right-click zones, scroll)</li>
+			<li><code>kernel/touchpad_gesture_test.c</code> — host test (<code>make test-touchpad</code>)</li>
+			<li><code>kernel/serial.c</code>, <code>kernel/serial_ring_buf.c</code></li>
+			<li><code>kernel/thermal.c</code>, <code>kernel/it87.c</code>, <code>kernel/tpec.c</code>, <code>kernel/ec.c</code>, <code>kernel/cros_ec.c</code>, <code>kernel/power_src.c</code>, <code>kernel/mtrr.c</code></li>
+			<li><code>kernel/rtc.c</code> — CMOS wall clock read/write</li>
+			<li><code>kernel/panic.c</code>, <code>kernel/timer.S</code> — fatal exceptions</li>
 		</ul>
 	</section>
 </main>

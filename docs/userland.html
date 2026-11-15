@@ -303,7 +303,8 @@
 	<section id="pack">
 		<h2>Command pack</h2>
 		<p>
-			The pack is built from the <code>UCMDS</code> list in the Makefile as
+			The pack is built from the <code>UCMDS</code> list in the Makefile
+			(one <code>user/apps/&lt;name&gt;/</code> directory each) as
 			<code>bin/&lt;name&gt;</code>, plus <code>hello</code> and the real
 			<code>browser.app</code> and <code>gallery.app</code>. It is mounted
 			read-only at <code>/ramfs</code>; the shell's default PATH points at
@@ -418,26 +419,26 @@
 	<section id="sources">
 		<h2>Source map</h2>
 		<ul class="filelist">
-			<li><code>syscall.c</code>, <code>syscall_stub.S</code>, <code>syscall.h</code></li>
-			<li><code>sys_info.c</code> — kernel-state snapshots (memory, sensors, power)</li>
-			<li><code>rtc.c</code> — CMOS RTC read/write, format decoding and the 1970–2069 year window</li>
-			<li><code>process.c</code> — ELF load and spawn</li>
-			<li><code>elf.c</code> — ELF parser</li>
-			<li><code>ucmd_term.c</code> — windowed shell, scrollback, PATH</li>
-			<li><code>terminal.c</code> — privileged kernel command registry</li>
-			<li><code>install.c</code> — privileged live-image clone installer</li>
-			<li><code>ucmd_lib.h</code> — user shim</li>
-			<li><code>libc/</code> — headers, malloc, string/stdlib, setjmp/errno, stdio/dtoa, math, time and the <code>SYS_MEM_*</code> backend</li>
+			<li><code>kernel/syscall.c</code>, <code>kernel/syscall_stub.S</code>, <code>include/syscall.h</code></li>
+			<li><code>kernel/sys_info.c</code> — kernel-state snapshots (memory, sensors, power)</li>
+			<li><code>kernel/rtc.c</code> — CMOS RTC read/write, format decoding and the 1970–2069 year window</li>
+			<li><code>kernel/process.c</code> — ELF load and spawn</li>
+			<li><code>kernel/elf.c</code> — ELF parser</li>
+			<li><code>user/apps/term/ucmd_term.c</code> — windowed shell, scrollback, PATH</li>
+			<li><code>kernel/terminal.c</code> — privileged kernel command registry</li>
+			<li><code>kernel/install.c</code> — privileged live-image clone installer</li>
+			<li><code>user/ucmd_lib.h</code> — user shim</li>
+			<li><code>user/lib/libc/</code> — headers, malloc, string/stdlib, setjmp/errno, stdio/dtoa, math, time and the <code>SYS_MEM_*</code> backend</li>
 			<li><code>libc.a</code> — optional static ring-3 libc</li>
-			<li><code>ucmd.ld</code> — ring-3 link address</li>
+			<li><code>user/ucmd.ld</code> — ring-3 link address</li>
 			<li><code>Makefile</code> — <code>UCMDS</code> and pack rules</li>
-			<li><code>ucmd_*.c</code> — commands</li>
-			<li><code>ufont.c</code>, <code>ufont_ttf.c</code> — fixed-point TrueType text</li>
-			<li><code>ngui.c</code> — GUI toolkit; <code>fonts/*.ttf</code> — UI and emoji subsets</li>
-			<li><code>browser.c</code>, <code>browser_html.c</code>, <code>svg_raster.c/h</code> (+ <code>svg_test.c</code>), <code>js_browser.c/h</code>, <code>js_prelude.js</code> + <code>js_prelude.S</code>, <code>js_mu.c/h</code>, <code>third_party/quickjs/</code>, <code>gallery.c</code></li>
-			<li><code>ucmd_chat.c</code>, <code>chat_login.c</code>, <code>ujson.c</code>, <code>uhttp_cookie.c</code> — chat client</li>
-			<li><code>ucmd_wifi.c</code>, <code>wpa.c</code>, <code>wpa_crypto.c</code> — <code>wifi</code> command and the WPA2-PSK supplicant</li>
-			<li><code>ucmd_netmenu.c</code>, <code>wifi_cfg.h</code>, <code>wifi_store.c/h</code> — top-bar control panel, staged WiFi connect record and saved-network list</li>
+			<li><code>user/apps/&lt;name&gt;/ucmd_&lt;name&gt;.c</code> — commands, one directory each</li>
+			<li><code>user/lib/ufont/ufont.c</code>, <code>user/lib/ufont/ufont_ttf.c</code> — fixed-point TrueType text</li>
+			<li><code>user/lib/ngui/ngui.c</code> — GUI toolkit; <code>fonts/*.ttf</code> — UI and emoji subsets</li>
+			<li><code>user/apps/browser/browser.c</code>, <code>user/apps/browser/browser_html.c</code>, <code>user/apps/browser/svg_raster.c/h</code> (+ <code>user/apps/browser/svg_test.c</code>), <code>user/apps/browser/js_browser.c/h</code>, <code>user/apps/browser/js_prelude.js</code> + <code>user/apps/browser/js_prelude.S</code>, <code>user/apps/browser/js_mu.c/h</code>, <code>third_party/quickjs/</code>, <code>user/apps/gallery/gallery.c</code></li>
+			<li><code>user/apps/chat/ucmd_chat.c</code>, <code>user/apps/chat/chat_login.c</code>, <code>user/lib/ujson/ujson.c</code>, <code>user/lib/uhttp/uhttp_cookie.c</code> — chat client</li>
+			<li><code>user/apps/wifi/ucmd_wifi.c</code>, <code>user/lib/wifi/wpa.c</code>, <code>user/lib/tls/wpa_crypto.c</code> — <code>wifi</code> command and the WPA2-PSK supplicant</li>
+			<li><code>user/apps/netmenu/ucmd_netmenu.c</code>, <code>include/wifi_cfg.h</code>, <code>user/lib/wifi/wifi_store.c/h</code> — top-bar control panel, staged WiFi connect record and saved-network list</li>
 		</ul>
 	</section>
 </main>
