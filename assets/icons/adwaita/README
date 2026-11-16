@@ -1,0 +1,21 @@
+Adwaita symbolic icons (16 px)
+
+Source:  the Arch Linux package adwaita-icon-theme 51.0
+         (/usr/share/icons/Adwaita/symbolic), upstream
+         https://gitlab.gnome.org/GNOME/adwaita-icon-theme
+Licence: GNU LGPL v3 or Creative Commons Attribution-Share Alike 3.0
+         (see COPYING, COPYING_LGPL, COPYING_CCBYSA3).  Attribution:
+         "GNOME Project", https://www.gnome.org
+
+The SVG files are copied unchanged from the symbolic/<context>/ folders
+(the context folder is dropped).  tools/mkicons.c rasterizes them with the
+browser's svg_raster.c into the NBICO1 bundle (include/icon_abi.h), one
+8-bit coverage mask per icon, packed as /ramfs/icons/adwaita16.icn.  ngui
+tints the masks with the theme colour.  ICON_LIST in include/icon_abi.h
+names the file for every icon; to add one, copy its -symbolic.svg here and
+append an ICON_LIST entry.
+
+mkicons understands what these files use: <path d>, <rect>, <circle>,
+<ellipse>, fill / fill-rule / opacity / fill-opacity on the element or an
+enclosing <g>.  It refuses transforms, strokes and anything else instead of
+drawing the icon wrong.

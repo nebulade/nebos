@@ -82,7 +82,7 @@ static const char *const sec_descs[SEC_COUNT] = {
 	"styles, truncation and measurement",
 	"rectangles, frames, lines and clipping",
 	"the ngui_theme_dark palette",
-	"all nine procedural icons",
+	"every Adwaita symbolic icon",
 	"buttons and icon buttons",
 	"single-line text fields",
 	"a nested draggable scroll pane",
@@ -93,17 +93,6 @@ static const char *const color_names[15] = {
 	"bg", "panel", "panel_alt", "border", "text",
 	"text_dim", "accent", "selection", "button", "button_hot",
 	"button_down", "icon_folder", "icon_file", "icon_disk", "error"
-};
-
-static const enum ngui_icon icon_list[9] = {
-	NGUI_ICON_FOLDER, NGUI_ICON_FILE, NGUI_ICON_DISK,
-	NGUI_ICON_UP, NGUI_ICON_HOME, NGUI_ICON_REFRESH,
-	NGUI_ICON_PLUS, NGUI_ICON_CHEVRON_LEFT, NGUI_ICON_CHEVRON_RIGHT
-};
-
-static const char *const icon_names[9] = {
-	"folder", "file", "disk", "up", "home",
-	"refresh", "plus", "left", "right"
 };
 
 static const char *const list_items[LIST_ROWS] = {
@@ -638,7 +627,7 @@ static void draw_theme(struct ngui *g, struct ngui_rect card)
 
 static void draw_icons(struct ngui *g, struct ngui_rect card)
 {
-	int cell = (card.w - 2 * CARD_PAD) / 9;
+	int cell = (card.w - 2 * CARD_PAD) / NGUI_ICON_COUNT;
 	int bs = cell >= 56 ? 40 : 30;
 	int y = card.y + 12;
 	int i;
@@ -647,7 +636,10 @@ static void draw_icons(struct ngui *g, struct ngui_rect card)
 
 	if (cell < 20)
 		return;
-	for (i = 0; i < 9; i++) {
+	if (bs > cell - 4)
+		bs = cell - 4;
+	for (i = 0; i < NGUI_ICON_COUNT; i++) {
+		const char *name = ngui_icon_name((enum ngui_icon)i);
 		int cx = card.x + CARD_PAD + i * cell;
 		int bx = cx + (cell - bs) / 2;
 		int tw, tx, ly = y + bs + 4;
@@ -655,13 +647,13 @@ static void draw_icons(struct ngui *g, struct ngui_rect card)
 
 		if (gallery_icon_button(g, ID_ICON_BASE + (unsigned int)i,
 					rect_make(bx, y, bs, bs),
-					icon_list[i])) {
+					(enum ngui_icon)i)) {
 			char b[64];
 			unsigned int m = 0;
 
 			icon_clicks++;
 			s_append(b, &m, "icon '", sizeof(b));
-			s_append(b, &m, icon_names[i], sizeof(b));
+			s_append(b, &m, name, sizeof(b));
 			s_append(b, &m, "' - ", sizeof(b));
 			s_append_uint(b, &m, (unsigned int)icon_clicks,
 				      sizeof(b));
@@ -671,12 +663,12 @@ static void draw_icons(struct ngui *g, struct ngui_rect card)
 			ngui_invalidate(g);
 		}
 
-		tw = (int)ngui_text_width_ui(g, icon_names[i]);
+		tw = (int)ngui_text_width_ui(g, name);
 		tx = cx + (cell - tw) / 2;
 		lr = rect_make(cx + 2, ly, cell - 4, 16);
 		if (tx < lr.x)
 			tx = lr.x;
-		ngui_text_ellipsis(g, lr, tx, ly, icon_names[i],
+		ngui_text_ellipsis(g, lr, tx, ly, name,
 				   g->theme.text_dim);
 	}
 

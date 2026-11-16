@@ -8,6 +8,7 @@
 
 #include "syscall.h"
 #include "wm_abi.h"
+#include "icon_abi.h"
 
 #define NGUI_INPUT_MAX 512
 #define NGUI_MOTION_REDRAW_MS 33
@@ -67,17 +68,21 @@ struct ngui_theme {
 
 extern const struct ngui_theme ngui_theme_dark;
 
+/* Icons come from the Adwaita symbolic set (include/icon_abi.h): ngui loads
+ * /ramfs/icons/adwaita16.icn on first use and tints the 16 px masks with the
+ * colour passed to ngui_icon().  Both packs carry the bundle; without it
+ * ngui_icon() draws nothing. */
+#define NGUI_ICON_ENUM_(e, name, file) NGUI_ICON_##e,
 enum ngui_icon {
-	NGUI_ICON_FOLDER,
-	NGUI_ICON_FILE,
-	NGUI_ICON_DISK,
-	NGUI_ICON_UP,
-	NGUI_ICON_HOME,
-	NGUI_ICON_REFRESH,
-	NGUI_ICON_PLUS,
-	NGUI_ICON_CHEVRON_LEFT,
-	NGUI_ICON_CHEVRON_RIGHT
+	ICON_LIST(NGUI_ICON_ENUM_)
+	NGUI_ICON_COUNT
 };
+#undef NGUI_ICON_ENUM_
+
+#define NGUI_ICON_PATH "/ramfs/icons/adwaita16.icn"
+
+/* Short display name of an icon ("folder", "back", ...). */
+const char *ngui_icon_name(enum ngui_icon icon);
 
 struct ngui_input {
 	char text[NGUI_INPUT_MAX];

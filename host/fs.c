@@ -67,11 +67,29 @@ int host_guest_to_host(const char *guest, char *out, size_t cap)
 	return 0;
 }
 
+/* Expose <repo>/<dir> (or <cwd>/<dir>) as <root>/ramfs/<dir>, the way the
+ * pack mounts the UI fonts and icons on the target. */
+static void link_repo_dir(const char *root, const char *dir)
+{
+	char src[HOST_PATH_MAX];
+	char link[HOST_PATH_MAX];
+	struct stat st;
+
+	snprintf(src, sizeof(src), "%s/%s", host_repo, dir);
+	if (access(src, R_OK) != 0) {
+		char cwd[HOST_PATH_MAX];
+
+		if (getcwd(cwd, sizeof(cwd)))
+			snprintf(src, sizeof(src), "%s/%s", cwd, dir);
+	}
+	snprintf(link, sizeof(link), "%s/ramfs/%s", root, dir);
+	if (access(src, R_OK) == 0 && lstat(link, &st) != 0)
+		symlink(src, link);
+}
+
 int host_fs_init(const char *root)
 {
 	char path[HOST_PATH_MAX];
-	char fonts[HOST_PATH_MAX];
-	char link[HOST_PATH_MAX];
 
 	if (mkdir_p(root) != 0)
 		return -1;
@@ -85,20 +103,8 @@ int host_fs_init(const char *root)
 	if (mkdir_p(path) != 0)
 		return -1;
 
-	snprintf(fonts, sizeof(fonts), "%s/fonts", host_repo);
-	if (access(fonts, R_OK) != 0) {
-		char cwd[HOST_PATH_MAX];
-
-		if (getcwd(cwd, sizeof(cwd)))
-			snprintf(fonts, sizeof(fonts), "%s/fonts", cwd);
-	}
-	snprintf(link, sizeof(link), "%s/ramfs/fonts", root);
-	if (access(fonts, R_OK) == 0) {
-		struct stat st;
-
-		if (lstat(link, &st) != 0)
-			symlink(fonts, link);
-	}
+	link_repo_dir(root, "fonts");
+	link_repo_dir(root, "icons");   /* built by `make icons/adwaita16.icn` */
 	return 0;
 }
 

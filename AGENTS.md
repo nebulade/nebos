@@ -16,7 +16,8 @@ Targets i586 (first-gen Pentium); runs under QEMU or on real hardware.
 | `user/` | `ucmd_lib.h` (the ring-3 syscall wrappers) and `ucmd.ld` |
 | `user/apps/<name>/` | One ring-3 program per directory: entry file `ucmd_<name>.c` plus private modules (`browser/` holds `browser.c`, `browser_html.c`, `js_*.c`, `svg_raster.c`; `chat/` holds `chat_login.c`; `gallery/` holds the real `gallery.c` behind the `ucmd_gallery.c` launcher; `hello/` has its own `hello.ld`) |
 | `user/lib/<lib>/` | Ring-3 libraries: `libc`, `ngui`, `ufont`, `img`, `tls` (crypto incl. `wpa_crypto.c`), `uhttp`, `ujson`, `uwm` (`uwm_lib.c`), `wifi` (`wifi_store.c`, `wpa.c`); host tests live next to their library |
-| `tools/` | Host tools (`mkpack.c`, `mkrootfs.c`, `mkrtwtbl.c`, `kexec_send.c`, `netkexec_send.c`, `netmonitor.c`, `flash.sh`) and the QMP test scripts |
+| `tools/` | Host tools (`mkpack.c`, `mkrootfs.c`, `mkrtwtbl.c`, `mkicons.c`, `kexec_send.c`, `netkexec_send.c`, `netmonitor.c`, `flash.sh`) and the QMP test scripts |
+| `assets/` | Imported assets: `assets/icons/adwaita/` (the Adwaita symbolic SVGs used as UI icons, LGPL-3 / CC-BY-SA-3.0, with README and licences) |
 | `host/` | Linux SDL3 browser harness |
 
 The top-level `Makefile` builds everything.  Objects go to `build/`
@@ -489,7 +490,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   press/release edges with a capture window, so a click that starts in a
   window still gets its release after the pointer leaves.  The userland
   `ngui.c/h` immediate-mode toolkit builds on those: clipped RGB565
-  primitives, buttons, text input, procedural icons and scrolling panes
+  primitives, buttons, text input, the Adwaita symbolic icons and scrolling panes
   (`ngui_scroll`; `hide_bar` keeps wheel/key scrolling without drawing a
   scrollbar).
   `files` (`ucmd_files.c`) is its first user; `gallery` (`gallery.c`) is the
@@ -1004,6 +1005,28 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `wifi.c` reloads on the next use.  Tested by QEMU `usb-host` passthrough
   on xHCI (C-cut chip, firmware 42.4): 2.4 + 5 GHz scan, WPA2-PSK connect
   and DHCP through the control panel.
+- **UI icons**: ngui's icons are GNOME Adwaita symbolic icons
+  (adwaita-icon-theme 51, LGPL-3 or CC-BY-SA-3.0).  `assets/icons/adwaita/`
+  holds the unchanged `*-symbolic.svg` files; `ICON_LIST` (an X-macro in
+  `include/icon_abi.h`: enum suffix, short name, theme file) is the icon id
+  order and the bundle order, so append only, and it generates
+  `enum ngui_icon` (`NGUI_ICON_FOLDER` .. `NGUI_ICON_MENU`,
+  `NGUI_ICON_COUNT`) and `ngui_icon_name()`.  `tools/mkicons.c` rasterizes
+  each SVG with the browser's `svg_raster.c` into a 16x16 8-bit coverage
+  mask and writes one `NBICO1` bundle (16-byte header + masks, ~3.3 KB,
+  ~0.8 KB gzip) packed as `icons/adwaita16.icn` in **both** packs.  Its XML
+  reader handles only what symbolic icons use (`<svg viewBox>`, `<g>`,
+  `<path>`, `<rect>`, `<circle>`, `<ellipse>`, fill/fill-rule/opacity) and
+  fails the build on transforms, strokes, `style` or unknown elements.
+  `ngui_icon()` reads the bundle once per process into a BSS buffer (not
+  the libc heap, so the browser's `heap_reset()` cannot free it; the read is
+  capped at the ids this build knows, so a newer bundle with appended icons
+  still works) and blends the mask tinted with the caller's colour, centred
+  in the rectangle and clipped.  There is no line-drawn fallback: without
+  the bundle an icon is left blank (the old procedural drawings cost ~2 KB
+  of code per app and the floppy has a few hundred bytes to spare).
+  `browser-host` symlinks the repository's `icons/` into its `/ramfs` like
+  `fonts/`.
 - **Mouse**: `mouse.c/h` — cursor move/draw shared by the PS/2 path
   (IntelliMouse including the 4th-byte wheel, Cirrus/Radeon hardware
   cursor) and the USB backend.  Scroll from every backend accumulates in
@@ -1268,8 +1291,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   is the variant that runs the bookkeeping without publishing the canvas, for
   apps that poll input without redrawing.
 - **Gallery**: `gallery.c` is the ngui widget gallery: typography and
-  truncation, the drawing primitives and clip stack, the theme palette, all
-  nine icons, live buttons/icon buttons, text fields (including a disabled,
+  truncation, the drawing primitives and clip stack, the theme palette, every
+  icon in `ICON_LIST`, live buttons/icon buttons, text fields (including a disabled,
   read-only field) with event feedback, a nested draggable scroll pane and the
   `ngui_cut_*` layout helpers.  The real
   ELF ships in the pack as `bin/gallery.app`; `ucmd_gallery.c` is the tiny
@@ -1898,7 +1921,8 @@ inflates it into page-allocated memory and mounts it read-only at `/ramfs`.
 The kernel image no longer contains it, so the pack no longer moves `_end`;
 the high-memory legacy path supports up to 2 MB (known issue 8).  The UI
 font subsets live in the pack under `fonts/`, the WiFi firmware under
-`firmware/`, and the flat kernel at `install/kernel.bin` (full pack only;
+`firmware/`, the UI icons at `icons/adwaita16.icn` (both packs) and the
+flat kernel at `install/kernel.bin` (full pack only;
 `install self` reads it).  The floppy images use `cmds-lite.pack` (no
 firmware and no `install/kernel.bin`, to stay inside 1.44 MB).
 

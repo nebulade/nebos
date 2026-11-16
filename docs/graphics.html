@@ -60,6 +60,7 @@
 			<li><a href="#ngui">ngui toolkit</a></li>
 			<li><a href="#apps">Applications</a></li>
 			<li><a href="#images">Image library</a></li>
+			<li><a href="#icons">UI icons</a></li>
 			<li><a href="#gpu">GPU quirks</a></li>
 			<li><a href="#backlight">Panel backlight</a></li>
 			<li><a href="#sources">Source map</a></li>
@@ -350,8 +351,8 @@
 		<p>
 			<span class="file">ngui.c</span>/<span class="file">ngui.h</span> is an
 			immediate-mode GUI toolkit shared by the ring-3 apps. It provides
-			clipped RGB565 primitives, buttons, menu items, text fields, nine
-			procedural icons, a theme palette, layout cut helpers and scrolling
+			clipped RGB565 primitives, buttons, menu items, text fields, the
+			Adwaita symbolic icons (see <a href="#icons">UI icons</a>), a theme palette, layout cut helpers and scrolling
 			panes. It is linked into <code>files</code>, <code>mines</code>,
 			<code>solitaire</code>, <code>chat</code>, the control panel and
 			the real <code>gallery.elf</code>.
@@ -441,6 +442,31 @@
 		</ul>
 	</section>
 
+	<section id="icons">
+		<h2>UI icons</h2>
+		<p>
+			ngui's icons (<code>ngui_icon()</code>, <code>ngui_icon_button()</code>:
+			back/forward, reload and home in the browser toolbar, folder/file/drive
+			in <code>files</code>) are GNOME Adwaita symbolic icons
+			(adwaita-icon-theme 51, LGPL-3 or CC-BY-SA-3.0).  The unchanged
+			<code>*-symbolic.svg</code> files live in
+			<span class="file">assets/icons/adwaita/</span>; the host tool
+			<span class="file">tools/mkicons.c</span> rasterizes each one with the
+			browser's <span class="file">svg_raster.c</span> into a 16&times;16
+			8-bit coverage mask and writes one <code>NBICO1</code> bundle,
+			<code>/ramfs/icons/adwaita16.icn</code> (layout in
+			<span class="file">include/icon_abi.h</span>): a 16-byte header and
+			13 masks, ~3.3&nbsp;KB raw and ~0.8&nbsp;KB gzip, so both the USB
+			and the floppy pack carry it.
+		</p>
+		<ul>
+			<li><strong>Icon list.</strong> <code>ICON_LIST</code> is an X-macro of enum suffix, short name and theme file.  Its order is the icon id and the bundle order (append only); it generates <code>enum ngui_icon</code> and <code>ngui_icon_name()</code>, and the gallery shows every entry.</li>
+			<li><strong>Tinting.</strong> Symbolic icons are one colour, so only coverage is stored.  <code>ngui_icon()</code> blends the mask in the caller's colour (the theme text colour on buttons, <code>icon_folder</code>/<code>icon_disk</code>/<code>icon_file</code> in <code>files</code>), centred and clipped.</li>
+			<li><strong>Loading.</strong> Each process reads the bundle once into a BSS buffer, so the browser's <code>heap_reset()</code> cannot free it.  The read is capped at the ids the app was built with, so an older app still works with a newer bundle.  Without the bundle the icon is left blank; there is no line-drawn fallback, because it cost ~2&nbsp;KB of code in each app.</li>
+			<li><strong>Strict converter.</strong> mkicons reads only what symbolic icons use (<code>&lt;svg viewBox&gt;</code>, <code>&lt;g&gt;</code>, <code>&lt;path&gt;</code>, <code>&lt;rect&gt;</code>, <code>&lt;circle&gt;</code>, <code>&lt;ellipse&gt;</code>, fill, fill-rule, opacity) and fails the build on transforms, strokes, <code>style</code> or unknown elements instead of drawing a wrong icon.  <code>./mkicons assets/icons/adwaita 16 out.icn -v</code> prints an ASCII preview of every mask.</li>
+		</ul>
+	</section>
+
 	<section id="gpu">
 		<h2>GPU quirks</h2>
 		<ul>
@@ -492,6 +518,7 @@
 			<li><code>user/lib/img/img*.c</code> — image codecs</li>
 			<li><code>kernel/ati.c</code>, <code>kernel/nvidia.c</code>, <code>kernel/intel.c</code>, <code>kernel/nv50.c</code></li>
 			<li><code>kernel/backlight.c</code>, <code>kernel/backlight.h</code> — Cherryview/VLV panel PWM</li>
+			<li><code>include/icon_abi.h</code>, <code>tools/mkicons.c</code>, <code>assets/icons/adwaita/</code> — UI icon list, the NBICO1 bundle and the Adwaita symbolic SVGs</li>
 		</ul>
 	</section>
 </main>

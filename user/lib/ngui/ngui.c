@@ -1212,61 +1212,121 @@ void ngui_text_ellipsis(struct ngui *ui, struct ngui_rect r, int x, int y,
 	}
 }
 
+/* ---- Icons ------------------------------------------------------------
+ * The Adwaita symbolic masks are read once per process into BSS (not the
+ * libc heap, so the browser's heap_reset() cannot free them).  The read is
+ * capped at the icons this build knows: a newer bundle with appended icons
+ * still works, an older one leaves the missing ids blank. */
+#define NGUI_ICON_PX 16
+#define NGUI_ICON_BYTES (NGUI_ICON_PX * NGUI_ICON_PX)
+
+static unsigned char icon_data[sizeof(struct icon_file_hdr) +
+			       NGUI_ICON_COUNT * NGUI_ICON_BYTES + 512];
+static int icon_state;          /* 0 untried, 1 loaded, -1 unavailable */
+static unsigned int icon_count;
+
+#define NGUI_ICON_NAME_(e, name, file) name,
+static const char *const icon_names[NGUI_ICON_COUNT] = {
+	ICON_LIST(NGUI_ICON_NAME_)
+};
+#undef NGUI_ICON_NAME_
+
+const char *ngui_icon_name(enum ngui_icon icon)
+{
+	if ((unsigned int)icon >= NGUI_ICON_COUNT)
+		return "?";
+	return icon_names[icon];
+}
+
+static void icon_load(void)
+{
+	const struct icon_file_hdr *h = (const struct icon_file_hdr *)icon_data;
+	unsigned int max = sizeof(icon_data) - 512, have;
+	int n, i;
+
+	icon_state = -1;
+	/* The FAT path may write a final partial sector past `max`; the
+	 * buffer keeps 512 bytes of slack for it. */
+	n = u_syscall3(SYS_READ_FILE, (int)NGUI_ICON_PATH, (int)icon_data,
+		       (int)max);
+	if (n < (int)sizeof(*h))
+		return;
+	for (i = 0; i < 8; i++)
+		if (h->magic[i] != ICON_FILE_MAGIC[i])
+			return;
+	if (h->size != NGUI_ICON_PX)
+		return;
+	have = ((unsigned int)n - sizeof(*h)) / NGUI_ICON_BYTES;
+	if (have > h->count)
+		have = h->count;
+	if (have > NGUI_ICON_COUNT)
+		have = NGUI_ICON_COUNT;
+	icon_count = have;
+	icon_state = 1;
+}
+
+static const unsigned char *icon_mask(enum ngui_icon icon)
+{
+	if (icon_state == 0)
+		icon_load();
+	if (icon_state != 1 || (unsigned int)icon >= icon_count)
+		return 0;
+	return icon_data + sizeof(struct icon_file_hdr) +
+		(unsigned int)icon * NGUI_ICON_BYTES;
+}
+
+/* Tint a coverage mask with `color` and blend it over the canvas. */
+static void icon_blit(struct ngui *ui, int x, int y,
+		      const unsigned char *m, unsigned short color)
+{
+	int cx, cy, cw, ch, i, j;
+	int sr = color >> 11, sg = (color >> 5) & 63, sb = color & 31;
+
+	ngui_clip_bounds(ui, &cx, &cy, &cw, &ch);
+	for (j = 0; j < NGUI_ICON_PX; j++) {
+		int py = y + j;
+		unsigned short *row;
+
+		if (py < cy || py >= cy + ch)
+			continue;
+		row = ui->px + py * ui->w;
+		for (i = 0; i < NGUI_ICON_PX; i++) {
+			int px = x + i, a = m[j * NGUI_ICON_PX + i];
+			unsigned short d;
+			int dr, dg, db;
+
+			if (!a || px < cx || px >= cx + cw)
+				continue;
+			if (a == 255) {
+				row[px] = color;
+				continue;
+			}
+			d = row[px];
+			dr = d >> 11;
+			dg = (d >> 5) & 63;
+			db = d & 31;
+			dr += ((sr - dr) * a + 127) / 255;
+			dg += ((sg - dg) * a + 127) / 255;
+			db += ((sb - db) * a + 127) / 255;
+			row[px] = (unsigned short)((dr << 11) | (dg << 5) | db);
+		}
+	}
+}
+
 void ngui_icon(struct ngui *ui, struct ngui_rect r, enum ngui_icon icon,
 	       unsigned short color)
 {
 	int x = r.x + r.w / 2 - 8;
 	int y = r.y + r.h / 2 - 8;
+	const unsigned char *m;
 
-	switch (icon) {
-	case NGUI_ICON_FOLDER:
-		ngui_fill_rect(ui, rect_make(x + 1, y + 3, 7, 4), color);
-		ngui_fill_rect(ui, rect_make(x, y + 6, 16, 9), color);
-		break;
-	case NGUI_ICON_FILE:
-		ngui_frame(ui, rect_make(x + 2, y, 12, 16), color);
-		ngui_line(ui, x + 10, y, x + 13, y + 3, color);
-		ngui_fill_rect(ui, rect_make(x + 4, y + 7, 8, 1), color);
-		ngui_fill_rect(ui, rect_make(x + 4, y + 10, 8, 1), color);
-		break;
-	case NGUI_ICON_DISK:
-		ngui_frame(ui, rect_make(x, y + 2, 16, 12), color);
-		ngui_fill_rect(ui, rect_make(x + 2, y + 5, 12, 2), color);
-		ngui_fill_rect(ui, rect_make(x + 11, y + 9, 3, 3), color);
-		break;
-	case NGUI_ICON_UP:
-		ngui_line(ui, x + 8, y + 2, x + 3, y + 8, color);
-		ngui_line(ui, x + 8, y + 2, x + 13, y + 8, color);
-		ngui_fill_rect(ui, rect_make(x + 6, y + 7, 5, 7), color);
-		break;
-	case NGUI_ICON_HOME:
-		ngui_line(ui, x + 2, y + 8, x + 8, y + 2, color);
-		ngui_line(ui, x + 8, y + 2, x + 14, y + 8, color);
-		ngui_frame(ui, rect_make(x + 3, y + 8, 10, 7), color);
-		ngui_fill_rect(ui, rect_make(x + 7, y + 11, 3, 4), color);
-		break;
-	case NGUI_ICON_REFRESH:
-		ngui_line(ui, x + 3, y + 8, x + 6, y + 4, color);
-		ngui_line(ui, x + 6, y + 4, x + 10, y + 3, color);
-		ngui_line(ui, x + 10, y + 3, x + 13, y + 6, color);
-		ngui_line(ui, x + 13, y + 6, x + 13, y + 9, color);
-		ngui_fill_rect(ui, rect_make(x + 11, y + 1, 4, 4), color);
-		break;
-	case NGUI_ICON_PLUS:
-		ngui_fill_rect(ui, rect_make(x + 7, y + 3, 2, 10), color);
-		ngui_fill_rect(ui, rect_make(x + 3, y + 7, 10, 2), color);
-		break;
-	case NGUI_ICON_CHEVRON_LEFT:
-		ngui_line(ui, x + 10, y + 3, x + 6, y + 8, color);
-		ngui_line(ui, x + 6, y + 8, x + 10, y + 13, color);
-		break;
-	case NGUI_ICON_CHEVRON_RIGHT:
-		ngui_line(ui, x + 6, y + 3, x + 10, y + 8, color);
-		ngui_line(ui, x + 10, y + 8, x + 6, y + 13, color);
-		break;
-	default:
-		break;
-	}
+	if (!ui || !ui->px)
+		return;
+	/* Without the bundle (a stale /ramfs or a host run without
+	 * icons/) the icon is simply left out. */
+	m = icon_mask(icon);
+	if (m)
+		icon_blit(ui, x, y, m, color);
 }
 
 int ngui_button(struct ngui *ui, unsigned int id, struct ngui_rect r,

@@ -36,3 +36,5 @@ host/build/
 browser-host
 host-curl
 firmware/
+/mkicons
+/icons/

@@ -567,7 +567,7 @@ $(HOST_BUILD)/js_prelude.o: user/apps/browser/js_prelude.S user/apps/browser/js_
 $(HOST_BUILD)/user/apps/browser/browser.o: HOST_EXTRA = -D_start=browser_start
 $(HOST_BUILD)/user/apps/curl/ucmd_curl.o: HOST_EXTRA = -D_start=curl_start
 
-browser-host: host-curl $(HOST_BROWSER_OBJS)
+browser-host: host-curl $(HOST_BROWSER_OBJS) | icons/adwaita16.icn
 	$(HOST_CC) $(HOST_LDFLAGS) -o $@ $(filter-out host-curl,$^) $(HOST_LDLIBS)
 
 host-curl: $(HOST_CURL_OBJS)
@@ -754,6 +754,9 @@ netkexec_send: tools/netkexec_send.c
 netmonitor: tools/netmonitor.c
 	gcc -O2 -o $@ $<
 
+mkicons: tools/mkicons.c include/icon_abi.h user/apps/browser/svg_raster.c user/apps/browser/svg_raster.h
+	gcc -O2 -Wall -Wextra -Iinclude -o $@ tools/mkicons.c user/apps/browser/svg_raster.c -lm
+
 # ---- Command pack (the system rootfs) ---------------------------------------
 #
 # The ring-3 command ELFs plus hello and the browser/gallery apps, packed
@@ -761,13 +764,26 @@ netmonitor: tools/netmonitor.c
 FONT_FILES = fonts/sans.ttf fonts/sans-b.ttf fonts/sans-i.ttf \
              fonts/sans-bi.ttf fonts/mono.ttf fonts/emoji.ttf
 
+# UI icons: the Adwaita symbolic SVGs (assets/icons/adwaita/, LGPL-3 /
+# CC-BY-SA-3.0) rasterized by mkicons (with the browser's svg_raster.c) into
+# one NBICO1 bundle of 16 px coverage masks (include/icon_abi.h) that ngui
+# loads from /ramfs/icons/adwaita16.icn and tints.  ~3.3 KB (~0.8 KB gzip),
+# so the floppy lite pack carries it as well.
+ICON_THEME = assets/icons/adwaita
+ICON_FILE = icons/adwaita16.icn
+$(ICON_FILE): mkicons $(wildcard $(ICON_THEME)/*.svg)
+	@mkdir -p icons
+	./mkicons $(ICON_THEME) 16 $@
+
 HELLO_ELF = $(U)/apps/hello/hello.elf
 PACK_FILES = $(foreach a,$(UCMDS),bin/$(a)=$(call app,$(a)).elf) \
              bin/hello=$(HELLO_ELF) \
              bin/browser.app=browser.elf \
              bin/gallery.app=gallery.elf \
-             $(foreach f,$(FONT_FILES),$(f)=$(f))
-PACK_DEPS = $(UCMD_ELFS) $(HELLO_ELF) browser.elf gallery.elf $(FONT_FILES) mkpack
+             $(foreach f,$(FONT_FILES),$(f)=$(f)) \
+             $(ICON_FILE)=$(ICON_FILE)
+PACK_DEPS = $(UCMD_ELFS) $(HELLO_ELF) browser.elf gallery.elf $(FONT_FILES) \
+            $(ICON_FILE) mkpack
 
 # `install self` reads the flat kernel from the full pack.  The lite/floppy
 # pack deliberately omits it (no room on a 1.44 MB disk).
@@ -1184,8 +1200,8 @@ clean:
 	      BOOTX64.EFI browser.elf gallery.elf *.boot.tmp \
 	      cmds.pack cmds-lite.pack cmds_pack_gz.bin cmds_lite_gz.bin \
 	      rootfs.bin rootfs-full.bin cmds.img \
-	      firmware/*.ucode firmware/*.tbl firmware/*.bin \
-	      mkpack mkrootfs mkrtwtbl kexec_send netkexec_send netmonitor \
+	      firmware/*.ucode firmware/*.tbl firmware/*.bin icons/*.icn \
+	      mkpack mkrootfs mkrtwtbl mkicons kexec_send netkexec_send netmonitor \
 	      browser-host host-curl \
 	      ufont_test ufont_test_asan svg_test touchpad_gesture_test \
 	      ujson_test uhttp_cookie_test chat_login_test tls_test wpa_test \
