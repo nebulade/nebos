@@ -9,7 +9,9 @@
  *
  * Register semantics follow the Linux i915 Ironlake path:
  *  - CURACNTR/CURABASE/CURAPOS are per-pipe (A at 0x70080, B at 0x700c0).
- *  - 64x64 ARGB8888 cursor, MSB A:R:G:B, hotspot at (0,0).
+ *  - 64x64 ARGB8888 cursor, MSB A:R:G:B, hotspot at (0,0); the mouse code
+ *    positions the image's top-left, so CURPOS takes negative values in
+ *    sign-magnitude form (bit 15 = X sign, bit 31 = Y sign).
  *  - CURCNTR bit 31 enables, mode 0x27 is 64x64 ARGB, bits 29:28 hold the
  *    pipe select.  CURBASE is written after CURPOS to arm the update.
  *  - The GTT PTE is the physical page, its bits 35:32 in PTE bits 7:4, the
@@ -17,7 +19,7 @@
  */
 
 #include "intel.h"
-#include "cursor_shape.h"
+#include "cursor.h"
 #include "mm.h"
 #include "paging.h"
 #include "pci.h"
@@ -176,28 +178,19 @@ static int intel_alloc_cursor(void)
 	return 0;
 }
 
-static void intel_fill_cursor(unsigned int phys)
+/* Copy a cursor image (premultiplied ARGB, as the plane expects) into the
+ * top-left of the 64x64 plane; NULL clears it. */
+static void intel_fill_cursor(unsigned int phys, const struct cursor_image *ci)
 {
 	unsigned int *img = (unsigned int *)phys;
 	unsigned int i, r, c;
 
 	for (i = 0; i < CUR_SIZE * CUR_SIZE; i++)
 		img[i] = 0;
-
-	for (r = 0; r < CURSOR_SHAPE_HEIGHT; r++) {
-		unsigned short fill = cursor_shape_fill[r];
-		unsigned short outline = cursor_shape_outline[r];
-
-		for (c = 0; c < CURSOR_SHAPE_WIDTH; c++) {
-			unsigned short bit = (unsigned short)(0x8000u >> c);
-			unsigned int *px = &img[r * CUR_SIZE + c];
-
-			if (fill & bit)
-				*px = 0xFFFFFFFFu;      /* opaque white */
-			else if (outline & bit)
-				*px = 0xFF000000u;      /* opaque black */
-		}
-	}
+	if (ci && ci->px)
+		for (r = 0; r < ci->h && r < CUR_SIZE; r++)
+			for (c = 0; c < ci->w && c < CUR_SIZE; c++)
+				img[r * CUR_SIZE + c] = ci->px[r * ci->w + c];
 
 	/* The GTT mapping is uncached, so push the WB image out to DRAM. */
 	__asm__ volatile ("wbinvd" ::: "memory");
@@ -325,7 +318,7 @@ void intel_init(unsigned int bus, unsigned int dev, unsigned int device_id)
 		return;
 	}
 	intel_cursor_gtt = slot * 4096;
-	intel_fill_cursor(intel_cursor_phys);
+	intel_fill_cursor(intel_cursor_phys, 0);
 	if (intel_map_cursor(slot) != 0) {
 		serial_puts(SERIAL_COM1, "intel: GTT write did not stick\n");
 		return;
@@ -349,19 +342,33 @@ int intel_available(void)
 	return intel_probe_ok;
 }
 
-static void intel_cursor_program(unsigned int pipe, unsigned int x,
-				 unsigned int y)
+static unsigned int intel_cursor_pos(int x, int y)
+{
+	unsigned int pos = 0;
+
+	if (x < 0) {
+		pos |= 0x8000u;
+		x = -x;
+	}
+	if (y < 0) {
+		pos |= 0x80000000u;
+		y = -y;
+	}
+	return pos | ((unsigned int)x & 0x7FFFu) |
+	       (((unsigned int)y & 0x7FFFu) << 16);
+}
+
+static void intel_cursor_program(unsigned int pipe, int x, int y)
 {
 	unsigned int base = CURACNTR + (pipe ? CUR_PIPE_B : 0);
-	unsigned int pos = (x & 0x7FFFu) | ((y & 0x7FFFu) << 16);
 
 	mmio_write(base, cursor_ctrl(pipe));
-	mmio_write(base + 8, pos);                  /* CURAPOS */
-	mmio_write(base + 4, intel_cursor_gtt);     /* CURABASE */
+	mmio_write(base + 8, intel_cursor_pos(x, y)); /* CURAPOS */
+	mmio_write(base + 4, intel_cursor_gtt);       /* CURABASE */
 	(void)mmio_read(base + 4);
 }
 
-int intel_cursor_setup(unsigned int x, unsigned int y)
+int intel_cursor_setup(int x, int y)
 {
 	if (!intel_probe_ok || !intel_cursor_gtt)
 		return -1;
@@ -378,13 +385,27 @@ int intel_cursor_setup(unsigned int x, unsigned int y)
 	return 0;
 }
 
-void intel_cursor_move(unsigned int x, unsigned int y)
+void intel_cursor_load(const struct cursor_image *img)
+{
+	if (!intel_probe_ok || !intel_cursor_phys)
+		return;
+	intel_fill_cursor(intel_cursor_phys, img);
+	/* Re-arm CURBASE so the plane fetches the new image. */
+	if (intel_cursor_ok) {
+		if (intel_pipe_mask & 1)
+			mmio_write(CURABASE, intel_cursor_gtt);
+		if (intel_pipe_mask & 2)
+			mmio_write(CURABASE + CUR_PIPE_B, intel_cursor_gtt);
+	}
+}
+
+void intel_cursor_move(int x, int y)
 {
 	unsigned int pos;
 
 	if (!intel_cursor_ok)
 		return;
-	pos = (x & 0x7FFFu) | ((y & 0x7FFFu) << 16);
+	pos = intel_cursor_pos(x, y);
 	if (intel_pipe_mask & 1) {
 		mmio_write(CURAPOS, pos);
 		mmio_write(CURABASE, intel_cursor_gtt);

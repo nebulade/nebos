@@ -1423,6 +1423,8 @@ void _start(const char *arg)
 		u_exit(1);
 	if (u_win_create(512, 512, "term", &wi) != 0)
 		u_exit(1);
+	/* Text cells: the I-beam over the whole content area. */
+	u_win_set_cursor(CURSOR_TEXT);
 	usurf_init(&surf, wi.fb, wi.width, wi.height, wi.width * 2, 16);
 	term_alloc_rows();
 	cols = (wi.width > SB_W) ? (wi.width - SB_W) / 8 : 1;

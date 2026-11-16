@@ -22,7 +22,7 @@
  */
 
 #include "radeon.h"
-#include "cursor_shape.h"
+#include "cursor.h"
 #include "pci.h"
 #include "paging.h"
 #include "serial.h"
@@ -120,11 +120,30 @@ int radeon_available(void)
 	return radeon_present;
 }
 
-void radeon_cursor_setup(void)
+#define RADEON_CUR_LOCK              (1u << 31)
+
+/* Copy a cursor image into the top-left of the 64x64 ARGB plane (the image
+ * is premultiplied ARGB8888, which the R200 cursor blends as-is). */
+void radeon_cursor_load(const struct cursor_image *img)
 {
-	unsigned char *dst;
-	unsigned int vram;
-	unsigned int i, r, c, g;
+	unsigned int *dst;
+	unsigned int i, r, c;
+
+	if (!radeon_present)
+		return;
+	dst = (unsigned int *)(vga_fb_lfb_addr() + RADEON_CUR_VRAM_OFS);
+	for (i = 0; i < RADEON_CUR_SIZE * RADEON_CUR_SIZE; i++)
+		dst[i] = 0;
+	if (!img || !img->px)
+		return;
+	for (r = 0; r < img->h && r < RADEON_CUR_SIZE; r++)
+		for (c = 0; c < img->w && c < RADEON_CUR_SIZE; c++)
+			dst[r * RADEON_CUR_SIZE + c] = img->px[r * img->w + c];
+}
+
+void radeon_cursor_setup(const struct cursor_image *img)
+{
+	unsigned int vram, g;
 
 	if (!radeon_present)
 		return;
@@ -135,35 +154,9 @@ void radeon_cursor_setup(void)
 		return;
 	}
 
-	dst = (unsigned char *)(vga_fb_lfb_addr() + RADEON_CUR_VRAM_OFS);
-
-	/* Transparent background (alpha 0), then the opaque white fill and
-	   black outline of the shared arrow. */
-	for (i = 0; i < RADEON_CUR_BYTES; i++)
-		dst[i] = 0;
-	for (r = 0; r < CURSOR_SHAPE_HEIGHT; r++) {
-		unsigned short fill = cursor_shape_fill[r];
-		unsigned short outl = cursor_shape_outline[r];
-		for (c = 0; c < CURSOR_SHAPE_WIDTH; c++) {
-			unsigned short bit = (unsigned short)(0x8000u >> c);
-			unsigned int off = (r * RADEON_CUR_SIZE + c) * 4;
-			if (fill & bit) {
-				dst[off + 0] = 0xFF;  /* B */
-				dst[off + 1] = 0xFF;  /* G */
-				dst[off + 2] = 0xFF;  /* R */
-			} else if (outl & bit) {
-				dst[off + 0] = 0x00;  /* B */
-				dst[off + 1] = 0x00;  /* G */
-				dst[off + 2] = 0x00;  /* R */
-			} else {
-				continue;
-			}
-			dst[off + 3] = 0xFF;          /* A */
-		}
-	}
-
+	radeon_cursor_load(img);
 	mmio_write(RADEON_CUR_OFFSET, RADEON_CUR_VRAM_OFS);
-	mmio_write(RADEON_CUR_HORZ_VERT_OFF, 0);    /* hotspot at (0,0) */
+	mmio_write(RADEON_CUR_HORZ_VERT_OFF, 0);
 	mmio_write(RADEON_CUR_HORZ_VERT_POSN, 0);   /* position set on move */
 
 	/* Enable the 24 bpp (ARGB8888) hardware cursor. */
@@ -173,11 +166,32 @@ void radeon_cursor_setup(void)
 	mmio_mm_write(RADEON_CRTC_GEN_CNTL, g);
 }
 
-void radeon_cursor_move(unsigned int x, unsigned int y)
+/* (x,y) is the image's top-left.  The position register cannot go
+ * negative: like Linux's legacy radeon_cursor_move_locked(), clamp it at 0
+ * and skip the hidden part through HORZ_VERT_OFF (x) and a CUR_OFFSET that
+ * starts yorigin rows (256 bytes each) into the image. */
+void radeon_cursor_move(int x, int y)
 {
+	unsigned int xo = 0, yo = 0;
+
 	if (!radeon_present)
 		return;
-	mmio_write(RADEON_CUR_HORZ_VERT_POSN, (x << 16) | y);
+	if (x < 0) {
+		xo = (unsigned int)-x;
+		if (xo > RADEON_CUR_SIZE - 1)
+			xo = RADEON_CUR_SIZE - 1;
+		x = 0;
+	}
+	if (y < 0) {
+		yo = (unsigned int)-y;
+		if (yo > RADEON_CUR_SIZE - 1)
+			yo = RADEON_CUR_SIZE - 1;
+		y = 0;
+	}
+	mmio_write(RADEON_CUR_HORZ_VERT_OFF, RADEON_CUR_LOCK | (xo << 16) | yo);
+	mmio_write(RADEON_CUR_HORZ_VERT_POSN, RADEON_CUR_LOCK |
+		   ((unsigned int)x << 16) | (unsigned int)y);
+	mmio_write(RADEON_CUR_OFFSET, RADEON_CUR_VRAM_OFS + yo * 256);
 }
 
 void radeon_cursor_show(int show)

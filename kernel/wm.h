@@ -39,6 +39,9 @@ struct window {
 	unsigned int ptr_head, ptr_tail;
 	/* Scroll accumulated while the pointer is over the content. */
 	int scroll_x, scroll_y;
+	/* Cursor shape over the content (enum cursor_shape), set by the app
+	 * with SYS_WIN_SET_CURSOR. */
+	int cursor;
 	/* Content-relative damage union since the WM last ACKed a present. */
 	unsigned int canvas_dmg_x, canvas_dmg_y;
 	unsigned int canvas_dmg_w, canvas_dmg_h;
@@ -87,6 +90,8 @@ int  wm_server_win_pointer(struct win_pointer *out);
 int  wm_server_win_event(struct win_event *out);
 int  wm_server_win_scroll(struct win_scroll *out);
 int  wm_server_win_resize_self(unsigned int cw, unsigned int ch);
+int  wm_server_win_set_cursor(int shape);
+int  wm_server_set_cursor(int shape);
 void wm_server_boot_ready(void);
 struct window *wm_focused_window(void);
 int  wm_is_focused(const struct window *w);

@@ -16,8 +16,11 @@ void cirrus_fill(unsigned int x, unsigned int y,
 		 unsigned int r, unsigned int g, unsigned int b);
 
 /* Hardware cursor (32x32). */
-void cirrus_cursor_setup(void);
-void cirrus_cursor_move(unsigned int x, unsigned int y);
+struct cursor_image;
+void cirrus_cursor_setup(const struct cursor_image *img);
+void cirrus_cursor_load(const struct cursor_image *img);
+/* (x,y) is the image's top-left; negative values are clamped to 0. */
+void cirrus_cursor_move(int x, int y);
 void cirrus_cursor_show(int show);
 
 #endif

@@ -285,3 +285,13 @@ int sys_win_resize_self(unsigned int w, unsigned int h)
 {
 	return wm_server_win_resize_self(w, h);
 }
+
+int sys_win_set_cursor(int shape)
+{
+	return wm_server_win_set_cursor(shape);
+}
+
+int sys_wm_set_cursor(int shape)
+{
+	return wm_server_set_cursor(shape);
+}

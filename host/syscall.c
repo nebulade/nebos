@@ -212,6 +212,10 @@ int u_syscall3(int num, int a1, int a2, int a3)
 		return host_window_scroll((struct win_scroll *)argp(a1));
 	case SYS_WIN_RESIZE_SELF:
 		return -1;
+	case SYS_WIN_SET_CURSOR:
+		return host_window_set_cursor((int)a1);
+	case SYS_WM_SET_CURSOR:
+		return -1;
 	case SYS_SCREEN_INFO: {
 		struct sys_screen *out = (struct sys_screen *)argp(a1);
 

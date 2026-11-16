@@ -6,6 +6,10 @@
 #ifndef BROWSER_HTML_H
 #define BROWSER_HTML_H
 
+#include "cursor_abi.h"
+
+#define BR_CURSOR_AUTO 0
+
 #define BR_MAX_NODES     16384
 #define BR_TEXT_SIZE     524288
 #define BR_ATTR_SIZE     4194304
@@ -165,6 +169,8 @@ struct br_style {
 	unsigned char list_item;    /* li marker is drawn */
 	unsigned char nowrap;       /* white-space: nowrap (inherited) */
 	unsigned char uppercase;    /* text-transform: uppercase (inherited) */
+	unsigned char cursor;       /* CSS cursor (inherited): BR_CURSOR_AUTO or
+				       enum cursor_shape + 1 */
 	unsigned char border_w[4];  /* top, right, bottom, left */
 	unsigned char border_s[4];  /* BR_BORDER_* per side */
 	unsigned char border_t[4];  /* 1 = fully transparent border side */

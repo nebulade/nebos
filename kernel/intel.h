@@ -9,11 +9,17 @@ void intel_init(unsigned int bus, unsigned int dev, unsigned int device_id);
 /* 1 when the hardware cursor is fully set up and usable. */
 int intel_available(void);
 
-/* Enable the cursor at (x,y); returns 0 on success and -1 when the cursor
- * image/GTT was not prepared (the caller then keeps the software cursor). */
-int intel_cursor_setup(unsigned int x, unsigned int y);
+struct cursor_image;
 
-/* Move the hardware cursor. */
-void intel_cursor_move(unsigned int x, unsigned int y);
+/* Enable the cursor with its image's top-left at (x,y) (may be negative);
+ * returns 0 on success and -1 when the cursor image/GTT was not prepared
+ * (the caller then keeps the software cursor). */
+int intel_cursor_setup(int x, int y);
+
+/* Copy a cursor image into the 64x64 plane (top-left aligned). */
+void intel_cursor_load(const struct cursor_image *img);
+
+/* Move the hardware cursor: (x,y) is the image's top-left. */
+void intel_cursor_move(int x, int y);
 
 #endif

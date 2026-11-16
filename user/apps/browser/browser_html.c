@@ -308,6 +308,42 @@ static int ci_eq_n(const char *a, const char *b, unsigned int n)
 	return 1;
 }
 
+#define CURSOR_CSS_(e, css, file) css,
+static const char *const css_cursor_names[CURSOR_COUNT] = {
+	CURSOR_LIST(CURSOR_CSS_)
+};
+#undef CURSOR_CSS_
+
+/* CSS `cursor`: the keyword after the last comma (url() images before it
+ * are not supported, so the fallback keyword is what counts).  Returns
+ * BR_CURSOR_AUTO for auto, the shape + 1 for a known keyword, and -1 for
+ * anything else (the declaration is then ignored). */
+static int parse_cursor(const char *v, unsigned int n)
+{
+	unsigned int a = 0, b, i;
+
+	for (i = 0; i < n; i++)
+		if (v[i] == ',')
+			a = i + 1;
+	while (a < n && (v[a] == ' ' || v[a] == '\t' || v[a] == '\n'))
+		a++;
+	b = a;
+	while (b < n && ((v[b] >= 'a' && v[b] <= 'z') ||
+			 (v[b] >= 'A' && v[b] <= 'Z') || v[b] == '-'))
+		b++;
+	if (b == a)
+		return -1;
+	if (b - a == 4 && ci_eq_n(v + a, "auto", 4))
+		return BR_CURSOR_AUTO;
+	if (b - a == 4 && ci_eq_n(v + a, "none", 4))
+		return CURSOR_DEFAULT + 1;
+	for (i = 0; i < CURSOR_COUNT; i++)
+		if (strlen(css_cursor_names[i]) == b - a &&
+		    ci_eq_n(v + a, css_cursor_names[i], b - a))
+			return (int)i + 1;
+	return -1;
+}
+
 static int find_ci(const char *hay, unsigned int len, const char *needle,
 		   unsigned int nlen, unsigned int from)
 {
@@ -2418,7 +2454,7 @@ enum {
 	PROP_VIS_HIDDEN, PROP_OPACITY_HIDDEN, PROP_OVERFLOW_HIDDEN,
 	PROP_FILL_MODE, PROP_FILL, PROP_STROKE_MODE, PROP_STROKE,
 	PROP_STROKE_W, PROP_FILL_RULE, PROP_CONTENT,
-	PROP_ASPECT_W, PROP_ASPECT_H,
+	PROP_ASPECT_W, PROP_ASPECT_H, PROP_CURSOR,
 	PROP_COUNT
 };
 
@@ -4929,6 +4965,11 @@ static void parse_decls(struct br_doc *d, const char *s,
 			decl_add(out, nout, PROP_UNDERLINE, u, important);
 			decl_add(out, nout, PROP_STRIKE, stv, important);
 			decl_add(out, nout, PROP_OVERLINE, ov, important);
+		} else if (str_eq(prop, "cursor")) {
+			int c = parse_cursor(s + vstart, vend - vstart);
+
+			if (c >= 0)
+				decl_add(out, nout, PROP_CURSOR, c, important);
 		} else if (str_eq(prop, "text-transform")) {
 			int u = (vend - vstart >= 9 &&
 				 ci_eq_n(s + vstart, "uppercase", 9));
@@ -7885,6 +7926,9 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 		break;
 	case PROP_UPPER:
 		st->uppercase = (unsigned char)(dcl->val != 0);
+		break;
+	case PROP_CURSOR:
+		st->cursor = (unsigned char)dcl->val;
 		break;
 	case PROP_FLOAT:
 		st->float_left = (unsigned char)dcl->val;

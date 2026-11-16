@@ -119,6 +119,15 @@ int host_window_screen(unsigned int *w, unsigned int *h)
 	return headless ? host_headless_screen(w, h) : host_sdl_screen(w, h);
 }
 
+int host_window_set_cursor(int shape)
+{
+	if (!open)
+		return -1;
+	if (!headless)
+		host_sdl_set_cursor(shape);
+	return 0;
+}
+
 int host_window_key_wait(unsigned int timeout_ms)
 {
 	if (!open) {

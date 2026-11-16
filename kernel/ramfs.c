@@ -9,6 +9,7 @@
 #include "inflate.h"
 #include "mm.h"
 #include "serial.h"
+#include "cursor.h"
 
 #define RAMFS_MAX_DECOMPRESSED (8u * 1024u * 1024u)
 
@@ -279,6 +280,8 @@ int ramfs_replace(const void *pack, unsigned int size)
 	for (i = 0; i < old_pages; i++)
 		mm_free_page((unsigned int)old_base + i * 0x1000);
 	(void)old_size;
+	/* The new pack may carry different cursors. */
+	cursor_load();
 	return 0;
 }
 

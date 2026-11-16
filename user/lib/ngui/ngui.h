@@ -183,6 +183,14 @@ struct ngui {
 	 * once 33 ms have passed, so the final hover state still appears. */
 	unsigned int motion_ms;
 	int motion_pending;
+
+	/* Mouse cursor (enum cursor_shape): widgets set `cursor` while they
+	 * draw a frame (a text field under the pointer asks for the I-beam);
+	 * ngui_begin() resets it to the arrow for every redrawn frame and
+	 * ngui_end_ex() sends it to the kernel when it changed. */
+	int cursor;
+	int cursor_sent;
+	int cursor_frame;      /* this frame was redrawn (begin returned 1) */
 };
 
 void ngui_init(struct ngui *ui, unsigned short *fb, int w, int h);
@@ -299,6 +307,11 @@ int  ngui_slider(struct ngui *ui, unsigned int id, struct ngui_slider *s,
 		 struct ngui_rect r, int *value, int min, int max);
 int ngui_text_input(struct ngui *ui, unsigned int id, struct ngui_rect r,
 		    struct ngui_input *in);
+/* Ask for `shape` (enum cursor_shape) while the pointer is in `r` (and in
+ * the current clip); returns 1 when it is.  ngui_set_cursor() sets it
+ * unconditionally for the current frame. */
+int  ngui_cursor_rect(struct ngui *ui, struct ngui_rect r, int shape);
+void ngui_set_cursor(struct ngui *ui, int shape);
 void ngui_input_set(struct ngui_input *in, const char *s);
 /* Copy a field's real value out (a secret field's '*' mask is bypassed). */
 void ngui_input_value(const struct ngui_input *in, char *out,

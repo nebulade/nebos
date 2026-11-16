@@ -327,13 +327,38 @@ int ngui_begin(struct ngui *ui)
 		want = 1;
 	if (want)
 		ui->motion_pending = 0;
+	ui->cursor_frame = want;
+	if (want)
+		ui->cursor = CURSOR_DEFAULT;
 	return want;
+}
+
+void ngui_set_cursor(struct ngui *ui, int shape)
+{
+	ui->cursor = shape;
+}
+
+int ngui_cursor_rect(struct ngui *ui, struct ngui_rect r, int shape)
+{
+	if (!ui->inside || !ngui_rect_contains(&r, ui->mouse_x, ui->mouse_y))
+		return 0;
+	if (ui->nclip > 0 &&
+	    !ngui_rect_contains(&ui->clip[ui->nclip - 1], ui->mouse_x,
+				ui->mouse_y))
+		return 0;
+	ui->cursor = shape;
+	return 1;
 }
 
 void ngui_end_ex(struct ngui *ui, int present)
 {
 	if (present && u_win_present() != 0)
 		ui->dirty = 1;
+	/* Only a redrawn frame has evaluated every widget's hover state. */
+	if (ui->cursor_frame && ui->cursor != ui->cursor_sent &&
+	    u_win_set_cursor(ui->cursor) == 0)
+		ui->cursor_sent = ui->cursor;
+	ui->cursor_frame = 0;
 
 	if (ui->clicked && !ui->focus_claimed)
 		ui->focus = 0;
@@ -2026,6 +2051,7 @@ int ngui_text_input(struct ngui *ui, unsigned int id, struct ngui_rect r,
 	avail = inner.w;
 	if (in->secret)
 		secret_mask(in);
+	ngui_cursor_rect(ui, r, in->disabled ? CURSOR_NOT_ALLOWED : CURSOR_TEXT);
 
 	if (in->disabled) {
 		/* A field that became disabled while focused gives the focus

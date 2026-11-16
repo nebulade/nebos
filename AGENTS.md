@@ -16,8 +16,8 @@ Targets i586 (first-gen Pentium); runs under QEMU or on real hardware.
 | `user/` | `ucmd_lib.h` (the ring-3 syscall wrappers) and `ucmd.ld` |
 | `user/apps/<name>/` | One ring-3 program per directory: entry file `ucmd_<name>.c` plus private modules (`browser/` holds `browser.c`, `browser_html.c`, `js_*.c`, `svg_raster.c`; `chat/` holds `chat_login.c`; `gallery/` holds the real `gallery.c` behind the `ucmd_gallery.c` launcher; `hello/` has its own `hello.ld`) |
 | `user/lib/<lib>/` | Ring-3 libraries: `libc`, `ngui`, `ufont`, `img`, `tls` (crypto incl. `wpa_crypto.c`), `uhttp`, `ujson`, `uwm` (`uwm_lib.c`), `wifi` (`wifi_store.c`, `wpa.c`); host tests live next to their library |
-| `tools/` | Host tools (`mkpack.c`, `mkrootfs.c`, `mkrtwtbl.c`, `mkicons.c`, `kexec_send.c`, `netkexec_send.c`, `netmonitor.c`, `flash.sh`) and the QMP test scripts |
-| `assets/` | Imported assets: `assets/icons/adwaita/` (the Adwaita symbolic SVGs used as UI icons, LGPL-3 / CC-BY-SA-3.0, with README and licences) |
+| `tools/` | Host tools (`mkpack.c`, `mkrootfs.c`, `mkrtwtbl.c`, `mkcursors.c`, `mkicons.c`, `kexec_send.c`, `netkexec_send.c`, `netmonitor.c`, `flash.sh`, `xcursor_trim.py`), the QMP test scripts and `cursor_test.c` |
+| `assets/` | Imported assets: `assets/cursors/adwaita/` (the Adwaita 24 px Xcursor files) and `assets/icons/adwaita/` (the Adwaita symbolic SVGs used as UI icons), both LGPL-3 / CC-BY-SA-3.0, with README and licences |
 | `host/` | Linux SDL3 browser harness |
 
 The top-level `Makefile` builds everything.  Objects go to `build/`
@@ -117,6 +117,7 @@ make test-font  # host TrueType parser/rasterizer specimen test
 make test-font-asan  # ASan/UBSan variant
 make test-svg   # host tests for the inline-SVG rasterizer (ASan/UBSan)
 make test-touchpad  # host tests for the contact gesture engine
+make test-cursors   # host test for the NBCUR1 cursor bundle (mkcursors output)
 make test-wpa   # host tests for the WPA2-PSK supplicant (SHA-1/PBKDF2/PRF/AES, 4-way)
 make test-wifi-store  # host tests for the saved-network list file
 make test-chat  # host tests: JSON parser, cookie jar, chat login parsers (ASan)
@@ -146,10 +147,10 @@ make clean
   to `cmds_pack_gz.bin`, wrapped by `mkrootfs` with a one-sector `NBROOT1`
   header into `cmds.img` (the 8 MB USB partition image) and `BOOTX64.EFI`.
   The floppy images append `rootfs.bin`, built the same way from
-  `cmds-lite.pack` (everything but `firmware/*`, `install/kernel.bin` and
-  `bin/browser.app`), because the ~1 MB WiFi firmware and the ~500 KB gzip
-  browser do not fit a 1.44 MB floppy; a floppy boot runs the browser from
-  `BROWSER` on `root.img`.  The kernel itself no longer
+  `cmds-lite.pack` (everything but `firmware/*`, the cursor bundle,
+  `install/kernel.bin` and `bin/browser.app`), because the ~1 MB WiFi
+  firmware and the ~500 KB gzip browser do not fit a 1.44 MB floppy; a
+  floppy boot runs the browser from `BROWSER` on `root.img`.  The kernel itself no longer
   carries the pack; the boot path loads it into RAM and `ramfs_init` takes a
   private copy (`bin/<name>` mounted at `/ramfs`).
 - The WiFi firmware `firmware/iwlwifi-7265D-29.ucode` (Chromebook) and
@@ -478,6 +479,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   input.  `SYS_WIN_SCROLL` returns scroll accumulated for the canvas window
   under the pointer, in pixels (`+dy` = later content), so every client sees
   one unit independent of whether it came from the touchpad or a wheel.
+  `SYS_WIN_SET_CURSOR` (117) sets the caller's content cursor and
+  `SYS_WM_SET_CURSOR` (118) the WM's override (see the Mouse cursors bullet).
   `SYS_WIN_RESIZE_SELF` (115) lets a canvas window grow or shrink itself and
   `SYS_SCREEN_INFO` (116) returns the framebuffer dimensions; the panel uses
   them to collapse to the pills or grow over an expanded section.  The kernel
@@ -1010,6 +1013,38 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `wifi.c` reloads on the next use.  Tested by QEMU `usb-host` passthrough
   on xHCI (C-cut chip, firmware 42.4): 2.4 + 5 GHz scan, WPA2-PSK connect
   and DHCP through the control panel.
+- **Mouse cursors**: the set is GNOME's Adwaita theme (adwaita-cursors 51,
+  LGPL-3 or CC-BY-SA-3.0).  `assets/cursors/adwaita/` holds its Xcursor
+  files trimmed to the 24 px images (`tools/xcursor_trim.py`; the X11 alias
+  symlinks and `X_cursor` are not copied); `tools/mkcursors.c` converts them
+  into one `NBCUR1` bundle (`include/cursor_abi.h`: header, per-shape
+  w/h/hotspot/frames/delay/offset, premultiplied ARGB8888 frames), packed as
+  `cursors/adwaita24.cur` in the **full pack only** (~146 KB, ~18 KB gzip;
+  the floppy lite pack had ~2 KB of room left, so a floppy boot keeps the
+  built-in 16x16 arrow of `cursor_shape.h`).  `CURSOR_LIST` (an X-macro in
+  `cursor_abi.h`) is the shape id order, the bundle order and the CSS name
+  table: 35 CSS cursor names (`move` maps to Adwaita's `all-resize`, since
+  its `move` is a symlink to the arrow).  `wait`/`progress` keep every
+  fourth of Adwaita's 60 x 16 ms frames (15 x 64 ms).  `cursor.c/h` copies
+  the bundle out of the ramfs into its own pages after `ramfs_init()` and in
+  `ramfs_replace()` (which frees the old pack), calls `mouse_cursor_reload()`
+  and only then frees the previous copy.  `wm.c` resolves the shape in every
+  `SYS_WM_POLL`: the WM override (`SYS_WM_SET_CURSOR`), else the cursor of
+  the window holding the pointer capture, else the content cursor
+  (`SYS_WIN_SET_CURSOR`, `struct window.cursor`) of the window under the
+  pointer (not on a normal window's 16 px grip), else `CURSOR_DEFAULT`; a WM
+  restart clears the override.  The ring-3 WM overrides with resize arrows
+  on the grip and while resizing, the move cross during a title-bar drag
+  (once it moved), and a hand over launchers and the status area.  ngui
+  resets `ui->cursor` to the arrow for every redrawn frame (begin returned
+  1), `ngui_text_input` asks for the I-beam (not-allowed when disabled),
+  apps use `ngui_cursor_rect()`/`ngui_set_cursor()`, and `ngui_end_ex()`
+  sends it when it changed.  The terminal sets the I-beam once; the browser
+  parses the inherited CSS `cursor` (the keyword after the last comma;
+  `br_style.cursor` is shape + 1, 0 = auto) and for `auto` uses a hand over
+  links, the I-beam over text fields and `progress` while loading; the
+  gallery's Cursors section shows every shape; `browser-host` maps the
+  shapes to SDL system cursors.
 - **UI icons**: ngui's icons are GNOME Adwaita symbolic icons
   (adwaita-icon-theme 51, LGPL-3 or CC-BY-SA-3.0).  `assets/icons/adwaita/`
   holds the unchanged `*-symbolic.svg` files; `ICON_LIST` (an X-macro in
@@ -1033,8 +1068,20 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `browser-host` symlinks the repository's `icons/` into its `/ramfs` like
   `fonts/`.
 - **Mouse**: `mouse.c/h` — cursor move/draw shared by the PS/2 path
-  (IntelliMouse including the 4th-byte wheel, Cirrus/Radeon hardware
-  cursor) and the USB backend.  Scroll from every backend accumulates in
+  (IntelliMouse including the 4th-byte wheel, Cirrus/Radeon/Intel hardware
+  cursor) and the USB backend.  `cur_x/cur_y` are the hotspot; the image is
+  drawn with its top-left at hotspot minus the image hotspot, so it can be
+  partly off the top/left edge.  The software cursor saves up to 32x32
+  pixels (`CURSOR_MAX_DIM`) and blends the premultiplied ARGB over them
+  (decoding RGB565 or BGR from the saved background); a shape change
+  presents the union of the old and new rectangles at once.  Intel
+  Ironlake and Radeon copy the image into their 64x64 ARGB planes (Intel's
+  CURPOS takes sign-magnitude negatives; Radeon clamps the position at 0
+  and skips the hidden part with `HORZ_VERT_OFF` and a `CUR_OFFSET` shifted
+  by 256 bytes per row, like Linux's legacy path); Cirrus thresholds alpha
+  at 50% into its AND/XOR planes (white/black by luminance) and clamps the
+  position at 0.  An image upload never runs from IRQ12, which only moves.
+  Animated shapes advance from `mouse_poll_update()`.  Scroll from every backend accumulates in
   `mouse_scroll_y` and `mouse_scroll_take()` hands it to the WM in pixels;
   one PS/2 wheel notch is 48 px.  `usbhid.c/h` — USB HID boot devices: find
   + configure a mouse and/or keyboard, arm their interrupt endpoints, decode
@@ -1946,11 +1993,11 @@ inflates it into page-allocated memory and mounts it read-only at `/ramfs`.
 The kernel image no longer contains it, so the pack no longer moves `_end`;
 the high-memory legacy path supports up to 2 MB (known issue 8).  The UI
 font subsets live in the pack under `fonts/`, the WiFi firmware under
-`firmware/`, the UI icons at `icons/adwaita16.icn` (both packs) and the
-flat kernel at `install/kernel.bin` (full pack only;
+`firmware/`, the mouse cursors at `cursors/adwaita24.cur` (full pack only),
+the UI icons at `icons/adwaita16.icn` (both packs) and the flat kernel at `install/kernel.bin` (full pack only;
 `install self` reads it).  The floppy images use `cmds-lite.pack` (no
-firmware, `install/kernel.bin` or `bin/browser.app`, to stay inside
-1.44 MB; the browser launcher falls back to `BROWSER` on `root.img`).
+firmware, cursor bundle, `install/kernel.bin` or `bin/browser.app`, to stay
+inside 1.44 MB; the browser launcher falls back to `BROWSER` on `root.img`).
 
 `rootfs.bin` is the floppy append (header + lite pack); `rootfs-full.bin`
 is the header + full gzip pack used by `make net-install`; `cmds.img` is the
@@ -2492,9 +2539,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     (8 slots x 1 KB), and the FAT listing cache another 5 KB.  The command
     pack is out of the kernel now; after the WiFi/netmenu/install code and the
     per-connection TCP queues moved to the frame allocator, `_end` is
-    ~0x8a440 (with the 6200/6300 DVM layer, the RTL8821AU driver, the
+    ~0x8eb20 (with the 6200/6300 DVM layer, the RTL8821AU driver, the
     8×16 boot-console font, the IOAPIC/AMD-thermal additions and the safe
-    AMD MTRR path), ~23 KB below the `0x90000` wall, and the remaining limit
+    AMD MTRR path and the 32x32 cursor save buffer), ~5 KB below the `0x90000` wall, and the remaining limit
     is kernel code/buffers only.
 
 22. Browser limits: JavaScript runs inline and external classic scripts on
@@ -2884,3 +2931,17 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     for a few seconds on the first `wifi` command.  A plugged-in stick
     always wins over the built-in Intel card; there is no command to pick
     the Intel card while it is attached.
+
+39. Mouse cursor limits: one fixed 24 px theme (no HiDPI size selection or
+    user theme switch), no CSS `url()` cursors (the fallback keyword after
+    the last comma is used) and no `none`/hidden cursor (it maps to the
+    arrow).  Floppy boots have only the built-in 16x16 arrow, because the
+    lite pack has no room for the ~18 KB gzip bundle.  Cirrus is
+    two-colour, and its position cannot go negative, so near the top/left
+    edge the hotspot is off by up to the image's hotspot offset.  The
+    Intel/Radeon image upload (16 KB, plus `wbinvd` on Intel) also runs
+    for every spinner frame; both paths were written from the Linux
+    drivers and only Cirrus and the software cursor are tested in QEMU.
+    The cursor shape follows the WM poll, so it can lag the pointer by
+    one WM loop.  The 4 KB save buffer and the cursor code (~8 KB in all) leave `_end` at
+    ~0x8eb20, ~5 KB below the `0x90000` wall.

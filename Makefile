@@ -71,7 +71,7 @@ EFI_LDFLAGS = -nostdlib -Wl,--subsystem,10 -Wl,-e,efi_main \
               -Wl,--image-base,0x0 -Wl,--dynamicbase \
               -Wl,--enable-reloc-section -Wl,--no-insert-timestamp
 
-.PHONY: all clean run run-smp run-floppy run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-ahci run-amd test-amd test-usb test-install run-serial floppy usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-chat test-chat-e2e test-wifi-store fonts kernel-dev kernel-net-dev rootfs nowm
+.PHONY: all clean run run-smp run-floppy run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-ahci run-amd test-amd test-usb test-install run-serial floppy usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-chat test-chat-e2e test-wifi-store test-cursors fonts kernel-dev kernel-net-dev rootfs nowm
 
 all: floppy.img usb.img final.bin root.img image.bin
 
@@ -113,7 +113,7 @@ KERNEL_LINK_ORDER = vesa_stage entry kernel timer switch sched process mm \
 	terminal wm reboot poweroff disk fat serial serial_ring_buf serial_loop \
 	vga blit cpu thermal it87 tpec ec cros_ec power_src power vga_copy \
 	gfxbench gpu backlight ati cirrus intel nvidia nv50 radeon mtrr \
-	font_8x8 font_8x16 fbtext gfx display mouse i2c touchpad \
+	font_8x8 font_8x16 fbtext gfx display cursor mouse i2c touchpad \
 	touchpad_gesture uhci ohci ehci xhci asix rndis iwl_trans iwl_mvm \
 	iwl_dvm wifi_fw rtl8821au wifi ccmp usb usbmsc usbhid lsusb panic \
 	bootcon blkdev sdhci ata ahci fatdetect fatformat format install vfs \
@@ -758,12 +758,33 @@ netmonitor: tools/netmonitor.c
 mkicons: tools/mkicons.c include/icon_abi.h user/apps/browser/svg_raster.c user/apps/browser/svg_raster.h
 	gcc -O2 -Wall -Wextra -Iinclude -o $@ tools/mkicons.c user/apps/browser/svg_raster.c -lm
 
+mkcursors: tools/mkcursors.c include/cursor_abi.h
+	gcc -O2 -Wall -Wextra -Iinclude -o $@ $<
+
+cursor_test: tools/cursor_test.c include/cursor_abi.h
+	gcc -O1 -g -Wall -Wextra -fsanitize=address,undefined -Iinclude -o $@ $<
+
 # ---- Command pack (the system rootfs) ---------------------------------------
 #
 # The ring-3 command ELFs plus hello and the browser/gallery apps, packed
 # into bin/<name>.  See tools/mkpack.c, include/rootfs.h and kernel/ramfs.h.
 FONT_FILES = fonts/sans.ttf fonts/sans-b.ttf fonts/sans-i.ttf \
              fonts/sans-bi.ttf fonts/mono.ttf fonts/emoji.ttf
+
+# Mouse cursors: the Adwaita theme's 24 px images (assets/cursors/adwaita/,
+# LGPL-3 / CC-BY-SA-3.0) converted to one NBCUR1 bundle (include/cursor_abi.h)
+# that kernel/cursor.c loads from /ramfs/cursors/adwaita24.cur.  Full pack
+# only (~18 KB gzip): the floppy lite pack has no room, and its kernel keeps
+# the built-in 16x16 arrow.
+CURSOR_THEME = assets/cursors/adwaita
+CURSOR_FILE = cursors/adwaita24.cur
+$(CURSOR_FILE): mkcursors $(filter-out %/README %/COPYING%,$(wildcard $(CURSOR_THEME)/*))
+	@mkdir -p cursors
+	./mkcursors $(CURSOR_THEME) 24 $@
+
+# Defined after CURSOR_FILE: make expands a rule's prerequisites at once.
+test-cursors: cursor_test $(CURSOR_FILE)
+	./cursor_test $(CURSOR_FILE)
 
 # UI icons: the Adwaita symbolic SVGs (assets/icons/adwaita/, LGPL-3 /
 # CC-BY-SA-3.0) rasterized by mkicons (with the browser's svg_raster.c) into
@@ -784,6 +805,7 @@ PACK_FILES = $(foreach a,$(UCMDS),bin/$(a)=$(call app,$(a)).elf) \
              $(ICON_FILE)=$(ICON_FILE)
 PACK_DEPS = $(UCMD_ELFS) $(HELLO_ELF) browser.elf gallery.elf $(FONT_FILES) \
             $(ICON_FILE) mkpack
+PACK_CURSOR_FILES = $(CURSOR_FILE)=$(CURSOR_FILE)
 # The browser (~500 KB gzip) is in the full pack only: a floppy boot runs it
 # from BROWSER on root.img, which the bin/browser launcher already tries.
 PACK_BROWSER_FILES = bin/browser.app=browser.elf
@@ -837,12 +859,13 @@ firmware/rtl8821a.tbl: mkrtwtbl
 	@mkdir -p firmware
 	./mkrtwtbl $@
 
-cmds.pack: $(PACK_DEPS) $(WIFI_FW_FILE) kernel.bin
-	./mkpack $@ $(PACK_FILES) $(PACK_BROWSER_FILES) $(PACK_INSTALL_FILES) \
+cmds.pack: $(PACK_DEPS) $(WIFI_FW_FILE) $(CURSOR_FILE) kernel.bin
+	./mkpack $@ $(PACK_FILES) $(PACK_BROWSER_FILES) $(PACK_CURSOR_FILES) \
+	    $(PACK_INSTALL_FILES) \
 	    $(PACK_FW_FILES)
 
 # The floppy images cannot hold the ~1 MB firmware: they get the same pack
-# without firmware/* (and without bin/browser.app).
+# without firmware/* (and without the cursor bundle or bin/browser.app).
 cmds-lite.pack: $(PACK_DEPS)
 	./mkpack $@ $(PACK_FILES)
 
@@ -1204,8 +1227,8 @@ clean:
 	      BOOTX64.EFI browser.elf gallery.elf *.boot.tmp \
 	      cmds.pack cmds-lite.pack cmds_pack_gz.bin cmds_lite_gz.bin \
 	      rootfs.bin rootfs-full.bin cmds.img \
-	      firmware/*.ucode firmware/*.tbl firmware/*.bin icons/*.icn \
-	      mkpack mkrootfs mkrtwtbl mkicons kexec_send netkexec_send netmonitor \
+	      firmware/*.ucode firmware/*.tbl firmware/*.bin cursors/*.cur icons/*.icn \
+	      mkpack mkrootfs mkrtwtbl mkcursors mkicons cursor_test kexec_send netkexec_send netmonitor \
 	      browser-host host-curl \
 	      ufont_test ufont_test_asan svg_test touchpad_gesture_test \
 	      ujson_test uhttp_cookie_test chat_login_test tls_test wpa_test \

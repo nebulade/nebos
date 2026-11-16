@@ -22,6 +22,7 @@
 #include "power.h"
 #include "process.h"
 #include "ramfs.h"
+#include "cursor.h"
 #include "rndis.h"
 #include "rtl8821au.h"
 #include "sched.h"
@@ -547,6 +548,7 @@ void kernel_main(void)
 				serial_puts(SERIAL_COM1, " files, ");
 				serial_putdec(SERIAL_COM1, ramfs_pack_size());
 				serial_puts(SERIAL_COM1, " bytes\n");
+				cursor_load();
 				if (!gz) {
 					/* ramfs has its own copy now; keep that
 					 * as the self-update image. */

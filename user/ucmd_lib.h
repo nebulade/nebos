@@ -4,6 +4,7 @@
 #define UCMD_LIB_H
 
 #include "syscall.h"
+#include "cursor_abi.h"
 #include "wm_abi.h"
 
 #ifdef UCMD_HOST
@@ -348,6 +349,20 @@ static inline int u_win_ack_resize(void)
 static inline int u_win_resize_self(unsigned int w, unsigned int h)
 {
 	return u_syscall2(SYS_WIN_RESIZE_SELF, (int)w, (int)h);
+}
+
+/* Cursor shown while the pointer is over this window's content
+ * (enum cursor_shape in cursor_abi.h). */
+static inline int u_win_set_cursor(int shape)
+{
+	return u_syscall1(SYS_WIN_SET_CURSOR, shape);
+}
+
+/* WM only: cursor for the WM's own chrome and drags; CURSOR_NO_OVERRIDE
+ * hands the pointer back to the windows. */
+static inline int u_wm_set_cursor(int shape)
+{
+	return u_syscall1(SYS_WM_SET_CURSOR, shape);
 }
 
 static inline int u_screen_size(unsigned int *w, unsigned int *h)

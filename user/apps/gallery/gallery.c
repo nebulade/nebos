@@ -30,6 +30,7 @@
 #define INPUTS_H        250
 #define SCROLL_H        220
 #define LAYOUT_H        190
+#define CURSORS_H       230
 
 #define LIST_ROWS       12
 #define LIST_ROW_H      24
@@ -43,6 +44,7 @@ enum section {
 	SEC_INPUTS,
 	SEC_SCROLL,
 	SEC_LAYOUT,
+	SEC_CURSORS,
 	SEC_COUNT
 };
 
@@ -70,12 +72,12 @@ enum {
 
 static const int sec_card_h[SEC_COUNT] = {
 	TYPO_H, SHAPES_H, THEME_H, ICONS_H,
-	BUTTONS_H, INPUTS_H, SCROLL_H, LAYOUT_H
+	BUTTONS_H, INPUTS_H, SCROLL_H, LAYOUT_H, CURSORS_H
 };
 
 static const char *const sec_titles[SEC_COUNT] = {
 	"Text", "Shapes", "Theme", "Icons",
-	"Buttons", "Inputs", "Scroll", "Layout"
+	"Buttons", "Inputs", "Scroll", "Layout", "Cursors"
 };
 
 static const char *const sec_descs[SEC_COUNT] = {
@@ -86,7 +88,8 @@ static const char *const sec_descs[SEC_COUNT] = {
 	"buttons and icon buttons",
 	"single-line text fields",
 	"a nested draggable scroll pane",
-	"ngui_cut_* layout helpers"
+	"ngui_cut_* layout helpers",
+	"every mouse cursor shape"
 };
 
 static const char *const color_names[15] = {
@@ -216,7 +219,7 @@ static int active_section(void)
 	int i, active = 0;
 
 	if (max > 0 && page.offset >= max - 1)
-		return SEC_LAYOUT;
+		return SEC_COUNT - 1;
 	for (i = 0; i < SEC_COUNT; i++)
 		if (sec_y[i] <= probe)
 			active = i;
@@ -1074,6 +1077,49 @@ static void draw_layout(struct ngui *g, struct ngui_rect card)
 		  g->theme.border);
 }
 
+#define CURSOR_NAME_(e, css, file) css,
+static const char *const cursor_names[CURSOR_COUNT] = {
+	CURSOR_LIST(CURSOR_NAME_)
+};
+#undef CURSOR_NAME_
+
+/* One cell per cursor shape: hovering a cell shows that cursor (the
+ * Adwaita set from /ramfs/cursors, see include/cursor_abi.h). */
+static void draw_cursors(struct ngui *g, struct ngui_rect card)
+{
+	int inner_w = card.w - 2 * CARD_PAD;
+	int cols = inner_w / 120;
+	int rows, cell_w, cell_h, i;
+	int y0 = card.y + 32;
+
+	if (cols < 3)
+		cols = 3;
+	rows = (CURSOR_COUNT + cols - 1) / cols;
+	cell_w = inner_w / cols;
+	cell_h = (card.y + card.h - 10 - y0) / rows;
+	if (cell_h > 30)
+		cell_h = 30;
+	if (cell_w < 20 || cell_h < 12)
+		return;
+	ngui_text(g, card.x + CARD_PAD, card.y + 10,
+		  "Hover a cell to see the cursor (CSS cursor names).",
+		  g->theme.text_dim);
+	for (i = 0; i < CURSOR_COUNT; i++) {
+		struct ngui_rect c = rect_make(
+			card.x + CARD_PAD + (i % cols) * cell_w + 2,
+			y0 + (i / cols) * cell_h + 2, cell_w - 4, cell_h - 4);
+		int hot = ngui_cursor_rect(g, c, i);
+
+		ngui_fill_rect(g, c, hot ? g->theme.button_hot :
+					   g->theme.panel_alt);
+		ngui_frame(g, c, hot ? g->theme.accent : g->theme.border);
+		ngui_text_ellipsis(g, rect_make(c.x + 6, c.y, c.w - 12, c.h),
+				   c.x + 6, c.y + (c.h - 16) / 2,
+				   cursor_names[i],
+				   hot ? g->theme.text : g->theme.text_dim);
+	}
+}
+
 static void draw_body(struct ngui *g, struct ngui_rect body)
 {
 	int x = body.x + PAGE_PAD;
@@ -1123,6 +1169,9 @@ static void draw_body(struct ngui *g, struct ngui_rect body)
 			break;
 		case SEC_LAYOUT:
 			draw_layout(g, card);
+			break;
+		case SEC_CURSORS:
+			draw_cursors(g, card);
 			break;
 		default:
 			break;

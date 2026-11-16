@@ -11857,6 +11857,44 @@ static void draw_status(struct ngui_rect r)
 	}
 }
 
+/* Mouse cursor over the page: the hovered node's CSS `cursor` (inherited);
+ * for `auto`, a hand over links, the I-beam over text fields, and the
+ * progress arrow anywhere on the page while it is still loading.  The
+ * toolbar's URL field sets its own I-beam through ngui. */
+static void page_cursor(void)
+{
+	int hover = page_hover_node();
+	struct br_style st;
+
+	if (!hover) {
+		if (page_loading && ui.inside &&
+		    ngui_rect_contains(&page_rect, ui.mouse_x, ui.mouse_y))
+			ngui_set_cursor(&ui, CURSOR_PROGRESS);
+		return;
+	}
+	style_for_node((unsigned int)hover, &st);
+	if (st.cursor != BR_CURSOR_AUTO) {
+		ngui_set_cursor(&ui, (int)st.cursor - 1);
+		return;
+	}
+	if (br_href(&doc, (unsigned int)hover)) {
+		ngui_set_cursor(&ui, CURSOR_POINTER);
+		return;
+	}
+	if (form_is_control((unsigned int)hover)) {
+		int k = form_kind_of((unsigned int)hover);
+
+		if (form_disabled((unsigned int)hover))
+			ngui_set_cursor(&ui, CURSOR_DEFAULT);
+		else if (k == FORM_TEXT || k == FORM_PASSWORD ||
+			 k == FORM_TEXTAREA)
+			ngui_set_cursor(&ui, CURSOR_TEXT);
+		return;
+	}
+	if (page_loading)
+		ngui_set_cursor(&ui, CURSOR_PROGRESS);
+}
+
 static void draw(unsigned int *action)
 {
 	struct ngui_rect r = {0, 0, ui.w, ui.h};
@@ -11870,6 +11908,7 @@ static void draw(unsigned int *action)
 	draw_toolbar(toolbar, action);
 	draw_page(page);
 	draw_status(status);
+	page_cursor();
 	if (sug_visible())
 		draw_suggest(page);
 	else

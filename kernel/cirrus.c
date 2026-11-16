@@ -2,7 +2,7 @@
    Reference: QEMU hw/display/cirrus_vga.c (register offsets, ROP codes). */
 
 #include "cirrus.h"
-#include "cursor_shape.h"
+#include "cursor.h"
 #include "pci.h"
 #include "vga.h"
 
@@ -195,37 +195,47 @@ void cirrus_fill(unsigned int x, unsigned int y,
 		;
 }
 
-void cirrus_cursor_setup(void)
+/* 32x32 two-plane cursor: AND plane (offset 0..127), XOR plane (128..255),
+ * 4 bytes per row, the image in the top-left of the box:
+ *   AND=0 XOR=0 -> transparent
+ *   AND=0 XOR=1 -> color0 (white)
+ *   AND=1 XOR=1 -> color1 (black)
+ * The hidden DAC entries 0 and 15 are programmed white and black.  The ARGB
+ * image is reduced to that: alpha >= 50% is opaque, and the (premultiplied)
+ * luminance picks white or black. */
+void cirrus_cursor_load(const struct cursor_image *img)
 {
-	unsigned char bitmap[256];
-	unsigned int r, i;
 	unsigned int vram = vga_fb_vram_kb() * 1024;
 	unsigned char *dst;
+	unsigned int r, c, i;
 
-	/* 32x32 two-plane cursor: AND plane (offset 0..127), XOR plane (128..255),
-	   4 bytes per row.  The shared arrow is placed in the top-left of the
-	   box (the cursor position is the top-left of the 32x32 box):
-	     AND=0 XOR=0 -> transparent
-	     AND=0 XOR=1 -> color0 (white fill)
-	     AND=1 XOR=1 -> color1 (black outline)
-	   The hidden DAC entries 0 and 15 are programmed white and black. */
-	for (i = 0; i < 256; i++)
-		bitmap[i] = 0;
-	for (r = 0; r < CURSOR_SHAPE_HEIGHT; r++) {
-		unsigned short fill = cursor_shape_fill[r];
-		unsigned short outl = cursor_shape_outline[r];
-		unsigned short xor = fill | outl;
-		bitmap[r * 4 + 0] = (unsigned char)((outl >> 8) & 0xFF);        /* AND x=0..7  */
-		bitmap[r * 4 + 1] = (unsigned char)(outl & 0xFF);               /* AND x=8..15 */
-		bitmap[128 + r * 4 + 0] = (unsigned char)((xor >> 8) & 0xFF);   /* XOR x=0..7  */
-		bitmap[128 + r * 4 + 1] = (unsigned char)(xor & 0xFF);          /* XOR x=8..15 */
-	}
-
-	/* Upload to the top of VRAM (SR[0x13] = 0 selects the first 256-byte block). */
-	sr_write(SR_CURSOR_PAT, 0);
 	dst = (unsigned char *)(vga_fb_lfb_addr() + vram - 16384);
 	for (i = 0; i < 256; i++)
-		dst[i] = bitmap[i];
+		dst[i] = 0;
+	if (!img || !img->px)
+		return;
+	for (r = 0; r < img->h && r < 32; r++)
+		for (c = 0; c < img->w && c < 32; c++) {
+			unsigned int p = img->px[r * img->w + c];
+			unsigned int a = p >> 24;
+			unsigned int lum = (((p >> 16) & 0xFF) * 3 +
+					    ((p >> 8) & 0xFF) * 6 +
+					    (p & 0xFF)) / 10;
+			unsigned char bit = (unsigned char)(0x80u >> (c & 7));
+
+			if (a < 128)
+				continue;
+			dst[128 + r * 4 + c / 8] |= bit;    /* XOR: opaque */
+			if (lum * 2 < a)
+				dst[r * 4 + c / 8] |= bit;  /* AND: black */
+		}
+}
+
+void cirrus_cursor_setup(const struct cursor_image *img)
+{
+	/* SR[0x13] = 0 selects the first 256-byte block at the top of VRAM. */
+	sr_write(SR_CURSOR_PAT, 0);
+	cirrus_cursor_load(img);
 
 	/* Cursor colors via the hidden DAC palette: entry 0 = white, 15 = black. */
 	sr_write(SR_CURSOR_ATTR, CURSOR_HIDDENPEL);
@@ -236,11 +246,17 @@ void cirrus_cursor_setup(void)
 	sr_write(SR_CURSOR_ATTR, CURSOR_SHOW);
 }
 
-void cirrus_cursor_move(unsigned int x, unsigned int y)
+/* (x,y) is the image's top-left.  The Cirrus position cannot go negative,
+ * so near the top/left edge the image is clamped (the hotspot is then off
+ * by up to its offset). */
+void cirrus_cursor_move(int x, int y)
 {
+	unsigned int ux = x < 0 ? 0u : (unsigned int)x;
+	unsigned int uy = y < 0 ? 0u : (unsigned int)y;
+
 	/* Position is 11 bits; low 3 bits select the index alias, high 8 are data. */
-	sr_write(SR_CURSOR_X | ((x & 0x7) << 5), (unsigned char)(x >> 3));
-	sr_write(SR_CURSOR_Y | ((y & 0x7) << 5), (unsigned char)(y >> 3));
+	sr_write(SR_CURSOR_X | ((ux & 0x7) << 5), (unsigned char)(ux >> 3));
+	sr_write(SR_CURSOR_Y | ((uy & 0x7) << 5), (unsigned char)(uy >> 3));
 }
 
 void cirrus_cursor_show(int show)

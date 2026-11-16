@@ -2,6 +2,7 @@
  * mapping/presentation and input routing.  There is no in-kernel WM. */
 
 #include "wm.h"
+#include "cursor_abi.h"
 #include "backlight.h"
 #include "bootcon.h"
 #include "io.h"
@@ -33,6 +34,9 @@ static unsigned int wm_next_content_gen(void)
  * called by the ring-3 WM every loop, so it is the cheapest place to turn the
  * sampled mouse state into press/release edges. */
 static unsigned int wm_ptr_buttons;
+/* SYS_WM_SET_CURSOR: the WM's shape for its own chrome (resize grip,
+ * title-bar drag, launchers), or CURSOR_NO_OVERRIDE. */
+static int wm_cursor_override = CURSOR_NO_OVERRIDE;
 static int wm_ptr_capture = -1;
 
 /* Ring-3 WM lifecycle.  The kernel only admits the process it spawned; a
@@ -272,6 +276,7 @@ int wm_server_win_create(const struct win_create *in, struct win_info *out)
 	w->pending_pages = 0;
 	w->resize_pending = 0;
 	w->scroll_x = w->scroll_y = 0;
+	w->cursor = CURSOR_DEFAULT;
 	w->canvas_dmg_x = w->canvas_dmg_y = 0;
 	w->canvas_dmg_w = w->canvas_dmg_h = 0;
 	w->pw = cw + pad * 2;
@@ -590,6 +595,59 @@ int wm_server_win_resize_self(unsigned int cw, unsigned int ch)
 	if (idx < 0 || wm_frame_active)
 		return -1;
 	return wm_resize_window((unsigned int)idx, cw, ch);
+}
+
+int wm_server_win_set_cursor(int shape)
+{
+	int idx = wm_window_for_pid(current_proc()->pid);
+
+	if (idx < 0 || shape < 0 || shape >= CURSOR_COUNT)
+		return -1;
+	windows[idx].cursor = shape;
+	return 0;
+}
+
+int wm_server_set_cursor(int shape)
+{
+	if (!wm_server_is_wm())
+		return -1;
+	if (shape != CURSOR_NO_OVERRIDE && (shape < 0 || shape >= CURSOR_COUNT))
+		return -1;
+	wm_cursor_override = shape;
+	return 0;
+}
+
+/* The shape for the pointer at (mx,my): the WM's override, else the
+ * content cursor of the window that holds the pointer capture (a drag that
+ * started in the content keeps its cursor), else of the window whose
+ * content is under the pointer (not on a normal window's resize grip),
+ * else the default arrow (title bars, the desktop, the top bar). */
+static int wm_cursor_at(unsigned int mx, unsigned int my)
+{
+	int idx;
+	struct window *w;
+	int cx, cy;
+
+	if (wm_cursor_override != CURSOR_NO_OVERRIDE)
+		return wm_cursor_override;
+	if (wm_ptr_capture >= 0 && windows[wm_ptr_capture].used &&
+	    windows[wm_ptr_capture].canvas_window)
+		return windows[wm_ptr_capture].cursor;
+	idx = wm_window_at((int)mx, (int)my);
+	if (idx < 0)
+		return CURSOR_DEFAULT;
+	w = &windows[idx];
+	if (!w->canvas_window)
+		return CURSOR_DEFAULT;
+	cx = (int)mx - win_content_x(w);
+	cy = (int)my - win_content_y(w);
+	if (cx < 0 || cy < 0 || cx >= (int)w->canvas.w ||
+	    cy >= (int)w->canvas.h)
+		return CURSOR_DEFAULT;
+	if (!w->popover && (int)mx >= w->x + (int)w->pw - 16 &&
+	    (int)my >= w->y + (int)w->ph - 16)
+		return CURSOR_DEFAULT;
+	return w->cursor;
 }
 
 int wm_server_key_poll(void)
@@ -982,6 +1040,7 @@ int wm_server_poll(struct wm_status *out)
 	out->mouse.buttons = mouse_buttons_state();
 	wm_route_pointer(out->mouse.x, out->mouse.y, out->mouse.buttons);
 	wm_route_scroll(out->mouse.x, out->mouse.y);
+	mouse_set_shape(wm_cursor_at(out->mouse.x, out->mouse.y));
 	out->full_redraw = wm_full_redraw ? 1 : 0;
 	out->boot_ready = wm_boot_ready ? 1 : 0;
 	out->kexec_busy = kexec_busy ? 1 : 0;
@@ -1074,6 +1133,8 @@ static void wm_server_wm_died(void)
 	wm_cr3 = 0;
 	wm_ptr_buttons = 0;
 	wm_ptr_capture = -1;
+	wm_cursor_override = CURSOR_NO_OVERRIDE;
+	mouse_set_shape(CURSOR_DEFAULT);
 	for (i = 0; i < MAX_WINDOWS; i++) {
 		windows[i].mapped_kind = WM_KIND_NONE;
 		windows[i].mapped_gen = 0;

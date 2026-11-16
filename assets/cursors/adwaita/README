@@ -1,0 +1,19 @@
+Adwaita cursor theme (24 px images only)
+
+Source:  the Arch Linux package adwaita-cursors 51.0
+         (/usr/share/icons/Adwaita/cursors), upstream
+         https://gitlab.gnome.org/GNOME/adwaita-icon-theme
+Licence: GNU LGPL v3 or Creative Commons Attribution-Share Alike 3.0
+         (see COPYING, COPYING_LGPL, COPYING_CCBYSA3).  Attribution:
+         "GNOME Project", https://www.gnome.org
+
+Each file is a valid Xcursor file reduced to its 24 px image chunks by
+tools/xcursor_trim.py (the upstream files also carry 30..96 px images):
+
+    python3 tools/xcursor_trim.py /usr/share/icons/Adwaita/cursors \
+        assets/cursors/adwaita 24
+
+The legacy X11 aliases (left_ptr, xterm, hand2, ...) are symlinks upstream
+and were not copied; X_cursor was dropped.  tools/mkcursors.c converts these
+files into the NBCUR1 bundle (include/cursor_abi.h) that is packed as
+/ramfs/cursors/adwaita24.cur.

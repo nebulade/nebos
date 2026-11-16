@@ -19,6 +19,8 @@ int host_window_key(void);
 int host_window_screen(unsigned int *w, unsigned int *h);
 int host_window_key_wait(unsigned int timeout_ms);
 const char *host_window_backend(void);
+/* SYS_WIN_SET_CURSOR: enum cursor_shape (cursor_abi.h). */
+int host_window_set_cursor(int shape);
 
 /* Active backend (window.c selects by host_opts.headless). */
 void host_sdl_close(void);
@@ -35,6 +37,7 @@ int host_sdl_key(void);
 int host_sdl_screen(unsigned int *w, unsigned int *h);
 int host_sdl_key_wait(unsigned int timeout_ms);
 const char *host_sdl_backend(void);
+void host_sdl_set_cursor(int shape);
 
 void host_headless_close(void);
 int host_headless_open(unsigned int w, unsigned int h, const char *title);

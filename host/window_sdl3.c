@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "window.h"
+#include "cursor_abi.h"
 
 #define KEYQ_MAX 256
 #define EVQ_MAX  64
@@ -429,6 +430,52 @@ int host_sdl_scroll(struct win_scroll *out)
 int host_sdl_key(void)
 {
 	return pop_key();
+}
+
+/* NebOS cursor shapes on the desktop's own cursor theme.  SDL has no
+ * help/zoom/copy/... system cursors: those fall back to the arrow. */
+void host_sdl_set_cursor(int shape)
+{
+	static SDL_Cursor *cache[CURSOR_COUNT];
+	static int current = -1;
+	SDL_SystemCursor sc = SDL_SYSTEM_CURSOR_DEFAULT;
+
+	if (shape < 0 || shape >= CURSOR_COUNT || shape == current)
+		return;
+	switch (shape) {
+	case CURSOR_POINTER:     sc = SDL_SYSTEM_CURSOR_POINTER; break;
+	case CURSOR_TEXT:
+	case CURSOR_VERTICAL_TEXT: sc = SDL_SYSTEM_CURSOR_TEXT; break;
+	case CURSOR_WAIT:        sc = SDL_SYSTEM_CURSOR_WAIT; break;
+	case CURSOR_PROGRESS:    sc = SDL_SYSTEM_CURSOR_PROGRESS; break;
+	case CURSOR_CROSSHAIR:
+	case CURSOR_CELL:        sc = SDL_SYSTEM_CURSOR_CROSSHAIR; break;
+	case CURSOR_MOVE:
+	case CURSOR_ALL_SCROLL:
+	case CURSOR_ALL_RESIZE:  sc = SDL_SYSTEM_CURSOR_MOVE; break;
+	case CURSOR_NOT_ALLOWED:
+	case CURSOR_NO_DROP:     sc = SDL_SYSTEM_CURSOR_NOT_ALLOWED; break;
+	case CURSOR_N_RESIZE:    sc = SDL_SYSTEM_CURSOR_N_RESIZE; break;
+	case CURSOR_E_RESIZE:    sc = SDL_SYSTEM_CURSOR_E_RESIZE; break;
+	case CURSOR_S_RESIZE:    sc = SDL_SYSTEM_CURSOR_S_RESIZE; break;
+	case CURSOR_W_RESIZE:    sc = SDL_SYSTEM_CURSOR_W_RESIZE; break;
+	case CURSOR_NE_RESIZE:   sc = SDL_SYSTEM_CURSOR_NE_RESIZE; break;
+	case CURSOR_NW_RESIZE:   sc = SDL_SYSTEM_CURSOR_NW_RESIZE; break;
+	case CURSOR_SE_RESIZE:   sc = SDL_SYSTEM_CURSOR_SE_RESIZE; break;
+	case CURSOR_SW_RESIZE:   sc = SDL_SYSTEM_CURSOR_SW_RESIZE; break;
+	case CURSOR_EW_RESIZE:
+	case CURSOR_COL_RESIZE:  sc = SDL_SYSTEM_CURSOR_EW_RESIZE; break;
+	case CURSOR_NS_RESIZE:
+	case CURSOR_ROW_RESIZE:  sc = SDL_SYSTEM_CURSOR_NS_RESIZE; break;
+	case CURSOR_NESW_RESIZE: sc = SDL_SYSTEM_CURSOR_NESW_RESIZE; break;
+	case CURSOR_NWSE_RESIZE: sc = SDL_SYSTEM_CURSOR_NWSE_RESIZE; break;
+	default: break;
+	}
+	if (!cache[shape])
+		cache[shape] = SDL_CreateSystemCursor(sc);
+	if (cache[shape])
+		SDL_SetCursor(cache[shape]);
+	current = shape;
 }
 
 int host_sdl_screen(unsigned int *w, unsigned int *h)

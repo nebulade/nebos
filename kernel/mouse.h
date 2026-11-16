@@ -39,4 +39,12 @@ void mouse_redraw_cursor(void);
  * WM erases/redraws the cursor itself at BEGIN/PRESENT. */
 void mouse_set_auto_draw(int on);
 
+/* Cursor shape (enum cursor_shape, include/cursor_abi.h).  The WM server
+ * resolves the shape under the pointer on every poll; an unknown value
+ * selects CURSOR_DEFAULT.  Animated shapes advance from mouse_poll_update. */
+void mouse_set_shape(int shape);
+int mouse_get_shape(void);
+/* Re-fetch the current image after kernel/cursor.c (re)loaded the bundle. */
+void mouse_cursor_reload(void);
+
 #endif

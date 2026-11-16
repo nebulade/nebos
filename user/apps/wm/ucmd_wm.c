@@ -1724,6 +1724,59 @@ static void dismiss_popover_outside(unsigned int mx, unsigned int my)
 	}
 }
 
+/* Top-bar launcher under (mx, my)?  Same rectangles as the click chain in
+ * handle_mouse(); every launcher shares WM_BTN_Y/WM_BTN_H. */
+static int bar_launcher_hit(unsigned int mx, unsigned int my)
+{
+	static const int x0[] = {
+		WM_BTN_X, WM_BTN_CLOCK_X, WM_BTN_COLORS_X, WM_BTN_FILES_X,
+		WM_BTN_MINES_X, WM_BTN_WEB_X, WM_BTN_CARDS_X, WM_BTN_GALLERY_X,
+		WM_BTN_CHAT_X
+	};
+	static const int w[] = {
+		WM_BTN_W, WM_BTN_CLOCK_W, WM_BTN_COLORS_W, WM_BTN_FILES_W,
+		WM_BTN_MINES_W, WM_BTN_WEB_W, WM_BTN_CARDS_W, WM_BTN_GALLERY_W,
+		WM_BTN_CHAT_W
+	};
+	unsigned int i;
+
+	if ((int)my < WM_BTN_Y || (int)my >= WM_BTN_Y + WM_BTN_H)
+		return 0;
+	for (i = 0; i < sizeof(x0) / sizeof(x0[0]); i++)
+		if ((int)mx >= x0[i] && (int)mx < x0[i] + w[i])
+			return 1;
+	return 0;
+}
+
+/* The WM's cursor override (SYS_WM_SET_CURSOR): resize arrows on the grip
+ * and while resizing, the move cross while a title-bar drag is under way,
+ * a hand over the launchers and the status area.  Everywhere else the
+ * kernel picks the window's own content cursor (or the arrow). */
+static void update_cursor(unsigned int mx, unsigned int my)
+{
+	static int current = CURSOR_NO_OVERRIDE;
+	int want = CURSOR_NO_OVERRIDE;
+
+	if (resize_id >= 0) {
+		want = CURSOR_NWSE_RESIZE;
+	} else if (drag_id >= 0) {
+		if (drag_moved)
+			want = CURSOR_MOVE;
+	} else if (my < WM_BAR_H) {
+		if (bar_launcher_hit(mx, my) || bar_status_hit(mx, my))
+			want = CURSOR_POINTER;
+	} else {
+		int idx = window_at((int)mx, (int)my);
+
+		if (idx >= 0 && !wins[idx].info.popover &&
+		    (int)mx >= wins[idx].info.x + (int)wins[idx].info.w - 16 &&
+		    (int)my >= wins[idx].info.y + (int)wins[idx].info.h - 16)
+			want = CURSOR_NWSE_RESIZE;
+	}
+	if (want != current && u_wm_set_cursor(want) == 0)
+		current = want;
+}
+
 static void handle_mouse(struct wm_status *st)
 {
 	unsigned int buttons = st->mouse.buttons;
@@ -1957,6 +2010,7 @@ static void handle_mouse(struct wm_status *st)
 		resize_id = -1;
 	}
 	prev_buttons = buttons;
+	update_cursor(mx, my);
 }
 
 static char *put_str(char *p, const char *s)

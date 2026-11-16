@@ -61,6 +61,7 @@
 			<li><a href="#apps">Applications</a></li>
 			<li><a href="#images">Image library</a></li>
 			<li><a href="#icons">UI icons</a></li>
+			<li><a href="#cursors">Mouse cursors</a></li>
 			<li><a href="#gpu">GPU quirks</a></li>
 			<li><a href="#backlight">Panel backlight</a></li>
 			<li><a href="#sources">Source map</a></li>
@@ -467,6 +468,32 @@
 		</ul>
 	</section>
 
+	<section id="cursors">
+		<h2>Mouse cursors</h2>
+		<p>
+			The cursor set is the GNOME Adwaita theme (adwaita-cursors 51,
+			LGPL-3 or CC-BY-SA-3.0).  Its 24&nbsp;px Xcursor images are copied
+			into <span class="file">assets/cursors/adwaita/</span> (trimmed by
+			<span class="file">tools/xcursor_trim.py</span>), and the host tool
+			<span class="file">tools/mkcursors.c</span> turns them into one
+			<code>NBCUR1</code> bundle, <code>/ramfs/cursors/adwaita24.cur</code>
+			(layout in <span class="file">include/cursor_abi.h</span>):
+			35 shapes named after the CSS <code>cursor</code> keywords, each
+			with its size, hotspot, frame count and premultiplied ARGB8888
+			frames.  The animated <code>wait</code>/<code>progress</code>
+			spinners keep every fourth of Adwaita's 60 frames (15 frames at
+			64&nbsp;ms, the same speed).  The bundle is ~146&nbsp;KB raw,
+			~18&nbsp;KB gzip, and only in the full pack: the floppy lite pack
+			has no room, so a floppy boot keeps the built-in 16&times;16 arrow.
+		</p>
+		<ul>
+			<li><strong>Loading.</strong> <span class="file">cursor.c</span> copies the bundle out of the ramfs into its own pages after <code>ramfs_init()</code> and after every <code>ramfs_replace()</code> (the old pack is freed), then tells <span class="file">mouse.c</span> to re-fetch its image.</li>
+			<li><strong>Selection.</strong> On every <code>SYS_WM_POLL</code> the window server resolves the shape: the WM's override (<code>SYS_WM_SET_CURSOR</code>: resize arrows on the grip and while resizing, the move cross during a title-bar drag, a hand over launchers and the status area), else the cursor of the window holding the pointer capture, else the content cursor (<code>SYS_WIN_SET_CURSOR</code>) of the window under the pointer, else the arrow.</li>
+			<li><strong>Clients.</strong> ngui resets the cursor to the arrow for each redrawn frame, a hovered text field asks for the I-beam, <code>ngui_cursor_rect()</code>/<code>ngui_set_cursor()</code> serve apps, and <code>ngui_end_ex()</code> sends it when it changed.  The terminal uses the I-beam; the browser maps the inherited CSS <code>cursor</code> property and, for <code>auto</code>, a hand over links, an I-beam over text fields and the progress arrow while a page loads.  The gallery's Cursors section shows every shape.</li>
+			<li><strong>Drawing.</strong> <code>cur_x</code>/<code>cur_y</code> stay the hotspot; the image's top-left is the hotspot minus the image's hotspot and may be off-screen.  The software cursor saves up to 32&times;32 pixels under it and blends the premultiplied pixels over them.  Intel Ironlake and Radeon copy the ARGB image into their 64&times;64 planes (Intel uses CURPOS sign bits for negative positions, Radeon <code>HORZ_VERT_OFF</code> plus a shifted <code>CUR_OFFSET</code>); Cirrus reduces it to its two colours and clamps the position at 0.  Animated frames advance from <code>mouse_poll_update()</code>.</li>
+		</ul>
+	</section>
+
 	<section id="gpu">
 		<h2>GPU quirks</h2>
 		<ul>
@@ -518,7 +545,9 @@
 			<li><code>user/lib/img/img*.c</code> — image codecs</li>
 			<li><code>kernel/ati.c</code>, <code>kernel/nvidia.c</code>, <code>kernel/intel.c</code>, <code>kernel/nv50.c</code></li>
 			<li><code>kernel/backlight.c</code>, <code>kernel/backlight.h</code> — Cherryview/VLV panel PWM</li>
+			<li><code>kernel/cursor.c</code>, <code>kernel/cursor.h</code>, <code>kernel/mouse.c</code>, <code>kernel/cursor_shape.h</code> — cursor bundle loader, drawing and the built-in fallback arrow; <code>kernel/cirrus.c</code>, <code>kernel/radeon.c</code> — hardware cursors</li>
 			<li><code>include/icon_abi.h</code>, <code>tools/mkicons.c</code>, <code>assets/icons/adwaita/</code> — UI icon list, the NBICO1 bundle and the Adwaita symbolic SVGs</li>
+			<li><code>include/cursor_abi.h</code>, <code>tools/mkcursors.c</code>, <code>tools/xcursor_trim.py</code>, <code>tools/cursor_test.c</code>, <code>assets/cursors/adwaita/</code> — cursor shapes, the NBCUR1 bundle and the Adwaita source images</li>
 		</ul>
 	</section>
 </main>

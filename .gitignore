@@ -36,5 +36,8 @@ host/build/
 browser-host
 host-curl
 firmware/
+/mkcursors
+/cursors/
 /mkicons
 /icons/
+/cursor_test
