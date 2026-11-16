@@ -294,7 +294,9 @@
 			The build produces several images from the same boot sector, kernel
 			and rootfs. The floppy images append the <em>lite</em> pack
 			(<code>rootfs.bin</code> from <code>cmds-lite.pack</code>, everything
-			but <code>firmware/*</code>) so they still fit 1.44 MB. The USB
+			but <code>firmware/*</code>, the cursor bundle, the install kernel and
+			<code>bin/browser.app</code>) so they still fit 1.44 MB; a floppy boot
+			runs the browser from <code>BROWSER</code> on <code>root.img</code>. The USB
 			rootfs partition carries the full pack (about 1.3 MB gzip with the
 			WiFi firmware), which now ends past the first 1.44 MB: a BIOS that
 			boots the stick as a CHS-only floppy can no longer read all of it.

@@ -9,6 +9,7 @@ struct host_options {
 	const char *shot;
 	unsigned int wait_ms;
 	int headless;
+	const char *keys;       /* --keys: scripted headless keystrokes */
 	int width;
 	int height;
 };

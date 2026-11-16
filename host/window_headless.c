@@ -128,9 +128,50 @@ int host_headless_scroll(struct win_scroll *out)
 	return 0;
 }
 
+/* --keys: the next scripted key once it is due, else 0. */
+static const char *key_pos;
+static unsigned long long key_due;
+
 int host_headless_key(void)
 {
-	return 0;
+	static const struct {
+		const char *name;
+		int code;
+	} names[] = {
+		{"enter", '\n'}, {"esc", 0x1B}, {"tab", 0x09}, {"bs", 0x08},
+		{"del", 0x108}, {"left", 0x100}, {"right", 0x101},
+		{"up", 0x102}, {"down", 0x103}, {"ctrl-l", 0x0C}, {"wait", -1},
+	};
+	unsigned long long now = now_ms();
+	int code;
+
+	if (!host_opts.keys || !presented)
+		return 0;
+	if (!key_pos) {
+		key_pos = host_opts.keys;
+		key_due = first_present + 300;
+	}
+	if (!*key_pos || now < key_due)
+		return 0;
+	code = (unsigned char)*key_pos++;
+	if (code == '{') {
+		const char *end = strchr(key_pos, '}');
+		unsigned int i;
+
+		code = 0;
+		for (i = 0; end && i < sizeof(names) / sizeof(names[0]); i++)
+			if (strlen(names[i].name) == (size_t)(end - key_pos) &&
+			    !strncmp(key_pos, names[i].name,
+				     (size_t)(end - key_pos)))
+				code = names[i].code;
+		key_pos = end ? end + 1 : key_pos + strlen(key_pos);
+		if (code < 0) {
+			key_due = now + 1000;
+			return 0;
+		}
+	}
+	key_due = now + 100;
+	return code;
 }
 
 int host_headless_screen(unsigned int *w, unsigned int *h)

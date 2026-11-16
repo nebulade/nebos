@@ -1,7 +1,11 @@
 /* browser-host: run the NebOS browser as a Linux/Wayland program.
  *
  * Usage: browser-host [--size WxH] [--root DIR] [--headless]
- *                     [--wait MS] [--shot FILE] [URL|FILE]
+ *                     [--wait MS] [--shot FILE] [--keys KEYS] [URL|FILE]
+ *
+ * --keys types into a headless window, one key every 100 ms from 300 ms
+ * after the first frame: plain characters, plus {enter} {esc} {tab} {bs}
+ * {del} {up} {down} {left} {right} {ctrl-l} and {wait} (a 1 s pause).
  */
 #include <signal.h>
 #include <stdio.h>
@@ -17,7 +21,7 @@ static void usage(void)
 	fprintf(stderr,
 		"usage: browser-host [--size WxH] [--root DIR] [--headless]\n"
 		"                    [--wait MS] [--shot|--screenshot FILE]\n"
-		"                    [URL|FILE]\n");
+		"                    [--keys KEYS] [URL|FILE]\n");
 }
 
 static int parse_size(const char *s, int *w, int *h)
@@ -65,6 +69,8 @@ int main(int argc, char **argv)
 			host_opts.shot = argv[++i];
 		} else if (!strcmp(a, "--screenshot") && i + 1 < argc) {
 			host_opts.shot = argv[++i];
+		} else if (!strcmp(a, "--keys") && i + 1 < argc) {
+			host_opts.keys = argv[++i];
 		} else if (!strcmp(a, "--help") || !strcmp(a, "-h")) {
 			usage();
 			return 0;

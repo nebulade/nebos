@@ -471,7 +471,8 @@ $(call app,chat).elf: $(call app,chat).o $(CHAT_LOGIN) $(UJSON) $(UHTTP_OBJS) $(
 gallery.elf: $(U)/apps/gallery/gallery.o $(NGUI_APP) $(UCMD_LD) $(LIBC_A)
 	$(ULINK)
 
-# browser: the real app ships as bin/browser.app (and BROWSER on root.img)
+# browser: the real app ships as bin/browser.app in the full pack (and
+# BROWSER on root.img, which floppy boots use)
 # because it links ngui, the image library, TLS, uhttp and QuickJS;
 # ucmd_browser.c is the tiny PATH launcher.  Compiled with function sections
 # and linked with --gc-sections: unreachable image, TLS and UI paths are
@@ -778,12 +779,14 @@ $(ICON_FILE): mkicons $(wildcard $(ICON_THEME)/*.svg)
 HELLO_ELF = $(U)/apps/hello/hello.elf
 PACK_FILES = $(foreach a,$(UCMDS),bin/$(a)=$(call app,$(a)).elf) \
              bin/hello=$(HELLO_ELF) \
-             bin/browser.app=browser.elf \
              bin/gallery.app=gallery.elf \
              $(foreach f,$(FONT_FILES),$(f)=$(f)) \
              $(ICON_FILE)=$(ICON_FILE)
 PACK_DEPS = $(UCMD_ELFS) $(HELLO_ELF) browser.elf gallery.elf $(FONT_FILES) \
             $(ICON_FILE) mkpack
+# The browser (~500 KB gzip) is in the full pack only: a floppy boot runs it
+# from BROWSER on root.img, which the bin/browser launcher already tries.
+PACK_BROWSER_FILES = bin/browser.app=browser.elf
 
 # `install self` reads the flat kernel from the full pack.  The lite/floppy
 # pack deliberately omits it (no room on a 1.44 MB disk).
@@ -835,10 +838,11 @@ firmware/rtl8821a.tbl: mkrtwtbl
 	./mkrtwtbl $@
 
 cmds.pack: $(PACK_DEPS) $(WIFI_FW_FILE) kernel.bin
-	./mkpack $@ $(PACK_FILES) $(PACK_INSTALL_FILES) $(PACK_FW_FILES)
+	./mkpack $@ $(PACK_FILES) $(PACK_BROWSER_FILES) $(PACK_INSTALL_FILES) \
+	    $(PACK_FW_FILES)
 
 # The floppy images cannot hold the ~1 MB firmware: they get the same pack
-# without firmware/*.
+# without firmware/* (and without bin/browser.app).
 cmds-lite.pack: $(PACK_DEPS)
 	./mkpack $@ $(PACK_FILES)
 

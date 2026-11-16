@@ -134,7 +134,10 @@ make clean
   host files/sockets and `fork/exec` for `curl __serve`).  Run
   `./browser-host [--size WxH] [--root DIR] URL|FILE`, or
   `./browser-host --headless --wait 3000 --shot out.ppm URL` to render the
-  compat ladder without a display.  It needs the multilib `lib32-sdl3`,
+  compat ladder without a display; `--keys 'clo{down}{enter}'` types into
+  the headless window (100 ms per key from 300 ms after the first frame;
+  `{enter} {esc} {tab} {bs} {del} {up} {down} {left} {right} {ctrl-l}
+  {wait}`).  It needs the multilib `lib32-sdl3`,
   `lib32-wayland` and `lib32-libxkbcommon`; host sockets replace the NebOS TCP
   stack and the kernel/WM paths are not exercised.
 - QEMU guests default to 512 MB (`QEMU_MEM`, e.g. `make run QEMU_MEM=1G`),
@@ -143,8 +146,10 @@ make clean
   to `cmds_pack_gz.bin`, wrapped by `mkrootfs` with a one-sector `NBROOT1`
   header into `cmds.img` (the 8 MB USB partition image) and `BOOTX64.EFI`.
   The floppy images append `rootfs.bin`, built the same way from
-  `cmds-lite.pack` (everything but `firmware/*`), because the ~1 MB WiFi
-  firmware does not fit a 1.44 MB floppy.  The kernel itself no longer
+  `cmds-lite.pack` (everything but `firmware/*`, `install/kernel.bin` and
+  `bin/browser.app`), because the ~1 MB WiFi firmware and the ~500 KB gzip
+  browser do not fit a 1.44 MB floppy; a floppy boot runs the browser from
+  `BROWSER` on `root.img`.  The kernel itself no longer
   carries the pack; the boot path loads it into RAM and `ramfs_init` takes a
   private copy (`bin/<name>` mounted at `/ramfs`).
 - The WiFi firmware `firmware/iwlwifi-7265D-29.ucode` (Chromebook) and
@@ -1308,7 +1313,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   with mirrored corner indices, notched corners and pixel-art J/Q/K portraits;
   the back is the castle.  The bar's "Cards" button launches
   `/ramfs/bin/solitaire`.
-- **Browser**: the real browser ships in the pack as `bin/browser.app`
+- **Browser**: the real browser ships in the full pack as `bin/browser.app`
+  (not in the floppy lite pack: floppy boots load `BROWSER` from `root.img`)
   (it links ngui, the full image library, inflate, TLS, uhttp and the
   vendored QuickJS engine in `third_party/quickjs/`, but the rootfs is no longer
   constrained by the kernel's low-memory window).
@@ -1410,6 +1416,25 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   so later visits to a bare domain go straight to its canonical scheme/host.
   Remote stylesheets are cached under `/share/bcss-*` for the current boot, so
   a reload or a fresh browser launch does not fetch the same CSS sheets again.
+  **Visit history and URL-bar autocomplete**: every page that finishes
+  loading (not `about:`, URLs under 512 bytes) is recorded in a 128-entry
+  BSS table (`hist_tab`: URL, title, visit count, stamp; the page heap is
+  reset per navigation, so it cannot live there).  The stamp is a counter
+  carried in the file (max + 1 per visit), so it orders visits across
+  windows and reboots without a wall clock; a full table evicts the lowest
+  stamp.  The boot's windows share `/share/bhist`, rewritten on every visit
+  after merging the current file in (max visits, newest title), and
+  `persist_tick()` copies it to `/data/BHIST.DAT` (8.3, plaintext
+  `NBHIST1\n` then `<visits> <stamp> <url>\t<title>\n`); startup reads
+  `/share` first, else `/data`.  While the address bar has the focus a
+  dropdown lists up to six entries: an empty bar shows the top sites, typing
+  ranks prefixes of the URL (also without scheme or `www.`) over URL and
+  then title substrings, plus visits and recency.  Typing at the end also
+  completes inline to the next `/` of the best prefix match, selected, and
+  Enter on that text opens the URL it came from (scheme included).
+  Up/Down preview a row in the bar, Delete forgets the highlighted row,
+  Esc closes the list (and drops the completion), a click opens a row.
+  The in-session back/forward stack (`history[]`, 16 entries) is separate.
   Images are prefetched up to four at a time and only when their measured
   position is within the viewport plus 160 px; deferred images are loaded as
   the page scrolls.  Network work runs in up to `FETCH_WORKERS` (four)
@@ -1924,7 +1949,8 @@ font subsets live in the pack under `fonts/`, the WiFi firmware under
 `firmware/`, the UI icons at `icons/adwaita16.icn` (both packs) and the
 flat kernel at `install/kernel.bin` (full pack only;
 `install self` reads it).  The floppy images use `cmds-lite.pack` (no
-firmware and no `install/kernel.bin`, to stay inside 1.44 MB).
+firmware, `install/kernel.bin` or `bin/browser.app`, to stay inside
+1.44 MB; the browser launcher falls back to `BROWSER` on `root.img`).
 
 `rootfs.bin` is the floppy append (header + lite pack); `rootfs-full.bin`
 is the header + full gzip pack used by `make net-install`; `cmds.img` is the
@@ -2396,8 +2422,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    ~204 KiB gzip), the RTL8821A firmware and tables (31,898 + 11,668
    bytes) and `install/kernel.bin` is ~1.88 MiB gzip (~120 KB under the
    cap), inflating to ~3.6 MB, which adds about
-   half a second to the boot; the floppy lite pack is ~930 KiB gzip and
-   deliberately omits the firmware and `install/kernel.bin`.  `libdeflate-gzip -12` is still preferred.  Over
+   half a second to the boot; the floppy lite pack is ~580 KiB gzip and
+   deliberately omits the firmware, `install/kernel.bin` and the browser
+   (`BROWSER` on `root.img` is the floppy copy).  `libdeflate-gzip -12` is still preferred.  Over
    115200 serial a raw `cmds-dev` pack (3.5 MiB) now takes about four
    minutes; use `net-cmds`.
 9. SMP is **ACPI/MADT only**: no Intel MP-table fallback, so a Pentium II SMP
