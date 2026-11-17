@@ -167,7 +167,7 @@ static int tcp_send_segment_wnd(struct tcp_conn *c, unsigned char flags,
 	cs = net_checksum_tcp(my_ip, c->dst_ip, tcp, 20 + optlen + len);
 	wr16(tcp + 16, cs);
 
-	return nd->tx(tx_frame, 14 + total);
+	return netdev_tx_frame(nd, tx_frame, 14 + total);
 }
 
 static int tcp_send_segment(struct tcp_conn *c, unsigned char flags,
@@ -735,7 +735,7 @@ int tcp_recv(struct tcp_conn *c, unsigned char *out, unsigned int maxlen,
 			return -1;
 
 		{
-			int len = nd->rx(rxbuf, NETDEV_FRAME_MAX);
+			int len = netdev_rx_frame(nd, rxbuf, NETDEV_FRAME_MAX);
 
 			if (len < 0)
 				continue;
@@ -1214,7 +1214,7 @@ int tcp_srv_send(struct tcp_conn *c, const void *data, unsigned int len)
 
 			while ((int)(get_ticks_ms() - deadline) < 0) {
 				struct tcp_seg s;
-				int rlen = nd->rx(rxbuf, NETDEV_FRAME_MAX);
+				int rlen = netdev_rx_frame(nd, rxbuf, NETDEV_FRAME_MAX);
 
 				if (rlen < 0)
 					continue;

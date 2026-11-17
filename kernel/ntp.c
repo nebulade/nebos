@@ -214,7 +214,7 @@ int ntp_sync(const char *server, unsigned int timeout_ms,
 			return SYS_NTP_ETX;
 
 		while ((int)(get_ticks_ms() - deadline) < 0) {
-			int len = nd->rx(rxbuf, NETDEV_FRAME_MAX);
+			int len = netdev_rx_frame(nd, rxbuf, NETDEV_FRAME_MAX);
 
 			if (len < 0)
 				continue;

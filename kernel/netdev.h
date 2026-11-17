@@ -89,6 +89,17 @@ const char *netdev_chip(const struct netdev *nd);
 /* Fill the active NIC's MAC; -1 (and a zero MAC) when there is no NIC. */
 int netdev_get_mac(unsigned char mac[6]);
 
+/* Frame I/O with the kernel-wide byte counters.  Every receive and send goes
+ * through these wrappers instead of calling nd->rx()/nd->tx() directly, so
+ * SYS_NET_INFO can report the totals to the process monitor.  The counters
+ * cover every NIC (including the management link), include the Ethernet
+ * header and wrap at 32 bits. */
+int netdev_rx_frame(const struct netdev *nd, unsigned char *buf,
+		    unsigned int maxlen);
+int netdev_tx_frame(const struct netdev *nd, const unsigned char *buf,
+		    unsigned int len);
+void netdev_byte_counters(unsigned int *rx, unsigned int *tx);
+
 /* One shared frame-receive scratch buffer (1518 bytes) for protocol code that
  * just needs somewhere for nd->rx() to land.  Only valid while the caller
  * owns the NIC, and only until the next rx().  Shared so the DNS/TCP/ARP

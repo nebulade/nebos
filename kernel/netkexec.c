@@ -154,7 +154,7 @@ static int netkexec_poll_nd(const struct netdev *nd, int capture)
 	unsigned int n;
 
 	for (n = 0; n < 8; n++) {
-		int len = nd->rx(rxbuf, sizeof(rxbuf));
+		int len = netdev_rx_frame(nd, rxbuf, sizeof(rxbuf));
 
 		if (len < 0)
 			break;
@@ -176,7 +176,7 @@ static int netkexec_poll_nd(const struct netdev *nd, int capture)
 						       replybuf,
 						       sizeof(replybuf));
 			if (rlen > 0)
-				nd->tx(replybuf, (unsigned int)rlen);
+				netdev_tx_frame(nd, replybuf, (unsigned int)rlen);
 		}
 	}
 	return 0;
@@ -326,7 +326,7 @@ static int netkexec_recv(unsigned int stage_base)
 			continue;
 		}
 
-		len = nd->rx(rxbuf, sizeof(rxbuf));
+		len = netdev_rx_frame(nd, rxbuf, sizeof(rxbuf));
 		if (len < 0) {
 			/* Yield so the WM and terminal keep running while we
 			 * wait for the next datagram; this used to busy-spin
@@ -352,7 +352,7 @@ static int netkexec_recv(unsigned int stage_base)
 							       replybuf,
 							       sizeof(replybuf));
 				if (rlen > 0)
-					nd->tx(replybuf, (unsigned int)rlen);
+					netdev_tx_frame(nd, replybuf, (unsigned int)rlen);
 			}
 			/* Yield after a frame that was not ours (ARP/ICMP or
 			 * a stray datagram), so a broadcast storm cannot keep

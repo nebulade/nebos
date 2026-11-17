@@ -35,9 +35,48 @@ static unsigned int owner_pid;   /* process that took the NIC (busy > 0) */
  * command via netdev_acquire()). */
 static unsigned char rx_scratch[NETDEV_FRAME_MAX];
 
+/* Kernel-wide frame byte counters behind SYS_NET_INFO; every driver feeds
+ * them.  Only the Ethernet header and payload are counted, a failed send adds
+ * nothing and a zero-length receive leaves them alone. */
+static unsigned int rx_total, tx_total;
+
 unsigned char *netdev_rx_scratch(void)
 {
 	return rx_scratch;
+}
+
+int netdev_rx_frame(const struct netdev *nd, unsigned char *buf,
+		    unsigned int maxlen)
+{
+	int len;
+
+	if (!nd || !nd->rx)
+		return -1;
+	len = nd->rx(buf, maxlen);
+	if (len > 0)
+		rx_total += (unsigned int)len;
+	return len;
+}
+
+int netdev_tx_frame(const struct netdev *nd, const unsigned char *buf,
+		    unsigned int len)
+{
+	int ret;
+
+	if (!nd || !nd->tx)
+		return -1;
+	ret = nd->tx(buf, len);
+	if (ret == 0)
+		tx_total += len;
+	return ret;
+}
+
+void netdev_byte_counters(unsigned int *rx, unsigned int *tx)
+{
+	if (rx)
+		*rx = rx_total;
+	if (tx)
+		*tx = tx_total;
 }
 
 void netdev_acquire(void)

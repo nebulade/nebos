@@ -267,6 +267,8 @@ struct sys_netinfo {
 	char name[8];
 	char chip[16];
 	unsigned int link;       /* active netdev reports a usable link */
+	unsigned int rx_bytes;   /* frame bytes received since boot (wraps) */
+	unsigned int tx_bytes;   /* frame bytes sent since boot (wraps) */
 };
 
 /* One selectable NIC (see SYS_NET_DEVLIST). */
@@ -347,8 +349,9 @@ struct sys_meminfo {
 	unsigned int e820_count;
 };
 
-/* One live process, for `top` (PROC_NAME_LEN = 12).  cpu_ticks/life_ticks
- * are PIT ticks (1 kHz), so lifecycle percentages can be derived. */
+/* One live process, for `top`/`process` (PROC_NAME_LEN = 12).
+ * cpu_ticks/life_ticks are PIT ticks (1 kHz), so lifecycle percentages can be
+ * derived. */
 struct sys_procinfo {
 	unsigned int pid;
 	unsigned int state;       /* PROC_*: 1 ready, 2 running, 4 sleep, 5 block */
@@ -358,6 +361,7 @@ struct sys_procinfo {
 	unsigned int weight;      /* CFS weight, 1..SCHED_WEIGHT_MAX */
 	unsigned int cpu;         /* CPU id, or 0xFFFFFFFF when not running */
 	char name[12];
+	unsigned int kernel_thread; /* 1 = kernel thread (not a ring-3 program) */
 };
 
 /* Scheduler counters for `top` and the `sched` command. */

@@ -452,7 +452,7 @@ int dns_resolve(const char *name, unsigned char ip[4])
 
 		while ((int)(get_ticks_ms() - deadline) < 0) {
 			if (raw) {
-				int len = nd->rx(netdev_rx_scratch(),
+				int len = netdev_rx_frame(nd, netdev_rx_scratch(),
 						 NETDEV_FRAME_MAX);
 
 				if (len < 0)

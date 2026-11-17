@@ -294,7 +294,7 @@ int net_udp_send_from_dev(const struct netdev *nd,
 	for (i = 0; i < len; i++)
 		udp[8 + i] = p[i];
 
-	return nd->tx(udp_frame, 14 + total);
+	return netdev_tx_frame(nd, udp_frame, 14 + total);
 }
 
 int net_udp_send_from(const unsigned char *src_ip,
@@ -552,7 +552,7 @@ int net_arp_resolve(const unsigned char *dst_ip, unsigned char mac[6])
 		 * alive even though the syscall gate entered with IF=0. */
 		if (!raw)
 			flags = net_irq_enter();
-		tx = nd->tx(req, reqlen);
+		tx = netdev_tx_frame(nd, req, reqlen);
 		if (!raw)
 			net_irq_exit(flags);
 		if (tx != 0) {
@@ -564,7 +564,7 @@ int net_arp_resolve(const unsigned char *dst_ip, unsigned char mac[6])
 		while ((int)(get_ticks_ms() - deadline) < 0) {
 			if (raw) {
 				unsigned char spa[4], sha[6];
-				int len = nd->rx(netdev_rx_scratch(),
+				int len = netdev_rx_frame(nd, netdev_rx_scratch(),
 						 NETDEV_FRAME_MAX);
 
 				if (len < 0)

@@ -818,6 +818,7 @@ int process_procinfo(unsigned int index, struct sys_procinfo *out)
 		out->pages      = 2 + count_user_pages(p->cr3) + p->heap_pages;
 		out->weight     = p->weight;
 		out->cpu        = p->on_cpu;
+		out->kernel_thread = p->kernel_thread ? 1 : 0;
 		name_copy(out->name, p->name);
 		sched_lock_release(flags);
 		return 1;

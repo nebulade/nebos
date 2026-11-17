@@ -106,7 +106,7 @@ int net_pump(unsigned int budget)
 	flags = net_irq_enter();
 
 	for (n = 0; n < budget; n++) {
-		int len = nd->rx(rx, NETDEV_FRAME_MAX);
+		int len = netdev_rx_frame(nd, rx, NETDEV_FRAME_MAX);
 
 		if (len < 0)
 			break;
@@ -124,7 +124,7 @@ int net_pump(unsigned int budget)
 						   reply_buf, sizeof(reply_buf));
 
 			if (rlen > 0)
-				nd->tx(reply_buf, (unsigned int)rlen);
+				netdev_tx_frame(nd, reply_buf, (unsigned int)rlen);
 		}
 	}
 	net_irq_exit(flags);

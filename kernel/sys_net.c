@@ -146,6 +146,7 @@ int sys_net_info(struct sys_netinfo *out)
 			out->chip[i] = chip[i];
 	}
 	out->link = (unsigned int)netdev_link(nd);
+	netdev_byte_counters(&out->rx_bytes, &out->tx_bytes);
 	return 1;
 }
 
@@ -264,7 +265,7 @@ int sys_net_tx(const unsigned char *buf, unsigned int len)
 
 	if (!nd || !owns_nic())
 		return -1;
-	return nd->tx(buf, len);
+	return netdev_tx_frame(nd, buf, len);
 }
 
 int sys_net_rx(unsigned char *buf, unsigned int max)
@@ -273,7 +274,7 @@ int sys_net_rx(unsigned char *buf, unsigned int max)
 
 	if (!nd || !owns_nic())
 		return -1;
-	return nd->rx(buf, max);
+	return netdev_rx_frame(nd, buf, max);
 }
 
 void sys_net_decode(const unsigned char *buf, unsigned int len)
@@ -485,7 +486,7 @@ int sys_tcp_accept(void)
 
 	net_enter();
 	for (i = 0; i < 16; i++) {
-		len = nd->rx(rx, NETDEV_FRAME_MAX);
+		len = netdev_rx_frame(nd, rx, NETDEV_FRAME_MAX);
 		if (len < 0)
 			break;
 		if (tcp_srv_input(rx, (unsigned int)len))
@@ -499,7 +500,7 @@ int sys_tcp_accept(void)
 						   srv_reply,
 						   sizeof(srv_reply));
 			if (rlen > 0)
-				nd->tx(srv_reply, (unsigned int)rlen);
+				netdev_tx_frame(nd, srv_reply, (unsigned int)rlen);
 		}
 	}
 	c = tcp_srv_accept();

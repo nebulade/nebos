@@ -379,6 +379,7 @@
 			<li><strong>Reaper safety.</strong> If a raw owner dies, <code>sys_net_reap</code> force-releases the receiver through <code>netdev_release_all()</code>; sockets and a pending DNS query owned by the dead process are closed separately.</li>
 			<li><strong>Wait semantics.</strong> Stack waits now yield with <code>process_sleep_ms()</code> and re-enable interrupts for driver TX timeouts; the syscall stub enters with interrupts off.</li>
 			<li><strong>One connection per process.</strong> The connection state lives in the kernel, keyed by the calling pid.  <code>SYS_TCP_CONNECT/SEND/RECV/CLOSE</code> keep their ABI, so uhttp and the TLS layer did not need a socket handle.</li>
+			<li><strong>Byte counters.</strong> <code>netdev_rx_frame()</code>/<code>netdev_tx_frame()</code> wrap every driver receive and send and maintain 32-bit frame byte totals for all NICs, including the management link (Ethernet header included; failed sends add nothing).  <code>SYS_NET_INFO</code> reports them as <code>rx_bytes</code>/<code>tx_bytes</code>, so the <code>process</code> monitor can graph throughput from deltas without touching the receiver.</li>
 		</ul>
 	</section>
 

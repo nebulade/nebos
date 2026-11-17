@@ -338,8 +338,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   is the only global-tick source.  APs do not start taking user work until
   `smp_enable_sched()`, i.e. after device/FS setup.  LAPIC IPIs (vector 0x31)
   request a reschedule; they must be EOIed on the target LAPIC.
-  `SYS_PROCINFO` exposes weight/state/CPU/ticks for the ring-3 `top` command,
-  and `sched`/`renice` plus `SYS_SCHEDINFO` expose the scheduler counters.
+  `SYS_PROCINFO` exposes weight/state/CPU/ticks and the `kernel_thread` flag
+  for the ring-3 `top` and `process` commands, and `sched`/`renice` plus
+  `SYS_SCHEDINFO` expose the scheduler counters.
   Ring 0 is preemptible at tick boundaries unless `preempt_count` is set (FAT
   and the shadow flush) or the BKL is held; voluntary blocks/yields go through
   the `int 0x81` gate.
@@ -845,7 +846,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `netdev [name]` is a kernel command that shows the active driver or
   switches it (`netdev rndis`, `netdev asix`, `netdev e1000e`, ...); it calls
   the selected driver's probe and leaves the current driver untouched on
-  failure.  The top-bar status area opens `ucmd_netmenu.c`, the control
+  failure.  Every receive/send goes through `netdev_rx_frame()`/
+  `netdev_tx_frame()`, which keep the 32-bit frame byte counters behind
+  `SYS_NET_INFO.rx_bytes/tx_bytes` (the `process` monitor's network graph).
+  The top-bar status area opens `ucmd_netmenu.c`, the control
   panel.  It lists every present driver through `SYS_NET_DEVLIST` (111),
   selects one
   through `SYS_NET_SELECT` (112) and runs DHCP; the same popover lists scanned
@@ -1423,10 +1427,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `cd` (the shell passes arguments verbatim).  The one argument is passed as a
   C string on the top of the user stack (`process_create_user(..., arg)`), so
   `_start(const char *arg)` needs no crt0.  `ngui.c/h` is the shared userland
-  GUI toolkit linked into `ucmd_files.c`, `ucmd_mines.c`, `ucmd_solitaire.c`
-  and the external `gallery.elf` (buttons, menu items, text fields with a
-  disabled state, icons, layout cuts and scroll panes); `files` opens
-  the selected text file through
+  GUI toolkit linked into `ucmd_files.c`, `ucmd_mines.c`, `ucmd_solitaire.c`,
+  `ucmd_process.c` and the external `gallery.elf` (buttons, menu items, text
+  fields with a disabled state, icons, layout cuts and scroll panes);
+  `files` opens the selected text file through
   `/ramfs/bin/edit`, image files through `/ramfs/bin/view`, and `.htm`/`.html`
   files through `/ramfs/bin/browser`.  `ngui_end_ex()`
   is the variant that runs the bookkeeping without publishing the canvas, for
@@ -1440,6 +1444,17 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `bin/gallery` launcher, which prefers `/share/GALLERY` (development upload
   via `make gallery-dev`), then the pack copy, then the `GALLERY` disk
   fallback on `root.img`/FAT mounts.
+- **Process monitor**: `ucmd_process.c` — the graphical task manager (`process`,
+  the ngui counterpart of `top`).  It samples once per second and keeps 60 s
+  histories of CPU busy (summed `SYS_SCHEDINFO` idle ticks over all CPUs),
+  physical memory in use (`SYS_MEMINFO`) and NIC throughput (the 32-bit frame
+  byte counters in `SYS_NET_INFO`).  Three cards draw the graphs with ngui
+  rectangles/lines; the process table below is sortable by PID, state, CPU,
+  memory, time or name (click a header) and scrolls with PgUp/PgDn or the
+  wheel.
+  Selecting a row shows its details; `End task` asks for a second click, then
+  calls `SYS_KILL`.  Kernel threads and the monitor itself are protected
+  (`sys_procinfo.kernel_thread`, `SYS_GETPID`).  Esc closes the window.
 - **Solitaire**: `ucmd_solitaire.c` — a Windows 95 style Klondike game on the
   canvas service: green felt, a Game/Help menu (ngui buttons and menu items:
   new game, draw one/three, blue or red deck), four foundations, seven tableau
@@ -2040,7 +2055,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
 
 `cd [path]`, `ls [path]`, `cat <path>`, `save <path> <text>`, `rm <path>`,
 `mkdir <path>`, `rmdir <path>`, `hello`, `reboot`, `poweroff`,
-`display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb`, `touchpad [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional]`, `lspci [id]`, `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `sched`, `format [-y] <device> [size]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
+`display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb`, `touchpad [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional]`, `lspci [id]`, `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `sched`, `format [-y] <device> [size]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
 `ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `spin [ms]`, `backlight [0-100|up|down]` (also `probe`), `keytest` (raw scancode tap), `help`, `clear`, `serial test`, `kexec`, `dbg`, `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), `browser [url|file]` (disk app launcher), and `chat [config-path]` (Cloudron Chat client).
 
 Network: `netinfo`, `netrecv`, `netsend`, `netip [a.b.c.d]`, `dhcp` (re-run the
@@ -2071,7 +2086,7 @@ changed with `cd`; paths may be absolute (`/floppy1/…`) or relative (`.`, `..`
 nested). `/` is the read-only VFS root listing the mounted filesystems (the
 filesystem commands operate inside a mount, e.g. `cat /floppy1/HELLO.TXT`).
 
-`cpuinfo`, `ls`, `cat`, `save`, `rm`, `mkdir`, `rmdir`, `meminfo`, `top`, `spin`,
+`cpuinfo`, `ls`, `cat`, `save`, `rm`, `mkdir`, `rmdir`, `meminfo`, `top`, `process`, `spin`,
 `clock`, `colors`, `settime`, `date`, `files`, `disks`, `gallery`, `chat`, `view`, `sensors`, `powerinfo`, `mouseinfo`, `storage`, `netinfo`, `netip`, `netdns`, `host`, `dhcp`, `ping`,
 `pong`, `netsend`, `netrecv`, `netlog`, `netconsole`, `netregs`, `netloop`,
 `netreset`, `websrv`, `curl`, `wifi`, `netmenu`, `solitaire` and `hello` are files in `/ramfs/bin`

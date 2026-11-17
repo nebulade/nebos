@@ -335,7 +335,7 @@ static int dhcp_wait(const struct netdev *nd, unsigned int xid,
 		unsigned char type;
 		unsigned char ryi[4], rmask[4], rgw[4], rdns[4], rserver[4];
 		unsigned int rlease;
-		int len = nd->rx(rxbuf, sizeof(rxbuf));
+		int len = netdev_rx_frame(nd, rxbuf, sizeof(rxbuf));
 
 		if (len < 0)
 			continue;
