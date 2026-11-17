@@ -454,7 +454,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   window uses the 1 px border plus title bar).  An outside press dismisses the
   popover and then continues with the normal click handling; a second click
   on a status target toggles it.
-  The last launcher, `Chat`, spawns `/ramfs/bin/chat`; `WM_BTN_END_X`
+  `Chat` spawns `/ramfs/bin/chat` and the last launcher, `Disks`, spawns
+  `/ramfs/bin/disks` (the storage manager); `WM_BTN_END_X`
   (`wm_abi.h`) is the launchers' right edge, and the bar notice and the
   right-aligned status never draw left of it.
   `terminal.c` keeps the privileged kernel command
@@ -711,8 +712,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   it when absent.  It refuses a raw runtime pack (`cmds-dev`/`net-cmds`/
   `kernel-dev`); use `net-install` for that.  `target=auto` picks the only
   non-USB NebOS disk.
-- **Storage manager / mount policies**: `ucmd_disks.c` (`disks`, and the
-  `Disks` button in the `files` toolbar) is the ngui view of storage; the
+- **Storage manager / mount policies**: `ucmd_disks.c` (`disks`, the
+  top-bar `Disks` launcher and the `Disks` button in the `files` toolbar) is the ngui view of storage; the
   `storage` command stays the text view.  It lists the present block
   devices (empty IDE/eMMC slots are hidden), reads sector 0 and each
   partition's first sector with `SYS_BLK_READ` (119, one 512-byte sector,

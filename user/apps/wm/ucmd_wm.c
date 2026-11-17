@@ -452,6 +452,8 @@ static void draw_bar(void)
 		   WM_BTN_GALLERY_H, "Gallery");
 	bar_button(WM_BTN_CHAT_X, WM_BTN_CHAT_Y, WM_BTN_CHAT_W,
 		   WM_BTN_CHAT_H, "Chat");
+	bar_button(WM_BTN_DISKS_X, WM_BTN_DISKS_Y, WM_BTN_DISKS_W,
+		   WM_BTN_DISKS_H, "Disks");
 	if (bar_msg_until &&
 	    (int)(u_ticks_ms() - bar_msg_until) < 0)
 		usurf_text(&screen, (int)(WM_BTN_END_X + 8),
@@ -1731,12 +1733,12 @@ static int bar_launcher_hit(unsigned int mx, unsigned int my)
 	static const int x0[] = {
 		WM_BTN_X, WM_BTN_CLOCK_X, WM_BTN_COLORS_X, WM_BTN_FILES_X,
 		WM_BTN_MINES_X, WM_BTN_WEB_X, WM_BTN_CARDS_X, WM_BTN_GALLERY_X,
-		WM_BTN_CHAT_X
+		WM_BTN_CHAT_X, WM_BTN_DISKS_X
 	};
 	static const int w[] = {
 		WM_BTN_W, WM_BTN_CLOCK_W, WM_BTN_COLORS_W, WM_BTN_FILES_W,
 		WM_BTN_MINES_W, WM_BTN_WEB_W, WM_BTN_CARDS_W, WM_BTN_GALLERY_W,
-		WM_BTN_CHAT_W
+		WM_BTN_CHAT_W, WM_BTN_DISKS_W
 	};
 	unsigned int i;
 
@@ -1836,6 +1838,10 @@ static void handle_mouse(struct wm_status *st)
 			   mx < WM_BTN_CHAT_X + WM_BTN_CHAT_W &&
 			   my < WM_BTN_CHAT_Y + WM_BTN_CHAT_H) {
 			spawn_app_checked("/ramfs/bin/chat");
+		} else if (mx >= WM_BTN_DISKS_X && my >= WM_BTN_DISKS_Y &&
+			   mx < WM_BTN_DISKS_X + WM_BTN_DISKS_W &&
+			   my < WM_BTN_DISKS_Y + WM_BTN_DISKS_H) {
+			spawn_app_checked("/ramfs/bin/disks");
 		} else {
 			int idx = window_at((int)mx, (int)my);
 
