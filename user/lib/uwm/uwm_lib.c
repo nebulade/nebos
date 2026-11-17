@@ -2,6 +2,7 @@
  * fbtext/gfx byte order so the mapped shadow matches the kernel console. */
 
 #include "uwm_lib.h"
+#include "ucmd_lib.h"
 #include "font_8x16.h"
 #include "ufont.h"
 
@@ -29,6 +30,116 @@ void usurf_init(struct usurf *s, void *px, unsigned int w, unsigned int h,
 	s->bpp = bpp;
 	s->font = 0;
 	s->font_px = 16;
+}
+
+/* ---- Adwaita icon masks ------------------------------------------------
+ * /ramfs/icons/adwaita16.icn (NBICO1, include/icon_abi.h): one 8-bit
+ * coverage mask per icon, tinted and blended over the surface.  Loaded once
+ * per process into BSS, like ngui's copy, so a page heap reset or a pack
+ * swap cannot leave a dangling pointer. */
+#define UWM_ICON_PX    16
+#define UWM_ICON_BYTES (UWM_ICON_PX * UWM_ICON_PX)
+
+static unsigned char icon_data[sizeof(struct icon_file_hdr) +
+			       UWM_ICON_COUNT * UWM_ICON_BYTES + 512];
+static int icon_state;          /* 0 untried, 1 loaded, -1 unavailable */
+static unsigned int icon_count;
+
+static void icon_load(void)
+{
+	const struct icon_file_hdr *h = (const struct icon_file_hdr *)icon_data;
+	unsigned int max = sizeof(icon_data) - 512, have;
+	int n, i;
+
+	icon_state = -1;
+	/* The FAT path may write a final partial sector past `max`; the
+	 * buffer keeps 512 bytes of slack for it. */
+	n = u_syscall3(SYS_READ_FILE, (int)ICON_BUNDLE_PATH, (int)icon_data,
+		       (int)max);
+	if (n < (int)sizeof(*h))
+		return;
+	for (i = 0; i < 8; i++)
+		if (h->magic[i] != ICON_FILE_MAGIC[i])
+			return;
+	if (h->size != UWM_ICON_PX)
+		return;
+	have = ((unsigned int)n - sizeof(*h)) / UWM_ICON_BYTES;
+	if (have > h->count)
+		have = h->count;
+	if (have > UWM_ICON_COUNT)
+		have = UWM_ICON_COUNT;
+	icon_count = have;
+	icon_state = 1;
+}
+
+static const unsigned char *icon_mask(unsigned int icon)
+{
+	if (icon_state == 0)
+		icon_load();
+	if (icon_state != 1 || icon >= icon_count)
+		return 0;
+	return icon_data + sizeof(struct icon_file_hdr) +
+		icon * UWM_ICON_BYTES;
+}
+
+/* Tint a coverage mask with `rgb` and blend it over the canvas. */
+int usurf_icon(struct usurf *s, int x, int y, enum uwm_icon icon,
+	       unsigned int rgb)
+{
+	const unsigned char *m = icon_mask((unsigned int)icon);
+	unsigned int sr = (rgb >> 16) & 0xFF;
+	unsigned int sg = (rgb >> 8) & 0xFF;
+	unsigned int sb = rgb & 0xFF;
+	int i, j;
+
+	if (!s || !s->px || !m)
+		return 0;
+	for (j = 0; j < UWM_ICON_PX; j++) {
+		int py = y + j;
+		unsigned char *row;
+
+		if (py < 0 || py >= (int)s->h)
+			continue;
+		row = s->px + (unsigned long)py * s->pitch;
+		for (i = 0; i < UWM_ICON_PX; i++) {
+			int px = x + i, a = m[j * UWM_ICON_PX + i];
+			unsigned int dr, dg, db;
+
+			if (!a || px < 0 || px >= (int)s->w)
+				continue;
+			usurf_pixels++;
+			if (s->bpp == 16) {
+				unsigned short *d = (unsigned short *)row + px;
+				unsigned int v = *d;
+
+				dr = ((v >> 11) & 0x1F) << 3;
+				dg = ((v >> 5) & 0x3F) << 2;
+				db = (v & 0x1F) << 3;
+				dr = (dr * (255 - a) + sr * a + 127) / 255;
+				dg = (dg * (255 - a) + sg * a + 127) / 255;
+				db = (db * (255 - a) + sb * a + 127) / 255;
+				*d = (unsigned short)(((dr >> 3) << 11) |
+						      ((dg >> 2) << 5) |
+						      (db >> 3));
+			} else {
+				unsigned char *p = row + px * (s->bpp / 8);
+
+				/* BGR(A) byte order, like put_px(). */
+				dr = p[2];
+				dg = p[1];
+				db = p[0];
+				p[0] = (unsigned char)((db * (255 - a) +
+							sb * a + 127) / 255);
+				p[1] = (unsigned char)((dg * (255 - a) +
+							sg * a + 127) / 255);
+				p[2] = (unsigned char)((dr * (255 - a) +
+							sr * a + 127) / 255);
+				if (s->bpp == 32)
+					p[3] = 0xFF;
+			}
+		}
+	}
+	return 1;
 }
 
 void usurf_font_attach(struct usurf *s, const char *path, int px)

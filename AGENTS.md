@@ -448,12 +448,16 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   The right-aligned date/time text is itself a click target: `draw_bar()`
   records its rectangle, the pointer highlights it, and a click opens the
   control panel (the `Clock` launcher still opens the analog clock).
-  The rightmost bar item is the AC/battery status icon: a plug while the
-  adapter is online and a level-filled battery on battery.  Hovering it paints
+  The rightmost bar item is the AC/battery status icon: the Adwaita
+  `ac-adapter` symbol while the adapter is online and the `battery` outline
+  with our own level fill inside on battery.  Hovering it paints
   a percentage tooltip below the bar, above every window; clicking it opens
-  the control panel.  To its left is the network status icon: a cable for a
-  wired netdev, signal bars for an associated WiFi link, a USB mark for RNDIS
-  tethering, and a red X otherwise.  The WM polls `SYS_NET_INFO` (and
+  the control panel.  To its left is the network status icon: the Adwaita
+  `network-wired` symbol for a wired netdev, `network-wireless-signal-*` for
+  a WiFi link (by RSSI), the `phone` symbol for RNDIS tethering, and
+  `network-wired-disconnected` in red otherwise (`network-wireless-offline`
+  when a WiFi card is present but not associated).  The WM polls
+  `SYS_NET_INFO` (and
   `SYS_WIFI_STATUS` only while WiFi is active) at 1 Hz.  The whole right
   status area is one click target: the temperature, clock, network and
   AC/battery items and the gaps between them toggle one
@@ -1100,19 +1104,27 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   holds the unchanged `*-symbolic.svg` files; `ICON_LIST` (an X-macro in
   `include/icon_abi.h`: enum suffix, short name, theme file) is the icon id
   order and the bundle order, so append only, and it generates
-  `enum ngui_icon` (`NGUI_ICON_FOLDER` .. `NGUI_ICON_MENU`,
-  `NGUI_ICON_COUNT`) and `ngui_icon_name()`.  `tools/mkicons.c` rasterizes
+  `enum ngui_icon` (`NGUI_ICON_FOLDER` .. `NGUI_ICON_NET_USB`,
+  `NGUI_ICON_COUNT`) and `ngui_icon_name()`.  The same list generates
+  `enum uwm_icon` in `uwm_lib.h`, so the ring-3 WM (which does not link
+  ngui) uses the same ids for the bar's network and battery icons.
+  `tools/mkicons.c` rasterizes
   each SVG with the browser's `svg_raster.c` into a 16x16 8-bit coverage
-  mask and writes one `NBICO1` bundle (16-byte header + masks, ~3.3 KB,
-  ~0.8 KB gzip) packed as `icons/adwaita16.icn` in **both** packs.  Its XML
-  reader handles only what symbolic icons use (`<svg viewBox>`, `<g>`,
-  `<path>`, `<rect>`, `<circle>`, `<ellipse>`, fill/fill-rule/opacity) and
+  mask and writes one `NBICO1` bundle (16-byte header + masks, 24 icons,
+  ~6.2 KB, ~1.3 KB gzip) packed as `icons/adwaita16.icn` in **both** packs.
+  Its XML reader handles only what symbolic icons use (`<svg viewBox>`,
+  `<g>`, `<path>`, `<rect>`, `<circle>`, `<ellipse>`,
+  fill/fill-rule/opacity) and
   fails the build on transforms, strokes, `style` or unknown elements.
   `ngui_icon()` reads the bundle once per process into a BSS buffer (not
   the libc heap, so the browser's `heap_reset()` cannot free it; the read is
   capped at the ids this build knows, so a newer bundle with appended icons
   still works) and blends the mask tinted with the caller's colour, centred
-  in the rectangle and clipped.  There is no line-drawn fallback: without
+  in the rectangle and clipped.  `usurf_icon()` in `uwm_lib.c` does the same
+  over the WM's bpp-aware shadow (returning 0 when the bundle is absent);
+  the bar's battery clears the striped `battery` mask's interior to a dim
+  shade of the state colour and draws its level fill over the lower part.
+  There is no line-drawn fallback: without
   the bundle an icon is left blank (the old procedural drawings cost ~2 KB
   of code per app and the floppy has a few hundred bytes to spare).
   `browser-host` symlinks the repository's `icons/` into its `/ramfs` like

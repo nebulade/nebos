@@ -1,10 +1,22 @@
 /* Small userland drawing library for the ring-3 WM: bpp-aware fills, copies,
- * 8x8 glyphs, VGA cell grids and RGB565 canvas blits.  No kernel dependencies;
- * the WM maps the shadow buffer and calls these functions directly. */
+ * 8x8 glyphs, VGA cell grids, RGB565 canvas blits and the Adwaita icon masks.
+ * No kernel dependencies; the WM maps the shadow buffer and calls these
+ * functions directly. */
 #ifndef UWM_LIB_H
 #define UWM_LIB_H
 
+#include "icon_abi.h"
+
 struct ufont_face;
+
+/* Icon ids from the same list the ngui tools use; the order is the bundle
+ * order.  The WM does not link ngui, so it generates its own ids. */
+#define UWM_ICON_ENUM_(e, name, file) UWM_ICON_##e,
+enum uwm_icon {
+	ICON_LIST(UWM_ICON_ENUM_)
+	UWM_ICON_COUNT
+};
+#undef UWM_ICON_ENUM_
 
 struct usurf {
 	unsigned char *px;
@@ -44,5 +56,9 @@ void usurf_cells(struct usurf *s, const unsigned short *cells,
 void usurf_canvas(struct usurf *s, const struct uwm_canvas *c,
 		  int x0, int y0,
 		  int cx, int cy, unsigned int cw, unsigned int ch);
+/* Blit one 16x16 Adwaita coverage mask, tinted with `rgb`, blended over the
+ * surface.  Returns 0 when the bundle (or that id) is not available. */
+int usurf_icon(struct usurf *s, int x, int y, enum uwm_icon icon,
+	       unsigned int rgb);
 
 #endif

@@ -1,8 +1,9 @@
 /* UI icons and the NBICO1 icon bundle.
  *
- * Shared by ngui (user/lib/ngui: enum ngui_icon, ngui_icon()) and the host
- * tool tools/mkicons.c, which rasterizes the Adwaita symbolic SVGs in
- * assets/icons/adwaita/ into /ramfs/icons/adwaita16.icn.
+ * Shared by ngui (user/lib/ngui: enum ngui_icon, ngui_icon()), the WM's
+ * uwm_lib (enum uwm_icon, usurf_icon()) and the host tool tools/mkicons.c,
+ * which rasterizes the Adwaita symbolic SVGs in assets/icons/adwaita/ into
+ * /ramfs/icons/adwaita16.icn.
  *
  * ICON_LIST is an X-macro: X(ENUM_SUFFIX, "short name", "theme file").  The
  * order is the icon id and the order of the masks in the bundle, so append
@@ -23,7 +24,21 @@
 	X(STOP,          "stop",    "process-stop-symbolic")   \
 	X(CLOSE,         "close",   "window-close-symbolic")   \
 	X(SEARCH,        "search",  "system-search-symbolic")  \
-	X(MENU,          "menu",    "open-menu-symbolic")
+	X(MENU,          "menu",    "open-menu-symbolic")      \
+	X(BATTERY,       "battery", "battery-symbolic")         \
+	X(AC,            "ac",      "ac-adapter-symbolic")      \
+	X(NET_WIRED,     "wired",   "network-wired-symbolic")   \
+	X(NET_WIRED_OFF, "wired-off", "network-wired-disconnected-symbolic") \
+	X(NET_WIFI_0,    "wifi-0",  "network-wireless-signal-none-symbolic") \
+	X(NET_WIFI_1,    "wifi-1",  "network-wireless-signal-weak-symbolic") \
+	X(NET_WIFI_2,    "wifi-2",  "network-wireless-signal-ok-symbolic")   \
+	X(NET_WIFI_3,    "wifi-3",  "network-wireless-signal-good-symbolic") \
+	X(NET_WIFI_4,    "wifi-4",  "network-wireless-signal-excellent-symbolic") \
+	X(NET_WIFI_OFF,  "wifi-off", "network-wireless-offline-symbolic") \
+	X(NET_USB,       "usb",     "phone-symbolic")
+
+/* The NBICO1 bundle, read by ngui and the WM's uwm_lib. */
+#define ICON_BUNDLE_PATH "/ramfs/icons/adwaita16.icn"
 
 /* ---- NBICO1 bundle ------------------------------------------------------
  * [struct icon_file_hdr][count x size*size coverage bytes]

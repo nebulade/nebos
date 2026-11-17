@@ -82,7 +82,7 @@ enum ngui_icon {
 };
 #undef NGUI_ICON_ENUM_
 
-#define NGUI_ICON_PATH "/ramfs/icons/adwaita16.icn"
+#define NGUI_ICON_PATH ICON_BUNDLE_PATH
 
 /* Short display name of an icon ("folder", "back", ...). */
 const char *ngui_icon_name(enum ngui_icon icon);
