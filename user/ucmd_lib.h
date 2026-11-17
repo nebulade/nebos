@@ -365,6 +365,13 @@ static inline int u_wm_set_cursor(int shape)
 	return u_syscall1(SYS_WM_SET_CURSOR, shape);
 }
 
+/* WM only: take the pointer while dragging/resizing, so canvas clients do
+ * not see the held button; release it when the drag ends. */
+static inline int u_wm_mouse_capture(int on)
+{
+	return u_syscall1(SYS_WM_MOUSE_CAPTURE, on);
+}
+
 static inline int u_screen_size(unsigned int *w, unsigned int *h)
 {
 	struct sys_screen s;

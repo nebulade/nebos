@@ -55,6 +55,13 @@
 #define WM_BTN_END_X (WM_BTN_DISKS_X + WM_BTN_DISKS_W)
 #define WM_TITLE_H 22
 #define WM_CLOSE_W 16
+/* No visible frame: the title bar and content start at the window origin. */
+#define WM_BORDER_W 0
+/* Invisible resize band around a normal window: WM_RESIZE_IN px inside the
+ * outer edge and WM_RESIZE_OUT px outside it.  Presses in the inside part
+ * are not routed to the window content; the whole band starts a resize. */
+#define WM_RESIZE_IN  1
+#define WM_RESIZE_OUT 3
 
 /* Keep at least this much of the title bar on-screen when a window is dragged
  * past an edge, so it can always be grabbed and brought back. */

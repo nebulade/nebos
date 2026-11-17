@@ -408,7 +408,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   detection and the boot-console handoff.  Every window is a canvas client;
   there is no in-kernel WM or terminal fallback.  The WM paints the desktop,
   spawns the first terminal after `wm_server_boot_ready()` (set after the
-  storage mount), and composites the canvases into the shadow.  The boot
+  storage mount), and composites the canvases into the shadow.  A normal
+  window has no visible frame: its `WM_TITLE_H` title bar starts at the
+  window origin and a resize band (`WM_RESIZE_IN` 1 px inside,
+  `WM_RESIZE_OUT` 3 px outside every outer edge) is the edge/corner resize
+  grab area.  The focused title bar uses
+  the toolkit highlight `ngui_theme_dark.selection`.  The boot
   console stays visible until the WM attaches (`wm_server_attach` disables
   it), so a missing `/ramfs/bin/wm` leaves the kernel boot log on screen and
   the supervisor retries.  `wm_server_present` flushes the damage rects;
@@ -433,9 +438,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   keeping the grab point at the same fraction of the title bar.  While
   dragging, screen edges and the facing edges of windows that overlap on the
   other axis resist the window: it stays flush until the pointer overshoots
-  by `WM_RESIST` (24 px) (`resist_geom()` in `ucmd_wm.c`).  The resize grip
-  grows a window to the full work area (snapping when dragged into the screen
-  corner).  The kernel hit-test uses the same order.
+  by `WM_RESIST` (24 px) (`resist_geom()` in `ucmd_wm.c`).  A press in the
+  resize band (1 px inside, 3 px outside) along any edge or corner starts a
+  resize: the grabbed edges follow the pointer while the opposite edges stay
+  put, clamped to the work area.  The topmost window's band wins over a
+  window behind it.  While dragged or resized the WM owns the pointer
+  (`SYS_WM_MOUSE_CAPTURE`), so canvas clients see no held button and cannot
+  start a scrollbar drag.  The kernel hit-test uses the same order.
   The right-aligned date/time text is itself a click target: `draw_bar()`
   records its rectangle, the pointer highlights it, and a click opens the
   control panel (the `Clock` launcher still opens the analog clock).
@@ -461,7 +470,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   The canvas fills the whole window rectangle: there is no outer shadow, rim
   or rounded corner, so it reads as a flat menu panel.  The kernel uses the
   window origin for content-relative pointer and scroll coordinates (a normal
-  window uses the 1 px border plus title bar).  An outside press dismisses the
+  window starts its content one title bar below the origin; a popover uses
+  the origin directly).  An outside press dismisses the
   popover and then continues with the normal click handling; a second click
   on a status target toggles it.
   `Chat` spawns `/ramfs/bin/chat` and the last launcher, `Disks`, spawns
@@ -490,8 +500,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   input.  `SYS_WIN_SCROLL` returns scroll accumulated for the canvas window
   under the pointer, in pixels (`+dy` = later content), so every client sees
   one unit independent of whether it came from the touchpad or a wheel.
-  `SYS_WIN_SET_CURSOR` (117) sets the caller's content cursor and
-  `SYS_WM_SET_CURSOR` (118) the WM's override (see the Mouse cursors bullet).
+  `SYS_WIN_SET_CURSOR` (117) sets the caller's content cursor,
+  `SYS_WM_SET_CURSOR` (118) the WM's override and `SYS_WM_MOUSE_CAPTURE`
+  (121) takes/releases the pointer for a WM drag or resize (see the Mouse
+  cursors bullet).
   `SYS_WIN_RESIZE_SELF` (115) lets a canvas window grow or shrink itself and
   `SYS_SCREEN_INFO` (116) returns the framebuffer dimensions; the panel uses
   them to collapse to the pills or grow over an expanded section.  The kernel
@@ -1069,9 +1081,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `SYS_WM_POLL`: the WM override (`SYS_WM_SET_CURSOR`), else the cursor of
   the window holding the pointer capture, else the content cursor
   (`SYS_WIN_SET_CURSOR`, `struct window.cursor`) of the window under the
-  pointer (not on a normal window's 16 px grip), else `CURSOR_DEFAULT`; a WM
-  restart clears the override.  The ring-3 WM overrides with resize arrows
-  on the grip and while resizing, the move cross during a title-bar drag
+  pointer (not on a normal window's resize band), else
+  `CURSOR_DEFAULT`; a WM restart clears the override.  The ring-3 WM
+  overrides with resize arrows on the resize band and while
+  resizing, the move cross during a title-bar drag
   (once it moved), and a hand over launchers and the status area.  ngui
   resets `ui->cursor` to the arrow for every redrawn frame (begin returned
   1), `ngui_text_input` asks for the I-beam (not-allowed when disabled),

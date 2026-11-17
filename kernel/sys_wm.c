@@ -295,3 +295,8 @@ int sys_wm_set_cursor(int shape)
 {
 	return wm_server_set_cursor(shape);
 }
+
+int sys_wm_mouse_capture(int on)
+{
+	return wm_server_set_pointer_capture(on);
+}

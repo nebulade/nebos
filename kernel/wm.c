@@ -34,9 +34,12 @@ static unsigned int wm_next_content_gen(void)
  * called by the ring-3 WM every loop, so it is the cheapest place to turn the
  * sampled mouse state into press/release edges. */
 static unsigned int wm_ptr_buttons;
-/* SYS_WM_SET_CURSOR: the WM's shape for its own chrome (resize grip,
+/* SYS_WM_SET_CURSOR: the WM's shape for its own chrome (resize border,
  * title-bar drag, launchers), or CURSOR_NO_OVERRIDE. */
 static int wm_cursor_override = CURSOR_NO_OVERRIDE;
+/* The WM owns the pointer while it drags or resizes a window: no pointer
+ * events reach canvas clients and SYS_WIN_POINTER reports no buttons. */
+static int wm_pointer_owned;
 static int wm_ptr_capture = -1;
 
 /* Ring-3 WM lifecycle.  The kernel only admits the process it spawned; a
@@ -75,17 +78,19 @@ static void wm_close_window(unsigned int idx);
 static void wm_clamp_window(struct window *w, int nx, int ny);
 static void wm_server_unmap_index(unsigned int idx);
 static int wm_window_at(int px, int py);
+static int wm_resize_target(int px, int py, int *edges);
 
-/* Content origin: a normal window has a 1 px border and title bar, a popover
- * is a flat chromeless panel whose canvas fills the window. */
+/* Content origin: a normal window has no visible frame, so its content
+ * starts one title bar below the window origin; a popover is a flat
+ * chromeless panel whose canvas fills the window. */
 static int win_content_x(const struct window *w)
 {
-	return w->x + (w->popover ? 0 : 1);
+	return w->x + (w->popover ? 0 : WM_BORDER_W);
 }
 
 static int win_content_y(const struct window *w)
 {
-	return w->y + (w->popover ? 0 : 1 + WM_TITLE_H);
+	return w->y + (w->popover ? 0 : WM_BORDER_W + WM_TITLE_H);
 }
 
 void wm_request_redraw(void)
@@ -208,8 +213,8 @@ int wm_server_win_create(const struct win_create *in, struct win_info *out)
 	unsigned int i, j, pages, cw, ch, base;
 	unsigned int flags;
 	int popover = (in && (in->flags & WIN_F_POPOVER)) ? 1 : 0;
-	unsigned int pad = popover ? 0 : 1;
-	unsigned int top = popover ? 0 : WM_TITLE_H + 1;
+	unsigned int pad = popover ? 0 : WM_BORDER_W;
+	unsigned int top = popover ? 0 : WM_TITLE_H + WM_BORDER_W;
 
 	if (!in || !out)
 		return -1;
@@ -486,11 +491,17 @@ int wm_server_win_pointer(struct win_pointer *out)
 	cy = (int)my - win_content_y(w);
 	out->x = cx;
 	out->y = cy;
-	out->buttons = mouse_buttons_state();
-	out->inside = (cx >= 0 && cy >= 0 &&
-		       cx < (int)w->canvas.w && cy < (int)w->canvas.h &&
-		       (w->focused || wm_window_at((int)mx, (int)my) == idx)) ?
-		      1 : 0;
+	if (wm_pointer_owned) {
+		out->buttons = 0;
+		out->inside = 0;
+	} else {
+		out->buttons = mouse_buttons_state();
+		out->inside = (cx >= 0 && cy >= 0 &&
+			       cx < (int)w->canvas.w && cy < (int)w->canvas.h &&
+			       (w->focused ||
+				wm_window_at((int)mx, (int)my) == idx)) ?
+			       1 : 0;
+	}
 	out->focused = w->focused ? 1 : 0;
 	return 0;
 }
@@ -536,8 +547,8 @@ static int wm_resize_window(unsigned int index, unsigned int cw, unsigned int ch
 	w = &windows[index];
 	if (!w->canvas_window || !process_is_alive(w->pid))
 		return -1;
-	pad = w->popover ? 0 : 1;
-	top = w->popover ? 0 : WM_TITLE_H + 1;
+	pad = w->popover ? 0 : WM_BORDER_W;
+	top = w->popover ? 0 : WM_TITLE_H + WM_BORDER_W;
 	if (cw < 160 || ch < 80 || cw > WM_WIN_MAX_W || ch > WM_WIN_MAX_H)
 		return -1;
 	if (cw * ch * 2 > WM_CONTENT_SLOT || cw * ch * 2 > USER_WIN_RANGE)
@@ -617,24 +628,55 @@ int wm_server_set_cursor(int shape)
 	return 0;
 }
 
+/* Take/release the pointer for a WM drag or resize.  While owned, a held
+ * button is invisible to the canvas clients, so a press that started on a
+ * window edge cannot also drag a scrollbar inside the window. */
+int wm_server_set_pointer_capture(int on)
+{
+	if (!wm_server_is_wm())
+		return -1;
+	wm_pointer_owned = on ? 1 : 0;
+	if (on) {
+		wm_ptr_capture = -1;
+		wm_ptr_buttons = mouse_buttons_state();
+	}
+	return 0;
+}
+
+/* Invisible resize border inside a normal window's outer edge.  Presses here
+ * belong to the ring-3 WM's resize path, not to the content client.  Only the
+ * WM_RESIZE_IN part of the band lies inside the window; the rest is outside
+ * the rectangle and never reaches the content anyway. */
+static int win_in_resize_border(const struct window *w, unsigned int mx,
+				unsigned int my)
+{
+	if (w->popover)
+		return 0;
+	return (int)mx < w->x + WM_RESIZE_IN ||
+	       (int)mx >= w->x + (int)w->pw - WM_RESIZE_IN ||
+	       (int)my < w->y + WM_RESIZE_IN ||
+	       (int)my >= w->y + (int)w->ph - WM_RESIZE_IN;
+}
+
 /* The shape for the pointer at (mx,my): the WM's override, else the
  * content cursor of the window that holds the pointer capture (a drag that
  * started in the content keeps its cursor), else of the window whose
- * content is under the pointer (not on a normal window's resize grip),
+ * content is under the pointer (not on a normal window's resize border),
  * else the default arrow (title bars, the desktop, the top bar). */
 static int wm_cursor_at(unsigned int mx, unsigned int my)
 {
 	int idx;
 	struct window *w;
 	int cx, cy;
+	int edges = 0;
 
 	if (wm_cursor_override != CURSOR_NO_OVERRIDE)
 		return wm_cursor_override;
 	if (wm_ptr_capture >= 0 && windows[wm_ptr_capture].used &&
 	    windows[wm_ptr_capture].canvas_window)
 		return windows[wm_ptr_capture].cursor;
-	idx = wm_window_at((int)mx, (int)my);
-	if (idx < 0)
+	idx = wm_resize_target((int)mx, (int)my, &edges);
+	if (idx < 0 || edges)
 		return CURSOR_DEFAULT;
 	w = &windows[idx];
 	if (!w->canvas_window)
@@ -644,8 +686,7 @@ static int wm_cursor_at(unsigned int mx, unsigned int my)
 	if (cx < 0 || cy < 0 || cx >= (int)w->canvas.w ||
 	    cy >= (int)w->canvas.h)
 		return CURSOR_DEFAULT;
-	if (!w->popover && (int)mx >= w->x + (int)w->pw - 16 &&
-	    (int)my >= w->y + (int)w->ph - 16)
+	if (win_in_resize_border(w, mx, my))
 		return CURSOR_DEFAULT;
 	return w->cursor;
 }
@@ -962,10 +1003,16 @@ static void wm_route_pointer(unsigned int mx, unsigned int my,
 	unsigned int press = buttons & ~wm_ptr_buttons;
 	unsigned int release = wm_ptr_buttons & ~buttons;
 
-	if (press & 1) {
-		int idx = wm_window_at((int)mx, (int)my);
+	if (wm_pointer_owned) {
+		wm_ptr_buttons = buttons;
+		return;
+	}
 
-		if (idx >= 0) {
+	if (press & 1) {
+		int edges = 0;
+		int idx = wm_resize_target((int)mx, (int)my, &edges);
+
+		if (idx >= 0 && !edges) {
 			struct window *w = &windows[idx];
 			int cx = (int)mx - win_content_x(w);
 			int cy = (int)my - win_content_y(w);
@@ -973,8 +1020,7 @@ static void wm_route_pointer(unsigned int mx, unsigned int my,
 			if (w->canvas_window && cx >= 0 && cy >= 0 &&
 			    cx < (int)w->canvas.w && cy < (int)w->canvas.h &&
 			    (w->popover ||
-			     !((int)mx >= w->x + (int)w->pw - 16 &&
-			       (int)my >= w->y + (int)w->ph - 16))) {
+			     !win_in_resize_border(w, mx, my))) {
 				wm_queue_ptr_event(w, WIN_EV_POINTER_DOWN,
 						   cx, cy, buttons);
 				wm_ptr_capture = idx;
@@ -1001,12 +1047,15 @@ static void wm_route_pointer(unsigned int mx, unsigned int my,
 static void wm_route_scroll(unsigned int mx, unsigned int my)
 {
 	int sdx, sdy;
-	int idx = wm_window_at((int)mx, (int)my);
+	int edges = 0;
+	int idx = wm_resize_target((int)mx, (int)my, &edges);
 	struct window *w;
 	int cx, cy;
 
 	mouse_scroll_take(&sdx, &sdy);
-	if ((!sdx && !sdy) || idx < 0)
+	if (wm_pointer_owned)
+		return;
+	if (edges || (!sdx && !sdy) || idx < 0)
 		return;
 	w = &windows[idx];
 	if (!w->canvas_window)
@@ -1134,6 +1183,7 @@ static void wm_server_wm_died(void)
 	wm_ptr_buttons = 0;
 	wm_ptr_capture = -1;
 	wm_cursor_override = CURSOR_NO_OVERRIDE;
+	wm_pointer_owned = 0;
 	mouse_set_shape(CURSOR_DEFAULT);
 	for (i = 0; i < MAX_WINDOWS; i++) {
 		windows[i].mapped_kind = WM_KIND_NONE;
@@ -1344,6 +1394,59 @@ static int wm_window_at(int px, int py)
 	return -1;
 }
 
+/* Resize band of a normal window: WM_RESIZE_IN px inside and WM_RESIZE_OUT
+ * px outside every edge.  Mirrors the ring-3 WM's resize_edges_at(). */
+static int wm_in_resize_band(const struct window *w, int mx, int my)
+{
+	int l = w->x, t = w->y;
+	int r = l + (int)w->pw, b = t + (int)w->ph;
+	int near_x, near_y;
+
+	if (w->popover || my < WM_BAR_H)
+		return 0;
+	near_x = mx >= l - WM_RESIZE_OUT && mx < r + WM_RESIZE_OUT;
+	near_y = my >= t - WM_RESIZE_OUT && my < b + WM_RESIZE_OUT;
+	return (near_y && mx >= l - WM_RESIZE_OUT && mx < l + WM_RESIZE_IN) ||
+	       (near_y && mx >= r - WM_RESIZE_IN && mx < r + WM_RESIZE_OUT) ||
+	       (near_x && my >= t - WM_RESIZE_OUT && my < t + WM_RESIZE_IN) ||
+	       (near_x && my >= b - WM_RESIZE_IN && my < b + WM_RESIZE_OUT);
+}
+
+static int wm_hit_one(struct window *w, int mx, int my, int *edges)
+{
+	*edges = 0;
+	if (!w->used)
+		return 0;
+	if (wm_in_resize_band(w, mx, my)) {
+		*edges = 1;
+		return 1;
+	}
+	return wm_point_in_rect(mx, my, w->x, w->y, w->pw, w->ph);
+}
+
+/* Topmost window for a pointer position, in the WM's painting order.  A
+ * resize band wins over a plain rectangle hit, so a front window's outside
+ * band is not stolen by a window behind it.  *edges is 1 for a band hit. */
+static int wm_resize_target(int px, int py, int *edges)
+{
+	unsigned int i;
+
+	*edges = 0;
+	for (i = 0; i < MAX_WINDOWS; i++)
+		if (windows[i].popover &&
+		    wm_hit_one(&windows[i], px, py, edges))
+			return (int)i;
+	for (i = 0; i < MAX_WINDOWS; i++)
+		if (windows[i].focused && !windows[i].popover &&
+		    wm_hit_one(&windows[i], px, py, edges))
+			return (int)i;
+	for (i = MAX_WINDOWS; i-- > 0;)
+		if (!windows[i].focused && !windows[i].popover &&
+		    wm_hit_one(&windows[i], px, py, edges))
+			return (int)i;
+	return -1;
+}
+
 static void wm_clamp_window(struct window *w, int nx, int ny)
 {
 	int fbw = (int)vga_fb_width();
@@ -1354,7 +1457,7 @@ static void wm_clamp_window(struct window *w, int nx, int ny)
 	int minx = WM_DRAG_VISIBLE - (int)w->pw;
 	int maxx = fbw - WM_DRAG_VISIBLE;
 	int miny = WM_BAR_H;
-	int maxy = fbh - WM_TITLE_H;
+	int maxy = fbh - WM_BORDER_W - WM_TITLE_H;
 
 	if (w->popover) {
 		/* A popover is an overlay panel: keep all of it on screen,
