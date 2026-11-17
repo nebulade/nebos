@@ -6,7 +6,8 @@ Two plain-HTTP origins on the host, reachable from a QEMU slirp guest as
 
   chat  (default port 18080): /auth/login, /auth/callback, /auth/return,
         /auth/logout and the /api/* routes the client uses, including
-        /api/avatars/<uid> and /api/attachments/<id> for pictures
+        /api/avatars/<uid>, /api/attachments/<id> and /api/previews/p1 for
+        pictures
   login (default port 18081): /openid/auth, /openid/interaction/<uid>
         (login page with cloudron-config JSON, consent page as a bare
         auto-submit form), POST .../login and .../confirm
@@ -116,6 +117,17 @@ def attachment_png():
 ATTACHMENT_PNG = attachment_png()
 
 
+def preview_png():
+    def pixel(x, y):
+        if (x // 16 + y // 16) % 2:
+            return (68, 132, 220)
+        return (30, 36, 52)
+    return png_rgb(160, 100, pixel)
+
+
+PREVIEW_PNG = preview_png()
+
+
 def note(line):
     STATE["log"].append(line)
     if ARGS and ARGS.verbose:
@@ -182,6 +194,18 @@ def seed(n_general):
                          "url": "/api/attachments/a2"}],
                     "threadCount": 2,
                     "reactions": [{"emoji": "\U0001F44D", "count": 3}]})
+    add_message("c-general", "u-carol",
+                "Release notes: https://cloudron.io/blog/",
+                extra={
+                    "preview": {
+                        "url": "https://cloudron.io/blog/",
+                        "title": "Cloudron release notes",
+                        "description": "What changed in the latest release, "
+                                       "including new app versions.",
+                        "siteName": "Cloudron",
+                        "image": "/api/previews/p1",
+                        "favicon": "/api/avatars/u-carol",
+                        "type": "website"}})
     add_message("c-secret", "u-alice", "Private channel, only us two.")
     add_message("d-alice", "u-alice", "Hi Test, this is a direct message!")
     # test has read general up to the history; the rest is unread
@@ -470,6 +494,9 @@ class ChatHandler(Base):
             if len(parts) == 3 and parts[:2] == ["api", "attachments"]:
                 if parts[2] == "a2":
                     return self.send(200, ATTACHMENT_PNG, "image/png")
+            if len(parts) == 3 and parts[:2] == ["api", "previews"]:
+                if parts[2] == "p1":
+                    return self.send(200, PREVIEW_PNG, "image/png")
             if len(parts) == 4 and parts[:2] == ["api", "channels"] and parts[3] == "messages":
                 c = STATE["channels"].get(parts[2])
                 if not c or uid not in c["members"]:

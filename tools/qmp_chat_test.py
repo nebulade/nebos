@@ -289,6 +289,8 @@ def main():
               wait_for(lambda: logged("GET /api/avatars/"), 20, "avatars"))
         check("message image fetched",
               wait_for(lambda: logged("GET /api/attachments/a2"), 20, "image"))
+        check("link-preview image fetched",
+              wait_for(lambda: logged("GET /api/previews/p1"), 20, "preview"))
         time.sleep(4.0)
         shot(s, workdir, out, "3-main")
         if not full:

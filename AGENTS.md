@@ -1883,7 +1883,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   unread badges, presence dots and previews; a timeline with circular
   profile-picture avatars (initials until the picture loads, or when there is
   none), author grouping, UTC times, day headers, reply snippets, inline
-  image attachments/link-preview images and an attachments/thread/reaction
+  image attachments, link-preview cards (thumbnail, site, title and
+  description, matching the web client; clicking one opens the link in the
+  browser) and an attachments/thread/reaction
   line; a composer; browse/join and new-DM pickers.  It talks to the Chat REST
   API (`/api/me`, `/api/channels`, `/api/dms`, `/api/channels/public`,
   `/api/users`, messages with `?limit=50`, `&before=` and `&after=`, POST
@@ -1899,7 +1901,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   32x32 (`img_options.max_w/h`), which keeps the square source the circular
   mask expects while a large JPEG avatar gets a reduced IDCT instead of a
   full 512x512 decode.  The in-tree image library (PNG/JPEG/GIF first
-  frame/BMP/TGA/PNM/ICO/PAM) is the fallback for both.  They live in a
+  frame/BMP/TGA/PNM/ICO/PAM) is the fallback for both.  A link preview is a
+  card under the message (Open Graph site name, bold title and description
+  from the server's `preview` object) with an optional 120x72 thumbnail; a
+  thumbnail that cannot be fetched or decoded (for example WebP/AVIF) is
+  hidden and the text card stays.  They live in a
   16-entry, 6 MB message-image LRU plus a 64-entry avatar cache.  The fetch
   is capped at 4 MB and the decoder at 4 MP / 12 MB of scratch.  The helper
   is stopped when the window loses focus, so its TCP socket does not pause
@@ -2987,9 +2993,10 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `/share/chat.cfg` without a `/data` mount) is a bearer credential
     (persistent on `/data`, RAM-only on `/share`; concurrent chat windows
     share the file).  No threads, reactions, polls, search, edits or deletes
-    beyond what a reload shows; image attachments and link-preview images
-    render inline up to the 4 MB fetch / 4 MP decode caps (first GIF frame;
-    WebP/AVIF/SVG are not decoded), file attachments are still text-only,
+    beyond what a reload shows; image attachments and link-preview
+    thumbnails render up to the 4 MB fetch / 4 MP decode caps, a card whose
+    thumbnail format is unsupported (WebP/AVIF/SVG) keeps its title and
+    description, file attachments are still text-only,
     messages over 4 KB are truncated, history holds 240 messages, times are
     UTC and text is Latin-1.  REST calls still block the UI for their
     duration; message images decode in the `curl __serve` helper (480x320
