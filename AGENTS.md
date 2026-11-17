@@ -514,36 +514,42 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   start a scrollbar drag.  The kernel hit-test uses the same order.
   The NebOS banner in the top-left corner is the start button.  Clicking it
   opens the WM's Windows-like start menu, a flat overlay panel drawn by the
-  WM (not a window, so it does not consume a `WM_MAX_WINDOWS` slot).  It
-  lists every self-contained GUI app in the pack -- Terminal, Files, Web,
-  Gallery, Chat, Clock, Text editor, Colors, Mines, Cards, Disks, Tasks,
-  Settings and Date & Time -- with a coloured letter tile and a hover
-  highlight, shrinks its row height to fit short panels, and closes on an
-  outside press.  The last row, Power, opens a submenu with Reboot and Power
-  off; both spawn the privileged kernel command through `SYS_SPAWN_KCMD`
-  with no tty.  The menu
-  floats above every window and is redrawn with the bar tooltip and OSD
-  overlays.  The bar notice and the right-aligned status never draw left of
-  `WM_BAR_LEFT_END` (`wm_abi.h`).
-  The right-aligned date/time text is itself a click target: `draw_bar()`
-  records its rectangle, the pointer highlights it, and a click opens the
+  WM (not a window, so it does not consume a `WM_MAX_WINDOWS` slot).  It is
+  styled like the netmenu popover: a borderless `theme.bg` surface whose
+  first row is the dim `Applications` caption, `theme.panel_alt` hover rows
+  and a rounded Power tile.  It lists every self-contained GUI app in the
+  pack -- Terminal, Files, Web, Gallery, Chat, Clock, Text editor, Colors,
+  Mines, Cards, Disks, Tasks, Settings and Date & Time -- with a coloured
+  letter tile and a hover highlight, shrinks its row height to fit short
+  panels, and closes on an outside press.  The last row, Power, opens a
+  submenu with Reboot and Power off; both spawn the privileged kernel
+  command through `SYS_SPAWN_KCMD` with no tty.  The menu floats above every
+  window and is redrawn with the brightness OSD overlay.  The bar notice and
+  the right-aligned status never draw left of `WM_BAR_LEFT_END`
+  (`wm_abi.h`).
+  The right status cluster is a single button, not one per label.
+  `draw_bar()` records the rectangle from the leftmost temperature/clock item
+  through the rightmost AC/battery icon, paints one rounded hover pill behind
+  the whole cluster, and only that rectangle is clickable; the empty bar
+  between the start button and the cluster does nothing.  Both bar buttons
+  share the same `BAR_BTN_Y`/`BAR_BTN_H` geometry and rounded style, so their
+  pills stop one pixel above the rainbow separator; both turn selection-blue
+  while their panel is open.  A click anywhere in the cluster opens the
   control panel (whose Date & Time section has the editor; the start menu's
   Clock entry opens the analog clock).
   The rightmost bar item is the AC/battery status icon: the Adwaita
   `ac-adapter` symbol while the adapter is online and the `battery` outline
-  with our own level fill inside on battery.  Hovering it paints
-  a percentage tooltip below the bar, above every window; clicking it opens
-  the control panel.  To its left is the network status icon: the Adwaita
+  with our own level fill inside on battery.  To its left is the network
+  status icon: the Adwaita
   `network-wired` symbol for a wired netdev, `network-wireless-signal-*` for
   a WiFi link (by RSSI), the `phone` symbol for RNDIS tethering, and
   `network-wired-disconnected` in red otherwise (`network-wireless-offline`
   when a WiFi card is present but not associated).  The WM polls
   `SYS_NET_INFO` (and
   `SYS_WIFI_STATUS` only while WiFi is active) at 1 Hz.  The whole right
-  status area is one click target: the temperature, clock, network and
-  AC/battery items and the gaps between them toggle one
-  `/ramfs/bin/netmenu` control popover, anchored flush against the bottom of
-  the top bar and the right screen edge (`u_wm_set_geom`).  It opens
+  status cluster toggles one `/ramfs/bin/netmenu` control popover, anchored
+  flush against the bottom of the top bar and the right screen edge
+  (`u_wm_set_geom`).  It opens
   collapsed: the battery/clock summary and
   the Quick settings pills are visible, while the network, power-mode and
   date/time settings are hidden until their pill is clicked.  A pill toggles
@@ -558,7 +564,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   window starts its content one title bar below the origin; a popover uses
   the origin directly).  An outside press dismisses the
   popover and then continues with the normal click handling; a second click
-  on a status target toggles it.
+  on the status cluster toggles it.
   The start menu entries spawn the same pack binaries (`Chat` ->
   `/ramfs/bin/chat`, `Tasks` -> `/ramfs/bin/process`, `Disks` ->
   `/ramfs/bin/disks`, ...).  When the full date/time would cross
@@ -915,7 +921,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   failure.  Every receive/send goes through `netdev_rx_frame()`/
   `netdev_tx_frame()`, which keep the 32-bit frame byte counters behind
   `SYS_NET_INFO.rx_bytes/tx_bytes` (the `process` monitor's network graph).
-  The top-bar status area opens `ucmd_netmenu.c`, the control
+  The top-bar status cluster opens `ucmd_netmenu.c`, the control
   panel.  It lists every present driver through `SYS_NET_DEVLIST` (111),
   selects one
   through `SYS_NET_SELECT` (112) and runs DHCP; the same popover lists scanned
@@ -1179,7 +1185,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   overrides with resize arrows on the resize band and while
   resizing, the move cross during a title-bar drag
   (once it moved), and a hand over the start button, the start menu and the
-  status area.  ngui
+  status cluster.  ngui
   resets `ui->cursor` to the arrow for every redrawn frame (begin returned
   1), `ngui_text_input` asks for the I-beam (not-allowed when disabled),
   apps use `ngui_cursor_rect()`/`ngui_set_cursor()`, and `ngui_end_ex()`
@@ -1377,8 +1383,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   Tcase-max = 85.2 °C, so `sensors` prints the raw delta and the 90/100/125 °C
   scales as well as the top bar's bare `43C` before the clock and, on
   ThinkPads and the HP Chromebook, the AC/battery icon at the far right (a
-  plug while on AC, a level-filled battery on battery, with a percentage
-  tooltip below it on hover) and `cpuinfo`'s value plus EIST state.
+  plug while on AC, a level-filled battery on battery) and `cpuinfo`'s value
+  plus EIST state.
   AMD family 15h models below `0x60` (Bulldozer/Piledriver, the FX-6350)
   read Tctl from `D18F3xA4` at PCI `0:18.3`: `raw = val >> 21`, `raw * 125`
   m°C, minus 49 °C when bits 17:16 are both set, TjMax 70 °C.  The probe
