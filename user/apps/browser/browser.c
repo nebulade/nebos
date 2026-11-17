@@ -11800,6 +11800,7 @@ static void draw_suggest(struct ngui_rect page)
 	sug_rect = r;
 	if (ui.inside && ngui_rect_contains(&r, ui.mouse_x, ui.mouse_y)) {
 		hover = (ui.mouse_y - r.y - 1) / SUG_ROW_H;
+		ngui_set_cursor(&ui, CURSOR_POINTER);
 	}
 	ngui_fill_rect(&ui, r, ui.theme.border);
 	for (i = 0; i < rows; i++) {
