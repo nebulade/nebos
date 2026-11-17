@@ -1103,9 +1103,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   (decoding RGB565 or BGR from the saved background); a shape change
   presents the union of the old and new rectangles at once.  Intel
   Ironlake and Radeon copy the image into their 64x64 ARGB planes (Intel's
-  CURPOS takes sign-magnitude negatives; Radeon clamps the position at 0
-  and skips the hidden part with `HORZ_VERT_OFF` and a `CUR_OFFSET` shifted
-  by 256 bytes per row, like Linux's legacy path); Cirrus thresholds alpha
+  CURPOS takes sign-magnitude negatives; the Intel cursor gamma enable
+  follows the matching primary plane's `DSPxCNTR` gamma enable, because the
+  display palette sits after the plane blender and forcing cursor gamma on
+  in a VBE mode whose primary bypasses it sends only the cursor through the
+  palette and gives its antialiased edges a bright halo; Radeon clamps the
+  position at 0 and skips the hidden part with `HORZ_VERT_OFF` and a
+  `CUR_OFFSET` shifted by 256 bytes per row, like Linux's legacy path);
+  Cirrus thresholds alpha
   at 50% into its AND/XOR planes (white/black by luminance) and clamps the
   position at 0.  An image upload never runs from IRQ12, which only moves.
   Animated shapes advance from `mouse_poll_update()`.  Scroll from every backend accumulates in
