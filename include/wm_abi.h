@@ -8,55 +8,10 @@
 
 /* Shared chrome layout (the WM draws it, the kernel only stores geometry). */
 #define WM_BAR_H   30
-#define WM_BTN_X   132
-#define WM_BTN_Y   5
-#define WM_BTN_W   56
-#define WM_BTN_H   20
-/* The other top-bar buttons follow the terminal button. */
-#define WM_BTN_GAP     6
-#define WM_BTN_CLOCK_X (WM_BTN_X + WM_BTN_W + WM_BTN_GAP)
-#define WM_BTN_CLOCK_Y WM_BTN_Y
-#define WM_BTN_CLOCK_W 64
-#define WM_BTN_CLOCK_H WM_BTN_H
-#define WM_BTN_COLORS_X (WM_BTN_CLOCK_X + WM_BTN_CLOCK_W + WM_BTN_GAP)
-#define WM_BTN_COLORS_Y WM_BTN_Y
-#define WM_BTN_COLORS_W 72
-#define WM_BTN_COLORS_H WM_BTN_H
-#define WM_BTN_FILES_X (WM_BTN_COLORS_X + WM_BTN_COLORS_W + WM_BTN_GAP)
-#define WM_BTN_FILES_Y WM_BTN_Y
-#define WM_BTN_FILES_W 64
-#define WM_BTN_FILES_H WM_BTN_H
-#define WM_BTN_MINES_X (WM_BTN_FILES_X + WM_BTN_FILES_W + WM_BTN_GAP)
-#define WM_BTN_MINES_Y WM_BTN_Y
-#define WM_BTN_MINES_W 56
-#define WM_BTN_MINES_H WM_BTN_H
-#define WM_BTN_WEB_X (WM_BTN_MINES_X + WM_BTN_MINES_W + WM_BTN_GAP)
-#define WM_BTN_WEB_Y WM_BTN_Y
-#define WM_BTN_WEB_W 56
-#define WM_BTN_WEB_H WM_BTN_H
-#define WM_BTN_CARDS_X (WM_BTN_WEB_X + WM_BTN_WEB_W + WM_BTN_GAP)
-#define WM_BTN_CARDS_Y WM_BTN_Y
-#define WM_BTN_CARDS_W 56
-#define WM_BTN_CARDS_H WM_BTN_H
-#define WM_BTN_GALLERY_X (WM_BTN_CARDS_X + WM_BTN_CARDS_W + WM_BTN_GAP)
-#define WM_BTN_GALLERY_Y WM_BTN_Y
-#define WM_BTN_GALLERY_W 72
-#define WM_BTN_GALLERY_H WM_BTN_H
-#define WM_BTN_CHAT_X (WM_BTN_GALLERY_X + WM_BTN_GALLERY_W + WM_BTN_GAP)
-#define WM_BTN_CHAT_Y WM_BTN_Y
-#define WM_BTN_CHAT_W 56
-#define WM_BTN_CHAT_H WM_BTN_H
-#define WM_BTN_DISKS_X (WM_BTN_CHAT_X + WM_BTN_CHAT_W + WM_BTN_GAP)
-#define WM_BTN_DISKS_Y WM_BTN_Y
-#define WM_BTN_DISKS_W 64
-#define WM_BTN_DISKS_H WM_BTN_H
-#define WM_BTN_PROCESS_X (WM_BTN_DISKS_X + WM_BTN_DISKS_W + WM_BTN_GAP)
-#define WM_BTN_PROCESS_Y WM_BTN_Y
-#define WM_BTN_PROCESS_W 56
-#define WM_BTN_PROCESS_H WM_BTN_H
-/* Right edge of the launcher buttons: the notice text and the right-aligned
- * status (clock, sensors, power) never draw left of it. */
-#define WM_BTN_END_X (WM_BTN_PROCESS_X + WM_BTN_PROCESS_W)
+/* The WM's start button is the NebOS banner at the top left; it opens the
+ * start menu.  The bar notice and the right-aligned status area (clock,
+ * sensors, network, power) never draw left of this edge. */
+#define WM_BAR_LEFT_END 160
 #define WM_TITLE_H 22
 #define WM_CLOSE_W 16
 /* No visible frame: the title bar and content start at the window origin. */

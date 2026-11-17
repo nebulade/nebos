@@ -503,9 +503,23 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   window behind it.  While dragged or resized the WM owns the pointer
   (`SYS_WM_MOUSE_CAPTURE`), so canvas clients see no held button and cannot
   start a scrollbar drag.  The kernel hit-test uses the same order.
+  The NebOS banner in the top-left corner is the start button.  Clicking it
+  opens the WM's Windows-like start menu, a flat overlay panel drawn by the
+  WM (not a window, so it does not consume a `WM_MAX_WINDOWS` slot).  It
+  lists every self-contained GUI app in the pack -- Terminal, Files, Web,
+  Gallery, Chat, Clock, Text editor, Colors, Mines, Cards, Disks, Tasks,
+  Settings and Date & Time -- with a coloured letter tile and a hover
+  highlight, shrinks its row height to fit short panels, and closes on an
+  outside press.  The last row, Power, opens a submenu with Reboot and Power
+  off; both spawn the privileged kernel command through `SYS_SPAWN_KCMD`
+  with no tty.  The menu
+  floats above every window and is redrawn with the bar tooltip and OSD
+  overlays.  The bar notice and the right-aligned status never draw left of
+  `WM_BAR_LEFT_END` (`wm_abi.h`).
   The right-aligned date/time text is itself a click target: `draw_bar()`
   records its rectangle, the pointer highlights it, and a click opens the
-  control panel (the `Clock` launcher still opens the analog clock).
+  control panel (whose Date & Time section has the editor; the start menu's
+  Clock entry opens the analog clock).
   The rightmost bar item is the AC/battery status icon: the Adwaita
   `ac-adapter` symbol while the adapter is online and the `battery` outline
   with our own level fill inside on battery.  Hovering it paints
@@ -536,12 +550,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   the origin directly).  An outside press dismisses the
   popover and then continues with the normal click handling; a second click
   on a status target toggles it.
-  `Chat` spawns `/ramfs/bin/chat`, `Tasks` spawns `/ramfs/bin/process` (the
-  task manager) and the last launcher, `Disks`, spawns `/ramfs/bin/disks`
-  (the storage manager); `WM_BTN_END_X` (`wm_abi.h`) is the launchers' right
-  edge, and the bar notice and the right-aligned status never draw left of
-  it.  When the full date/time would cross that edge, the clock falls back to
-  `MM-DD HH:MM` and is hidden if even that does not fit.
+  The start menu entries spawn the same pack binaries (`Chat` ->
+  `/ramfs/bin/chat`, `Tasks` -> `/ramfs/bin/process`, `Disks` ->
+  `/ramfs/bin/disks`, ...).  When the full date/time would cross
+  `WM_BAR_LEFT_END`, the clock falls back to `MM-DD HH:MM` and is hidden if
+  even that does not fit.
   `terminal.c` keeps the privileged kernel command
   registry for the ring-3 terminal (`SYS_SPAWN_KCMD` / `term_kcmd_spawn`),
   but the kernel terminal entry/shell and the cell-window ABI are gone.
@@ -701,10 +714,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   sees the right century.  `SYS_RTC_GET`/`SYS_RTC_SET` (104/105)
   expose the full `struct sys_datetime`; `SYS_RTC_HMS`/`SYS_RTC_DATETIME`
   (56/69) stay the small read-only views.  The WM top-bar date/time is a
-  click target that spawns `/ramfs/bin/settime`, whose "Sync NTP" button
-  fetches UTC through `SYS_NTP_SYNC` and writes it with `SYS_RTC_SET`; the
-  `date` command prints the classic `date` line and a small `+FORMAT`
-  subset.
+  click target that opens the control panel's inline Date & Time editor; the
+  start menu's Date & Time entry spawns `/ramfs/bin/settime`, whose "Sync
+  NTP" button fetches UTC through `SYS_NTP_SYNC` and writes it with
+  `SYS_RTC_SET`; the `date` command prints the classic `date` line and a
+  small `+FORMAT` subset.
 - **Fonts**: `ufont.c/h`, `ufont_ttf.c`, `ufont_draw.c`, `ufont_file.c` — a
   fixed-point (26.6, no FPU) TrueType parser and antialiased rasterizer for
   ring-3 text.  The byte/Latin-1 path remains the default; cmap format 4 and
@@ -801,7 +815,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `kernel-dev`); use `net-install` for that.  `target=auto` picks the only
   non-USB NebOS disk.
 - **Storage manager / mount policies**: `ucmd_disks.c` (`disks`, the
-  top-bar `Disks` launcher and the `Disks` button in the `files` toolbar) is the ngui view of storage; the
+  start menu's `Disks` entry and the `Disks` button in the `files` toolbar) is the ngui view of storage; the
   `storage` command stays the text view.  It lists the present block
   devices (empty IDE/eMMC slots are hidden), reads sector 0 and each
   partition's first sector with `SYS_BLK_READ` (119, one 512-byte sector,
@@ -1155,7 +1169,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `CURSOR_DEFAULT`; a WM restart clears the override.  The ring-3 WM
   overrides with resize arrows on the resize band and while
   resizing, the move cross during a title-bar drag
-  (once it moved), and a hand over launchers and the status area.  ngui
+  (once it moved), and a hand over the start button, the start menu and the
+  status area.  ngui
   resets `ui->cursor` to the arrow for every redrawn frame (begin returned
   1), `ngui_text_input` asks for the I-beam (not-allowed when disabled),
   apps use `ngui_cursor_rect()`/`ngui_set_cursor()`, and `ngui_end_ex()`
@@ -1503,7 +1518,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   pauses the follow), colours `vfs:`/`blk:`/`[boot]` lines, and closes with
   Esc or the title-bar X.
 - **Process monitor**: `ucmd_process.c` — the graphical task manager (`process`
-  or the top bar's `Tasks` button), the ngui counterpart of `top`.  It
+  or the start menu's `Tasks` entry), the ngui counterpart of `top`.  It
   samples once per second and keeps 60 s
   histories of CPU busy (summed `SYS_SCHEDINFO` idle ticks over all CPUs),
   physical memory in use (`SYS_MEMINFO`) and NIC throughput (the 32-bit frame
@@ -1978,8 +1993,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   loads FAT ELFs through `kmalloc` now (the old 16 KB `fat_load_buf` is gone)
   and wraps the load in `sys_fs_enter/exit`,
   since the floppy needs IRQ 6.
-- **Chat client**: `ucmd_chat.c` (`chat [config-path]`, top-bar `Chat`
-  button) is a native Cloudron Chat client on ngui: channel/DM sidebar with
+- **Chat client**: `ucmd_chat.c` (`chat [config-path]`, start menu `Chat`
+  entry) is a native Cloudron Chat client on ngui: channel/DM sidebar with
   unread badges, presence dots and previews; a timeline with circular
   profile-picture avatars (initials until the picture loads, or when there is
   none), author grouping, UTC times, day headers, reply snippets, inline
