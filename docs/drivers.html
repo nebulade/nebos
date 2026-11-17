@@ -275,7 +275,9 @@
 			<figcaption>
 				<strong>Companions are not optional.</strong> EHCI is scanned first
 				so its port resets can hand non-high-speed devices back to a
-				companion. There is no transaction translator: a low/full-speed
+				companion: a K line state before the reset, or no port-enable
+				after it (whatever the line state reads), means the device is
+				not high-speed. There is no transaction translator: a low/full-speed
 				device behind a high-speed hub is invisible to EHCI.
 			</figcaption>
 		</figure>

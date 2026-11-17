@@ -2306,7 +2306,13 @@ briefly reporting disconnected.
   not used.  Polling only (no IRQs).  Ports are claimed from the companions
   with CONFIGFLAG; `port_reset` holds PORT_RESET for 50 ms, then clears it
   (QEMU and hardware complete the reset on that write), waits for PED and
-  sets PORT_OWNER for a non-high-speed device.  `ehci.c` supports up to four
+  sets PORT_OWNER for a non-high-speed device: a K line state before the
+  reset (low speed), or no PED after it whatever the line state (EHCI 4.2.2;
+  the ION's MCP79 reads SE0 there for a full-speed receiver, which used to
+  loop through controller resets that also stole the companions' ports).
+  Handed-off ports are remembered (`cc_ports`) so a later scan does not take
+  them back; the stuck-reset controller-reset retry is only for controllers
+  without companions (HCSPARAMS N_CC 0).  `ehci.c` supports up to four
   PCI instances.  The async schedule is enabled only while a control/bulk
   transfer or an armed interrupt endpoint needs it (`ehci_sched_get/put`);
   with nothing attached the controller stops fetching QHs and qTDs, which
