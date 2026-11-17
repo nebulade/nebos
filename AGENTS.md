@@ -1581,7 +1581,26 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   sets `--ifm-col-width`, `.col[class*=col--]` uses it).  The flex shorthand
   and `flex-basis` map a definite basis onto the item width, and flex items
   are clamped by `min-width`/`max-width` (a capped growing item leaves its
-  space to the others).
+  space to the others).  A single-line flex row takes its container's
+  definite height (`lay.cb_h`), and `align-items: stretch` items without a
+  height grow to the line (`flex_stretch_h[]`, set by the measure pass:
+  before the item is laid out when the height is definite, else once the
+  line is known); `align-items` parses `flex-start`/`start`/`baseline` as 3,
+  separate from stretch (0).  `flex-direction: column` is
+  `layout_flex_column()`: items stack with the gap, `justify-content`
+  shares out the free height of the container's measured box in the draw
+  pass, and `start`/`center`/`end` items shrink to their content width (a
+  login form's button, a centred logo).  Absolute/fixed children of a flex
+  container are out of flow (`layout_out_of_flow()`, shared with block
+  layout), not items.  `justify-content: space-*` makes a row of even two
+  plain inline items.  A box placed by `bottom` without a height uses its
+  measured height, and a fixed box without `left`/`right` keeps its static
+  x.  The page has no gutter of its own: layout spans
+  `[page.x, page.x + page.w - 12)` (the 12 px are the scrollbar) from
+  `page.y`, and `body` has the UA 8 px margin, so `body { margin: 0 }`
+  starts at the canvas edge.  Every new box context resets `line_left` with
+  `line_x`; a stale one made `flush_line()` emit an empty line and pushed
+  later flex items, grid columns and table cells down 2 px.
   `@font-face` loads one regular TTF per family from a local path or HTTP URL
   (the browser fetches remote faces before layout).  The compatibility
   ladder is `testdata/browser/compat/`
@@ -1794,7 +1813,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   (PKCE; `queueMicrotask` uses the engine's Promise captured at startup,
   because core-js swaps in a Promise polyfill that schedules through
   `queueMicrotask`, and `PromiseRejectionEvent` exists so it keeps the
-  native one), inert `MutationObserver`/`ResizeObserver`, an
+  native one), `NodeFilter` and `document.createNodeIterator` (a document-
+  order snapshot that skips nodes removed meanwhile; DOMPurify), real
+  accessors on the shared node prototype for `nodeName`/`nodeType`/
+  `parentNode`/`nextSibling`/`childNodes`/`attributes` and the
+  `cloneNode`/`remove`/`removeAttributeNode` methods (DOMPurify reads them
+  with `getOwnPropertyDescriptor(Node.prototype, ...)`; a wrapper's own
+  lookup still reaches the C hook first), inert `MutationObserver`/
+  `ResizeObserver`, an
   `IntersectionObserver` that reports every observed target visible once
   (batched into one timer, capped at 400 per page; `IntersectionObserverEntry`
   exists so the common polyfill keeps it), Custom Elements
@@ -2768,8 +2794,12 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     small RX ring and stall TLS handshakes into a 10 s timeout; use e1000.
     `DOMParser` and `document.implementation.createHTMLDocument` return an
     inert detached document (its nodes live in the page arena; markup goes
-    through the innerHTML fragment parser, head elements included), which is
-    enough for jQuery's probe and parseHTML but not a separate XML parser.
+    through the innerHTML fragment parser, split at `<head>`/`<body>`),
+    which is enough for jQuery's probe, parseHTML and DOMPurify but not a
+    separate XML parser.  The page document's `getElementsByTagName`/
+    `querySelector(All)`/`getElementsByClassName`/`getElementById` called on
+    an inert document (`.call(parsed, "body")`) answer for that document:
+    DOMPurify used to get the page's real `<body>` and empty it.
     Also missing: `defer`/`async` ordering,
     `document.implementation.createDocument`, canvas/2D contexts, user-state
     pseudo-classes (`:hover`, `:focus`, ...), `:nth-child(... of S)` and

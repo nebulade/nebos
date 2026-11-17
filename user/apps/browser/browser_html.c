@@ -5767,6 +5767,11 @@ static void parse_decls(struct br_doc *d, const char *s,
 				 contains_ci_len(s + vstart, vend - vstart,
 						 "end"))
 				a = 3;
+			else if (contains_ci_len(s + vstart, vend - vstart,
+						 "start") ||
+				 contains_ci_len(s + vstart, vend - vstart,
+						 "baseline"))
+				a = 4;
 			decl_add(out, nout, PROP_ALIGN_SELF, a, important);
 		} else if (str_eq(prop, "align-items")) {
 			int a = 0;
@@ -5778,6 +5783,11 @@ static void parse_decls(struct br_doc *d, const char *s,
 				 contains_ci_len(s + vstart, vend - vstart,
 						 "end"))
 				a = 2;
+			else if (contains_ci_len(s + vstart, vend - vstart,
+						 "start") ||
+				 contains_ci_len(s + vstart, vend - vstart,
+						 "baseline"))
+				a = 3;          /* not stretched */
 			decl_add(out, nout, PROP_ALIGN_ITEMS, a, important);
 		} else if (str_eq(prop, "position")) {
 			int p = 0;
@@ -9071,7 +9081,9 @@ void br_style_for(struct br_doc *d, unsigned int node,
 		out->display = BR_DISPLAY_NONE;
 		break;
 	case BR_TAG_BODY:
-		out->mt = out->mb = out->ml = out->mr = 4;
+		/* The UA default: the page itself has no gutter, so a site's
+		 * `body { margin: 0 }` really starts at the canvas edge. */
+		out->mt = out->mb = out->ml = out->mr = 8;
 		break;
 	case BR_TAG_P:
 		out->mt = out->mb = 8;

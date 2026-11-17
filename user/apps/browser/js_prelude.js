@@ -972,6 +972,54 @@ function domClass(name, test) {
 	return C;
 }
 function tag(t) { return function (o) { return o.nodeType === 1 && o.tagName === t; }; }
+
+/* Real accessors and methods on the shared prototype for the members the
+ * C hook answers.  A wrapper's own lookup reaches the hook first, so these
+ * only serve code that takes them from the prototype, like DOMPurify's
+ * clobbering-safe `getOwnPropertyDescriptor(Node.prototype, "nodeName")
+ * .get.call(node)`; without them it read every node as null and treated
+ * the whole tree as detached.  `busy` stops the recursion when the hook
+ * does not know the name (or `this` is not a wrapper). */
+(function () {
+	var busy = false;
+
+	function own(name) {
+		return Object.getOwnPropertyDescriptor(nodeproto, name);
+	}
+	["nodeName", "nodeType", "parentNode", "nextSibling", "childNodes",
+	 "attributes"].forEach(function (name) {
+		if (own(name)) return;
+		Object.defineProperty(nodeproto, name, {
+			configurable: true, enumerable: false,
+			get: function () {
+				if (busy) return undefined;
+				busy = true;
+				try { return this[name]; } finally { busy = false; }
+			},
+			set: function (v) {
+				if (busy) return;
+				busy = true;
+				try { this[name] = v; } finally { busy = false; }
+			}
+		});
+	});
+	["cloneNode", "remove", "removeAttributeNode"].forEach(function (name) {
+		if (own(name)) return;
+		Object.defineProperty(nodeproto, name, {
+			configurable: true, enumerable: false, writable: true,
+			value: function () {
+				var f;
+
+				if (busy) return undefined;
+				busy = true;
+				try { f = this[name]; } finally { busy = false; }
+				if (typeof f !== "function" || f === nodeproto[name])
+					return undefined;
+				return f.apply(this, arguments);
+			}
+		});
+	});
+})();
 domClass("EventTarget", function (o) { return true; });
 domClass("Node", function (o) { return true; });
 domClass("Element", function (o) { return o.nodeType === 1; });
@@ -1284,6 +1332,59 @@ doc.createRange = function () {
 	};
 };
 doc.createTreeWalker = undefined;
+
+/* NodeIterator over a snapshot of the subtree in document order.  A node
+ * removed from the root meanwhile is skipped, and the children a sanitizer
+ * hoists out of a removed element are still visited, which is what
+ * DOMPurify (the Cloudron dashboard's markdown) relies on. */
+def("NodeFilter", {
+	FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3,
+	SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 0x1, SHOW_ATTRIBUTE: 0x2,
+	SHOW_TEXT: 0x4, SHOW_CDATA_SECTION: 0x8,
+	SHOW_PROCESSING_INSTRUCTION: 0x40, SHOW_COMMENT: 0x80,
+	SHOW_DOCUMENT: 0x100, SHOW_DOCUMENT_TYPE: 0x200,
+	SHOW_DOCUMENT_FRAGMENT: 0x400
+});
+doc.createNodeIterator = function (root, what, filter) {
+	var list = [], stack = [root], i = -1, n, c, kids;
+
+	what = what === undefined ? 0xFFFFFFFF : what >>> 0;
+	while (stack.length) {
+		n = stack.pop();
+		list.push(n);
+		kids = [];
+		for (c = n.firstChild; c; c = c.nextSibling) kids.push(c);
+		while (kids.length) stack.push(kids.pop());
+	}
+	function shown(x) {
+		var t = x.nodeType || 1, r;
+
+		if (t > 32 || !(what & (1 << (t - 1)))) return false;
+		if (!filter) return true;
+		r = typeof filter === "function" ? filter(x) : filter.acceptNode(x);
+		return r === 1;
+	}
+	function inside(x) { return x === root || root.contains(x); }
+	return {
+		root: root, whatToShow: what, filter: filter || null,
+		referenceNode: root, pointerBeforeReferenceNode: true,
+		nextNode: function () {
+			while (++i < list.length)
+				if (inside(list[i]) && shown(list[i]))
+					return (this.referenceNode = list[i]);
+			i = list.length;
+			return null;
+		},
+		previousNode: function () {
+			while (--i >= 0)
+				if (inside(list[i]) && shown(list[i]))
+					return (this.referenceNode = list[i]);
+			i = -1;
+			return null;
+		},
+		detach: function () {}
+	};
+};
 doc.hasFocus = function () { return true; };
 doc.getElementsByName = function (n) {
 	return doc.querySelectorAll("[name=\"" + String(n).replace(/"/g, "\\\"") + "\"]");
@@ -1315,6 +1416,7 @@ function nbInertDocument(title) {
 		head.appendChild(t);
 	}
 	d = {
+		__nbInert: true,
 		nodeType: 9, nodeName: "#document", documentElement: html,
 		head: head, body: body, readyState: "complete",
 		compatMode: "CSS1Compat", characterSet: "UTF-8",
@@ -1349,19 +1451,43 @@ function nbInertDocument(title) {
 		} });
 	return d;
 }
+/* The page document's lookups called on an inert document
+ * (`document.getElementsByTagName.call(parsed, "body")`, as DOMPurify does)
+ * answer for that document: searching the page instead handed DOMPurify the
+ * real <body> to sanitize, and it emptied the page. */
+["getElementsByTagName", "getElementsByClassName", "querySelector",
+ "querySelectorAll", "getElementById"].forEach(function (m) {
+	var f = doc[m];
+
+	if (typeof f !== "function") return;
+	doc[m] = function () {
+		if (this && this !== doc && this.__nbInert)
+			return this[m].apply(this, arguments);
+		return f.apply(doc, arguments);
+	};
+});
 doc.implementation = {
 	hasFeature: function () { return true; },
 	createHTMLDocument: function (title) { return nbInertDocument(title); }
 };
 /* DOMParser on the same inert document: the markup goes through the
- * innerHTML fragment parser into the detached body (head elements included,
- * as an approximation). */
+ * innerHTML fragment parser.  A whole document is split at its <head> and
+ * <body>, so the parsed body holds the body's children and not a nested
+ * copy of the <html>/<head>/<body> elements. */
 if (!g.DOMParser) {
 	g.DOMParser = function DOMParser() {};
 	g.DOMParser.prototype.parseFromString = function (str) {
-		var d = nbInertDocument();
+		var d = nbInertDocument(), s = String(str), m;
 
-		d.body.innerHTML = String(str);
+		s = s.replace(/<!doctype[^>]*>/i, "");
+		m = /<head(\s[^>]*)?>([\s\S]*?)<\/head>/i.exec(s);
+		if (m) {
+			d.head.innerHTML = m[2];
+			s = s.slice(0, m.index) + s.slice(m.index + m[0].length);
+		}
+		m = /<body(\s[^>]*)?>([\s\S]*?)(<\/body>|$)/i.exec(s);
+		s = m ? m[2] : s.replace(/<\/?html(\s[^>]*)?>/gi, "");
+		d.body.innerHTML = s;
 		return d;
 	};
 }

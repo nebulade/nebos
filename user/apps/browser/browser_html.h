@@ -150,7 +150,7 @@ struct br_style {
 	unsigned char flex_col;     /* flex-direction: column */
 	unsigned char flex_wrap;    /* flex-wrap: wrap */
 	unsigned char justify;      /* 0 start, 1 center, 2 end, 3 between, 4 around */
-	unsigned char align_items;  /* 0 start/stretch, 1 center, 2 end */
+	unsigned char align_items;  /* 0 stretch, 1 center, 2 end, 3 start */
 	unsigned char align_self;   /* 0 auto, else align_items + 1 */
 	unsigned char grid_ncols;   /* 1 or 2 supported */
 	unsigned char grid_gap;     /* px */
