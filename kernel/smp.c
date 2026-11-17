@@ -104,10 +104,6 @@ void smp_init(void)
 		return;
 
 	lapic_set_base(acpi_lapic_base());
-	paging_map_mmio(acpi_lapic_base(), 0x1000);
-	/* The 4 MB MMIO page could share a PDE with the framebuffer; restore
-	 * the LFB's WC/PCD choice if so. */
-	paging_lfb_refresh();
 	if (!lapic_init_bsp()) {
 		serial_puts(SERIAL_COM1, "smp: BSP LAPIC init failed\n");
 		return;

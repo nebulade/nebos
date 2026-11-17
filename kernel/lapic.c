@@ -1,6 +1,7 @@
 /* Local APIC driver.  The MMIO window must already be mapped by smp.c. */
 
 #include "lapic.h"
+#include "paging.h"
 #include "timer.h"
 
 #define LAPIC_ID        0x020
@@ -49,7 +50,7 @@ static inline void wrmsr(unsigned int msr, unsigned long long value)
 void lapic_set_base(unsigned int base)
 {
 	lapic_phys = base;
-	lapic_mmio = (volatile unsigned int *)base;
+	lapic_mmio = ioremap(base, 0x1000, IOREMAP_MMIO);
 }
 
 unsigned int lapic_base(void)

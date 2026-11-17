@@ -25,6 +25,8 @@ unsigned int nvidia_chipset(void);
 /* BAR0 register aperture / BAR1 VRAM window / BAR3 VBE window bases
  * (0 = absent) and their probed sizes. */
 unsigned int nvidia_bar0(void);
+/* Kernel mapping of BAR0 (the register aperture), 0 when absent. */
+unsigned int nvidia_regs(void);
 unsigned int nvidia_bar1(void);
 unsigned int nvidia_bar1_size(void);
 unsigned int nvidia_bar3(void);
@@ -40,7 +42,8 @@ unsigned int nvidia_vram_size(void);
  * therefore much faster to write than the PCIe aperture.  Locates the
  * framebuffer in the stolen VRAM by writing a marker through the LFB and
  * scanning the (now cacheably mapped) VRAM at page granularity.  Returns the
- * framebuffer's address in the stolen VRAM, or 0 when not applicable. */
+ * kernel (ioremap) address of the framebuffer in the stolen VRAM, or 0 when
+ * not applicable. */
 unsigned int nvidia_lfb_in_vram(void);
 
 #endif

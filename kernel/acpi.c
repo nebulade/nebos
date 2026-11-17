@@ -1,8 +1,8 @@
 /* Minimal ACPI RSDP/RSDT/XSDT/MADT parser.  See acpi.h.
  *
- * ACPI tables are usually below the 128 MB identity map, but on larger
- * machines they can sit above it; every table page is mapped through
- * paging_map_ram() before it is read.  Anything malformed or unsupported is
+ * ACPI tables are usually in lowmem, but on larger machines they sit above
+ * it; every table is reached through ioremap() (the identity address in
+ * lowmem, the kernel window otherwise).  Anything malformed or unsupported is
  * treated as "no SMP", never as a fatal error.
  */
 
@@ -51,9 +51,10 @@ static int acpi_ok;
  * when the firmware points at a real CMOS register. */
 static unsigned int rtc_century_reg;
 
-static void *phys_ptr(unsigned int addr)
+/* Kernel address of a firmware table range (write-back RAM mapping). */
+static void *table_ptr(unsigned int addr, unsigned int len)
 {
-	return (void *)addr;
+	return ioremap(addr, len, IOREMAP_RAM);
 }
 
 static int range_ok(unsigned int addr, unsigned int len)
@@ -63,21 +64,6 @@ static int range_ok(unsigned int addr, unsigned int len)
 	return addr + len >= addr;
 }
 
-/* Map every 4 MB page touched by [addr, addr+len). */
-static void map_table(unsigned int addr, unsigned int len)
-{
-	unsigned int p = addr & 0xFFC00000u;
-	unsigned int last = (addr + len - 1u) & 0xFFC00000u;
-
-	for (;;) {
-		paging_map_ram(p, 0x400000u);
-		if (p >= last)
-			break;
-		if (p > 0xFFC00000u - 0x400000u)
-			break;
-		p += 0x400000u;
-	}
-}
 
 static int sum_ok(const unsigned char *p, unsigned int len)
 {
@@ -114,14 +100,13 @@ static const struct acpi_rsdp *find_rsdp(void)
 	unsigned int given = bootinfo_rsdp();
 
 	/* The UEFI loader passes the RSDP address from the system table.  UEFI
-	 * places ACPI tables outside the 128 MB identity map often enough that
-	 * the scan below would never see them, so map the page first. */
+	 * places ACPI tables outside lowmem often enough that the scan below
+	 * would never see them, so map it first (4 KB covers the largest
+	 * length rsdp_valid() accepts). */
 	if (given && given < 0xFFF00000u) {
-		const struct acpi_rsdp *r;
+		const struct acpi_rsdp *r = table_ptr(given, 0x1000);
 
-		paging_map_ram(given & 0xFFC00000u, 0x800000u);
-		r = (const struct acpi_rsdp *)given;
-		if (rsdp_valid(r)) {
+		if (r && rsdp_valid(r)) {
 			serial_puts(SERIAL_COM1, "acpi: EFI RSDP at ");
 			serial_puthex(SERIAL_COM1, given);
 			serial_puts(SERIAL_COM1, "\n");
@@ -169,13 +154,15 @@ static const struct acpi_sdt *find_madt(const struct acpi_rsdp *rsdp)
 	}
 	if (!addr || !range_ok(addr, sizeof(struct acpi_sdt)))
 		return 0;
-	map_table(addr, sizeof(struct acpi_sdt));
-	sdt = (const struct acpi_sdt *)phys_ptr(addr);
-	len = sdt->length;
-	if (len < sizeof(struct acpi_sdt) || len > 0x100000u)
+	sdt = table_ptr(addr, sizeof(struct acpi_sdt));
+	if (!sdt)
 		return 0;
-	map_table(addr, len);
-	if (!sum_ok((const unsigned char *)sdt, len))
+	len = sdt->length;
+	if (len < sizeof(struct acpi_sdt) || len > 0x100000u ||
+	    !range_ok(addr, len))
+		return 0;
+	sdt = table_ptr(addr, len);
+	if (!sdt || !sum_ok((const unsigned char *)sdt, len))
 		return 0;
 
 	for (i = sizeof(struct acpi_sdt); i + step <= len; i += step) {
@@ -194,13 +181,15 @@ static const struct acpi_sdt *find_madt(const struct acpi_rsdp *rsdp)
 		}
 		if (!taddr || !range_ok(taddr, sizeof(struct acpi_sdt)))
 			continue;
-		map_table(taddr, sizeof(struct acpi_sdt));
-		t = (const struct acpi_sdt *)phys_ptr(taddr);
-		tlen = t->length;
-		if (tlen < sizeof(struct acpi_sdt) || tlen > 0x100000u)
+		t = table_ptr(taddr, sizeof(struct acpi_sdt));
+		if (!t)
 			continue;
-		map_table(taddr, tlen);
-		if (!sum_ok((const unsigned char *)t, tlen))
+		tlen = t->length;
+		if (tlen < sizeof(struct acpi_sdt) || tlen > 0x100000u ||
+		    !range_ok(taddr, tlen))
+			continue;
+		t = table_ptr(taddr, tlen);
+		if (!t || !sum_ok((const unsigned char *)t, tlen))
 			continue;
 		if (t->signature[0] == 'F' && t->signature[1] == 'A' &&
 		    t->signature[2] == 'C' && t->signature[3] == 'P') {

@@ -13,6 +13,7 @@
  */
 
 #include "dbg.h"
+#include "paging.h"
 #include "serial.h"
 
 #define DBG_LINE_MAX 64
@@ -131,8 +132,18 @@ static int dbg_command(const char *line)
 			serial_puthex(SERIAL_COM1, addr);
 			serial_putc(SERIAL_COM1, ':');
 			for (i = 0; i < len; i++) {
+				volatile unsigned char *b;
+				void *km;
+
 				serial_putc(SERIAL_COM1, ' ');
-				dbg_putbyte(((volatile unsigned char *)addr)[i]);
+				b = paging_debug_map(addr + i, &km);
+				if (!b) {
+					serial_puts(SERIAL_COM1, "??");
+					continue;
+				}
+				dbg_putbyte(*b);
+				if (km)
+					kunmap(km);
 			}
 			serial_putc(SERIAL_COM1, '\n');
 		}
@@ -144,8 +155,17 @@ static int dbg_command(const char *line)
 		} else {
 			unsigned int addr = args[0];
 			unsigned int i;
-			for (i = 1; i < nargs; i++)
-				((volatile unsigned char *)addr)[i - 1] = (unsigned char)args[i];
+			for (i = 1; i < nargs; i++) {
+				void *km;
+				volatile unsigned char *b =
+					paging_debug_map(addr + i - 1, &km);
+
+				if (!b)
+					break;
+				*b = (unsigned char)args[i];
+				if (km)
+					kunmap(km);
+			}
 			serial_puts(SERIAL_COM1, "ok\n");
 		}
 		return 0;

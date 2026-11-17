@@ -89,22 +89,6 @@ static void copy_trim(char *dst, unsigned int size, const unsigned char *src)
 	dst[i] = '\0';
 }
 
-/* Map every 4 MB page touched by [addr, addr+len); SMBIOS tables can sit
- * above the 128 MB identity map on larger machines (same approach as
- * acpi.c). */
-static void map_range(unsigned int addr, unsigned int len)
-{
-	unsigned int p = addr & 0xFFC00000u;
-	unsigned int last = (addr + len - 1u) & 0xFFC00000u;
-
-	for (;;) {
-		paging_map_ram(p, 0x400000u);
-		if (p >= last || p > 0xFFC00000u - 0x400000u)
-			break;
-		p += 0x400000u;
-	}
-}
-
 /* The n-th (1-based) string that follows a formatted SMBIOS structure. */
 static const unsigned char *smbios_string(const unsigned char *p,
 					  const unsigned char *end,
@@ -163,8 +147,10 @@ static int smbios_type1(char vendor[16], char product[32], char version[32])
 	    table_addr + table_len < table_addr)
 		return -1;
 
-	map_range(table_addr, table_len);
-	table = (const unsigned char *)table_addr;
+	/* SMBIOS tables can sit above lowmem on larger machines. */
+	table = ioremap(table_addr, table_len, IOREMAP_RAM);
+	if (!table)
+		return -1;
 	end = table + table_len;
 
 	for (p = table; p + 4 <= end; ) {

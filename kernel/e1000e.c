@@ -7,10 +7,9 @@
  * MDIC.  Everything is polled: interrupts are masked and the ring status
  * bits are checked directly, like the other nebos NIC drivers.
  *
- * Mapped BAR0 (128 KB on the 82577LM) is above the 128 MB identity map, so
- * process_map_mmio_all() installs it in every process page directory: kernel
- * code runs with the current process's CR3 and the network syscalls follow
- * the user process.
+ * BAR0 (128 KB on the 82577LM) is mapped with ioremap(); the window is
+ * shared by every process directory, because kernel code runs with the
+ * current process's CR3 and the network syscalls follow the user process.
  */
 #include "e1000e.h"
 #include "bootcon.h"
@@ -1601,8 +1600,9 @@ static int e1000e_init(void)
 		return -1;
 	}
 
-	process_map_mmio_all(bar_base, bar_size);
-	mmio = (unsigned char *)(unsigned long)bar_base;
+	mmio = ioremap(bar_base, bar_size, IOREMAP_MMIO);
+	if (!mmio)
+		return -1;
 	if (r32(REG_STATUS) == 0xFFFFFFFFu) {
 		dbg("MMIO read failed");
 		mmio = 0;

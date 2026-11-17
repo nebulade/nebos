@@ -18,6 +18,9 @@ void bootcon_init(void);
 int  bootcon_ok(void);
 void bootcon_set_enabled(int on);
 void bootcon_puts(const char *s);
+/* Switch drawing to the LFB's kernel address once paging is on (the LFB may
+ * live in the ioremap window, not at its physical address); 0 is ignored. */
+void bootcon_set_lfb(void *va);
 void bootcon_dec(unsigned int v);
 void bootcon_hex(unsigned int v);
 /* One line with the cached mode geometry and LFB address. */

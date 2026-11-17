@@ -255,8 +255,9 @@ int ahci_init(void)
 	cmd = pci_cfg_read32(bus, dev, func, 0x04);
 	pci_cfg_write32(bus, dev, func, 0x04, cmd | 0x0006u);  /* mem + bus master */
 
-	process_map_mmio_all(bar, 0x2000);
-	ahci.abar = bar;
+	ahci.abar = (unsigned int)ioremap(bar, 0x2000, IOREMAP_MMIO);
+	if (!ahci.abar)
+		return -1;
 
 	cap = rd(H_CAP);
 	if (cap == 0 || cap == 0xFFFFFFFFu) {

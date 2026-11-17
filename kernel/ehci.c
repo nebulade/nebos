@@ -165,7 +165,8 @@ struct ehci_int {
 };
 
 struct ehci_ctrl {
-	unsigned int base;
+	unsigned int base;      /* kernel mapping of the register BAR */
+	unsigned int phys;      /* the BAR itself (reported by lsusb) */
 	unsigned int cap_len;
 	unsigned int bus, dev, func;
 	unsigned int n_ports;
@@ -1197,12 +1198,15 @@ static int ehci_setup_one(unsigned int bus, unsigned int dev,
 		return -1;
 	c = &ctrls[n_ctrls];
 	zero_ctrl(c);
-	c->base = bar;
+	c->phys = bar;
 	c->bus = bus;
 	c->dev = dev;
 	c->func = func;
 
-	paging_map_mmio(bar, 0x1000);
+	bar = (unsigned int)ioremap(bar, 0x1000, IOREMAP_MMIO);
+	if (!bar)
+		return -1;
+	c->base = bar;
 
 	if (rd32(bar) == 0xFFFFFFFFu)
 		return -1;
@@ -1324,7 +1328,7 @@ static void ehci_info(unsigned int ctrl, unsigned int *bus, unsigned int *dev,
 	*bus = c->bus;
 	*dev = c->dev;
 	*func = c->func;
-	*base = c->base;
+	*base = c->phys;
 	*mmio = 1;
 }
 

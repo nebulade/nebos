@@ -117,12 +117,10 @@ int process_create_user_tty(const char *name, const void *image,
 struct surface *process_render_target(void);
 void process_set_render_target(struct surface *s);
 
-/* Map an MMIO range into the kernel's page directory and every live process
- * copy (and thus every process created later, which clones the kernel map).
- * Drivers that map their register window at command time must use this: a
- * process runs with its own page-directory copy, so paging_map_mmio() alone
- * would only be visible to the kernel bootstrap context. */
-void process_map_mmio_all(unsigned int phys_base, unsigned int size);
+/* Copy kernel page-directory entry `index` into every live process
+ * directory.  paging.c calls it when ioremap() adds a window page table or
+ * makes a lowmem PDE uncacheable; processes created later clone it. */
+void process_sync_kernel_pde(unsigned int index);
 void process_exit(void);
 /* Called by the kworker: free switched-out dead processes. */
 void process_reap_dead(void);

@@ -31,8 +31,11 @@ unsigned int vga_fb_bpp(void);
 unsigned int vga_fb_vram_kb(void);
 unsigned int vga_fb_pci_id(void);
 void *vga_fb_ptr(void);
-/* Physical address of the linear framebuffer (for off-screen VRAM access). */
+/* Kernel address of the linear framebuffer (for off-screen VRAM access);
+ * the LFB's ioremap() window address when it is above lowmem. */
 unsigned long vga_fb_lfb_addr(void);
+/* Physical address of the linear framebuffer (for BAR comparisons). */
+unsigned int vga_fb_lfb_phys(void);
 int vga_has_vesa(void);
 
 /* A drawing surface: the screen's shadow buffer, a window layer or a canvas.

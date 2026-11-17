@@ -560,23 +560,20 @@ void process_set_render_target(struct surface *s)
 		p->target = s;
 }
 
-void process_map_mmio_all(unsigned int phys_base, unsigned int size)
+void process_sync_kernel_pde(unsigned int index)
 {
+	const unsigned int *kpd = (const unsigned int *)paging_kernel_cr3();
 	unsigned int i, flags;
 
-	/* Map the kernel directory (the one new process directories clone) and
-	 * every live process copy.  paging_current_cr3() is the *current* process
-	 * directory, which may be one of these; mapping it twice is harmless.
-	 * The reaper frees PCBs, so hold the process lock while iterating. */
+	/* The reaper frees PCBs, so hold the process lock while iterating. */
 	flags = sched_lock_acquire();
-	paging_map_mmio(phys_base, size);
 	for (i = 0; i < PROC_MAX; i++) {
 		struct process *p = procs[i];
 
-		if (!p || p->state == PROC_DEAD)
+		if (!p || p->state == PROC_DEAD || !p->cr3 ||
+		    p->cr3 == (unsigned int)kpd)
 			continue;
-		if (p->cr3)
-			paging_map_mmio_cr3(p->cr3, phys_base, size);
+		((unsigned int *)p->cr3)[index] = kpd[index];
 	}
 	sched_lock_release(flags);
 }

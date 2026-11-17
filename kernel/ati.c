@@ -16,6 +16,7 @@
  * the lower 16 bits match the PCI device ID.
  */
 
+#include "paging.h"
 #include "ati.h"
 #include "pci.h"
 #include "radeon.h"
@@ -44,6 +45,9 @@ static int ati_device_is_radeon(unsigned int device_id)
 	}
 }
 
+/* Map the 1 KB register block at physical `pa` and probe it. */
+static int try_mmio_at(unsigned int pa, unsigned int device_id);
+
 static int try_mmio(volatile unsigned int *mmio, unsigned int device_id)
 {
 	unsigned int chip_id = mmio[ATI_CONFIG_CHIP_ID_OFS / 4];
@@ -65,8 +69,7 @@ static void ati_mach64_fixup(unsigned int bus, unsigned int dev,
 
 	/* Method 1: BAR2 (separate MMIO aperture) */
 	if (!(bar2 & 1) && (bar2 & 0xFFFFFFF0)) {
-		if (try_mmio((volatile unsigned int *)(bar2 & 0xFFFFFFF0),
-			     device_id)) {
+		if (try_mmio_at(bar2 & 0xFFFFFFF0, device_id)) {
 			mmio_method = 1;
 			return;
 		}
@@ -75,13 +78,11 @@ static void ati_mach64_fixup(unsigned int bus, unsigned int dev,
 	/* Method 2-3: MMIO at end of LFB aperture (264VT/GT) */
 	if (!(bar0 & 1) && (bar0 & 0xFFFFFFF0)) {
 		unsigned int lfb = bar0 & 0xFFFFFFF0;
-		if (try_mmio((volatile unsigned int *)(lfb + 0x7FFC00),
-			     device_id)) {
+		if (try_mmio_at(lfb + 0x7FFC00, device_id)) {
 			mmio_method = 2;
 			return;
 		}
-		if (try_mmio((volatile unsigned int *)(lfb + 0x3FFC00),
-			     device_id)) {
+		if (try_mmio_at(lfb + 0x3FFC00, device_id)) {
 			mmio_method = 3;
 			return;
 		}
@@ -101,6 +102,13 @@ static void ati_mach64_fixup(unsigned int bus, unsigned int dev,
 			return;
 		}
 	}
+}
+
+static int try_mmio_at(unsigned int pa, unsigned int device_id)
+{
+	volatile unsigned int *mmio = ioremap(pa, 0x400, IOREMAP_MMIO);
+
+	return mmio ? try_mmio(mmio, device_id) : 0;
 }
 
 void ati_init(unsigned int bus, unsigned int dev)

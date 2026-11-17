@@ -109,7 +109,10 @@
 			driven at address zero.
 		</p>
 		<p>
-			MMIO regions are mapped through <code>paging_map_mmio()</code>. PCI
+			MMIO regions are mapped through <code>ioremap()</code>, which returns
+			a kernel address in the shared window at <code>0xC0000000</code>
+			(see <a href="memory.html#paging">Memory → Paging</a>); drivers keep
+			the physical BAR only for logging. PCI
 			interrupts are disabled before touching MMIO, so every driver polls
 			its own status registers. <code>lspci</code> lists every function;
 			with a filter it prints BAR type, size and address details.

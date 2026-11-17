@@ -71,7 +71,7 @@ void program_display_main(void)
 	put_hex((unsigned int)(unsigned long)vga_fb_ptr());
 	io_putchar('\n');
 	io_putstr("LFB phys ");
-	put_hex((unsigned int)vga_fb_lfb_addr());
+	put_hex(vga_fb_lfb_phys());
 	io_putchar('\n');
 	io_putstr("rendering: ");
 	io_putstr(vga_shadow_is_active() ? "shadow buffer" : "direct");
@@ -113,7 +113,7 @@ void program_display_main(void)
 		}
 	}
 	if (gpu_vendor() == GPU_VENDOR_NVIDIA) {
-		unsigned int lfb = (unsigned int)vga_fb_lfb_addr();
+		unsigned int lfb = vga_fb_lfb_phys();
 		unsigned int bar3 = nvidia_bar3();
 
 		io_putstr("NVIDIA ");

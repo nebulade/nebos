@@ -1,14 +1,17 @@
-/* peek command: hex dump of memory (identity-mapped, so this also covers
- * MMIO registers, e.g. a driver's BAR once mapped).
+/* peek command: hex dump of physical memory, including MMIO registers.
  *
  *   peek <addr> [len]      default len 64, max 256
  *   poke <addr> <val>      write one dword (e.g. an MMIO register), print
  *                          the read-back
  *
- * Reading an unmapped address faults; the exception handler shows EIP/CR2.
+ * Addresses are physical.  Lowmem is read through the identity map, RAM
+ * above it (highmem) through a temporary kmap, and anything else (MMIO)
+ * through its ioremap() window mapping, created on demand (4 KB,
+ * uncached) when no driver mapped it yet.
  */
 
 #include "io.h"
+#include "paging.h"
 
 static void put_hex2(unsigned int v)
 {
@@ -80,12 +83,20 @@ void program_peek_main(const char *arg)
 		return;
 	}
 
-	mem = (const volatile unsigned char *)addr;
 	for (i = 0; i < len; i += 16) {
 		put_hex8(addr + i);
 		io_putstr(": ");
 		for (j = 0; j < 16 && i + j < len; j++) {
-			put_hex2(mem[i + j]);
+			void *km;
+
+			mem = paging_debug_map(addr + i + j, &km);
+			if (!mem) {
+				io_putstr("?? ");
+				continue;
+			}
+			put_hex2(*mem);
+			if (km)
+				kunmap(km);
 			io_putchar(' ');
 		}
 		io_putchar('\n');
@@ -99,7 +110,7 @@ void program_poke_main(const char *arg)
 {
 	const char *p = arg;
 	volatile unsigned int *mem;
-	unsigned int addr, val;
+	unsigned int addr, val, back;
 
 	if (parse_hex(p, &addr, &p) != 0) {
 		io_putstr("poke: usage poke <hexaddr> <hexval>\n");
@@ -118,14 +129,25 @@ void program_poke_main(const char *arg)
 		return;
 	}
 
-	mem = (volatile unsigned int *)(addr & ~3u);
-	*mem = val;
+	{
+		void *km;
+
+		mem = (volatile unsigned int *)paging_debug_map(addr & ~3u, &km);
+		if (!mem) {
+			io_putstr("poke: cannot map that address\n");
+			return;
+		}
+		*mem = val;
+		back = *mem;
+		if (km)
+			kunmap(km);
+	}
 
 	io_putstr("poke ");
 	put_hex8(addr & ~3u);
 	io_putstr(" <- ");
 	put_hex8(val);
 	io_putstr(" reads ");
-	put_hex8(*mem);
+	put_hex8(back);
 	io_putchar('\n');
 }

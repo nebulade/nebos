@@ -352,9 +352,12 @@ int touchpad_init(void)
 	for (r = 0; r < 2; r++) {
 		for (k = 0; k < TP_CTRL_MAX; k++) {
 			unsigned int i = (k + 7) % TP_CTRL_MAX;
-			unsigned int base = ranges[r] + i * TP_CTRL_STEP;
+			unsigned int base = (unsigned int)ioremap(
+				ranges[r] + i * TP_CTRL_STEP, 0x1000,
+				IOREMAP_MMIO);
 
-			paging_map_mmio(base, 0x1000);
+			if (!base)
+				continue;
 			/* A block left in functional reset keeps its
 			 * register file but never clocks the I2C FSM. */
 			i2c_dw_reset_release(base);

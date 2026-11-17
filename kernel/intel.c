@@ -62,7 +62,7 @@
 #define GTT_PTE_VALID    0x1u
 #define GTT_PTE_UNCACHED 0x0u
 
-static unsigned int intel_mmio;
+static unsigned int intel_mmio;   /* kernel mapping of BAR0 */
 static volatile unsigned int *intel_gtt;
 static unsigned int intel_gtt_entries;
 static unsigned int intel_gtt_limit;
@@ -272,8 +272,10 @@ void intel_init(unsigned int bus, unsigned int dev, unsigned int device_id)
 	if (bar0_size > 0x1000000)
 		bar0_size = 0x1000000;
 
-	intel_mmio = intel_bar_base(bar0);
-	paging_map_mmio(intel_mmio, bar0_size);
+	intel_mmio = (unsigned int)ioremap(intel_bar_base(bar0), bar0_size,
+					   IOREMAP_MMIO);
+	if (!intel_mmio)
+		return;
 
 	pgetbl = mmio_read(INTEL_PGETBL_CTL);
 	if (pgetbl == 0xFFFFFFFFu) {
@@ -295,7 +297,7 @@ void intel_init(unsigned int bus, unsigned int dev, unsigned int device_id)
 	intel_gtt_limit = intel_gtt_entries;
 	if (bar2_size >= 0x1000000 && bar2_size / 4096 < intel_gtt_limit)
 		intel_gtt_limit = bar2_size / 4096;
-	lfb = vga_fb_lfb_addr();
+	lfb = vga_fb_lfb_phys();
 	if (bar2_base && lfb >= bar2_base)
 		lfb_gtt = (lfb - bar2_base) & 0xFFFFF000u;
 

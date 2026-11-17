@@ -640,8 +640,9 @@ int r8168_init(void)
 	buf[i] = '\0';
 	dbg(buf);
 
-	process_map_mmio_all(bar_base, bar_size);
-	mmio = (unsigned char *)bar_base;
+	mmio = ioremap(bar_base, bar_size, IOREMAP_MMIO);
+	if (!mmio)
+		return -1;
 
 	/* Master abort / unmapped window reads back all-ones. */
 	if (r32(REG_TxConfig) == 0xFFFFFFFFu) {

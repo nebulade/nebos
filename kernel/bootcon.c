@@ -320,3 +320,9 @@ void bootcon_fb_info(void)
 	serial_puthex(SERIAL_COM1, fb_base);
 	serial_puts(SERIAL_COM1, "\n");
 }
+
+void bootcon_set_lfb(void *va)
+{
+	if (va)
+		fb_lfb = (volatile unsigned char *)va;
+}

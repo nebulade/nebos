@@ -505,10 +505,11 @@ int iwl_probe(void)
 						(cmd & 0xffffu) | 0x0006u | 0x0400u);
 				/* PCI_CFG_RETRY_TIMEOUT (0x41) = 0, like Linux. */
 				pci_cfg_write8(bus, dev, func, 0x41, 0);
-				/* Map the 8 KB CSR window in every address space
-				 * (probe may run after processes exist). */
-				process_map_mmio_all(bar, 0x2000);
-				S->mmio = (volatile unsigned char *)bar;
+				/* The 8 KB CSR window (the ioremap window is
+				 * shared by every address space). */
+				S->mmio = ioremap(bar, 0x2000, IOREMAP_MMIO);
+				if (!S->mmio)
+					return -1;
 				iwl_wr(CSR_INT_MASK, 0);
 				S->hw_rev = iwl_rd(CSR_HW_REV);
 				serial_puts(SERIAL_COM1, "iwl: ");

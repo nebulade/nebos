@@ -37,7 +37,8 @@
 #define BLC_STEP_PERCENT	10
 #define BLC_DEFAULT_PERIOD	6000u	/* 19.2 MHz / (200 Hz * 16) */
 
-static unsigned int blc_bar;
+static unsigned int blc_bar;      /* physical BAR (reported) */
+static unsigned int blc_regs;     /* its kernel mapping */
 static unsigned int blc_pipe;
 static unsigned int blc_period;
 static unsigned int blc_duty;
@@ -48,12 +49,12 @@ static unsigned int blc_seq;	/* bumped on every user-visible change */
 
 static unsigned int blc_read(unsigned int reg)
 {
-	return *(volatile unsigned int *)(blc_bar + reg);
+	return *(volatile unsigned int *)(blc_regs + reg);
 }
 
 static void blc_write(unsigned int reg, unsigned int val)
 {
-	*(volatile unsigned int *)(blc_bar + reg) = val;
+	*(volatile unsigned int *)(blc_regs + reg) = val;
 }
 
 void backlight_init(unsigned int bus, unsigned int dev, unsigned int device_id)
@@ -83,7 +84,11 @@ void backlight_init(unsigned int bus, unsigned int dev, unsigned int device_id)
 
 	/* The backlight registers live below 2 MB in the display MMIO BAR. */
 	blc_bar = bar0 & 0xFFFFFFF0u;
-	paging_map_mmio(blc_bar, 0x200000);
+	blc_regs = (unsigned int)ioremap(blc_bar, 0x200000, IOREMAP_MMIO);
+	if (!blc_regs) {
+		blc_bar = 0;
+		return;
+	}
 
 	for (i = 0; i < 2; i++) {
 		ctl2[i] = blc_read(VLV_BLC_PWM_CTL2(i));

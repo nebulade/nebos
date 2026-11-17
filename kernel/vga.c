@@ -16,7 +16,8 @@
 /* Cached boot framebuffer info (set once when vga_fb_* first used). */
 static unsigned int vga_fb_w, vga_fb_h, vga_fb_pitch_val, vga_fb_bpp_val;
 static unsigned int vga_fb_vram_kb_val;
-static volatile unsigned char *vga_fb_lfb;
+static volatile unsigned char *vga_fb_lfb;   /* kernel address */
+static unsigned int vga_fb_lfb_phys_val;      /* physical LFB */
 static int vga_fb_cached;
 /* UEFI GOP can hand us RGBX instead of the VBE/BGRX byte order.  The shadow
  * buffer is always BGRX, so only the shadow->LFB flush has to swizzle. */
@@ -251,6 +252,7 @@ static void vga_cache_boot_fb(void)
 	if (!info->valid) {
 		vga_fb_w = vga_fb_h = vga_fb_pitch_val = vga_fb_bpp_val = 0;
 		vga_fb_lfb = 0;
+		vga_fb_lfb_phys_val = 0;
 		gpu_init(0);
 		return;
 	}
@@ -270,7 +272,12 @@ static void vga_cache_boot_fb(void)
 		if (vga_fb_pitch_val < min_pitch)
 			vga_fb_pitch_val = min_pitch;
 	}
-	vga_fb_lfb = (volatile unsigned char *)(unsigned long)info->lfb_base;
+	/* The LFB is reached through its paging_init() mapping (the ioremap
+	 * window when it is above lowmem), not its physical address. */
+	vga_fb_lfb_phys_val = info->lfb_base;
+	vga_fb_lfb = (volatile unsigned char *)paging_lfb_va();
+	if (!vga_fb_lfb)
+		vga_fb_lfb = (volatile unsigned char *)(unsigned long)info->lfb_base;
 	vga_fb_vram_kb_val = (unsigned int)info->vram_64k * 64;
 	/* Clamp height to what fits in VRAM (prevents wrap on small VRAM cards) */
 	if (vga_fb_vram_kb_val > 0 && vga_fb_pitch_val > 0) {
@@ -337,6 +344,12 @@ unsigned long vga_fb_lfb_addr(void)
 {
 	vga_cache_boot_fb();
 	return (unsigned long)vga_fb_lfb;
+}
+
+unsigned int vga_fb_lfb_phys(void)
+{
+	vga_cache_boot_fb();
+	return vga_fb_lfb_phys_val;
 }
 
 int vga_has_vesa(void)
@@ -626,11 +639,6 @@ void vga_shadow_init(void)
 	vga_cache_boot_fb();
 	if (!vga_fb_lfb || vga_fb_w == 0 || vga_fb_h == 0)
 		return;
-
-	/* The GPU probe (inside vga_cache_boot_fb) maps its BARs -- including the
-	 * NVIDIA VRAM aperture, which covers the VBE LFB -- uncacheable, so the
-	 * framebuffer mapping is re-applied once everything is up. */
-	paging_lfb_refresh();
 
 	/* On ION-class hardware the framebuffer is stolen DRAM and the VBE LFB
 	 * is just a BAR3 window into it.  The BIOS leaves a 512 MB uncacheable

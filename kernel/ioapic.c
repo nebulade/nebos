@@ -49,8 +49,9 @@ void ioapic_mask_all(void)
 
 		if (!addr)
 			continue;
-		paging_map_mmio(addr, 0x1000);
-		base = (volatile unsigned int *)addr;
+		base = ioremap(addr, 0x1000, IOREMAP_MMIO);
+		if (!base)
+			continue;
 
 		ver = ioapic_read(base, IOAPIC_VER);
 		if (ver == 0xFFFFFFFFu)

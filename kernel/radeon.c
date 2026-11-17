@@ -28,7 +28,7 @@
 #include "serial.h"
 #include "vga.h"
 
-static unsigned int radeon_mmio;   /* BAR2 register aperture (1:1 mapped) */
+static unsigned int radeon_mmio;   /* kernel mapping of the BAR2 registers */
 static int radeon_present;
 
 #define RADEON_MM_INDEX              0x0000
@@ -98,9 +98,9 @@ void radeon_init(unsigned int bus, unsigned int dev, unsigned int device_id)
 	if (bar2_size < 0x10000)
 		return;
 
-	paging_map_mmio(bar2_base, bar2_size);
-
-	radeon_mmio = bar2_base;
+	radeon_mmio = (unsigned int)ioremap(bar2_base, bar2_size, IOREMAP_MMIO);
+	if (!radeon_mmio)
+		return;
 
 	/* Validate the aperture: a master abort reads back all-ones. */
 	mmio_write(RADEON_MM_INDEX, RADEON_CRTC_GEN_CNTL);
@@ -111,7 +111,7 @@ void radeon_init(unsigned int bus, unsigned int dev, unsigned int device_id)
 
 	radeon_present = 1;
 	serial_puts(SERIAL_COM1, "radeon: cursor MMIO ");
-	serial_puthex(SERIAL_COM1, radeon_mmio);
+	serial_puthex(SERIAL_COM1, bar2_base);
 	serial_puts(SERIAL_COM1, "\n");
 }
 

@@ -398,10 +398,11 @@ static int sdhci_init(void)
 	serial_puthex(SERIAL_COM1, bar);
 	serial_puts(SERIAL_COM1, "\n");
 
-	process_map_mmio_all(bar, 0x1000);
 	cmd = pci_cfg_read32(bus, dev, func, 0x04);
 	pci_cfg_write32(bus, dev, func, 0x04, cmd | 0x0006u);
-	mmc.bar = bar;
+	mmc.bar = (unsigned int)ioremap(bar, 0x1000, IOREMAP_MMIO);
+	if (!mmc.bar)
+		return -1;
 	mmc.state = 0;
 
 	caps = rd32(SDHCI_CAPABILITIES);

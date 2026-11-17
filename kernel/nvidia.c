@@ -32,6 +32,7 @@ static unsigned int nv_present;      /* BAR0 mapped + PMC_BOOT_0 sane */
 static unsigned int nv_boot0;
 static unsigned int nv_chipset;
 static unsigned int nv_bar0;
+static unsigned int nv_regs;   /* kernel mapping of BAR0 */
 static unsigned int nv_bar1;
 static unsigned int nv_bar1_size;
 static unsigned int nv_bar3;
@@ -115,12 +116,10 @@ void nvidia_init(unsigned int bus, unsigned int dev, unsigned int device_id)
 	bar0 = pci_cfg_read32(bus, dev, 0, 0x10);
 	if (!(bar0 & 1) && (bar0 & 0xFFFFFFF0)) {
 		nv_bar0 = bar0 & 0xFFFFFFF0;
-		/* Map into every process page directory: gpu_init() runs
-		 * before the first process exists, but drivers may run in a
-		 * terminal context later (same reason r8168 does this). */
-		process_map_mmio_all(nv_bar0, NV_BAR0_SIZE);
+		nv_regs = (unsigned int)ioremap(nv_bar0, NV_BAR0_SIZE,
+						IOREMAP_MMIO);
 
-		boot0 = *(volatile unsigned int *)nv_bar0;
+		boot0 = nv_regs ? *(volatile unsigned int *)nv_regs : 0;
 		if (boot0 != 0 && boot0 != 0xFFFFFFFF) {
 			nv_boot0 = boot0;
 			nv_chipset = (boot0 >> 20) & 0xFF;
@@ -139,9 +138,9 @@ void nvidia_init(unsigned int bus, unsigned int dev, unsigned int device_id)
 			nv_bar1 = b1 & 0xFFFFFFF0;
 		if (nv_bar1) {
 			nv_bar1_size = nv_bar_size(bus, dev, 0x14, b1 & 4);
-			if (nv_bar1_size > 0x10000000u)   /* cap the mapping */
+			if (nv_bar1_size > 0x10000000u)   /* cap the size */
 				nv_bar1_size = 0x10000000u;
-			process_map_mmio_all(nv_bar1, nv_bar1_size);
+			/* Not mapped: nothing dereferences BAR1. */
 		}
 
 		b3 = pci_cfg_read32(bus, dev, 0, 0x1C);
@@ -152,7 +151,8 @@ void nvidia_init(unsigned int bus, unsigned int dev, unsigned int device_id)
 			nv_bar3_size = nv_bar_size(bus, dev, 0x1C, b3 & 4);
 			if (nv_bar3_size > 0x04000000u)
 				nv_bar3_size = 0x04000000u;
-			process_map_mmio_all(nv_bar3, nv_bar3_size);
+			/* Not mapped: the VBE LFB inside it has its own
+			 * mapping (paging_lfb_va()). */
 		}
 	}
 
@@ -162,8 +162,8 @@ void nvidia_init(unsigned int bus, unsigned int dev, unsigned int device_id)
 	 * the display engine's VRAM address for the LFB. */
 	if (nv_present && (nv_chipset == 0xaa || nv_chipset == 0xac ||
 			   nv_chipset == 0xaf)) {
-		unsigned int vb = *(volatile unsigned int *)(nv_bar0 + 0x100E10);
-		unsigned int vs = *(volatile unsigned int *)(nv_bar0 + 0x100E14);
+		unsigned int vb = *(volatile unsigned int *)(nv_regs + 0x100E10);
+		unsigned int vs = *(volatile unsigned int *)(nv_regs + 0x100E14);
 
 		nv_vram_base = vb << 12;
 		nv_vram_size = vs << 12;
@@ -225,6 +225,11 @@ unsigned int nvidia_bar0(void)
 	return nv_bar0;
 }
 
+unsigned int nvidia_regs(void)
+{
+	return nv_regs;
+}
+
 unsigned int nvidia_bar1(void)
 {
 	return nv_bar1;
@@ -266,17 +271,22 @@ unsigned int nvidia_lfb_in_vram(void)
 	static const unsigned int mark[4] = { 0xA5C3F00Du, 0x5A3C0FF0u,
 					      0xDEADBEEFu, 0x12345678u };
 	unsigned int vram = nv_vram_base, vsize = nv_vram_size;
-	unsigned int lfb = (unsigned int)vga_fb_lfb_addr();
+	unsigned int lfb_phys = vga_fb_lfb_phys();
+	unsigned int lfb = (unsigned int)vga_fb_lfb_addr();   /* mapped */
 	unsigned int off, i, hit = 0;
 
 	if (!vram || vsize < 0x01000000u || !nv_bar3 || !nv_bar3_size)
 		return 0;
-	if (lfb < nv_bar3 || lfb > nv_bar3 + nv_bar3_size - 0x1000u)
+	if (lfb_phys < nv_bar3 || lfb_phys > nv_bar3 + nv_bar3_size - 0x1000u)
 		return 0;          /* the VBE LFB is not in the VRAM aperture */
 	if (nv_bar3_size < 0x00801000u)
 		return 0;          /* no room for a marker past the window */
 
-	paging_map_ram(vram, vsize);
+	/* The stolen VRAM is DRAM: map it write-back (the WC MTRR the caller
+	 * adds over it makes the effective type WC). */
+	vram = (unsigned int)ioremap(vram, vsize, IOREMAP_RAM);
+	if (!vram)
+		return 0;
 
 	/* Marker at LFB + 8 MB: past any 1920x1080x32 frame. */
 	{

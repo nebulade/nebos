@@ -82,7 +82,7 @@ void nv50_probe(void)
 
 	if (!nvidia_available())
 		return;
-	nv_mmio = nvidia_bar0();
+	nv_mmio = nvidia_regs();
 
 	log_hex("nv50: pdobj ", mmio_rd(NV_PDISP_OBJECTS));
 	log_hex(" cursor2 ", mmio_rd(NV_PDISP_CURSOR_CTRL2(0)));

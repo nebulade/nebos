@@ -8,15 +8,34 @@ void paging_init(void);
  * own page directory.  Called by paging_init(); the AP trampoline applies
  * the same policy inline. */
 void paging_prepare_cpu(void);
-/* Re-apply the framebuffer page types (after GPU BAR mappings that cover it). */
-void paging_lfb_refresh(void);
 /* 1 when the LFB is mapped for write-combining. */
 int paging_lfb_wc(void);
 
-/* Map a physical window identity-mapped with caching enabled (4 MB pages).
- * Used for the stolen-VRAM alias, which is ordinary DRAM; the effective type
- * is whatever the MTRRs say (write-combining when we added an entry). */
-void paging_map_ram(unsigned int base, unsigned int size);
+/* Kernel address of the boot framebuffer (the identity address when it is
+ * in lowmem, else its ioremap() window address); 0 without an LFB. */
+void *paging_lfb_va(void);
+
+/* Map physical [phys, phys+size) for kernel access and return the address
+ * of `phys`.  Lowmem (below MM_MAX_PHYS) is identity-mapped and returned
+ * as-is (an IOREMAP_MMIO range there has its 4 MB pages made uncacheable);
+ * anything else gets 4 KB pages in the kernel-only window at IOMAP_BASE,
+ * shared by every process directory.  IOREMAP_MMIO pages are uncached
+ * except where the LFB's WC MTRR covers them; IOREMAP_RAM pages (firmware
+ * tables, the stolen-VRAM alias) are write-back.  A range already covered
+ * by a mapping of the same type reuses it.  Mappings are never torn down.
+ * Returns 0 when the window is full or out of page tables. */
+#define IOREMAP_MMIO 0
+#define IOREMAP_RAM  1
+void *ioremap(unsigned int phys, unsigned int size, int type);
+
+/* Window address of `phys` if an ioremap() covers it, else 0 (peek/poke). */
+void *ioremap_lookup(unsigned int phys);
+
+/* Debug access (peek/poke/dbg) to physical byte `pa`: lowmem directly,
+ * highmem RAM through a kmap (*km is set; kunmap(*km) when done), MMIO
+ * through its ioremap() mapping, created on demand (4 KB, uncached).
+ * 0 when it cannot be mapped. */
+volatile unsigned char *paging_debug_map(unsigned int pa, void **km);
 
 
 
@@ -71,14 +90,5 @@ void paging_release_user_range(unsigned int cr3, unsigned int va,
 int paging_user_range_ok(unsigned int cr3, unsigned int va,
 			 unsigned int size, int write);
 
-/* Identity-map an MMIO range (e.g. a GPU register aperture) uncacheable into
- * the current page directory.  Uses 4 MB pages; the range is rounded up to a
- * whole number of 4 MB pages. */
-void paging_map_mmio(unsigned int phys_base, unsigned int size);
-
-/* Same, but into an explicit page directory (used to update per-process
- * directories; see process_map_mmio_all()). */
-void paging_map_mmio_cr3(unsigned int cr3, unsigned int phys_base,
-			 unsigned int size);
 
 #endif

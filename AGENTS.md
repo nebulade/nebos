@@ -375,9 +375,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   directory, with 4 nesting (LIFO) slots per CPU; a highmem `kmap` disables
   preemption until `kunmap` and flushes only its local TLB entry, lowmem
   returns the identity address.  Nothing may sleep between them.
-  `paging_map_ram`, `paging_map_mmio_cr3` and the LFB mapping refuse to
-  overwrite the kmap slot.  (It is not the last lowmem slot, where firmware
-  puts the ACPI tables, nor the top PDE, where a VBE LFB may sit.)  The
+  (It is not the last lowmem slot, where firmware puts the ACPI tables,
+  nor the top PDE, where a VBE LFB may sit.)  The
   kernel reserves low 1 MB and an 8 MB VGA-shadow region.  The bitmap is
   sized to the highest E820 RAM address (32 KB at 1 GB, 96 KB at 3 GB) and
   is not in BSS: `mm_init` places it in the first lowmem RAM run at or above
@@ -408,8 +407,32 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   skip the VBE-only ATI CRTC reset / NVIDIA stolen-VRAM alias under EFI;
   `mouse.c` forces the software cursor; `acpi.c` prefers the passed RSDP and
   maps its page before validating it.
-- **Paging**: `paging.c/h` — identity-maps RAM (4 MB pages via CR4.PSE) + the
-  LFB (uncacheable) and enables CR0.PG/WP. Before the switch it clears stale
+- **Paging**: `paging.c/h` — identity-maps lowmem RAM (4 MB pages via
+  CR4.PSE) and enables CR0.PG/WP.  Nothing above lowmem is mapped at its
+  physical address: device registers, firmware tables and the LFB go
+  through **`ioremap(phys, size, IOREMAP_MMIO|IOREMAP_RAM)`**, which returns
+  the identity address for lowmem (an MMIO range there gets its 4 MB pages
+  made uncacheable, as before) and otherwise a kernel address in the
+  ioremap window `[IOMAP_BASE` = `0xC0000000`, 4 GB): 4 KB pages, bump
+  allocated, never torn down, with page tables allocated on first use and
+  their PDEs copied into every live process directory
+  (`process_sync_kernel_pde()`; later processes clone them).  A request
+  covered by a same-type mapping reuses it, and one that runs past the end
+  of the newest mapping grows it in place (ACPI maps a table header, then
+  the whole table).  MMIO pages are uncached except those the LFB's WC MTRR
+  covers, which are cacheable in every alias (so a GPU BAR containing the
+  framebuffer and the LFB mapping agree); `IOREMAP_RAM` pages (ACPI/SMBIOS
+  tables, the ION stolen-VRAM alias) are write-back.  So ring-3 space can
+  use all of `[USER_BASE, IOMAP_BASE)`; `paging.c` statically asserts that
+  no user window reaches the ioremap window.  Drivers keep the physical BAR
+  for logging and comparisons and use the returned pointer for registers;
+  `paging_lfb_va()` is the LFB's kernel address (`vga_fb_lfb_addr()`
+  returns it, `vga_fb_lfb_phys()` the physical one), and `bootcon` switches
+  to it right after paging is enabled.  `paging_debug_map()` gives
+  `peek`/`poke`/`dbg` access to any physical byte: lowmem directly, highmem
+  RAM through `kmap`, MMIO through its existing mapping or a new 4 KB
+  uncached one.  The LFB in lowmem keeps its identity mapping with
+  WC/UC 4 MB pages (`lfb_apply_pages`). Before the switch it clears stale
   translation controls a BIOS protected-mode call can leave behind
   (`CR4.PAE/PGE/LA57/PCIDE/SMEP/SMAP` and `EFER.LME`); the X201's legacy
   stage historically returned from `INT 15h AH=87h` with `CR4` set, and the
@@ -926,7 +949,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   from DHCP (off-subnet traffic goes via the router).
 - **WiFi (Intel 7265D/3165, the HP Chromebook)**: `iwl_trans.c/h` — PCIe
   transport after Linux iwlwifi (7000 family): PCI scan for
-  `8086:095a/095b/3165/3166`, D0, BAR0 mapped with `process_map_mmio_all`,
+  `8086:095a/095b/3165/3166`, D0, BAR0 mapped with `ioremap`,
   APM init, one legacy RX queue (256 x 4 KB RBDs), gen1 128-byte TFD queues
   with dword byte-count tables, firmware TLV parse and section DMA through
   the FH service channel (128 KB bounce, `LMPM_CHICK` for the extended
@@ -2077,7 +2100,8 @@ current address) and falls back to the static default when no server answers.
 The board also answers ARP/ICMP for its IP while idle.
 `lspci` lists every PCI function (one line each); with a filter (`lspci 8168`,
 `lspci 02`) it also prints BAR details, type and size for matching functions.
-`peek <addr> [len]` hex-dumps memory (identity map, so MMIO registers too).
+`peek <addr> [len]` hex-dumps physical memory, MMIO registers too (through
+`paging_debug_map()`: highmem via `kmap`, MMIO via its ioremap mapping).
 `poke <addr> <val>` writes one 32-bit dword and prints the read-back (for
 driving MMIO experiments from the shell).
 
@@ -2299,7 +2323,7 @@ briefly reporting disconnected.
   external USB ports.  Downstream devices are enumerated recursively; a
   full-speed device behind a USB 2.0 hub would need split transactions (not
   implemented).
-- **OHCI**: BAR0 MMIO (`paging_map_mmio()`), HCCA from the page allocator,
+- **OHCI**: BAR0 MMIO (`ioremap()`), HCCA from the page allocator,
   static 16-byte-aligned ED/TD sets. Control transfers run on the control
   list (`HcControlHeadED` + CLF) and are polled via each TD's condition code
   — a NAKed TD stays queued and is retried by the controller. Both HID EDs
@@ -2568,8 +2592,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
   RAM contained; QEMU starts guest RAM cleared, real hardware does not, so a
   structure whose fields are read before being written must be cleared on
   allocation.  `clear_proc()` (`process.c`) exists for exactly this: a stale
-  `procs[i].cr3` made the boot-time MMIO mapping (`paging_map_mmio_cr3`) fault
-  on the board while QEMU was fine.  Anything between `MM_MAX_PHYS` (1 GB) and
+  `procs[i].cr3` made the boot-time MMIO mapping (then `paging_map_mmio_cr3`,
+  now `process_sync_kernel_pde`) fault on the board while QEMU was fine.  Anything between `MM_MAX_PHYS` (1 GB) and
   the user windows is *unmapped*, so a wild pointer there is an instant #PF.
 - **All drawing goes into the current render target** (the shadow buffer by
   default; `vga_target()`, see the graphics bullet); the main loop flushes the
@@ -2613,11 +2637,10 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    ring-3 pages, so the 1 GB lowmem zone (kernel structures, canvases,
    contiguous buffers) can still run out first.  One process is still capped
    by `USER_HEAP_MAX` (64 MB) and the 4 MB image/stack window; raising that
-   needs demand paging and moving MMIO out of the identity layout, which
-   currently maps BARs at their physical address and so blocks ring-3 space
-   near the PCI hole.  A BIOS that puts ACPI tables, MMIO or the LFB in the
-   4 MB kmap slot at `0x4FC00000` cannot have that range identity-mapped
-   (the mappers log `refusing to map over the kmap window`).
+   needs demand paging (`[USER_BASE, IOMAP_BASE)` is free for it now that
+   MMIO lives in the ioremap window).  The window is 1 GB of 4 KB pages
+   with 96 mapping records and no unmap: a driver that keeps remapping
+   would exhaust it (ioremap logs `window full` and returns 0).
 7. `display` (needs a GPU snapshot) and `lsusb` (a 45-byte wrapper around
    the USB tree printer) are the last non-privileged commands still living in
    the kernel, plus the privileged ones (`peek`, `poke`, `dbg`, `serial`,

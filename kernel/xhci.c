@@ -186,7 +186,8 @@ struct xhci_bulk {
 	int error;
 };
 
-static unsigned int mmio_base;
+static unsigned int mmio_base;   /* kernel mapping of BAR0 */
+static unsigned int mmio_phys;   /* BAR0 itself (logged, reported) */
 static unsigned int cap_len;
 static unsigned int rt_off;
 static unsigned int db_off;
@@ -1583,8 +1584,10 @@ found_xhci:
 	cmd = pci_cfg_read32(pci_bus, pci_dev, pci_func, 0x04);
 	pci_cfg_write32(pci_bus, pci_dev, pci_func, 0x04, cmd | 0x0006);
 
-	mmio_base = bar;
-	paging_map_mmio(mmio_base, 0x10000);
+	mmio_phys = bar;
+	mmio_base = (unsigned int)ioremap(bar, 0x10000, IOREMAP_MMIO);
+	if (!mmio_base)
+		return -1;
 
 	pci_id = pci_cfg_read32(pci_bus, pci_dev, pci_func, 0x00);
 	cap_len = mmio_rd(0) & 0xFF;
@@ -1608,7 +1611,7 @@ found_xhci:
 	ctx_size = (hcc_params & 0x0004u) ? 64 : 32;
 
 	dbg("xhci: found\n");
-	dbg_hex("xhci: mmio ", mmio_base);
+	dbg_hex("xhci: mmio ", mmio_phys);
 	dbg_dec("xhci: slots ", max_slots);
 	dbg_dec("xhci: ports ", max_ports);
 	dbg_dec("xhci: cap len ", cap_len);
@@ -1761,7 +1764,7 @@ found_xhci:
 	scan_protocols();
 	xlog_hex("xhci: ", pci_id);
 	xlog_hex(" hci ", hci_version);
-	xlog_hex(" mmio ", mmio_base);
+	xlog_hex(" mmio ", mmio_phys);
 	xlog_hex(" ports ", port_mask);
 	xlog_hex(" csz ", ctx_size);
 	xlog_hex(" scratch ", n);
@@ -1797,7 +1800,7 @@ static void xhci_info(unsigned int ctrl, unsigned int *bus,
 	*bus = pci_bus;
 	*dev = pci_dev;
 	*func = pci_func;
-	*base = mmio_base;
+	*base = mmio_phys;
 	*mmio = 1;
 }
 

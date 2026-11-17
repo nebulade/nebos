@@ -297,13 +297,13 @@ static int ohci_setup_one(unsigned int bus, unsigned int dev, unsigned int func)
 	pci_cfg_write16(bus, dev, func, 0xC0, 0);
 
 	c = &dma->ctrls[n_ctrls];
-	c->regs = (volatile unsigned int *)bar;
+	c->regs = ioremap(bar, 0x1000, IOREMAP_MMIO);
+	if (!c->regs)
+		return -1;
 	c->bus = bus;
 	c->dev = dev;
 	c->func = func;
 	c->bar = bar;
-
-	paging_map_mmio(bar, 0x1000);
 
 	if (rd(c, R_REVISION) == 0xFFFFFFFFu || rd(c, R_REVISION) == 0) {
 		serial_puts(SERIAL_COM1, "ohci: no register response (rev ");

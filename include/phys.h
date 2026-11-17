@@ -17,6 +17,10 @@
  * address space (a VBE LFB may sit at 0xFF000000). */
 #define MM_KMAP_VA       0x4FC00000u
 
+/* The ioremap window: kernel-only virtual space for MMIO, firmware tables
+ * and the LFB above lowmem.  Ring-3 space may use [USER_BASE, IOMAP_BASE). */
+#define IOMAP_BASE       0xC0000000u
+
 /* Highmem: RAM in [MM_MAX_PHYS, MM_HIGH_LIMIT) is tracked by the frame
  * allocator but never identity-mapped; it only backs ring-3 pages, which
  * the kernel reaches through the owning process's mapping or kmap().
