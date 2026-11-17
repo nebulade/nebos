@@ -386,7 +386,7 @@ UCMDS = cpuinfo ls cat save rm mkdir rmdir \
         netconsole netregs netloop netreset net100 netmac curl \
         files view sensors powerinfo mines solitaire \
         settime date gallery websrv browser chat \
-        wifi netmenu disks
+        wifi netmenu disks membench
 
 app = $(U)/apps/$(1)/ucmd_$(1)
 UCMD_ELFS = $(foreach a,$(UCMDS),$(call app,$(a)).elf)
@@ -408,6 +408,10 @@ $(call app,edit).o $(call app,wm).o $(call app,files).o $(call app,mines).o \
 $(call app,settime).o $(call app,solitaire).o $(U)/apps/gallery/gallery.o \
 $(U)/apps/hello/hello.o: XFLAGS =
 $(call app,settime).o $(call app,solitaire).o: OPT = -Os
+
+# membench times memcpy/memset over a libc heap buffer.
+$(call app,membench).elf: $(call app,membench).o $(UCMD_LD) $(LIBC_A)
+	$(ULINK)
 
 # websrv buffers its whole PUT/GET body on the libc heap.
 $(call app,websrv).elf: $(call app,websrv).o $(UCMD_LD) $(LIBC_A)
