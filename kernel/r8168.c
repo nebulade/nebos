@@ -361,6 +361,13 @@ static void rx_restart(void)
 	rx_restarts++;
 }
 
+/* Set by an RX overflow / descriptors-unavailable event: restart the RX
+ * engine, but only once the frames already in the ring were handed out.
+ * Restarting at once re-armed all 64 descriptors and threw away up to a
+ * ring of good frames per overflow, so parallel TCP downloads lost bursts,
+ * waited for the peers' retransmission timeouts and stalled. */
+static int rx_restart_pending;
+
 /* Read + acknowledge latched events; recover from an RX stall. */
 static void isr_poll(void)
 {
@@ -372,11 +379,11 @@ static void isr_poll(void)
 	isr_last = st;
 	if (st & ISR_ROVW) {
 		isr_rovw++;
-		rx_restart();
+		rx_restart_pending = 1;
 	}
 	if (st & ISR_FOV) {
 		isr_fov++;
-		rx_restart();
+		rx_restart_pending = 1;
 	}
 	if (st & ISR_TDU) {
 		isr_tdu++;
@@ -819,8 +826,14 @@ int r8168_rx(unsigned char *buf, unsigned int maxlen)
 		unsigned int status = d->opts1;
 		unsigned int len;
 
-		if (status & DescOwn)
+		if (status & DescOwn) {
+			/* Drained: a pending restart loses nothing now. */
+			if (rx_restart_pending) {
+				rx_restart_pending = 0;
+				rx_restart();
+			}
 			return -1;              /* nothing pending */
+		}
 
 		dma_barrier();
 

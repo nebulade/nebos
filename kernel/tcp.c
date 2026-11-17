@@ -30,6 +30,19 @@
 #define TCP_RXQ_PAGES   16
 #define TCP_SRV_RXQ_SIZE 4096
 
+/* What all client connections together may have in flight towards us.
+ * The NICs are polled, and a small RX ring (64 descriptors on the
+ * RTL8111/8168) overflows when several fast senders each fill a 64 KB
+ * window at once -- the browser's four parallel module downloads on the
+ * ION.  Every overflow costs the peer a retransmission timeout, because
+ * out-of-order segments are not kept, so the loads stalled for minutes.
+ * The budget (~32 full frames) is split evenly between the open client
+ * connections, with a floor of four segments each; a single download
+ * keeps ~45 KB. */
+#define TCP_RX_BUDGET   (32u * TCP_MSS_OURS)
+#define TCP_RX_FLOOR    (4u * TCP_MSS_OURS)
+static unsigned int tcp_rx_share(void);
+
 /* Listening port for the server side (0 = not listening).  Declared here
  * because the shared receive loop feeds non-matching frames to the listener. */
 static unsigned int srv_port;
@@ -180,7 +193,10 @@ static int tcp_send_segment(struct tcp_conn *c, unsigned char flags,
 	 * is at most 64 KB. */
 	unsigned int wnd = with_mss ? (c->rxq_mask ? c->rxq_mask : TCP_WINDOW)
 				    : rxq_space(c);
+	unsigned int share = tcp_rx_share();
 
+	if (wnd > share)
+		wnd = share;
 	return tcp_send_segment_wnd(c, flags, seq, ack, payload, len,
 				    with_mss, wnd);
 }
@@ -317,6 +333,17 @@ struct tcp_client {
 };
 
 static struct tcp_client clients[TCP_CLIENT_MAX];
+
+static unsigned int tcp_rx_share(void)
+{
+	unsigned int i, n = 0, share;
+
+	for (i = 0; i < TCP_CLIENT_MAX; i++)
+		if (clients[i].used)
+			n++;
+	share = TCP_RX_BUDGET / (n ? n : 1);
+	return share < TCP_RX_FLOOR ? TCP_RX_FLOOR : share;
+}
 static unsigned int next_sport = 0xC000;
 
 static struct tcp_client *client_find(unsigned int pid)
