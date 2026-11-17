@@ -13,6 +13,9 @@
 #define NGUI_INPUT_MAX 512
 #define NGUI_MOTION_REDRAW_MS 33
 
+/* Corner radius shared by cards, tiles, list rows and dialogs. */
+#define NGUI_RADIUS 6
+
 #define NGUI_INPUT_CHANGED 1
 #define NGUI_INPUT_SUBMIT  2
 #define NGUI_INPUT_CANCEL  4

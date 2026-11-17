@@ -1015,9 +1015,12 @@ static struct ngui_rect dialog_rect(int w, int h)
 	r.x = (ui.w - r.w) / 2;
 	r.y = (ui.h - r.h) / 2;
 	ngui_fill_round_rect(&ui, (struct ngui_rect){ r.x - 1, r.y - 1,
-				  r.w + 2, r.h + 2 }, 9, 9, 9, 9,
+				  r.w + 2, r.h + 2 },
+			     NGUI_RADIUS + 1, NGUI_RADIUS + 1,
+			     NGUI_RADIUS + 1, NGUI_RADIUS + 1,
 			     ui.theme.border);
-	ngui_fill_round_rect(&ui, r, 8, 8, 8, 8, ui.theme.panel);
+	ngui_fill_round_rect(&ui, r, NGUI_RADIUS, NGUI_RADIUS,
+			     NGUI_RADIUS, NGUI_RADIUS, ui.theme.panel);
 	return r;
 }
 

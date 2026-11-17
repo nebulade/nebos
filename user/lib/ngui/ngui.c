@@ -598,23 +598,28 @@ static int ngui_isqrt(int v)
 	return r;
 }
 
-/* Horizontal inset of one scanline of a corner with the given radius. */
+/* Horizontal inset of one scanline of a corner with the given radius.
+ * Samples the pixel centre, so a corner is as wide as it is tall. */
 static int round_inset(int y, int h, int r)
 {
-	int dy, d2;
+	int dy2, d2;
 
 	if (r <= 0)
 		return 0;
 	if (y < r)
-		dy = r - y - 1;
+		dy2 = 2 * r - 2 * y - 1;
 	else if (y >= h - r)
-		dy = y - (h - r);
+		dy2 = 2 * (y - (h - r)) + 1;
 	else
 		return 0;
-	d2 = r * r - dy * dy;
+	/* d2 = (2r)^2 - dy2^2 = 4 * (r^2 - dy^2).  The inset is
+	 * r - floor(sqrt(d2) / 2 + 0.5), i.e. r - (isqrt(d2) + 1) / 2.
+	 * d2 is 3 or 7 mod 8, never a perfect square, so the rounded
+	 * square root is exact. */
+	d2 = 4 * r * r - dy2 * dy2;
 	if (d2 < 0)
 		d2 = 0;
-	return r - ngui_isqrt(d2);
+	return r - (ngui_isqrt(d2) + 1) / 2;
 }
 
 void ngui_fill_round_rect(struct ngui *ui, struct ngui_rect r,
@@ -1546,7 +1551,8 @@ static int ngui_list_row_common(struct ngui *ui, unsigned int id,
 	else if (hot || ui->active == id)
 		bg = ui->theme.panel_alt;
 	if (bg)
-		ngui_fill_round_rect(ui, r, 6, 6, 6, 6, bg);
+		ngui_fill_round_rect(ui, r, NGUI_RADIUS, NGUI_RADIUS,
+				     NGUI_RADIUS, NGUI_RADIUS, bg);
 	title_h = ngui_text_line_height(ui, ui->font_px, 0);
 	fg = ui->theme.text;
 	sub_fg = row->selected ? ui->theme.text : ui->theme.text_dim;
@@ -1662,7 +1668,8 @@ int ngui_tile(struct ngui *ui, unsigned int id, struct ngui_rect r,
 		bg = ui->theme.button_hot;
 	else
 		bg = ui->theme.panel_alt;
-	ngui_fill_round_rect(ui, r, 10, 10, 10, 10, bg);
+	ngui_fill_round_rect(ui, r, NGUI_RADIUS, NGUI_RADIUS,
+			     NGUI_RADIUS, NGUI_RADIUS, bg);
 	fg = ui->theme.text;
 	sub_fg = on ? ui->theme.text : ui->theme.text_dim;
 
