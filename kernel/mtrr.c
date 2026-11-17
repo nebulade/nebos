@@ -121,6 +121,45 @@ static const char *type_name(unsigned int t)
 	}
 }
 
+/* Effective variable-range MTRR memory type of one physical address below
+ * 4 GB (above the fixed ranges): UC wins over everything, WT over WB, and
+ * MTRRdefType applies where no entry matches.  -1 when the CPU has no MTRRs
+ * or they are disabled (then nothing can be learned from them). */
+int mtrr_mem_type(unsigned int phys)
+{
+	unsigned int lo, hi, mlo, mhi, def, vcnt, i;
+	int type = -1;
+
+	if (!cpu_has_mtrr())
+		return -1;
+	rdmsr(MSR_MTRR_DEF_TYPE, &def, &hi);
+	if (!(def & MTRR_VALID))
+		return -1;
+	rdmsr(MSR_MTRRCAP, &vcnt, &hi);
+	vcnt &= 0xFF;
+	if (vcnt > 16)
+		vcnt = 16;
+	for (i = 0; i < vcnt; i++) {
+		int t;
+
+		rdmsr(MSR_MTRR_PHYSBASE0 + 2 * i, &lo, &hi);
+		rdmsr(MSR_MTRR_PHYSMASK0 + 2 * i, &mlo, &mhi);
+		if (!(mlo & MTRR_VALID))
+			continue;
+		/* The address's bits 32+ are zero: a base with high bits
+		 * set under the mask never matches. */
+		if ((hi & mhi) != 0 ||
+		    ((phys ^ lo) & mlo & 0xFFFFF000u) != 0)
+			continue;
+		t = (int)(lo & 0xFF);
+		if (t == 0)
+			return 0;
+		if (type < 0 || (type == 6 && t == 4))
+			type = t;
+	}
+	return type < 0 ? (int)(def & 0xFF) : type;
+}
+
 /* Dump MTRRdefType and the variable entries to serial. */
 static void dump_mtrrs(unsigned int vcnt)
 {

@@ -104,7 +104,7 @@
 				<code>USER_BASE</code> = <code>0x40000000</code>; <code>paging.c</code>
 				statically asserts the two never overlap. RAM above 1 GB (up to
 				<code>MM_HIGH_LIMIT</code>, 4 GB) is highmem: tracked by the same
-				bitmap, never identity-mapped, used only for ring-3 pages. The VGA shadow reserve is conservative: the
+				bitmap, never identity-mapped, used only for ring-3 pages. Highmem that the firmware's variable MTRRs leave non-write-back (a BIOS short of MTRRs on a 3–4 GB board) is never handed out: <code>mm_init</code> asks <code>mtrr_mem_type()</code> for every MB of free RAM, withholds such highmem, logs <code>mm: RAM not write-back by MTRR</code>, and <code>meminfo</code> shows the counts. Ring-3 code whose heap sits in uncached RAM runs many times slower (a browser's JavaScript heap, for example). The VGA shadow reserve is conservative: the
 				actual buffer is smaller, but the gap keeps a future resolution bump
 				from colliding with allocated pages.
 			</figcaption>

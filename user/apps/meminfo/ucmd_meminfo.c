@@ -17,6 +17,18 @@ void _start(const char *arg)
 	u_puts(" KB free (");
 	u_putdec(m.free_pages);
 	u_puts(" pages)\n");
+	u_puts("highmem: ");
+	u_putdec(m.high_free_pages * (m.page_size / 1024));
+	u_puts(" KB free\n");
+	if (m.uncached_high_mb || m.uncached_low_mb) {
+		u_puts("not write-back (MTRR): ");
+		u_putdec(m.uncached_high_mb);
+		u_puts(" MB highmem (not used), ");
+		u_putdec(m.uncached_low_mb);
+		u_puts(" MB lowmem\n");
+	} else {
+		u_puts("all RAM is write-back cached\n");
+	}
 
 	if (m.e820_count == 0) {
 		u_puts("E820 map unavailable\n");

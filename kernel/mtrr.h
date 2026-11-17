@@ -11,4 +11,8 @@
 int mtrr_set_wc(unsigned int base, unsigned int size,
 		unsigned int *wc_base, unsigned int *wc_size);
 
+/* Effective MTRR type of a physical address (0 UC, 1 WC, 4 WT, 5 WP,
+ * 6 WB), or -1 without usable MTRRs. */
+int mtrr_mem_type(unsigned int phys);
+
 #endif

@@ -384,7 +384,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   is not in BSS: `mm_init` places it in the first lowmem RAM run at or above
   `0x900000` that avoids the boot pack and the LFB and marks its own pages
   used (a 512-byte static array covers the 16 MB no-E820 fallback); COM1
-  logs `mm: bitmap ... highmem free N MB`.  Allocation is lowest address
+  logs `mm: bitmap ... highmem free N MB`.  RAM the firmware's variable
+  MTRRs leave non-write-back is checked per MB (`mtrr_mem_type()` in
+  `mtrr.c`: UC beats WT beats WB, MTRRdefType where nothing matches, -1
+  without usable MTRRs): such highmem is withheld from the allocator and
+  `mm: RAM not write-back by MTRR: N MB highmem (not used), M MB lowmem`
+  is logged; `SYS_MEMINFO`/`meminfo` report both counts and the free
+  highmem.  A ring-3 heap in uncached RAM (the browser's JavaScript) runs
+  many times slower.  Allocation is lowest address
   first within a zone: a per-zone first-free word hint skips the full low
   words, single pages are found with `bsf`, and `mm_alloc_pages()` steps
   over full and empty words 32 pages at a time. `kmalloc.c/h` — a power-of-two heap

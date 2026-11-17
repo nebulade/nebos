@@ -364,6 +364,10 @@ struct sys_meminfo {
 	unsigned int free_pages;
 	unsigned int page_size;
 	unsigned int e820_count;
+	unsigned int high_free_pages;   /* free frames above 1 GB */
+	unsigned int uncached_high_mb;  /* highmem the MTRRs leave non-WB
+					 * (withheld from the allocator) */
+	unsigned int uncached_low_mb;   /* lowmem RAM the MTRRs leave non-WB */
 };
 
 /* One live process, for `top`/`process` (PROC_NAME_LEN = 12).

@@ -45,6 +45,9 @@ int sys_meminfo(struct sys_meminfo *out)
 	out->free_pages = mm_free_pages();
 	out->page_size = PAGE_SIZE;
 	out->e820_count = mm_e820_count();
+	out->high_free_pages = mm_free_high_pages();
+	out->uncached_high_mb = mm_uncached_high_mb;
+	out->uncached_low_mb = mm_uncached_low_mb;
 	return 0;
 }
 

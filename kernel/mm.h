@@ -58,6 +58,9 @@ unsigned int mm_alloc_user_page(void);
 
 /* Free pages above MM_MAX_PHYS (a slow count, for reporting). */
 unsigned int mm_free_high_pages(void);
+/* RAM the firmware's MTRRs leave non-write-back, in MB (mm_init); the
+ * highmem part is never handed out. */
+extern unsigned int mm_uncached_high_mb, mm_uncached_low_mb;
 void mm_free_page(unsigned int addr);
 
 /* Free a page-aligned boot-time reservation (never low 1 MB / the shadow). */
