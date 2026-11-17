@@ -2666,7 +2666,7 @@ static void draw_login(void)
 static void draw_sidebar(struct ngui_rect r)
 {
 	struct ngui_rect list, btns, b;
-	int y, i, section, row_w, scrolls;
+	int y, i, section, row_w;
 	int lh = line_h();
 
 	ngui_fill_rect(&ui, r, ui.theme.panel);
@@ -2683,8 +2683,7 @@ static void draw_sidebar(struct ngui_rect r)
 	side_scroll.content_h = 2 * SIDE_HEAD + nconv * SIDE_ROW + 8;
 	ngui_scroll_begin(&ui, list, &side_scroll);
 	ngui_scroll_wheel(&ui, list, &side_scroll);
-	scrolls = side_scroll.content_h > side_scroll.view_h;
-	row_w = list.w - (scrolls ? 16 : 0);
+	row_w = list.w;
 	y = list.y - side_scroll.offset;
 	for (section = 0; section < 2; section++) {
 		ngui_text_px(&ui, list.x + 10, y + 6,
@@ -2854,19 +2853,14 @@ static void draw_timeline(struct ngui_rect r)
 			  ui.theme.text_dim);
 		return;
 	}
-	tl_width = r.w - 16;
+	tl_width = r.w;
 	total = content_height();
 	tl_scroll.content_h = total;
 	ngui_scroll_begin(&ui, r, &tl_scroll);
 	if (ngui_scroll_wheel(&ui, r, &tl_scroll))
 		last_input_ms = u_ticks_ms();
 	scrolls = total > r.h;
-	width = r.w - (scrolls ? 16 : 0);
-	if (width != tl_width) {
-		tl_width = width;
-		total = content_height();
-		tl_scroll.content_h = total;
-	}
+	width = r.w;
 	/* Scrolling to the very top pages in older history by itself (the
 	 * button stays for the pointer).  Rate-limited so a failing request
 	 * cannot spin. */

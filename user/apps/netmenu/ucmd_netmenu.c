@@ -1999,8 +1999,6 @@ void _start(const char *arg)
 	view = VIEW_MAIN;
 	expanded = EXPAND_NONE;
 	main_scroll.offset = 0;
-	main_scroll.hide_bar = 1;
-	saved_scroll.hide_bar = 1;
 
 	load_devices();
 	load_status();

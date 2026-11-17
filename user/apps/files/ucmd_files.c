@@ -16,7 +16,6 @@
 #define FM_PATH_H       26
 #define FM_STATUS_H     18
 #define FM_SIDEBAR_W    140
-#define FM_SCROLL_W     9
 #define FM_EDIT_MAX     16384
 #define FM_STATUS_MS    3000
 
@@ -815,7 +814,6 @@ static void draw_sidebar(struct ngui *g, struct ngui_rect r, unsigned int *actio
 static void draw_list(struct ngui *g, struct ngui_rect r, unsigned int *action)
 {
 	unsigned int i;
-	int scrolls;
 	int row_w;
 	int hover_idx = -1;
 	int press_idx = -1;
@@ -824,8 +822,7 @@ static void draw_list(struct ngui *g, struct ngui_rect r, unsigned int *action)
 	list_scroll.content_h = (int)(entry_count * FM_ROW_H);
 	ngui_scroll_begin(g, r, &list_scroll);
 	ngui_scroll_wheel(g, r, &list_scroll);
-	scrolls = list_scroll.content_h > list_scroll.view_h;
-	row_w = r.w - (scrolls ? FM_SCROLL_W : 0);
+	row_w = r.w;
 
 	if (g->inside && g->mouse_x >= r.x && g->mouse_x < r.x + row_w &&
 	    g->mouse_y >= r.y && g->mouse_y < r.y + r.h &&

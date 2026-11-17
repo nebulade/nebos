@@ -500,8 +500,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   window still gets its release after the pointer leaves.  The userland
   `ngui.c/h` immediate-mode toolkit builds on those: clipped RGB565
   primitives, buttons, text input, the Adwaita symbolic icons and scrolling panes
-  (`ngui_scroll`; `hide_bar` keeps wheel/key scrolling without drawing a
-  scrollbar).
+  (`ngui_scroll`: an overlay scrollbar that is hidden while the pointer is
+  outside the pane, slides in on hover over ~100 ms, and reserves no layout
+  width; presses in its strip start the drag and do not reach the content;
+  `hide_bar` suppresses it entirely).
   `files` (`ucmd_files.c`) is its first user (its toolbar's `Disks`
   button opens the storage manager); `gallery` (`gallery.c`) is the
   live showcase of every control and primitive the toolkit exports.  Buttons

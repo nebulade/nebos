@@ -914,7 +914,7 @@ static void draw_scroll(struct ngui *g, struct ngui_rect card)
 	scroll_pane_valid = 1;
 	ngui_text_ellipsis(g, rect_make(x, top, card.w - 2 * CARD_PAD, 16),
 			   x, top,
-			   "A nested pane: click a row, drag its scrollbar.",
+			   "A nested pane: hover for its scrollbar, then drag it.",
 			   g->theme.text_dim);
 
 	list_scroll.content_h = LIST_ROWS * LIST_ROW_H;
@@ -922,8 +922,7 @@ static void draw_scroll(struct ngui *g, struct ngui_rect card)
 	ngui_scroll_begin(g, pane, &list_scroll);
 	ngui_scroll_wheel(g, pane, &list_scroll);
 
-	if (g->pressed && ngui_rect_contains(&pane, g->press_x, g->press_y) &&
-	    g->press_x < pane.x + pane.w - 9) {
+	if (g->pressed && ngui_rect_contains(&pane, g->press_x, g->press_y)) {
 		int idx = (g->press_y - pane.y + list_scroll.offset) /
 			LIST_ROW_H;
 
@@ -947,14 +946,13 @@ static void draw_scroll(struct ngui *g, struct ngui_rect card)
 
 	for (i = 0; i < LIST_ROWS; i++) {
 		int ry = pane.y + i * LIST_ROW_H - list_scroll.offset;
-		struct ngui_rect row = rect_make(pane.x, ry, pane.w - 9,
+		struct ngui_rect row = rect_make(pane.x, ry, pane.w,
 						 LIST_ROW_H);
 		char label[64];
 		unsigned int n = 0;
 		unsigned short bg;
 		int hover = g->inside &&
 			ngui_rect_contains(&pane, g->mouse_x, g->mouse_y) &&
-			g->mouse_x < pane.x + pane.w - 9 &&
 			(g->mouse_y - pane.y + list_scroll.offset) /
 				LIST_ROW_H == i;
 
@@ -976,7 +974,7 @@ static void draw_scroll(struct ngui *g, struct ngui_rect card)
 			s_append(label, &n, " ", sizeof(label));
 		s_append(label, &n, list_items[i], sizeof(label));
 		ngui_text_ellipsis(g, rect_make(pane.x + 32, ry + 4,
-						pane.w - 9 - 44, 16),
+						pane.w - 44, 16),
 				   pane.x + 32, ry + 4, label,
 				   i == list_selected ? g->theme.text :
 							g->theme.text_dim);
@@ -1123,7 +1121,7 @@ static void draw_cursors(struct ngui *g, struct ngui_rect card)
 static void draw_body(struct ngui *g, struct ngui_rect body)
 {
 	int x = body.x + PAGE_PAD;
-	int w = body.w - PAGE_PAD * 2 - 9;
+	int w = body.w - PAGE_PAD * 2;
 	int i;
 
 	page.content_h = sec_content_h;

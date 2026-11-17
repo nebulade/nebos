@@ -104,6 +104,12 @@ struct ngui_scroll {
 	int dragging;
 	int drag_dy;
 	int hide_bar;                 /* wheel/keys only; draw no scrollbar */
+	/* The bar is an overlay: it reserves no layout width, stays hidden
+	 * while the pointer is outside the pane and slides in on hover. */
+	int bar_vis;                  /* 0 hidden .. animation target shown */
+	int bar_target;               /* requested visibility (0 or full) */
+	int bar_hot;                  /* pointer is over the scrollbar strip */
+	unsigned int bar_ms;          /* last animation step (u_ticks_ms) */
 };
 
 struct ngui_slider {
