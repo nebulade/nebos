@@ -30,6 +30,7 @@ enum {
 	ID_NEW_INPUT,
 	ID_CREATE,
 	ID_CANCEL,
+	ID_DISKS,
 };
 
 #define ACT_UP       (1u << 0)
@@ -43,6 +44,7 @@ enum {
 #define ACT_CREATE   (1u << 8)
 #define ACT_CANCEL   (1u << 9)
 #define ACT_CLOSE    (1u << 10)
+#define ACT_DISKS    (1u << 11)
 
 struct fm_entry {
 	char name[64];
@@ -611,6 +613,9 @@ static void do_action(unsigned int action)
 		refresh();
 	if (action & ACT_NEW)
 		new_folder();
+	if ((action & ACT_DISKS) &&
+	    u_spawn("/ramfs/bin/disks", "", 0, "/") < 0)
+		set_status("Cannot start disks", 1);
 	if (action & ACT_OPEN)
 		open_selected();
 	if (action & ACT_CREATE) {
@@ -658,6 +663,11 @@ static void draw_toolbar(struct ngui *g, struct ngui_rect r, unsigned int *actio
 				     (struct ngui_rect){x, y, 30, h},
 				     NGUI_ICON_PLUS))
 			*action |= ACT_NEW;
+		/* Storage manager, right-aligned. */
+		if (ngui_icon_button(g, ID_DISKS,
+				     (struct ngui_rect){r.x + r.w - 36, y, 30, h},
+				     NGUI_ICON_DISK))
+			*action |= ACT_DISKS;
 	} else {
 		int w;
 
@@ -679,6 +689,11 @@ static void draw_toolbar(struct ngui *g, struct ngui_rect r, unsigned int *actio
 		if (ngui_button(g, ID_NEW, (struct ngui_rect){x, y, w, h},
 				"New Folder"))
 			*action |= ACT_NEW;
+		w = (int)ngui_text_width_ui(g, "Disks") + 18;
+		if (ngui_button(g, ID_DISKS,
+				(struct ngui_rect){r.x + r.w - 6 - w, y, w, h},
+				"Disks"))
+			*action |= ACT_DISKS;
 	}
 }
 

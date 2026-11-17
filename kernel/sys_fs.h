@@ -19,5 +19,8 @@ int sys_rmdir(const char *path);
 int sys_list_dir(const char *path, unsigned int index, struct sys_dirent *out);
 int sys_list_mounts(unsigned int index, struct sys_mount *out);
 int sys_stat_path(const char *path, struct sys_stat *out);
+int sys_blk_read(unsigned int index, unsigned int lba, void *buf);
+int sys_mount_ctl(int op, int a2, int a3);
+void sys_mount_load_config(void);
 
 #endif

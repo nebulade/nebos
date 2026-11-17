@@ -26,6 +26,7 @@
 #include "rndis.h"
 #include "rtl8821au.h"
 #include "sched.h"
+#include "sys_fs.h"
 #include "sys_wm.h"
 #include "thermal.h"
 #include "timer.h"
@@ -407,6 +408,7 @@ static volatile int boot_dhcp_done;
 static void boot_storage_main(void)
 {
 	vfs_mount_all();
+	sys_mount_load_config();
 	boot_trace("storage");
 	/* As before, WiFi only starts after the boot DHCP attempt on the
 	 * wired NIC, so two DHCP clients never overlap. */

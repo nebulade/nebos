@@ -59,6 +59,7 @@
 			<li><a href="#ramfs">ramfs &amp; the command pack</a></li>
 			<li><a href="#share">/share</a></li>
 			<li><a href="#data">/data</a></li>
+			<li><a href="#disks">Storage manager &amp; mount policies</a></li>
 			<li><a href="#sysfs">File service ABI</a></li>
 			<li><a href="#webdav">WebDAV</a></li>
 			<li><a href="#capacity">Capacity chart</a></li>
@@ -315,7 +316,28 @@
 			<li><strong>WiFi credentials.</strong> A successful WiFi connect adds the network to a most-recently-used list of up to 16 SSID/passphrase records in <code>WIFI.CFG</code>; the boot-time <code>wifi autoconnect</code> helper scans and joins the strongest saved network it finds. <code>wifi saved</code> lists them and <code>wifi forget [ssid]</code> removes one. The file is plaintext and 8.3, like the rest of the volume.</li>
 			<li><strong>Chat session.</strong> The Chat client stores its server and session cookie in <code>CHAT.CFG</code> when this volume is mounted; without it the client falls back to the RAM-only <code>/share/chat.cfg</code>. The cookie is a bearer credential, and the password is never stored.</li>
 			<li><strong>Fixed start.</strong> P4 starts at LBA 34816. A BIOS-only install leaves the space between P2 and P4 unpartitioned, and a later disk clone does not resize P4.</li>
+			<li><strong>Mount settings.</strong> The <code>disks</code> app saves the mount policies in <code>MOUNTS.CFG</code>; the boot scan applies them (see below).</li>
 			<li><strong>No fsck.</strong> Like the other FAT mounts, the volume has no journal, repair tool or permissions; it is writable by every process.</li>
+		</ul>
+	</section>
+
+	<section id="disks">
+		<h2>Storage manager &amp; mount policies</h2>
+		<p>
+			<code>disks</code> (<span class="file">ucmd_disks.c</span>, also the
+			<em>Disks</em> button in <code>files</code>) is the ngui front end to
+			storage; <code>storage</code> stays the text view. It lists every
+			present block device (<code>SYS_BLKDEV</code>), reads sector 0 and
+			each partition's first sector through <code>SYS_BLK_READ</code>
+			(119) to show the MBR, the NebOS boot partition, the rootfs, FAT
+			types and labels, and shows all mounts with their source volume.
+			Floppies are never read raw (no media means seconds of retries).
+		</p>
+		<ul>
+			<li><strong>Mount policies.</strong> <code>SYS_MOUNT_CTL</code> (120) sets or reads a <code>struct sys_mount_policy</code>: a mount name, <code>SYS_MOUNT_RO</code> and <code>SYS_MOUNT_NOAUTO</code>, keyed by the volume's default name (<code>ide0p1</code>, or <code>usb0</code>/<code>floppy1</code> for a whole-device volume). <span class="file">vfs.c</span> keeps up to 16 in RAM; <code>mount_one()</code> honours them on every scan and a set remounts the device at once. Names are 1–15 of <code>[a-z0-9_-]</code>; <code>ramfs</code>/<code>share</code> are refused and a name already in use falls back to the default.</li>
+			<li><strong>Read-only.</strong> Write, unlink, mkdir and rmdir on a mount with <code>ro</code> set return <code>SYS_EROFS</code> before reaching the backend (this also covers the ramfs).</li>
+			<li><strong>Persistence.</strong> The app writes the table to <code>MOUNTS.CFG</code> on the <code>NEBOSDATA</code> volume (<code>"NBMNT1\n\0"</code> then the records); the <code>bootscan</code> thread reads <code>/data/MOUNTS.CFG</code> after <code>vfs_mount_all()</code> and applies it. Without <code>/data</code> the settings last until reboot. The data volume itself cannot be edited, since it stores the file.</li>
+			<li><strong>Format and install.</strong> The app confirms in its own dialog, then runs <code>format -y &lt;dev&gt; [size]</code> or <code>install -y &lt;dev&gt; [self]</code> through <code>SYS_SPAWN_KCMD</code> on a private tty and shows the output; <code>-y</code> skips the commands' raw-keyboard y/n prompt. An installed disk offers <em>Update</em> (<code>self</code>) and <em>Reinstall</em> (clone), a blank one <em>Install</em>.</li>
 		</ul>
 	</section>
 
@@ -326,7 +348,10 @@
 			<code>SYS_WRITE_FILE</code>, <code>SYS_LIST_DIR</code>,
 			<code>SYS_LIST_MOUNTS</code>, <code>SYS_UNLINK</code>,
 			<code>SYS_MKDIR</code>, <code>SYS_RMDIR</code>,
-			<code>SYS_FS_STAT</code> and <code>SYS_GETCWD</code>.
+			<code>SYS_FS_STAT</code> and <code>SYS_GETCWD</code>; the storage
+			manager adds <code>SYS_BLK_READ</code> and
+			<code>SYS_MOUNT_CTL</code>. <code>struct sys_mount</code> carries the
+			source device and the volume key.
 			<span class="file">sys_fs.c</span> validates the path, resolves it
 			against the caller's cwd, calls the VFS and maps backend errors to
 			the stable <code>SYS_E*</code> values.
@@ -420,7 +445,8 @@
 			<li><code>kernel/fat.c</code>, <code>kernel/fat.h</code> — FAT12/16/32</li>
 			<li><code>kernel/ramfs.c</code>, <code>kernel/ramfs.h</code> — pack inflate</li>
 			<li><code>kernel/share.c</code>, <code>kernel/share.h</code> — /share</li>
-			<li><code>kernel/sys_fs.c</code> — ring-3 file service</li>
+			<li><code>kernel/sys_fs.c</code> — ring-3 file service, raw sector read, mount policies and <code>MOUNTS.CFG</code> loader</li>
+			<li><code>user/apps/disks/ucmd_disks.c</code> — storage manager app</li>
 			<li><code>tools/mkpack.c</code>, <code>tools/mkrootfs.c</code>, <code>include/rootfs.h</code></li>
 			<li><code>common/inflate.c</code> — DEFLATE/gzip</li>
 			<li><code>user/apps/websrv/ucmd_websrv.c</code> — HTTP/WebDAV</li>

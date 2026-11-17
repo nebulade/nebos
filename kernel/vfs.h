@@ -61,6 +61,7 @@ struct fs_ops {
 typedef struct vfs_mount {
 	char name[16];
 	char dev[16];                /* block device name for pN mounts */
+	char key[16];                /* default name (mount-policy key) */
 	const struct fs_ops *ops;
 	int mounted;
 	int ro;
@@ -81,6 +82,16 @@ extern unsigned int vfs_mount_count;
 void vfs_mount_all(void);
 /* Re-mount only one block device after it was formatted. */
 void vfs_remount_device(blk_dev_t *d);
+
+/* Mount policies (SYS_MOUNT_CTL): per-volume mount point name, read-only and
+ * "do not mount", keyed by the default mount name ("ide0p1").  mount_one()
+ * applies them on every (re)scan.  vfs_policy_set() validates and stores
+ * one (an empty policy deletes it) and remounts its device; -1 on a bad
+ * policy, an unknown device or a full table.  The caller holds the fs
+ * section (sys_fs_enter).  vfs_policy_get() copies entry `index`. */
+struct sys_mount_policy;
+int vfs_policy_set(const struct sys_mount_policy *p);
+int vfs_policy_get(unsigned int index, struct sys_mount_policy *out);
 
 /* Set while vfs_mount_all() owns the mount table and the FAT sector buffer.
  * sys_fs.c waits for it; the owner (the calling `storage` syscall) is exempt. */

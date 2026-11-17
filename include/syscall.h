@@ -121,6 +121,17 @@
 				  cursor (enum cursor_shape, cursor_abi.h) */
 #define SYS_WM_SET_CURSOR 118 /* (int shape | CURSOR_NO_OVERRIDE) -> 0/-1;
 				  WM only: cursor for its chrome/drags */
+
+/* Storage management (see sys_fs.c, the `disks` app).  SYS_BLK_READ reads one
+ * raw 512-byte sector of block device `index` (SYS_BLKDEV order) so ring 3
+ * can show the partition table; it waits for a format/rescan like a file
+ * operation.  SYS_MOUNT_CTL sets the per-volume mount policy (mount point
+ * name, read-only, not mounted) and remounts the device at once.  Policies
+ * live in RAM; the boot scan loads SYS_MOUNT_CFG_PATH from /data. */
+#define SYS_BLK_READ      119 /* (index, lba, void *buf512) -> 0/<0 */
+#define SYS_MOUNT_CTL     120 /* (op, a2, a3) */
+#define SYS_MOUNT_POLICY_SET 0 /* (const struct sys_mount_policy *) -> 0/<0 */
+#define SYS_MOUNT_POLICY_GET 1 /* (index, struct sys_mount_policy *out) -> 1/0 */
 #define SYS_BACKLIGHT     113 /* (int op, int value) -> percent / -1.
 				  op 0 = get, 1 = set (5..100), 2 = step */
 #define SYS_BACKLIGHT_GET  0
@@ -298,7 +309,27 @@ struct sys_mount {
 	unsigned int total_sectors;
 	char label[12];
 	unsigned int ro;
+	char dev[16];           /* source block device ("" for ramfs/share) */
+	char key[16];           /* default name of the volume ("ide0p1"); the
+				   mount-policy key */
 };
+
+/* Mount policy of one volume, keyed by its default mount name: "ide0p1" for
+ * MBR partition 1 of ide0, "floppy0"/"usb0" for a whole-device volume.  A
+ * policy with no name and no flags is removed. */
+#define SYS_MOUNT_NOAUTO 0x1    /* do not mount this volume */
+#define SYS_MOUNT_RO     0x2    /* mount read-only */
+#define SYS_MOUNT_POLICY_MAX 16
+struct sys_mount_policy {
+	char key[16];
+	char name[16];          /* mount point override; "" = default */
+	unsigned int flags;     /* SYS_MOUNT_* */
+};
+
+/* Saved policies: an 8-byte "NBMNT1\n\0" header and up to
+ * SYS_MOUNT_POLICY_MAX struct sys_mount_policy records. */
+#define SYS_MOUNT_CFG_PATH  "/data/MOUNTS.CFG"
+#define SYS_MOUNT_CFG_MAGIC "NBMNT1\n"
 
 /* Result of SYS_FS_STAT. */
 struct sys_stat {

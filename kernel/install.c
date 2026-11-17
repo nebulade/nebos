@@ -426,6 +426,9 @@ static blk_dev_t *resolve_target(const char *name)
 	return found;
 }
 
+/* Set by `install -y ...` (the `disks` app confirms in its own dialog). */
+static int install_yes;
+
 static int ask_continue(blk_dev_t *target, int have_data)
 {
 	int k;
@@ -438,6 +441,10 @@ static int ask_continue(blk_dev_t *target, int have_data)
 		io_putstr("install: this destroys all data on ");
 		io_putstr(target->name);
 		io_putstr("? (y/n) ");
+	}
+	if (install_yes) {
+		io_putstr("y\n");
+		return 1;
 	}
 	vga_fb_flush();
 
@@ -839,6 +846,13 @@ void program_install_main(const char *arg)
 	i = 0;
 	while (arg[i] == ' ')
 		i++;
+	install_yes = 0;
+	if (arg[i] == '-' && arg[i + 1] == 'y' && arg[i + 2] == ' ') {
+		install_yes = 1;
+		i += 3;
+		while (arg[i] == ' ')
+			i++;
+	}
 	j = 0;
 	while (arg[i] && arg[i] != ' ' && j < sizeof(target_name) - 1)
 		target_name[j++] = arg[i++];

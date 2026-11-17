@@ -106,7 +106,7 @@ void program_format_main(const char *arg)
 	char name[16];
 	const char *p;
 	unsigned int i = 0, j, limit = 0;
-	int k, r;
+	int k, r, yes = 0;
 
 	if (format_busy && process_is_alive(format_owner_pid)) {
 		io_putstr("format: another format is in progress\n");
@@ -121,6 +121,15 @@ void program_format_main(const char *arg)
 
 	while (arg[i] == ' ')
 		i++;
+	/* `-y` skips the prompt: the `disks` app confirms in its own dialog
+	 * and runs the command on a private tty with no keyboard. */
+	if (arg[i] == '-' && arg[i + 1] == 'y' &&
+	    (arg[i + 2] == ' ' || !arg[i + 2])) {
+		yes = 1;
+		i += 2;
+		while (arg[i] == ' ')
+			i++;
+	}
 	j = 0;
 	while (arg[i] && arg[i] != ' ' && j < sizeof(name) - 1)
 		name[j++] = arg[i++];
@@ -201,6 +210,10 @@ void program_format_main(const char *arg)
 		io_putstr(" (whole disk)");
 	}
 	io_putstr("? this destroys all data (y/n) ");
+	if (yes) {
+		io_putstr("y\n");
+		goto confirmed;
+	}
 	vga_fb_flush();
 
 	/* Keep the WM from draining the keyboard ring while we poll for the
@@ -224,6 +237,7 @@ void program_format_main(const char *arg)
 	io_set_raw_keyboard(0);
 	io_putchar('\n');
 
+confirmed:
 	io_putstr("formatting ");
 	io_putstr(d->name);
 	io_putstr("...\n");

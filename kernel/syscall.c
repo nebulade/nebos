@@ -76,6 +76,10 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 		return sys_storage_info((struct sys_storage_info *)a1);
 	case SYS_BLKDEV:
 		return sys_blkdev((unsigned int)a1, (struct sys_blkdev *)a2);
+	case SYS_BLK_READ:
+		return sys_blk_read((unsigned int)a1, (unsigned int)a2, (void *)a3);
+	case SYS_MOUNT_CTL:
+		return sys_mount_ctl(a1, a2, a3);
 	case SYS_NET_INFO:
 		return sys_net_info((struct sys_netinfo *)a1);
 	case SYS_NET_PRINT_INFO:

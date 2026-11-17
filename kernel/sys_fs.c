@@ -19,6 +19,8 @@
 
 #include "syscall.h"
 #include "fatformat.h"
+#include "kmalloc.h"
+#include "paging.h"
 #include "process.h"
 #include "vfs.h"
 
@@ -169,6 +171,20 @@ static int sys_fs_begin(const char *path, struct vfs_mount **m,
 	return 0;
 }
 
+/* sys_fs_begin() for a modifying operation: a read-only mount (the ramfs,
+ * or a volume with the SYS_MOUNT_RO policy) refuses it up front. */
+static int sys_fs_begin_w(const char *path, struct vfs_mount **m,
+			  char *rel, unsigned int rel_size)
+{
+	int r = sys_fs_begin(path, m, rel, rel_size);
+
+	if (r == 0 && (*m)->ro) {
+		sys_fs_exit();
+		return SYS_EROFS;
+	}
+	return r;
+}
+
 int sys_read_file(const char *path, void *buf, unsigned int max)
 {
 	struct vfs_mount *m;
@@ -188,7 +204,7 @@ int sys_write_file(const char *path, const void *buf, unsigned int len)
 {
 	struct vfs_mount *m;
 	char rel[VFS_PATH_MAX];
-	int r = sys_fs_begin(path, &m, rel, sizeof(rel));
+	int r = sys_fs_begin_w(path, &m, rel, sizeof(rel));
 
 	if (r != 0)
 		return r;
@@ -203,7 +219,7 @@ int sys_unlink(const char *path)
 {
 	struct vfs_mount *m;
 	char rel[VFS_PATH_MAX];
-	int r = sys_fs_begin(path, &m, rel, sizeof(rel));
+	int r = sys_fs_begin_w(path, &m, rel, sizeof(rel));
 
 	if (r != 0)
 		return r;
@@ -218,7 +234,7 @@ int sys_mkdir(const char *path)
 {
 	struct vfs_mount *m;
 	char rel[VFS_PATH_MAX];
-	int r = sys_fs_begin(path, &m, rel, sizeof(rel));
+	int r = sys_fs_begin_w(path, &m, rel, sizeof(rel));
 
 	if (r != 0)
 		return r;
@@ -233,7 +249,7 @@ int sys_rmdir(const char *path)
 {
 	struct vfs_mount *m;
 	char rel[VFS_PATH_MAX];
-	int r = sys_fs_begin(path, &m, rel, sizeof(rel));
+	int r = sys_fs_begin_w(path, &m, rel, sizeof(rel));
 
 	if (r != 0)
 		return r;
@@ -292,7 +308,91 @@ int sys_list_mounts(unsigned int index, struct sys_mount *out)
 	out->total_sectors = vfs_mounts[index].total_sectors;
 	copy_bounded(out->label, vfs_mounts[index].label, sizeof(out->label));
 	out->ro = (unsigned int)vfs_mounts[index].ro;
+	copy_bounded(out->dev, vfs_mounts[index].dev, sizeof(out->dev));
+	copy_bounded(out->key, vfs_mounts[index].key, sizeof(out->key));
 	return 1;
+}
+
+/* One raw sector of a block device for the `disks` partition view.  Read
+ * into a kernel buffer (some drivers DMA through their own bounce buffers,
+ * others write the destination directly), then copy out. */
+int sys_blk_read(unsigned int index, unsigned int lba, void *buf)
+{
+	unsigned char sec[512];
+	blk_dev_t *d;
+	unsigned int i;
+	int r;
+
+	if (!paging_user_range_ok(current_proc()->cr3, (unsigned int)buf,
+				  sizeof(sec), 1))
+		return SYS_EINVAL;
+	sys_fs_enter();
+	if (index >= blk_dev_count) {
+		sys_fs_exit();
+		return SYS_ENODEV;
+	}
+	d = &blk_devs[index];
+	r = SYS_EIO;
+	if (d->present && lba < d->total_sectors && blk_read(d, lba, sec, 1) == 0)
+		r = 0;
+	sys_fs_exit();
+	if (r == 0)
+		for (i = 0; i < sizeof(sec); i++)
+			((unsigned char *)buf)[i] = sec[i];
+	return r;
+}
+
+int sys_mount_ctl(int op, int a2, int a3)
+{
+	struct sys_mount_policy p;
+	int r;
+
+	if (op == SYS_MOUNT_POLICY_GET) {
+		if (!paging_user_range_ok(current_proc()->cr3, (unsigned int)a3,
+					  sizeof(p), 1))
+			return SYS_EINVAL;
+		return vfs_policy_get((unsigned int)a2,
+				      (struct sys_mount_policy *)a3);
+	}
+	if (op != SYS_MOUNT_POLICY_SET ||
+	    !paging_user_range_ok(current_proc()->cr3, (unsigned int)a2,
+				  sizeof(p), 0))
+		return SYS_EINVAL;
+	p = *(const struct sys_mount_policy *)a2;
+	sys_fs_enter();
+	r = vfs_policy_set(&p) == 0 ? 0 : SYS_EINVAL;
+	sys_fs_exit();
+	return r;
+}
+
+/* Boot: apply the policies saved by the `disks` app on /data (the boot
+ * scan's kernel thread, after vfs_mount_all()).  A missing file is normal. */
+struct mount_cfg {
+	char magic[8];
+	struct sys_mount_policy p[SYS_MOUNT_POLICY_MAX];
+	unsigned char slack[512];   /* a FAT read may fill a whole last sector */
+};
+
+void sys_mount_load_config(void)
+{
+	struct mount_cfg *cfg = (struct mount_cfg *)kmalloc(sizeof(*cfg));
+	int n, i;
+
+	if (!cfg)
+		return;
+	n = sys_read_file(SYS_MOUNT_CFG_PATH, cfg,
+			  sizeof(*cfg) - sizeof(cfg->slack));
+	for (i = 0; n >= 8 && i < 8; i++)
+		if (cfg->magic[i] != SYS_MOUNT_CFG_MAGIC[i])
+			n = 0;
+	n = n >= 8 ? (n - 8) / (int)sizeof(cfg->p[0]) : 0;
+	for (i = 0; i < n; i++) {
+		cfg->p[i].key[sizeof(cfg->p[i].key) - 1] = '\0';
+		sys_fs_enter();
+		vfs_policy_set(&cfg->p[i]);
+		sys_fs_exit();
+	}
+	kfree(cfg);
 }
 
 /* Stat a path.  Unlike read_file this never touches the disk beyond the FAT

@@ -12,6 +12,7 @@
 #include "rootfs.h"
 #include "serial.h"
 #include "share.h"
+#include "syscall.h"
 #include "timer.h"
 
 vfs_mount_t vfs_mounts[VFS_MAX_MOUNTS];
@@ -591,6 +592,7 @@ static vfs_mount_t *mount_slot(const char *name, const char *dev)
 				m->dev[i] = dev[i];
 			m->dev[i] = '\0';
 		}
+		m->key[0] = '\0';
 		m->mounted = 1;
 		return m;
 	}
@@ -628,13 +630,106 @@ static int is_nebos_boot_partition(blk_dev_t *d, unsigned int start_lba)
 	return i == ROOTFS_LBA;
 }
 
+/* ---- mount policies ---- */
+
+static struct sys_mount_policy vfs_policies[SYS_MOUNT_POLICY_MAX];
+static unsigned int vfs_policy_count;
+
+static struct sys_mount_policy *policy_find(const char *key)
+{
+	unsigned int i;
+
+	for (i = 0; i < vfs_policy_count; i++)
+		if (name_eq(vfs_policies[i].key, key))
+			return &vfs_policies[i];
+	return 0;
+}
+
+/* A mount name or key: 1..15 of [a-z0-9_-]. */
+static int policy_name_ok(const char *s)
+{
+	unsigned int i;
+
+	for (i = 0; s[i]; i++) {
+		char c = s[i];
+
+		if (i >= 15 || !((c >= 'a' && c <= 'z') ||
+				 (c >= '0' && c <= '9') || c == '_' || c == '-'))
+			return 0;
+	}
+	return i > 0;
+}
+
+/* The block device a policy key names: "<dev>" or "<dev>p<1-4>". */
+static blk_dev_t *policy_device(const char *key)
+{
+	unsigned int i, n;
+
+	for (i = 0; i < blk_dev_count; i++) {
+		const char *d = blk_devs[i].name;
+
+		for (n = 0; d[n] && key[n] == d[n]; n++)
+			;
+		if (d[n])
+			continue;
+		if (key[n] == '\0' ||
+		    (key[n] == 'p' && key[n + 1] >= '1' && key[n + 1] <= '4' &&
+		     key[n + 2] == '\0'))
+			return &blk_devs[i];
+	}
+	return 0;
+}
+
+static void remount(blk_dev_t *d);
+
+int vfs_policy_set(const struct sys_mount_policy *p)
+{
+	struct sys_mount_policy *e;
+	blk_dev_t *d;
+
+	if (!policy_name_ok(p->key) || p->name[sizeof(p->name) - 1] ||
+	    (p->name[0] && (!policy_name_ok(p->name) ||
+			    name_eq(p->name, "ramfs") ||
+			    name_eq(p->name, "share"))) ||
+	    (p->flags & ~(SYS_MOUNT_NOAUTO | SYS_MOUNT_RO)))
+		return -1;
+	d = policy_device(p->key);
+	if (!d)
+		return -1;
+	e = policy_find(p->key);
+	if (!p->name[0] && !p->flags) {
+		if (e)
+			*e = vfs_policies[--vfs_policy_count];
+	} else {
+		if (!e) {
+			if (vfs_policy_count >= SYS_MOUNT_POLICY_MAX)
+				return -1;
+			e = &vfs_policies[vfs_policy_count++];
+		}
+		*e = *p;
+	}
+	remount(d);
+	return 0;
+}
+
+int vfs_policy_get(unsigned int index, struct sys_mount_policy *out)
+{
+	if (index >= vfs_policy_count)
+		return 0;
+	*out = vfs_policies[index];
+	return 1;
+}
+
 static void mount_one(blk_dev_t *dev, unsigned int part_lba, const char *name)
 {
 	fat_fs_t fs;
 	vfs_mount_t *m;
+	const struct sys_mount_policy *pol = policy_find(name);
 	const char *use_name = name;
 	int r;
 
+	if (pol && (pol->flags & SYS_MOUNT_NOAUTO))
+		return;
 	fat_cache_clear();
 
 	r = fat_mount(dev, part_lba, &fs);
@@ -648,12 +743,16 @@ static void mount_one(blk_dev_t *dev, unsigned int part_lba, const char *name)
 	 * device name.  Only the first NEBOSDATA volume becomes /data. */
 	if (name_eq(fs.label, "NEBOSDATA") && !vfs_find("data"))
 		use_name = "data";
+	/* A policy name wins unless another volume already holds it. */
+	if (pol && pol->name[0] && !vfs_find(pol->name))
+		use_name = pol->name;
 	m = mount_slot(use_name, dev->name);
 	if (!m)
 		return;
+	copy_bounded(m->key, name, sizeof(m->key));
 	m->ops = &fat_ops;
 	m->fs = fs;
-	m->ro = 0;
+	m->ro = (pol && (pol->flags & SYS_MOUNT_RO)) ? 1 : 0;
 	m->total_sectors = fs.total_sectors;
 	copy_bounded(m->type, fat_name(fs.type), sizeof(m->type));
 	copy_bounded(m->label, fs.label, sizeof(m->label));
@@ -825,15 +924,20 @@ static int device_is_mounted(const char *dev)
 	return 0;
 }
 
-void vfs_remount_device(blk_dev_t *d)
+static void remount(blk_dev_t *d)
 {
 	unsigned char buf[512];
 
-	if (!d)
-		return;
 	fat_cache_clear();
 	unmount_device(d->name);
 	mount_device(d, buf);
+}
+
+void vfs_remount_device(blk_dev_t *d)
+{
+	if (!d)
+		return;
+	remount(d);
 	if (!device_is_mounted(d->name)) {
 		io_putstr("vfs: remount of ");
 		io_putstr(d->name);
