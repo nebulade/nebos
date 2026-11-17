@@ -929,9 +929,9 @@ root.img: browser.elf gallery.elf testdata/browser/demo.html testdata/browser/js
 
 OVMF ?= $(firstword $(wildcard /usr/share/ovmf/x64/OVMF.4m.fd /usr/share/OVMF/OVMF.4m.fd))
 
-# Guest RAM for the QEMU targets.  The kernel ceiling is 512 MB (phys.h);
-# override with `make run QEMU_MEM=1G` for larger guests.
-QEMU_MEM ?= 512M
+# Guest RAM for the QEMU targets, matching the 1 GB kernel ceiling (phys.h);
+# override with e.g. `make run QEMU_MEM=512M` (RAM above 1 GB is ignored).
+QEMU_MEM ?= 1G
 
 # root.img is deliberately not attached: a running QEMU may hold its write
 # lock, and the UEFI boot test does not need a second filesystem.

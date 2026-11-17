@@ -13,8 +13,19 @@
 #include "cpu.h"
 #include "mm.h"
 #include "mtrr.h"
+#include "process.h"
 #include "serial.h"
 #include "vga.h"
+#include "wm_abi.h"
+
+/* The RAM identity map is made of supervisor 4 MB PDEs; the ring-3 windows
+ * (program/stack, canvases, WM slots, heap) are user page tables above it.
+ * They must never share a PDE. */
+_Static_assert(MM_MAX_PHYS <= USER_BASE, "identity map overlaps user space");
+_Static_assert(MM_MAX_PHYS <= USER_WIN_BASE &&
+	       MM_MAX_PHYS <= WM_CONTENT_VA_BASE &&
+	       MM_MAX_PHYS <= USER_HEAP_BASE,
+	       "identity map overlaps a ring-3 window");
 
 /* CR4 bits that must not survive a BIOS protected-mode call.  A BIOS that
  * returns with CR4.PAE or EFER.LME set makes the first CR0.PG enable either

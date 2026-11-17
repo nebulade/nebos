@@ -44,7 +44,7 @@ extern unsigned char tramp_blob_end[];
  * generous and keeps the retry loop simple. */
 static UINT8 memmap_buf[65536] __attribute__((aligned(8)));
 
-/* One bit per 4 KB page over the kernel's 512 MB identity window.  Starts
+/* One bit per 4 KB page over the kernel's 1 GB identity window.  Starts
  * all-used; only EfiConventional/BootServices memory is freed.  EfiLoader*
  * (this image and the staging buffer) stays reserved, which is safe and
  * costs only a few hundred KB. */
@@ -399,7 +399,7 @@ static void build_e820(EFI_MEMORY_DESCRIPTOR *map, UINTN map_size,
 	}
 
 	/* The scanout is MMIO, not RAM; make sure it can never be handed out
-	 * even when its BAR happens to sit below the 512 MB ceiling. */
+	 * even when its BAR happens to sit below the 1 GB ceiling. */
 	if (fb->valid)
 		use_range(fb->base, fb->size);
 
@@ -778,7 +778,7 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		fail_before(st, "cannot allocate kernel staging buffer");
 
 	/* Rootfs pack: allocate a writable loader-data buffer below the
-	 * kernel's 512 MB identity window (and above the low 1 MB it
+	 * kernel's 1 GB identity window (and above the low 1 MB it
 	 * reserves).  It must be below MAX_PHYS: the kernel only
 	 * identity-maps that much and ramfs_init() reads it after paging is
 	 * enabled. */

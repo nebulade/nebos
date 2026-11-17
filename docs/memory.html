@@ -41,7 +41,7 @@
 			window canvases, the ring-3 heap and the rootfs copy — is dynamic.
 		</p>
 		<div class="meta">
-			<span class="pill">512 MB physical ceiling</span>
+			<span class="pill">1 GB physical ceiling</span>
 			<span class="pill">4 KB frames</span>
 			<span class="pill">4 MB PSE pages</span>
 			<span class="pill">identity map</span>
@@ -76,29 +76,32 @@
 		<figure class="figure">
 			<svg viewBox="0 0 920 180" role="img" aria-labelledby="phys-title phys-desc">
 				<title id="phys-title">Physical memory composition</title>
-				<desc id="phys-desc">Of the 512 MB addressable window, the low 1 MB and an 8 MB VGA shadow reserve are unavailable, leaving about 503 MB for the frame allocator.</desc>
+				<desc id="phys-desc">Of the 1 GB addressable window, the low 1 MB and an 8 MB VGA shadow reserve are unavailable, leaving about 1015 MB for the frame allocator.</desc>
 				<text class="svg-text" x="20" y="28">0x00000000</text>
-				<text class="svg-text" x="900" y="28" text-anchor="end">0x20000000 · 512 MB</text>
+				<text class="svg-text" x="900" y="28" text-anchor="end">0x40000000 · 1 GB</text>
 
-				<rect class="svg-box blue" x="40" y="44" width="2" height="34" rx="1"/>
-				<rect class="svg-box accent" x="42" y="44" width="13.5" height="34" rx="1"/>
-				<rect class="svg-box green" x="55.5" y="44" width="844.5" height="34" rx="2"/>
+				<rect class="svg-box blue" x="40" y="44" width="1.5" height="34" rx="1"/>
+				<rect class="svg-box accent" x="41.5" y="44" width="6.7" height="34" rx="1"/>
+				<rect class="svg-box green" x="48.2" y="44" width="851.8" height="34" rx="2"/>
 
 				<text class="svg-tiny" x="40" y="100">low 1 MB</text>
 				<text class="svg-tiny" x="64" y="100">VGA shadow · 8 MB</text>
-				<text class="svg-tiny" x="477" y="100" text-anchor="middle">frame allocator · ~503 MB</text>
+				<text class="svg-tiny" x="477" y="100" text-anchor="middle">frame allocator · ~1015 MB</text>
 
 				<line class="svg-line" x1="41" y1="78" x2="41" y2="88"/>
-				<line class="svg-line" x1="48" y1="78" x2="48" y2="88"/>
+				<line class="svg-line" x1="45" y1="78" x2="45" y2="88"/>
 				<line class="svg-line" x1="490" y1="78" x2="490" y2="88"/>
 
 				<text class="svg-tiny" x="40" y="130">boot structures · kernel image · BIOS/UMA · DMA buffers</text>
 				<text class="svg-tiny" x="40" y="150">The 8 MB reserve protects the shadow buffer; the allocator starts at 0x900000.</text>
 			</svg>
 			<figcaption>
-				<strong>512 MB is a hard ceiling.</strong> The frame bitmap covers
-				<code>[0, 0x20000000)</code>; addresses above it are not mapped by
-				the kernel page tables. The VGA shadow reserve is conservative: the
+				<strong>1 GB is a hard ceiling</strong> (<code>MM_MAX_PHYS</code>,
+				<code>include/phys.h</code>). The identity map covers
+				<code>[0, 0x40000000)</code> and ring-3 space starts at
+				<code>USER_BASE</code> = <code>0x40000000</code>, so RAM above 1 GB is
+				ignored until a highmem zone exists; <code>paging.c</code>
+				statically asserts the two never overlap. The VGA shadow reserve is conservative: the
 				actual buffer is smaller, but the gap keeps a future resolution bump
 				from colliding with allocated pages.
 			</figcaption>
@@ -132,7 +135,7 @@
 					<tr><td><code>0x6F00</code></td><td>AP startup info block</td><td>CR3, stack top, C entry, CPU index</td></tr>
 					<tr><td><code>0x60000</code></td><td>Former rootfs staging</td><td>No longer used by the loader; kernel BSS/stack may use it</td></tr>
 					<tr><td><code>_end</code></td><td>Kernel end</td><td><code>kernel.ld</code> asserts <code>_end ≤ 0x90000</code></td></tr>
-					<tr><td><code>0x900000</code></td><td>Boot pack (written directly by the legacy stage); dynamic stacks and kexec staging</td><td>Freed after <code>ramfs_init</code> takes its copy</td></tr>
+					<tr><td><code>0x900000</code></td><td>Boot pack (written directly by the legacy stage), then the frame bitmap right after it; dynamic stacks and kexec staging</td><td>The pack is freed after <code>ramfs_init</code> takes its copy; the bitmap stays</td></tr>
 					<tr><td><code>0x100000</code></td><td>VGA shadow buffer base</td><td><code>VGA_SHADOW_BASE</code>; 8 MB reserved</td></tr>
 					<tr><td><code>0x40000000</code></td><td>Ring-3 ELF link/load address</td><td><code>USER_BASE</code>, 4 MB window up to <code>0x40400000</code></td></tr>
 					<tr><td><code>0x50000000</code></td><td>Ring-3 window canvas</td><td><code>USER_WIN_BASE</code>, 4 MB slot</td></tr>
@@ -180,8 +183,17 @@
 		<h2>Frame allocator</h2>
 		<p>
 			<span class="file">mm.c</span> keeps one bit per 4 KB page for the
-			whole 512 MB window. The bitmap is not IRQ-safe; callers save and
-			disable interrupts around allocations. The allocator returns:
+			RAM below the 1 GB ceiling: the bitmap is sized to the highest E820 RAM
+			address (32 KB at 1 GB) and is not part of the kernel image.
+			<code>mm_init</code> places it in the first E820 RAM run at or above
+			<code>0x900000</code> that avoids the boot rootfs pack and the LFB, and
+			marks its own pages used (legacy boots put it right after the pack;
+			a 16 MB static fallback covers a missing E820 map).  The allocators
+			disable interrupts around the bitmap and hand out the lowest free
+			frames: a <code>first_free</code> word hint skips the full low part,
+			<code>mm_alloc_page()</code> finds the bit with <code>bsf</code>, and
+			<code>mm_alloc_pages(n)</code> steps over full and empty words 32 pages
+			at a time. The allocator returns:
 		</p>
 		<ul>
 			<li><code>mm_alloc_page()</code> — one zero-address-ambiguous page (physical address 0 means failure).</li>
@@ -190,7 +202,7 @@
 		</ul>
 		<p>
 			At boot, <code>mm_init</code> reserves the low 1 MB, the 8 MB VGA
-			shadow region, any LFB that happens to live below 512 MB, and the
+			shadow region, any LFB that happens to live below 1 GB, the bitmap itself and the
 			boot-time rootfs pack. The pack reservation is released by
 			<code>ramfs_init</code> after it copies/inflates the pack into fresh
 			pages.
@@ -296,7 +308,7 @@
 		<h2>Rootfs pack lifetime</h2>
 		<ol>
 			<li>The compressed pack is at most 2 MB (<code>PACK_MAX</code>), so the legacy copy ends below <code>0xB00000</code>; inflated it is about 2 MB with the WiFi firmware (the 8 MB <code>RAMFS_MAX_DECOMPRESSED</code> cap applies).</li>
-			<li>The boot path places the gzip pack in RAM: the legacy stage copies it directly to <code>0x900000</code> with <code>INT 15h AH=87h</code>, UEFI into a loader-data buffer below 512 MB, kexec in its staging buffer.</li>
+			<li>The boot path places the gzip pack in RAM: the legacy stage copies it directly to <code>0x900000</code> with a protected-mode <code>rep movsb</code>, UEFI into a loader-data buffer below 1 GB, kexec in its staging buffer.</li>
 			<li><code>mm_init</code> reserves <code>[pack_addr, pack_addr + pack_size)</code> so the frame allocator cannot reuse it.</li>
 			<li><code>ramfs_init</code> takes a private page-allocated copy, validates the <code>NBROOT1</code> header and inflates the pack into it.</li>
 			<li><code>mm_free_range</code> releases the boot region when it is above the VGA shadow reserve. The private copy lives until <code>ramfs_replace</code> or reboot.</li>
@@ -311,8 +323,7 @@
 		<h2>Limits &amp; leaks</h2>
 		<ul>
 			<li><strong>No per-process address spaces.</strong> Paging is identity-mapped; there is no memory protection between processes.</li>
-			<li><strong>512 MB ceiling.</strong> Physical memory above <code>0x20000000</code> is unmapped. A wild pointer there is an instant <code>#PF</code>.</li>
-			<li><strong>User page leak on reap.</strong> Killing a ring-3 process frees its kernel stack and page directory but not all user pages mapped into it; a few pages leak per command run.</li>
+			<li><strong>1 GB ceiling.</strong> Physical memory above <code>0x40000000</code> is not used: that address range is ring-3 space, so the kernel has no mapping for frames above it (a highmem zone with temporary kernel mappings, or PAE for RAM above 4 GB, would be needed). A wild kernel pointer between the identity map and the user windows is an instant <code>#PF</code>.</li>
 			<li><strong>Kernel heap fragmentation.</strong> <code>kmalloc</code>'s power-of-two size classes make long-running mixed-size kernel allocation wasteful; ring-3 commands use the separate first-fit libc heap described above.</li>
 			<li><strong>No TLB shootdown.</strong> Cross-CPU mapping changes rely on not-present entries not being cached.</li>
 		</ul>
@@ -322,7 +333,7 @@
 		<h2>Source map</h2>
 		<ul class="filelist">
 			<li><code>kernel/mm.c</code>, <code>kernel/mm.h</code> — E820 + bitmap allocator</li>
-			<li><code>include/phys.h</code> — shared 512 MB physical ceiling</li>
+			<li><code>include/phys.h</code> — shared 1 GB physical ceiling</li>
 			<li><code>kernel/kmalloc.c</code>, <code>kernel/kmalloc.h</code> — kernel heap</li>
 			<li><code>user/lib/libc/malloc.c</code>, <code>user/lib/libc/ucmd_mem.c</code> — ring-3 heap and <code>SYS_MEM_*</code> backend</li>
 			<li><code>user/lib/libc/string.c</code>, <code>user/lib/libc/stdlib.c</code> — ring-3 libc support</li>
