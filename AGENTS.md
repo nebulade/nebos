@@ -1412,7 +1412,16 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   pseudo-classes such as `:hover` never match and their rules are dropped
   at parse time), `::before`/`::after` generated text (`content` strings,
   `attr()`, quotes; cascaded as an anonymous inline box per element by
-  `br_pseudo()` and emitted as literal runs, so scripts never see it),
+  `br_pseudo()` and emitted as literal runs, so scripts never see it;
+  an empty `content: ""` box with a size and a background -- an icon --
+  is one `RUN_PBOX` run that fills the background colour and draws a
+  `data:` background image at its `background-size`/`-position`, clipped
+  to the box and rotated by `transform`; a flex row reserves its first/
+  last column for such boxes (`margin-left: auto` pushes one to the right
+  edge), `intrinsic_width()` counts them, and an empty `<button>` whose
+  icon is such a box is laid out as an element),
+  `data:` URLs (percent-encoded or base64; `data_url_decode()`) for
+  background images, `<img>` sources and those icon boxes,
   colours/`rgba()`, legacy `bgcolor` attributes, solid backgrounds and
   `background-image` with
   `repeat`/`position`/`size` (`auto` keeps the legacy stretch, `cover` and
@@ -1890,7 +1899,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   files in the browser (an SVG body is parsed into a detached subtree of
   the page and drawn by the inline-SVG renderer into an RGB565 + alpha
   bitmap: intrinsic size from width/height/viewBox, drawn at up to 4x for
-  small icons, `currentColor` black, no `<text>`) and
+  small icons (without a viewBox the user units are scaled to that
+  raster), `currentColor` black, no `<text>`) and
   animated GIF frames are supported as well; arithmetic JPEG/CMYK are not.
   The viewer, `ucmd_view.c`, owns a canvas window and reads its file through
   `SYS_READ_FILE`; it uses fit/1:1/zoom/pan, shows format/dimensions/size,
@@ -2636,8 +2646,10 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `document.implementation.createDocument`, canvas/2D contexts, user-state
     pseudo-classes (`:hover`, `:focus`, ...), `:nth-child(... of S)` and
     pseudo-elements other than `::before`/`::after`; generated content is
-    text only (no box, background, counters or `url()` images, and
-    pseudo-elements inside flex/grid containers are not emitted).
+    text, or an empty icon box with a background colour and a `data:`
+    background image (no borders/padding, counters, `content: url()` or
+    remote background images on pseudo-elements; text pseudo-elements
+    inside flex/grid containers are not emitted).
     `getComputedStyle` returns the engine's
     known properties (display, box metrics, colours, fonts, borders,
     background and transform state), and `style`/`dataset` cover inline state rather

@@ -21,6 +21,8 @@
 #define BR_FACE_URL      192
 #define BR_MAX_VARS      512
 #define BR_MAX_LAYERS    48
+/* br_style.content for `content: ""`: a box without generated text. */
+#define BR_CONTENT_EMPTY 0x7FFF
 #define BR_RULE_USES_SCOPED    1
 #define BR_RULE_DEFINES_SCOPED 2
 #define BR_MAX_CONTENT   512
@@ -344,7 +346,9 @@ void br_doc_init(struct br_doc *d);
 /* ::before (pe 1) or ::after (pe 2) of an element: the pseudo-element's
  * style (inheriting from the element's style `elem`) and its generated
  * text.  Returns the text length; 0 when there is no content, or when the
- * pseudo-element is display:none or absolutely positioned. */
+ * pseudo-element is display:none or absolutely positioned.  `content: ""`
+ * returns 0 with out->content == BR_CONTENT_EMPTY and a visible display
+ * when the box has a size and a background (an icon to draw). */
 unsigned int br_pseudo(struct br_doc *d, unsigned int node, int pe,
 		       const struct br_style *elem, struct br_style *out,
 		       char *buf, unsigned int cap);

@@ -21,7 +21,13 @@ static int root_font_px = 16;
 /* Distinct background-image URLs per page (app stores give every card an
  * icon through an inline style). */
 #define BR_BG_URLS 512
-static char bg_urls[BR_BG_URLS][192];
+/* Background URLs live in one pool: a data: URL (Infima's menu chevron is
+ * an inline SVG) is far longer than a fixed slot. */
+#define BR_BG_URL_POOL (128 * 1024)
+#define BR_BG_URL_MAX  8191
+static const char *bg_urls[BR_BG_URLS];
+static char bg_url_pool[BR_BG_URL_POOL];
+static unsigned int bg_url_pool_used;
 static unsigned int bg_url_count;
 
 /* @font-face definitions, one document at a time.  The URL is resolved by
@@ -673,7 +679,7 @@ static void css_var_set(struct br_doc *d, const char *name,
 		return;
 	}
 	noff = store_raw(d, name, nlen, 63);
-	voff = store_raw(d, val, vlen, 199);
+	voff = store_raw(d, val, vlen, BR_BG_URL_MAX);
 	if (!noff || !voff)
 		return;
 	if (i >= BR_MAX_VARS) {
@@ -928,6 +934,7 @@ void br_doc_init(struct br_doc *d)
 		d->var_slot[vi] = 0;
 	root_font_px = 16;
 	bg_url_count = 0;
+	bg_url_pool_used = 0;
 	font_reset();
 }
 
@@ -2687,7 +2694,9 @@ static int color_is_transparent(const char *s, unsigned int len)
 
 static int register_bg_url(const char *s, unsigned int len)
 {
-	unsigned int i, j, n;
+	char tmp[BR_BG_URL_MAX + 1];
+	unsigned int i, n = 0;
+	char q = 0;
 
 	while (len && is_space(*s)) {
 		s++;
@@ -2697,23 +2706,31 @@ static int register_bg_url(const char *s, unsigned int len)
 		len--;
 	if (len >= 2 && (s[0] == '"' || s[0] == '\'') &&
 	    s[len - 1] == s[0]) {
+		q = s[0];
 		s++;
 		len -= 2;
 	}
-	if (len > 191)
-		len = 191;
-	for (i = 0; i < bg_url_count; i++) {
-		for (j = 0; j < len && bg_urls[i][j] == s[j]; j++)
-			;
-		if (j == len && bg_urls[i][j] == '\0')
-			return (int)i + 1;
+	/* A quoted URL is a CSS string: `\"` inside a data: SVG is a quote. */
+	for (i = 0; i < len && n < BR_BG_URL_MAX; i++) {
+		if (q && s[i] == '\\' && i + 1 < len) {
+			i++;
+			if (s[i] == '\n')
+				continue;
+		}
+		tmp[n++] = s[i];
 	}
-	if (bg_url_count >= BR_BG_URLS || len == 0)
+	tmp[n] = '\0';
+	if (!n)
 		return 0;
-	n = len < 191 ? len : 191;
-	for (i = 0; i < n; i++)
-		bg_urls[bg_url_count][i] = s[i];
-	bg_urls[bg_url_count][n] = '\0';
+	for (i = 0; i < bg_url_count; i++)
+		if (!strcmp(bg_urls[i], tmp))
+			return (int)i + 1;
+	if (bg_url_count >= BR_BG_URLS ||
+	    bg_url_pool_used + n + 1 > BR_BG_URL_POOL)
+		return 0;
+	memcpy(bg_url_pool + bg_url_pool_used, tmp, n + 1);
+	bg_urls[bg_url_count] = bg_url_pool + bg_url_pool_used;
+	bg_url_pool_used += n + 1;
 	return (int)(++bg_url_count);
 }
 
@@ -3745,6 +3762,41 @@ static void add_transform_origin(struct br_decl *out, unsigned int *nout,
 	}
 }
 
+/* Copy a background value with every url(...) body blanked (kept as
+ * `url()`), for the keyword and colour scans of the shorthand. */
+static unsigned int bg_blank_urls(const char *s, unsigned int len, char *out,
+				  unsigned int cap)
+{
+	unsigned int i = 0, n = 0;
+
+	while (i < len && n + 1 < cap) {
+		if (i + 4 <= len && ci_eq_n(s + i, "url(", 4)) {
+			char q = 0;
+
+			memcpy(out + n, "url(", 4);
+			n += 4;
+			i += 4;
+			while (i < len) {
+				if (q) {
+					if (s[i] == '\\' && i + 1 < len)
+						i++;
+					else if (s[i] == q)
+						q = 0;
+				} else if (s[i] == '"' || s[i] == '\'') {
+					q = s[i];
+				} else if (s[i] == ')') {
+					break;
+				}
+				i++;
+			}
+			continue;       /* the ')' is copied below */
+		}
+		out[n++] = s[i++];
+	}
+	out[n] = '\0';
+	return n;
+}
+
 static void add_bg_image_decl(struct br_decl *out, unsigned int *nout,
 			      const char *v, unsigned int vl, int important)
 {
@@ -3753,10 +3805,24 @@ static void add_bg_image_decl(struct br_decl *out, unsigned int *nout,
 	for (i = 0; i + 4 <= vl; i++) {
 		if (ci_eq_n(v + i, "url(", 4)) {
 			unsigned int st = i + 4, en = st;
+			char q = 0;
 			int idx;
 
-			while (en < vl && v[en] != ')')
+			/* `)` inside a quoted data: URL (an SVG's
+			 * rgba(...)) does not end it. */
+			while (en < vl) {
+				if (q) {
+					if (v[en] == '\\' && en + 1 < vl)
+						en++;
+					else if (v[en] == q)
+						q = 0;
+				} else if (v[en] == '"' || v[en] == '\'') {
+					q = v[en];
+				} else if (v[en] == ')') {
+					break;
+				}
 				en++;
+			}
 			idx = register_bg_url(v + st, en - st);
 			if (idx)
 				decl_add(out, nout, PROP_BG_IMAGE, idx,
@@ -4918,7 +4984,16 @@ static int parse_content(struct br_doc *d, const char *s, unsigned int len)
 			i++;
 		}
 	}
-	if (!n || d->ncontent >= BR_MAX_CONTENT)
+	if (!n) {
+		/* `content: ""` still creates the box: icon
+		 * pseudo-elements are empty strings with a size and a
+		 * background image. */
+		for (i = 0; i < len; i++)
+			if (s[i] == '"' || s[i] == '\'')
+				return BR_CONTENT_EMPTY;
+		return 0;
+	}
+	if (d->ncontent >= BR_MAX_CONTENT)
 		return 0;
 	off = store_raw(d, out, n, sizeof(out));
 	if (!off)
@@ -5261,8 +5336,9 @@ static void parse_decls(struct br_doc *d, const char *s,
 			continue;
 		i++;
 		vstart = i;
-		while (i < len && s[i] != ';')
-			i++;
+		/* `;` inside a string or url() (data:image/svg+xml;utf8,...)
+		 * does not end the value. */
+		i = css_value_end(s, len, i);
 		vend = i;
 		while (pstart < pend && is_space(s[pstart]))
 			pstart++;
@@ -5352,24 +5428,30 @@ static void parse_decls(struct br_doc *d, const char *s,
 			unsigned short c;
 			int is_bg = str_eq(prop, "background");
 
+			static char bgv[1024];
+			const char *vs = s + vstart;
+			unsigned int vl = vend - vstart;
+
 			if (is_bg) {
 				add_bg_image_decl(out, nout, s + vstart,
 						  vend - vstart, important);
+				/* Keywords and colours are read with url()
+				 * contents blanked: a data: SVG carries its
+				 * own fill="rgba(...)". */
+				vl = bg_blank_urls(vs, vl, bgv, sizeof(bgv));
+				vs = bgv;
 				add_bg_shorthand_extra(out, nout,
-						       s + vstart,
-						       vend - vstart,
+						       vs, vl,
 						       important);
-				if (contains_ci_len(s + vstart, vend - vstart,
+				if (contains_ci_len(vs, vl,
 						    "no-repeat"))
 					decl_add(out, nout, PROP_BG_REPEAT, 1,
 						 important);
-				else if (contains_ci_len(s + vstart,
-							 vend - vstart,
+				else if (contains_ci_len(vs, vl,
 							 "repeat-x"))
 					decl_add(out, nout, PROP_BG_REPEAT, 2,
 						 important);
-				else if (contains_ci_len(s + vstart,
-							 vend - vstart,
+				else if (contains_ci_len(vs, vl,
 							 "repeat-y"))
 					decl_add(out, nout, PROP_BG_REPEAT, 3,
 						 important);
@@ -5377,14 +5459,14 @@ static void parse_decls(struct br_doc *d, const char *s,
 			/* `transparent`/`none` are real values: they must
 			 * beat a lower-specificity colour (and tell form
 			 * controls the author styled them). */
-			if (color_is_transparent(s + vstart, vend - vstart) ||
-			    (vend - vstart == 4 &&
-			     ci_eq_n(s + vstart, "none", 4)))
+			if (color_is_transparent(vs, vl) ||
+			    (vl == 4 &&
+			     ci_eq_n(vs, "none", 4)))
 				decl_add(out, nout, PROP_BG_NONE, 1, important);
-			else if (parse_color(s + vstart, vend - vstart, &c))
+			else if (parse_color(vs, vl, &c))
 				decl_add(out, nout, PROP_BG, c, important);
 			else if (is_bg &&
-				 find_color_last(s + vstart, vend - vstart, &c))
+				 find_color_last(vs, vl, &c))
 				decl_add(out, nout, PROP_BG, c, important);
 		} else if (str_eq(prop, "font-size")) {
 			unsigned short raw;
@@ -9189,6 +9271,10 @@ unsigned int br_pseudo(struct br_doc *d, unsigned int node, int pe,
 	const char *c;
 	unsigned int len = 0;
 
+	if (out) {
+		out->content = 0;
+		out->display = BR_DISPLAY_NONE;
+	}
 	if (!d || !d->npe_rules || node >= d->nnode || !cap ||
 	    (pe != 1 && pe != 2))
 		return 0;
@@ -9199,6 +9285,19 @@ unsigned int br_pseudo(struct br_doc *d, unsigned int node, int pe,
 	cascade_pe = pe;
 	br_style_for(d, node, elem, out);
 	cascade_pe = 0;
+	if (out->content == BR_CONTENT_EMPTY) {
+		/* No text; the caller may still draw the box (an icon
+		 * with a size and a background image). */
+		buf[0] = '\0';
+		n->pe_state |= chk;
+		if (out->display != BR_DISPLAY_NONE && out->pos != 1 &&
+		    out->pos != 2 && (out->width_kind || out->height_kind) &&
+		    (out->has_bg || out->bg_image))
+			n->pe_state |= has;
+		else
+			out->display = BR_DISPLAY_NONE;
+		return 0;
+	}
 	if (out->content && out->display != BR_DISPLAY_NONE &&
 	    out->pos != 1 && out->pos != 2) {
 		c = attr_ptr(d, d->content_off[out->content - 1]);
