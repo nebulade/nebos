@@ -50,9 +50,13 @@
 #define WM_BTN_DISKS_Y WM_BTN_Y
 #define WM_BTN_DISKS_W 64
 #define WM_BTN_DISKS_H WM_BTN_H
+#define WM_BTN_PROCESS_X (WM_BTN_DISKS_X + WM_BTN_DISKS_W + WM_BTN_GAP)
+#define WM_BTN_PROCESS_Y WM_BTN_Y
+#define WM_BTN_PROCESS_W 56
+#define WM_BTN_PROCESS_H WM_BTN_H
 /* Right edge of the launcher buttons: the notice text and the right-aligned
  * status (clock, sensors, power) never draw left of it. */
-#define WM_BTN_END_X (WM_BTN_DISKS_X + WM_BTN_DISKS_W)
+#define WM_BTN_END_X (WM_BTN_PROCESS_X + WM_BTN_PROCESS_W)
 #define WM_TITLE_H 22
 #define WM_CLOSE_W 16
 /* No visible frame: the title bar and content start at the window origin. */

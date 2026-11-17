@@ -521,10 +521,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   the origin directly).  An outside press dismisses the
   popover and then continues with the normal click handling; a second click
   on a status target toggles it.
-  `Chat` spawns `/ramfs/bin/chat` and the last launcher, `Disks`, spawns
-  `/ramfs/bin/disks` (the storage manager); `WM_BTN_END_X`
-  (`wm_abi.h`) is the launchers' right edge, and the bar notice and the
-  right-aligned status never draw left of it.
+  `Chat` spawns `/ramfs/bin/chat`, `Tasks` spawns `/ramfs/bin/process` (the
+  task manager) and the last launcher, `Disks`, spawns `/ramfs/bin/disks`
+  (the storage manager); `WM_BTN_END_X` (`wm_abi.h`) is the launchers' right
+  edge, and the bar notice and the right-aligned status never draw left of
+  it.  When the full date/time would cross that edge, the clock falls back to
+  `MM-DD HH:MM` and is hidden if even that does not fit.
   `terminal.c` keeps the privileged kernel command
   registry for the ring-3 terminal (`SYS_SPAWN_KCMD` / `term_kcmd_spawn`),
   but the kernel terminal entry/shell and the cell-window ABI are gone.
@@ -1467,8 +1469,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `bin/gallery` launcher, which prefers `/share/GALLERY` (development upload
   via `make gallery-dev`), then the pack copy, then the `GALLERY` disk
   fallback on `root.img`/FAT mounts.
-- **Process monitor**: `ucmd_process.c` — the graphical task manager (`process`,
-  the ngui counterpart of `top`).  It samples once per second and keeps 60 s
+- **Process monitor**: `ucmd_process.c` — the graphical task manager (`process`
+  or the top bar's `Tasks` button), the ngui counterpart of `top`.  It
+  samples once per second and keeps 60 s
   histories of CPU busy (summed `SYS_SCHEDINFO` idle ticks over all CPUs),
   physical memory in use (`SYS_MEMINFO`) and NIC throughput (the 32-bit frame
   byte counters in `SYS_NET_INFO`).  Three cards draw the graphs with ngui
