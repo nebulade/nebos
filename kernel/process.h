@@ -78,6 +78,10 @@ struct process {
 	unsigned int kernel_thread;
 	/* BKL depth saved when the process blocks and must reacquire it. */
 	unsigned int bkl_saved;
+	/* x87 state (FNSAVE image) while switched out; fpu_valid is 0 until
+	 * the first switch-out, and such a process starts from FNINIT. */
+	unsigned char fpu[108];
+	unsigned int fpu_valid;
 };
 
 /* User-mode virtual address layout (ring-3 processes). */

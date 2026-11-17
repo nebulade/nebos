@@ -170,7 +170,15 @@
 			Kernel threads stay pinned to the BSP; only ring-3 processes may run
 			on an AP. Each AP runs <code>cpu_enable_sse()</code> because it starts
 			with firmware <code>CR4</code>; without OSFXSR/OSXMMEXCPT the SSE2
-			drawing fast paths would <code>#UD</code>.
+			drawing fast paths would <code>#UD</code>. Every CPU also runs
+			<code>cpu_init_fpu()</code> (<code>CR0.NE</code>/<code>MP</code>,
+			<code>FNINIT</code>): an AP leaves INIT with <code>CR0.NE</code> clear
+			and an x87 control word of <code>0x0040</code>, so every inexact
+			floating-point result froze it until the next timer tick, and the
+			browser's JavaScript ran hundreds of times slower on an AP. Each
+			process owns its x87 state; <code>schedule()</code> saves it with
+			<code>FNSAVE</code> and restores it with <code>FRSTOR</code> on every
+			switch (108 bytes in <code>struct process</code>, no FXSR needed).
 		</p>
 		<div class="warn">
 			<p><strong>No IOAPIC driver.</strong> Device IRQs never reach an AP,

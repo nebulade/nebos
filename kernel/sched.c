@@ -579,6 +579,24 @@ void sched_init(void)
 	}
 }
 
+/* Each process owns its x87 state; the CPU's registers are not shared
+ * between them any more (a preempted floating-point computation used to
+ * continue with another process's stack and control word).  Eager and
+ * cheap enough at 1 kHz: FNSAVE/FRSTOR move 108 bytes and need no FXSR,
+ * so they work back to the Pentium.  The kernel uses no x87 itself; its
+ * SSE fill helpers touch only XMM registers, which ring 3 never uses. */
+static void fpu_switch(struct process *cur, struct process *next)
+{
+	if (cur) {
+		__asm__ volatile ("fnsave %0" : "=m"(cur->fpu));
+		cur->fpu_valid = 1;
+	}
+	if (next->fpu_valid)
+		__asm__ volatile ("frstor %0" :: "m"(next->fpu));
+	else
+		__asm__ volatile ("fninit");
+}
+
 static void sched_switch_to(struct process *next)
 {
 	struct cpu *c = this_cpu();
@@ -672,6 +690,7 @@ void schedule(void)
 		if (cur)
 			cur->on_cpu = PROC_NO_CPU;
 		c->switches++;
+		fpu_switch(cur, next);
 	}
 	runq_del_locked(next);
 	next->state = PROC_RUNNING;

@@ -21,5 +21,7 @@ int cpu_has_sse2(void);
  * does this lazily in cpu_has_sse2(); an AP starts with firmware CR4 and must
  * call this before it can run the SSE2 drawing fast paths. */
 void cpu_enable_sse(void);
+/* Native x87 error reporting and a clean FPU on this CPU (BSP and APs). */
+void cpu_init_fpu(void);
 
 #endif

@@ -160,6 +160,7 @@ void smp_ap_main(unsigned int cpu)
 	/* An AP starts with the firmware's CR4; enable the SSE state before it
 	 * can reach the drawing fast paths (the BSP does this lazily). */
 	cpu_enable_sse();
+	cpu_init_fpu();
 	cpus[cpu].id = cpu;
 	cpus[cpu].lapic_id = lapic_id();
 	idle = cpus[cpu].idle;
