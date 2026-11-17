@@ -398,6 +398,8 @@ void br_set_font_base(const char *base);
  * text nodes into out and returns the (possibly truncated) length. */
 unsigned int br_find_id(struct br_doc *d, const char *id);
 unsigned int br_find_tag(struct br_doc *d, unsigned int tag);
+/* 1 when the node is not in the document (removed, or never inserted). */
+int br_node_detached(struct br_doc *d, unsigned int node);
 unsigned int br_text_content(struct br_doc *d, unsigned int node,
 			     char *out, unsigned int cap);
 int br_set_text_content(struct br_doc *d, unsigned int node,

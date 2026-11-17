@@ -5,7 +5,8 @@
  *
  * --keys types into a headless window, one key every 100 ms from 300 ms
  * after the first frame: plain characters, plus {enter} {esc} {tab} {bs}
- * {del} {up} {down} {left} {right} {ctrl-l} and {wait} (a 1 s pause).
+ * {del} {up} {down} {left} {right} {ctrl-l}, {wait} (a 1 s pause) and
+ * {click:X,Y} (a left click at canvas coordinates X,Y).
  */
 #include <signal.h>
 #include <stdio.h>

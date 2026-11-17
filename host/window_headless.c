@@ -108,9 +108,18 @@ void host_headless_pump(unsigned int timeout_ms)
 		usleep(timeout_ms * 1000u);
 }
 
+/* --keys `{click:X,Y}`: the pointer moves there and a left press is
+ * queued, its release on the next event poll. */
+static int ptr_x, ptr_y;
+static unsigned int ptr_buttons;
+static int click_pending;       /* 1 press queued, 2 release queued */
+
 int host_headless_pointer(struct win_pointer *out)
 {
 	memset(out, 0, sizeof(*out));
+	out->x = ptr_x;
+	out->y = ptr_y;
+	out->buttons = ptr_buttons;
 	out->focused = 1;
 	out->inside = 1;
 	return 0;
@@ -118,8 +127,21 @@ int host_headless_pointer(struct win_pointer *out)
 
 int host_headless_event(struct win_event *out)
 {
-	(void)out;
-	return 0;
+	if (!click_pending)
+		return 0;
+	out->x = ptr_x;
+	out->y = ptr_y;
+	if (click_pending == 1) {
+		out->type = WIN_EV_POINTER_DOWN;
+		ptr_buttons = 1;
+		click_pending = 2;
+	} else {
+		out->type = WIN_EV_POINTER_UP;
+		ptr_buttons = 0;
+		click_pending = 0;
+	}
+	out->buttons = ptr_buttons;
+	return 1;
 }
 
 int host_headless_scroll(struct win_scroll *out)
@@ -154,6 +176,15 @@ int host_headless_key(void)
 	if (!*key_pos || now < key_due)
 		return 0;
 	code = (unsigned char)*key_pos++;
+	if (code == '{' && !strncmp(key_pos, "click:", 6)) {
+		const char *end = strchr(key_pos, '}');
+
+		if (sscanf(key_pos + 6, "%d,%d", &ptr_x, &ptr_y) == 2)
+			click_pending = 1;
+		key_pos = end ? end + 1 : key_pos + strlen(key_pos);
+		key_due = now + 300;
+		return 0;
+	}
 	if (code == '{') {
 		const char *end = strchr(key_pos, '}');
 		unsigned int i;

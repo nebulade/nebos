@@ -980,6 +980,11 @@ static void doc_reset(struct br_doc *d)
 		d->nodes[i].type = BR_NODE_ELEM;
 		d->nodes[i].tag = BR_TAG_UNKNOWN;
 		d->nodes[i].flags = 0;
+		/* The cached disabled/open/inert bits must not survive into
+		 * the next page: a slot that held a disabled control made
+		 * Docusaurus' search field unfocusable after navigating (and
+		 * real hardware does not hand out zeroed memory). */
+		d->nodes[i].attr_flags = 0;
 		d->nodes[i].parent = 0;
 		d->nodes[i].first = d->nodes[i].last = 0;
 		d->nodes[i].next = 0;
@@ -1002,6 +1007,8 @@ static void doc_reset(struct br_doc *d)
 	}
 }
 
+static void node_zero(struct br_node *n);
+
 static unsigned int node_append(struct br_doc *d, unsigned int parent,
 				unsigned char type, unsigned char tag)
 {
@@ -1014,11 +1021,10 @@ static unsigned int node_append(struct br_doc *d, unsigned int parent,
 	}
 	idx = d->nnode++;
 	n = &d->nodes[idx];
+	node_zero(n);           /* every field, attr_flags included */
 	n->type = type;
 	n->tag = tag;
 	n->parent = (unsigned short)parent;
-	n->img_index = -1;
-	n->bg_img_index = -1;
 	if (d->nodes[parent].last)
 		d->nodes[d->nodes[parent].last].next = (unsigned short)idx;
 	else
@@ -1114,6 +1120,11 @@ static int node_detached(struct br_doc *d, unsigned int node)
 		node = d->nodes[node].parent;
 	}
 	return 0;
+}
+
+int br_node_detached(struct br_doc *d, unsigned int node)
+{
+	return !d || node >= d->nnode || node_detached(d, node);
 }
 
 unsigned int br_find_id(struct br_doc *d, const char *id)
@@ -1781,6 +1792,8 @@ int br_set_attr(struct br_doc *d, unsigned int node, const char *name,
 	return 0;
 }
 
+static void clear_attr_flag(struct br_node *n, const char *name);
+
 int br_remove_attr(struct br_doc *d, unsigned int node, const char *name)
 {
 	struct br_node *n;
@@ -1825,6 +1838,8 @@ int br_remove_attr(struct br_doc *d, unsigned int node, const char *name)
 	n->style_valid = 0;
 	n->pe_state = 0;
 	attr_note_known(d, n, name, "", 0);
+	if (found)
+		clear_attr_flag(n, name);
 	return found ? 0 : -1;
 }
 
@@ -2051,6 +2066,27 @@ static int parse_svg_viewbox(const char *s, unsigned int len,
 	*w = (unsigned short)(v[2] > 4096 ? 4096 : v[2]);
 	*h = (unsigned short)(v[3] > 4096 ? 4096 : v[3]);
 	return *w && *h;
+}
+
+/* The inverse of note_attr_flag() for a removed attribute.  The cached
+ * bit used to outlive the attribute: `input.disabled = false` removed
+ * `disabled` but left BR_ATTR_DISABLED set, so a field a script disabled
+ * once (Docusaurus' search box while its index loads) never took focus
+ * again. */
+static void clear_attr_flag(struct br_node *n, const char *name)
+{
+	if (str_eq(name, "data-collapse-target"))
+		n->attr_flags &= (unsigned char)~BR_ATTR_COLLAPSE_TARGET;
+	else if (str_eq(name, "data-collapse-trigger"))
+		n->attr_flags &= (unsigned char)~BR_ATTR_COLLAPSE_TRIGGER;
+	else if (str_eq(name, "is-open"))
+		n->attr_flags &= (unsigned char)~BR_ATTR_IS_OPEN;
+	else if (str_eq(name, "disabled"))
+		n->attr_flags &= (unsigned char)~BR_ATTR_DISABLED;
+	else if (str_eq(name, "open"))
+		n->attr_flags &= (unsigned char)~BR_ATTR_OPEN;
+	else if (str_eq(name, "inert"))
+		n->attr_flags &= (unsigned char)~BR_ATTR_INERT;
 }
 
 static void note_attr_flag(struct br_node *n, const char *name)
