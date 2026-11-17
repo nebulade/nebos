@@ -3151,7 +3151,7 @@ static void win_matchmedia(js_State *state)
 	const char *query = js_tostring(state, 1);
 
 	js_newobject(state);
-	js_pushboolean(state, 0);
+	js_pushboolean(state, br_media_matches(query));
 	js_setproperty(state, -2, "matches");
 	js_pushstring(state, query);
 	js_setproperty(state, -2, "media");

@@ -20,6 +20,9 @@
 #define BR_FACE_FAMILY   40
 #define BR_FACE_URL      192
 #define BR_MAX_VARS      512
+#define BR_MAX_LAYERS    48
+#define BR_RULE_USES_SCOPED    1
+#define BR_RULE_DEFINES_SCOPED 2
 #define BR_MAX_CONTENT   512
 #define BR_TAG_MAX       128
 #define BR_RULE_HASH     256
@@ -272,6 +275,13 @@ struct br_rule {
 	unsigned char nd;
 	unsigned char single;       /* one compound, no ancestor walk needed */
 	unsigned char pe;           /* 0 element, 1 ::before, 2 ::after */
+	unsigned char layer;        /* 0 unlayered, else @layer order (1-based) */
+	/* BR_RULE_USES_SCOPED / BR_RULE_DEFINES_SCOPED: the block uses or
+	 * defines a custom property whose value depends on the element (see
+	 * br_style_for); raw_off/raw_len keep the unexpanded block. */
+	unsigned char var_scope;
+	unsigned short raw_len;
+	unsigned int raw_off;
 	struct br_decl d[BR_DECLS];
 };
 
@@ -308,6 +318,10 @@ struct br_doc {
 	unsigned char var_flags[BR_MAX_VARS];
 	unsigned short var_slot[1024];
 	unsigned int nvars;
+	/* @layer names (hash of the full dotted name) in order of first
+	 * appearance; a rule's `layer` indexes this table + 1. */
+	unsigned int layer_hash[BR_MAX_LAYERS];
+	unsigned int nlayers;
 	/* Rule index: rightmost class/id/tag -> linked list of rule indices. */
 	unsigned short rule_next[BR_MAX_RULES];
 	unsigned short rule_bucket[BR_RULE_HASH];
@@ -343,6 +357,9 @@ unsigned int br_parse_image_doc(struct br_doc *d, const char *src);
 /* External CSS is parsed by the browser after br_parse(); parse the inline
  * <style> blocks last so the cascade order matches the document. */
 void br_set_viewport(unsigned int width);
+/* A media query list (`screen and (min-width: 600px)`) against the
+ * viewport set above; window.matchMedia() uses the same answers as CSS. */
+int  br_media_matches(const char *query);
 void br_set_theme(unsigned short text, unsigned short bg,
 		  unsigned short panel, unsigned short link);
 void br_parse_css_text(struct br_doc *d, const char *css, unsigned int len);

@@ -1420,8 +1420,29 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   120-byte cap silently dropped every responsive variant past it.  A
   stylesheet whose helper fetch fails is retried once synchronously
   (`[css] retry` on the log) instead of leaving the page unstyled.
-  `@media (min-width/max-width)` blocks are evaluated against the browser
-  canvas width when the page is parsed; `@import`/`@keyframes` are skipped.
+  `@media` blocks (`min-width`/`max-width` and the `(width >= 997px)` range
+  form) are evaluated against the browser canvas width when the page is
+  parsed, and `window.matchMedia()` gives scripts the same answers
+  (`br_media_matches()`).  `@layer` blocks are parsed and cascade in layer
+  order (`br_rule.layer`, ranked by first appearance including `@layer a,
+  b;` statements): precedence is a band per layer above raw specificity
+  (`cascade_rank()`), unlayered rules above every layer, the `style`
+  attribute above all, and `!important` reverses the layer order.
+  Docusaurus/Infima ships its whole sheet in layers.  `@supports` blocks
+  apply unless negated or asking for `selector()`; `@import`/`@keyframes`
+  are skipped.  After `var()` expansion every `calc()` in a declaration
+  block is folded (`css_fold_calc()`: `*`, `/`, nested parentheses, %,
+  px, rem/em at the root size, vw, unitless) into a plain length or the
+  `calc(P% + Npx)` form the property parsers read; `var()` substitution
+  keeps token boundaries, so minified `font:var(--w)var(--size)` cannot
+  glue into one token.  A rule that uses or defines a custom property some
+  non-root rule also defines (`BR_VAR_SCOPED`) keeps its raw block and is
+  re-expanded per element in `br_style_for()` against the definitions of
+  the element's own matched rules (`css_env_build()`; Infima's `.col--3`
+  sets `--ifm-col-width`, `.col[class*=col--]` uses it).  The flex shorthand
+  and `flex-basis` map a definite basis onto the item width, and flex items
+  are clamped by `min-width`/`max-width` (a capped growing item leaves its
+  space to the others).
   `@font-face` loads one regular TTF per family from a local path or HTTP URL
   (the browser fetches remote faces before layout).  The compatibility
   ladder is `testdata/browser/compat/`
@@ -1735,7 +1756,24 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   is ~3.7 KB.  Inline `<style>` text is collected up to 256 KB
   (`BR_CSS_SIZE`; google.com inlines ~94 KB).  Media features with a known
   answer are evaluated (`forced-colors: none`, normal contrast,
-  `hover: hover`, `pointer: fine`); unknown ones stay true.  Flex/grid,
+  `hover: hover`, `pointer: fine`, `prefers-reduced-motion: no-preference`,
+  `display-mode: browser`); unknown ones stay true.  When the page starts
+  with `<html>` (no whitespace after the doctype) that element is node 0:
+  layout inherits from its cascade (`root_style()`), and selector
+  combinators, `style_for_node()` and the preloader's `node_hidden()` treat
+  node 0 as its children's parent (`sel_parent()`).  An unquoted attribute
+  value ending in `/` (`<a href=/x/>`) does not self-close the tag, and
+  `/>` is ignored on non-void HTML elements outside SVG.  `<svg>` is inline
+  by default (an inline-block holding only an `<svg>` icon stays in the
+  text line); an empty `<button>` has no label.  `font-weight` 500 picks
+  the regular face (CSS matching with only 400/700 faces), 600+ the bold
+  one.  Alpha without a leading zero (`rgba(0,0,0,.05)`) is parsed.  A
+  float's `width` is its content box (margins, and padding/border unless
+  `border-box`, are added to the column).  A fixed box's deferred
+  background fill covers only its own columns, and a positioned box pushed
+  past its containing block (`left: 100%`) keeps a one-line width instead
+  of collapsing to 8 px.  Percentage `<img>` heights resolve against the
+  containing block's definite height.  Flex/grid,
   basic tables, inline SVG and CSS
   variables are supported (see known issue 22 for the remaining CSS and DOM
   gaps).  `SYS_SPAWN`
@@ -2592,7 +2630,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     win, a component-level definition applies only while no other rule
     gives the name a different value, otherwise `var()` uses its fallback
     -- Font Awesome's competing `--fa-width` values made every icon 100%
-    wide), percentage heights (against the containing block's definite
+    wide; rules touching such names are re-expanded per element against
+    that element's own matched rules, but values are not inherited from
+    ancestors' rules), percentage heights (against the containing block's definite
     height, `lay.cb_h`, with the viewport for `html`/`body`; used as a
     minimum since there are no scrollable inner boxes, and auto when the
     containing height is indefinite -- they used to resolve against the
@@ -2670,8 +2710,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     that is only small when compressed can exceed the 2 MB page/832 KB CSS
     caps.  Video/audio elements are placeholders.  Bare `&` characters are
     consumed by the entity decoder instead of looping forever.  A page with
-    no `html`/`body` background still gets the dark default canvas, so dark
-    text can be hard to read; pages with their own background are unaffected.
+    no `html`/`body` background gets the dark default canvas unless its
+    computed text colour is dark, in which case the canvas is white like a
+    normal browser's.  `@layer` ranks nested layers flat by first
+    appearance (a parent layer's own rules lose to its sublayers, the spec
+    says the reverse).
     TLS is phase A (no certificate verification); `https` is shown as
     unverified.  The disk app
     is loaded from FAT at spawn time, so a cold floppy start takes a few

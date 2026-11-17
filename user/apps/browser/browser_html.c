@@ -640,6 +640,7 @@ static unsigned int css_var_find(struct br_doc *d, const char *name,
 
 #define BR_VAR_ROOT     1
 #define BR_VAR_CONFLICT 2
+#define BR_VAR_SCOPED   4       /* some non-root rule defines it */
 
 /* Custom properties live in one document-wide table (var() is expanded
  * when a sheet is parsed, not per element).  Definitions on :root, html,
@@ -662,6 +663,7 @@ static void css_var_set(struct br_doc *d, const char *name,
 		const char *old = attr_ptr(d, d->var_val[i]);
 		unsigned int k = 0;
 
+		d->var_flags[i] |= BR_VAR_SCOPED;
 		if (d->var_flags[i] & BR_VAR_ROOT)
 			return;
 		while (k < vlen && old[k] == val[k])
@@ -689,7 +691,10 @@ static void css_var_set(struct br_doc *d, const char *name,
 	}
 	d->var_val[i] = voff;
 	if (root)
-		d->var_flags[i] = BR_VAR_ROOT;
+		d->var_flags[i] = (unsigned char)(BR_VAR_ROOT |
+				   (d->var_flags[i] & BR_VAR_SCOPED));
+	else
+		d->var_flags[i] |= BR_VAR_SCOPED;
 }
 
 /* 1 when every selector of the list targets the document root (the theme
@@ -917,6 +922,7 @@ void br_doc_init(struct br_doc *d)
 	d->attrs_used = 1;      /* offset 0 = "no attribute" */
 	d->attrs[0] = '\0';
 	d->nvars = 0;
+	d->nlayers = 0;
 	d->root = 0;
 	for (unsigned int vi = 0; vi < VAR_HASH_SIZE; vi++)
 		d->var_slot[vi] = 0;
@@ -956,6 +962,7 @@ static void doc_reset(struct br_doc *d)
 	d->title[0] = '\0';
 	d->inline_css_len = 0;
 	d->nvars = 0;
+	d->nlayers = 0;
 	d->truncated = 0;
 	d->plain = 0;
 	d->script_src = 0;
@@ -2586,7 +2593,11 @@ static int parse_color(const char *s, unsigned int len, unsigned short *out)
 				while (i < len && is_space(s[i]))
 					i++;
 			}
-			if (i < len && s[i] >= '0' && s[i] <= '9') {
+			/* Minified CSS drops the leading zero: rgba(0,0,0,.05)
+			 * used to read as opaque black. */
+			if (i < len && ((s[i] >= '0' && s[i] <= '9') ||
+					(s[i] == '.' && i + 1 < len &&
+					 s[i + 1] >= '0' && s[i + 1] <= '9'))) {
 				while (i < len && s[i] >= '0' && s[i] <= '9') {
 					whole = whole * 10 +
 						(unsigned int)(s[i] - '0');
@@ -3784,6 +3795,94 @@ static void expand_four(int v[4], int n)
 }
 
 
+/* Custom properties defined in the declaration block being expanded.  A
+ * component that sets a variable and uses it in the same rule (Infima's
+ * `.col--3 { --ifm-col-width: calc(3/12*100%); flex: 0 0
+ * var(--ifm-col-width) }`) means its own value: the element matching the
+ * rule gets it.  The document-wide table cannot know that, because
+ * `.col` and `.col--N` give the name a dozen different values. */
+static int css_env_active;  /* css_local holds an element's variables */
+#define CSS_LOCAL_VARS 48
+static unsigned int css_skip_nested(const char *s, unsigned int len,
+				    unsigned int i);
+static struct {
+	const char *name, *val;
+	unsigned short nlen, vlen;
+} css_local[CSS_LOCAL_VARS];
+static unsigned int css_nlocal;
+
+static int css_local_find(const char *name, unsigned int nlen)
+{
+	unsigned int k;
+
+	for (k = 0; k < css_nlocal; k++)
+		if (css_local[k].nlen == nlen &&
+		    !memcmp(css_local[k].name, name, nlen))
+			return (int)k;
+	return -1;
+}
+
+static int css_local_find_before(const char *name, unsigned int nlen,
+				 unsigned int end)
+{
+	unsigned int k;
+
+	for (k = 0; k < end; k++)
+		if (css_local[k].nlen == nlen &&
+		    !memcmp(css_local[k].name, name, nlen))
+			return (int)k;
+	return -1;
+}
+
+static void css_local_append(const char *s, unsigned int len);
+
+/* Collect the top-level `--name: value` declarations of a block. */
+static void css_local_collect(const char *s, unsigned int len)
+{
+	css_nlocal = 0;
+	css_local_append(s, len);
+}
+
+static void css_local_append(const char *s, unsigned int len)
+{
+	unsigned int i = 0;
+
+	while (i < len) {
+		unsigned int ns, ne, vs, ve;
+
+		while (i < len && (is_space(s[i]) || s[i] == ';'))
+			i++;
+		ns = i;
+		while (i < len && s[i] != ':' && s[i] != ';' && s[i] != '{')
+			i++;
+		if (i >= len || s[i] != ':') {
+			if (i < len && s[i] == '{')
+				i = css_skip_nested(s, len, i + 1);
+			continue;
+		}
+		ne = i;
+		while (ne > ns && is_space(s[ne - 1]))
+			ne--;
+		vs = i + 1;
+		ve = css_value_end(s, len, vs);
+		i = ve;
+		while (vs < ve && is_space(s[vs]))
+			vs++;
+		while (ve > vs && is_space(s[ve - 1]))
+			ve--;
+		if (ve - vs >= 10 && ci_eq_n(s + ve - 10, "!important", 10))
+			ve -= 10;
+		if (ne - ns < 3 || s[ns] != '-' || s[ns + 1] != '-' ||
+		    ve <= vs || css_nlocal >= CSS_LOCAL_VARS)
+			continue;
+		css_local[css_nlocal].name = s + ns;
+		css_local[css_nlocal].nlen = (unsigned short)(ne - ns);
+		css_local[css_nlocal].val = s + vs;
+		css_local[css_nlocal].vlen = (unsigned short)(ve - vs);
+		css_nlocal++;
+	}
+}
+
 /* Expand var(--name[, fallback]) references.  Returns the expanded length;
  * the input is copied verbatim when it contains no var(). */
 static unsigned int css_expand_vars(struct br_doc *d, const char *s,
@@ -3797,7 +3896,7 @@ static unsigned int css_expand_vars(struct br_doc *d, const char *s,
 	while (i < len && n + 1 < cap) {
 		unsigned int p, inner, close, comma, nlen, fstart;
 		char quote;
-		int parens;
+		int parens, glue;
 
 		if (!(i + 4 <= len && ci_eq_n(s + i, "var(", 4))) {
 			out[n++] = s[i++];
@@ -3829,6 +3928,17 @@ static unsigned int css_expand_vars(struct br_doc *d, const char *s,
 		}
 		close = p - 1;
 		inner = i + 4;
+		/* var() substitutes tokens: minified Infima writes
+		 * `font:var(--w)var(--size)/var(--lh)var(--family)`, which
+		 * must not become the one token `700.875rem`.  Separate the
+		 * value from a glued neighbour on both sides. */
+		if (n && n + 1 < cap && !is_space(out[n - 1]) &&
+		    out[n - 1] != '(' && out[n - 1] != ',' &&
+		    out[n - 1] != ':' && out[n - 1] != '/')
+			out[n++] = ' ';
+		glue = p < len && !is_space(s[p]) && s[p] != ')' &&
+		       s[p] != ',' && s[p] != ';' && s[p] != '/' &&
+		       s[p] != '!' && s[p] != '}';
 		while (inner < close && is_space(s[inner]))
 			inner++;
 		comma = inner;
@@ -3859,7 +3969,20 @@ static unsigned int css_expand_vars(struct br_doc *d, const char *s,
 			fstart++;
 		if (nlen >= 3 && s[inner] == '-' && s[inner + 1] == '-') {
 			unsigned int vi = css_var_find(d, s + inner, nlen);
+			int li = css_local_find(s + inner, nlen);
 
+			if (li >= 0 && css_local[li].val + css_local[li].vlen !=
+				       s + close + 1) {
+				/* (not the definition's own value) */
+				n += css_expand_vars(d, css_local[li].val,
+						     css_local[li].vlen,
+						     out + n, cap - n,
+						     depth + 1);
+				i = p;
+				if (glue && n + 1 < cap)
+					out[n++] = ' ';
+				continue;
+			}
 			if (vi < BR_MAX_VARS &&
 			    (d->var_flags[vi] & BR_VAR_CONFLICT))
 				vi = BR_MAX_VARS;
@@ -3884,6 +4007,8 @@ static unsigned int css_expand_vars(struct br_doc *d, const char *s,
 			n += vn;
 		}
 		i = p;
+		if (glue && n + 1 < cap)
+			out[n++] = ' ';
 	}
 	out[n] = '\0';
 	return n;
@@ -4583,6 +4708,89 @@ static void add_font_shorthand(struct br_decl *out, unsigned int *nout,
 
 static int css_collect_only;
 
+/* Cascade layer of the rules being parsed: 0 = unlayered, else the 1-based
+ * index into d->layer_hash.  css_layer_name is the dotted path of the
+ * enclosing @layer blocks, so a nested `@layer b` inside `@layer a` is the
+ * layer "a.b".  Layers are ranked flat by first appearance; a parent
+ * layer's own rules therefore lose to its sublayers (the spec says the
+ * reverse), which no page we render depends on. */
+static unsigned char css_cur_layer;
+static char css_layer_name[128];
+static unsigned int css_anon_layers;
+
+static unsigned int layer_name_hash(const char *s, unsigned int len)
+{
+	unsigned int h = 2166136261u, i;
+
+	for (i = 0; i < len; i++) {
+		h ^= (unsigned char)s[i];
+		h *= 16777619u;
+	}
+	return h ? h : 1;
+}
+
+/* Register (or look up) the layer `name` nested under the current path and
+ * return its 1-based rank; 0 when the table is full (rules then cascade as
+ * unlayered, the old behaviour).  `name` empty means an anonymous layer. */
+static unsigned char css_layer_register(struct br_doc *d, const char *name,
+					unsigned int nlen, char *path,
+					unsigned int cap)
+{
+	unsigned int pl = s_len(css_layer_name), i, h;
+	char anon[16];
+
+	while (nlen && is_space(*name)) { name++; nlen--; }
+	while (nlen && is_space(name[nlen - 1])) nlen--;
+	if (!nlen) {
+		/* An anonymous layer is unique; it can never be reopened.
+		 * The collect-only (custom property) pass does not need a
+		 * rank, so it must not burn a table slot. */
+		unsigned int n = ++css_anon_layers, k = 0;
+		char rev[10];
+
+		if (css_collect_only)
+			return 0;
+		anon[0] = '#';
+		while (n && k < sizeof(rev)) {
+			rev[k++] = (char)('0' + n % 10);
+			n /= 10;
+		}
+		for (i = 0; i < k; i++)
+			anon[1 + i] = rev[k - 1 - i];
+		name = anon;
+		nlen = k + 1;
+	}
+	if (pl + 1 + nlen >= cap)
+		return 0;
+	memcpy(path, css_layer_name, pl);
+	if (pl)
+		path[pl++] = '.';
+	memcpy(path + pl, name, nlen);
+	path[pl + nlen] = '\0';
+	h = layer_name_hash(path, pl + nlen);
+	for (i = 0; i < d->nlayers; i++)
+		if (d->layer_hash[i] == h)
+			return (unsigned char)(i + 1);
+	if (d->nlayers >= BR_MAX_LAYERS)
+		return 0;
+	d->layer_hash[d->nlayers++] = h;
+	return (unsigned char)d->nlayers;
+}
+
+/* @supports: the engine cannot answer feature queries, so the block
+ * applies unless it is negated (`not (...)` usually guards a fallback for
+ * old browsers) or asks for selector() support. */
+static int supports_matches(const char *s, unsigned int len)
+{
+	while (len && is_space(*s)) { s++; len--; }
+	if (len >= 3 && ci_eq_n(s, "not", 3) &&
+	    (len == 3 || is_space(s[3]) || s[3] == '('))
+		return 0;
+	if (contains_ci_len(s, len, "selector("))
+		return 0;
+	return 1;
+}
+
 /* Append one code point of generated content as Latin-1.  Typography the
  * fonts lack gets an ASCII stand-in; private-use code points (icon fonts)
  * and anything else outside Latin-1 are dropped. */
@@ -4719,19 +4927,301 @@ static int parse_content(struct br_doc *d, const char *s, unsigned int len)
 	return d->ncontent;
 }
 
+/* ---- calc() folding ---------------------------------------------------
+ *
+ * The property parsers understand plain lengths and `calc(P% +/- Npx)`.
+ * Frameworks build their scales from arithmetic on custom properties
+ * (Infima: `--ifm-leading: calc(var(--ifm-leading-desktop) * 1rem)`,
+ * `--ifm-col-width: calc(3 / 12 * 100%)`), so once var() is expanded every
+ * calc() in a declaration block is folded into that canonical form:
+ * a linear combination of %, px (rem/em at the root font size, vw against
+ * the viewport) and unitless numbers, with *, / and nested parentheses.
+ * Anything else (vh, var() left unresolved, mixed number + length) leaves
+ * the calc() text unchanged.  Values are hundredths. */
+static unsigned int viewport_w;    /* defined with the media code */
+
+struct calc_val {
+	long px, pct, num;
+	unsigned char kind;     /* 1 px, 2 pct, 4 unitless number */
+};
+
+static int calc_sum(const char *s, unsigned int len, unsigned int *i,
+		    struct calc_val *v, int depth);
+
+static void calc_space(const char *s, unsigned int len, unsigned int *i)
+{
+	while (*i < len && is_space(s[*i]))
+		(*i)++;
+}
+
+static int calc_unary(const char *s, unsigned int len, unsigned int *i,
+		      struct calc_val *v, int depth)
+{
+	long whole = 0, frac = 0, scale = 1, n;
+	int sign = 1, digits = 0;
+
+	calc_space(s, len, i);
+	if (*i < len && (s[*i] == '(' ||
+			 (*i + 5 <= len && ci_eq_n(s + *i, "calc(", 5)))) {
+		*i += s[*i] == '(' ? 1 : 5;
+		if (depth > 8 || !calc_sum(s, len, i, v, depth + 1))
+			return 0;
+		calc_space(s, len, i);
+		if (*i >= len || s[*i] != ')')
+			return 0;
+		(*i)++;
+		return 1;
+	}
+	if (*i < len && (s[*i] == '-' || s[*i] == '+')) {
+		sign = s[*i] == '-' ? -1 : 1;
+		(*i)++;
+	}
+	while (*i < len && s[*i] >= '0' && s[*i] <= '9') {
+		whole = whole * 10 + (s[*i] - '0');
+		digits = 1;
+		(*i)++;
+		if (whole > 1000000)
+			return 0;
+	}
+	if (*i < len && s[*i] == '.') {
+		(*i)++;
+		while (*i < len && s[*i] >= '0' && s[*i] <= '9') {
+			if (scale < 10000) {
+				frac = frac * 10 + (s[*i] - '0');
+				scale *= 10;
+			}
+			digits = 1;
+			(*i)++;
+		}
+	}
+	if (!digits)
+		return 0;
+	n = sign * (whole * 100 + frac * 100 / scale);
+	v->px = v->pct = v->num = 0;
+	if (*i < len && s[*i] == '%') {
+		(*i)++;
+		v->pct = n;
+		v->kind = 2;
+	} else if (*i + 3 <= len && ci_eq_n(s + *i, "rem", 3)) {
+		*i += 3;
+		v->px = n * root_font_px;
+		v->kind = 1;
+	} else if (*i + 2 <= len && ci_eq_n(s + *i, "em", 2)) {
+		*i += 2;
+		v->px = n * root_font_px;
+		v->kind = 1;
+	} else if (*i + 2 <= len && ci_eq_n(s + *i, "px", 2)) {
+		*i += 2;
+		v->px = n;
+		v->kind = 1;
+	} else if (*i + 2 <= len && ci_eq_n(s + *i, "vw", 2)) {
+		*i += 2;
+		v->px = n * (long)viewport_w / 100;
+		v->kind = 1;
+	} else if (*i < len && (is_ident(s[*i]) || s[*i] == '%')) {
+		return 0;               /* vh, deg, fr, ch, ... */
+	} else {
+		v->num = n;
+		v->kind = 4;
+	}
+	return 1;
+}
+
+static int calc_product(const char *s, unsigned int len, unsigned int *i,
+			struct calc_val *v, int depth)
+{
+	if (!calc_unary(s, len, i, v, depth))
+		return 0;
+	for (;;) {
+		struct calc_val r;
+		char op;
+
+		calc_space(s, len, i);
+		if (*i >= len || (s[*i] != '*' && s[*i] != '/'))
+			return 1;
+		op = s[(*i)++];
+		if (!calc_unary(s, len, i, &r, depth))
+			return 0;
+		if (op == '/') {
+			if (r.kind != 4 || !r.num)
+				return 0;
+			v->px = v->px * 100 / r.num;
+			v->pct = v->pct * 100 / r.num;
+			v->num = v->num * 100 / r.num;
+		} else if (r.kind == 4) {
+			v->px = v->px * r.num / 100;
+			v->pct = v->pct * r.num / 100;
+			v->num = v->num * r.num / 100;
+		} else if (v->kind == 4) {
+			long k = v->num;
+
+			*v = r;
+			v->px = v->px * k / 100;
+			v->pct = v->pct * k / 100;
+		} else {
+			return 0;       /* length * length */
+		}
+	}
+}
+
+static int calc_sum(const char *s, unsigned int len, unsigned int *i,
+		    struct calc_val *v, int depth)
+{
+	if (!calc_product(s, len, i, v, depth))
+		return 0;
+	for (;;) {
+		struct calc_val r;
+		int neg;
+
+		calc_space(s, len, i);
+		if (*i >= len || (s[*i] != '+' && s[*i] != '-'))
+			return 1;
+		neg = s[(*i)++] == '-';
+		if (!calc_product(s, len, i, &r, depth))
+			return 0;
+		if ((v->kind == 4) != (r.kind == 4))
+			return 0;       /* number + length */
+		v->px += neg ? -r.px : r.px;
+		v->pct += neg ? -r.pct : r.pct;
+		v->num += neg ? -r.num : r.num;
+		v->kind |= r.kind;
+	}
+}
+
+/* Hundredths -> "12", "-0.5", "33.33". */
+static unsigned int calc_fmt(char *o, unsigned int cap, long v)
+{
+	char tmp[24];
+	unsigned int n = 0, k = 0;
+	unsigned long a = v < 0 ? (unsigned long)-v : (unsigned long)v;
+	unsigned long w = a / 100, f = a % 100;
+
+	if (v < 0)
+		tmp[n++] = '-';
+	{
+		char rev[12];
+		unsigned int r = 0;
+
+		do {
+			rev[r++] = (char)('0' + w % 10);
+			w /= 10;
+		} while (w && r < sizeof(rev));
+		while (r)
+			tmp[n++] = rev[--r];
+	}
+	if (f) {
+		tmp[n++] = '.';
+		tmp[n++] = (char)('0' + f / 10);
+		if (f % 10)
+			tmp[n++] = (char)('0' + f % 10);
+	}
+	for (k = 0; k < n && k < cap; k++)
+		o[k] = tmp[k];
+	return k;
+}
+
+/* Copy s to out with every foldable calc() replaced; returns the length,
+ * or 0 when nothing was folded (the caller keeps the original). */
+static unsigned int css_fold_calc(const char *s, unsigned int len, char *out,
+				  unsigned int cap)
+{
+	unsigned int i = 0, n = 0;
+	int changed = 0;
+
+	while (i < len && n + 40 < cap) {
+		struct calc_val v;
+		unsigned int j = i + 5;
+
+		if (!(i + 5 <= len && ci_eq_n(s + i, "calc(", 5) &&
+		      (i == 0 || !is_ident(s[i - 1])))) {
+			out[n++] = s[i++];
+			continue;
+		}
+		if (!calc_sum(s, len, &j, &v, 0) ||
+		    (calc_space(s, len, &j), j >= len || s[j] != ')')) {
+			out[n++] = s[i++];
+			continue;
+		}
+		j++;
+		/* Minified CSS glues tokens to the function's parentheses
+		 * (`padding:var(--a)var(--b)` expands to `calc(..)calc(..)`);
+		 * a folded `10px16px` would be one token. */
+		if (n && !is_space(out[n - 1]) && out[n - 1] != ':' &&
+		    out[n - 1] != '(' && out[n - 1] != ',')
+			out[n++] = ' ';
+		if (v.kind == 4) {
+			n += calc_fmt(out + n, cap - n, v.num);
+		} else if (!(v.kind & 2) || (!v.pct && v.px)) {
+			n += calc_fmt(out + n, cap - n, (v.px + (v.px < 0 ?
+							       -50 : 50)) /
+						 100 * 100);
+			out[n++] = 'p';
+			out[n++] = 'x';
+		} else if (!v.px) {
+			n += calc_fmt(out + n, cap - n, v.pct);
+			out[n++] = '%';
+		} else {
+			long px = (v.px < 0 ? -v.px + 50 : v.px + 50) / 100;
+
+			memcpy(out + n, "calc(", 5);
+			n += 5;
+			n += calc_fmt(out + n, cap - n, v.pct);
+			memcpy(out + n, v.px < 0 ? "% - " : "% + ", 4);
+			n += 4;
+			n += calc_fmt(out + n, cap - n, px * 100);
+			memcpy(out + n, "px)", 3);
+			n += 3;
+		}
+		i = j;
+		changed = 1;
+		if (i < len && !is_space(s[i]) && s[i] != ';' && s[i] != ')' &&
+		    s[i] != ',' && s[i] != '!' && s[i] != '}')
+			out[n++] = ' ';
+	}
+	if (!changed || i < len)
+		return 0;
+	out[n] = '\0';
+	return n;
+}
+
+static int css_has_calc(const char *s, unsigned int len)
+{
+	unsigned int i;
+
+	for (i = 0; i + 5 <= len; i++)
+		if ((s[i] == 'c' || s[i] == 'C') && ci_eq_n(s + i, "calc(", 5))
+			return 1;
+	return 0;
+}
+
 static void parse_decls(struct br_doc *d, const char *s,
 			unsigned int len, struct br_decl *out,
 			unsigned int *nout)
 {
 	static char expanded[4096];
+	static char folded[4096];
 
 	if (css_has_var(s, len)) {
-		unsigned int elen = css_expand_vars(d, s, len, expanded,
-						   sizeof(expanded), 0);
+		unsigned int elen;
 
+		if (!css_env_active)
+			css_local_collect(s, len);
+		elen = css_expand_vars(d, s, len, expanded, sizeof(expanded),
+				       0);
+		if (!css_env_active)
+			css_nlocal = 0;
 		if (elen) {
 			s = expanded;
 			len = elen;
+		}
+	}
+	if (css_has_calc(s, len)) {
+		unsigned int flen = css_fold_calc(s, len, folded,
+						  sizeof(folded));
+
+		if (flen) {
+			s = folded;
+			len = flen;
 		}
 	}
 	unsigned int i = 0;
@@ -4912,14 +5402,20 @@ static void parse_decls(struct br_doc *d, const char *s,
 			unsigned int j;
 
 			if (vend - vstart >= 4 &&
-			    ci_eq_n(s + vstart, "bold", 4))
+			    (ci_eq_n(s + vstart, "bold", 4) ||
+			     (vend - vstart >= 6 &&
+			      ci_eq_n(s + vstart, "bolder", 6))))
 				bold = 1;
 			else {
 				int w = 0;
 				for (j = vstart; j < vend; j++)
 					if (s[j] >= '0' && s[j] <= '9')
 						w = w * 10 + (s[j] - '0');
-				if (w >= 500)
+				/* CSS font matching: with only a 400 and a
+				 * 700 face, 500 (Infima's "semibold" menus)
+				 * resolves to the regular face; 600 and up
+				 * to the bold one. */
+				if (w >= 600)
 					bold = 1;
 			}
 			decl_add(out, nout, PROP_BOLD, bold, important);
@@ -5044,6 +5540,9 @@ static void parse_decls(struct br_doc *d, const char *s,
 
 			while (q < vend && (s[q] == ' ' || s[q] == '\t'))
 				q++;
+			if (str_eq(prop, "flex") && vend - q >= 4 &&
+			    ci_eq_n(s + q, "auto", 4))
+				g = 1;          /* flex: auto = 1 1 auto */
 			while (q < vend && s[q] >= '0' && s[q] <= '9') {
 				g = g * 10 + (s[q] - '0');
 				q++;
@@ -5051,6 +5550,56 @@ static void parse_decls(struct br_doc *d, const char *s,
 			if (g > 100)
 				g = 100;
 			decl_add(out, nout, PROP_FLEX_GROW, g, important);
+			if (str_eq(prop, "flex")) {
+				/* flex: <grow> [<shrink>] [<basis>]: a definite
+				 * basis is the item's main size, which our flex
+				 * row reads from width (Infima's grid:
+				 * `.col--3 { flex: 0 0 25% }`).  Skip the rest
+				 * of the grow number, then any unitless shrink. */
+				unsigned int t;
+
+				while (q < vend && (s[q] == '.' ||
+						    (s[q] >= '0' && s[q] <= '9')))
+					q++;
+				for (t = 0; t < 2 && q < vend; t++) {
+					unsigned int st, e, k2;
+					unsigned short bv;
+					unsigned char bk;
+
+					while (q < vend && is_space(s[q]))
+						q++;
+					st = q;
+					while (q < vend && !is_space(s[q]))
+						q++;
+					e = q;
+					for (k2 = st; k2 < e; k2++)
+						if (!(s[k2] == '.' ||
+						      (s[k2] >= '0' &&
+						       s[k2] <= '9')))
+							break;
+					if (k2 == e)
+						continue;       /* shrink */
+					if (parse_size(s + st, e - st, &bv,
+						       &bk) && bk && bv) {
+						decl_add(out, nout, PROP_WIDTH,
+							 bv, important);
+						decl_add(out, nout,
+							 PROP_WIDTH_KIND, bk,
+							 important);
+					}
+					break;
+				}
+			}
+		} else if (str_eq(prop, "flex-basis")) {
+			unsigned short bv;
+			unsigned char bk;
+
+			if (parse_size(s + vstart, vend - vstart, &bv, &bk) &&
+			    bk && bv) {
+				decl_add(out, nout, PROP_WIDTH, bv, important);
+				decl_add(out, nout, PROP_WIDTH_KIND, bk,
+					 important);
+			}
 		} else if (str_eq(prop, "flex-direction")) {
 			decl_add(out, nout, PROP_FLEX_COL,
 				 contains_ci_len(s + vstart, vend - vstart,
@@ -6137,6 +6686,9 @@ static int media_feature_matches(const char *s, unsigned int len)
 			{ "hover", "hover" },
 			{ "any-pointer", "fine" },
 			{ "pointer", "fine" },
+			{ "prefers-reduced-motion", "no-preference" },
+			{ "prefers-reduced-transparency", "no-preference" },
+			{ "display-mode", "browser" },
 		};
 		unsigned int k;
 
@@ -6223,6 +6775,11 @@ static int media_list_matches(const char *s, unsigned int len)
 		i++;
 	}
 	return 0;
+}
+
+int br_media_matches(const char *query)
+{
+	return media_list_matches(query, s_len(query));
 }
 
 static unsigned int rule_hash(const char *s, unsigned int len)
@@ -6361,6 +6918,47 @@ static int css_pseudo_element(char *sel, unsigned int *len)
 	return 0;
 }
 
+/* Does a declaration block use or define a custom property whose value
+ * depends on the element (defined by some non-root rule)?  Such rules are
+ * re-expanded per element at cascade time. */
+static unsigned char css_block_scope(struct br_doc *d, const char *s,
+				     unsigned int len)
+{
+	unsigned char f = 0;
+	unsigned int i, k;
+
+	for (i = 0; i + 6 < len; i++) {
+		unsigned int st, e, vi;
+
+		if (!(s[i] == 'v' && ci_eq_n(s + i, "var(", 4)))
+			continue;
+		st = i + 4;
+		while (st < len && is_space(s[st]))
+			st++;
+		e = st;
+		while (e < len && s[e] != ',' && s[e] != ')' &&
+		       !is_space(s[e]))
+			e++;
+		vi = css_var_find(d, s + st, e - st);
+		if (vi < BR_MAX_VARS &&
+		    (d->var_flags[vi] & (BR_VAR_SCOPED | BR_VAR_CONFLICT))) {
+			f |= BR_RULE_USES_SCOPED;
+			break;
+		}
+	}
+	css_local_collect(s, len);
+	for (k = 0; k < css_nlocal; k++) {
+		unsigned int vi = css_var_find(d, css_local[k].name,
+					       css_local[k].nlen);
+
+		if (vi < BR_MAX_VARS &&
+		    (d->var_flags[vi] & (BR_VAR_SCOPED | BR_VAR_CONFLICT)))
+			f |= BR_RULE_DEFINES_SCOPED;
+	}
+	css_nlocal = 0;
+	return f;
+}
+
 static void parse_css(struct br_doc *d, const char *s, unsigned int len)
 {
 	unsigned int i = 0;
@@ -6368,7 +6966,8 @@ static void parse_css(struct br_doc *d, const char *s, unsigned int len)
 	while (i < len && d->nrules < d->rule_cap) {
 		unsigned int sstart, send, bstart, bend;
 		struct br_decl decls[BR_DECLS];
-		unsigned int nd;
+		unsigned int nd, scope_off = 0;
+		unsigned char scope_flags = 0;
 
 		while (i < len && is_space(s[i]))
 			i++;
@@ -6396,6 +6995,81 @@ static void parse_css(struct br_doc *d, const char *s, unsigned int len)
 					if (e > b)
 						parse_css(d, s + b,
 							  (e - 1) - b);
+					i = e;
+				} else {
+					i = skip_at_rule(s, len, i);
+				}
+				continue;
+			}
+			if (i + 6 <= len && ci_eq_n(s + i, "@layer", 6) &&
+			    (i + 6 == len || is_space(s[i + 6]) ||
+			     s[i + 6] == '{' || s[i + 6] == ';')) {
+				unsigned int q = i + 6, nst = q;
+
+				while (q < len && s[q] != '{' && s[q] != ';')
+					q++;
+				if (q >= len) {
+					i = len;
+					continue;
+				}
+				if (s[q] == ';') {
+					/* `@layer a, b;` only fixes the order. */
+					unsigned int st = nst;
+					char path[128];
+
+					while (st < q) {
+						unsigned int en = st;
+
+						while (en < q && s[en] != ',')
+							en++;
+						if (en > st)
+							css_layer_register(d, s + st,
+									   en - st,
+									   path,
+									   sizeof(path));
+						st = en + 1;
+					}
+					i = q + 1;
+					continue;
+				}
+				{
+					unsigned int b = q + 1;
+					unsigned int e = css_skip_nested(s, len, b);
+					unsigned char saved = css_cur_layer;
+					char saved_name[128], path[128];
+					unsigned char rank;
+
+					memcpy(saved_name, css_layer_name,
+					       sizeof(saved_name));
+					rank = css_layer_register(d, s + nst, q - nst,
+								  path,
+								  sizeof(path));
+					if (rank) {
+						css_cur_layer = rank;
+						memcpy(css_layer_name, path,
+						       sizeof(css_layer_name));
+					}
+					if (e > b)
+						parse_css(d, s + b, (e - 1) - b);
+					css_cur_layer = saved;
+					memcpy(css_layer_name, saved_name,
+					       sizeof(css_layer_name));
+					i = e;
+				}
+				continue;
+			}
+			if (i + 9 <= len && ci_eq_n(s + i, "@supports", 9)) {
+				unsigned int q = i + 9;
+
+				while (q < len && s[q] != '{' && s[q] != ';')
+					q++;
+				if (q < len && s[q] == '{' &&
+				    supports_matches(s + i + 9, q - (i + 9))) {
+					unsigned int b = q + 1;
+					unsigned int e = css_skip_nested(s, len, b);
+
+					if (e > b)
+						parse_css(d, s + b, (e - 1) - b);
 					i = e;
 				} else {
 					i = skip_at_rule(s, len, i);
@@ -6432,7 +7106,22 @@ static void parse_css(struct br_doc *d, const char *s, unsigned int len)
 		if (css_collect_only)
 			continue;
 		parse_decls(d, s + bstart, bend - bstart, decls, &nd);
-		if (!nd)
+		{
+			unsigned char sc = bend - bstart <= 4000 ?
+				css_block_scope(d, s + bstart, bend - bstart) :
+				0;
+
+			scope_flags = 0;
+			scope_off = 0;
+			if (sc) {
+				scope_off = store_raw(d, s + bstart,
+						      bend - bstart,
+						      bend - bstart);
+				if (scope_off)
+					scope_flags = sc;
+			}
+		}
+		if (!nd && !(scope_flags & BR_RULE_DEFINES_SCOPED))
 			continue;
 		/* Split a comma-separated selector list into separate rules.
 		 * A selector the engine cannot match is dropped; the others
@@ -6471,6 +7160,10 @@ static void parse_css(struct br_doc *d, const char *s, unsigned int len)
 				r->spec = (unsigned short)selector_specificity(sel, k);
 				r->single = np == 1;
 				r->pe = (unsigned char)pe;
+				r->layer = css_cur_layer;
+				r->var_scope = scope_flags;
+				r->raw_off = scope_off;
+				r->raw_len = (unsigned short)(bend - bstart);
 				if (pe)
 					d->npe_rules++;
 				r->nd = (unsigned char)nd;
@@ -7352,6 +8045,22 @@ static int sel_split(const char *s, unsigned int len, struct sel_part *p)
 }
 
 /* parts[k] matched at node; check parts[0..k-1] through its combinator. */
+/* The parent for combinator matching, or -1 at the top.  Index 0 is a real
+ * parent when the page starts with <html> (node 0 is that element; see
+ * br_parse), so `[data-theme=light] .x` and `html > body` can match it. */
+static int sel_parent(struct br_doc *d, unsigned int node)
+{
+	unsigned int p = d->nodes[node].parent;
+
+	if (p)
+		return (int)p;
+	if (node != 0 && d->nodes[0].type == BR_NODE_ELEM &&
+	    d->nodes[0].tag == BR_TAG_HTML &&
+	    !(d->nodes[node].flags & BR_NODE_DETACHED))
+		return 0;
+	return -1;
+}
+
 static int sel_from(struct br_doc *d, unsigned int node, const char *s,
 		    const struct sel_part *p, int k)
 {
@@ -7363,10 +8072,12 @@ static int sel_from(struct br_doc *d, unsigned int node, const char *s,
 	ps = s + p[k - 1].st;
 	pl = p[k - 1].en - p[k - 1].st;
 	switch (p[k].comb) {
-	case '>':
-		c = d->nodes[node].parent;
-		return c && compound_match(d, c, ps, pl) &&
-		       sel_from(d, c, s, p, k - 1);
+	case '>': {
+		int pc = sel_parent(d, node);
+
+		return pc >= 0 && compound_match(d, (unsigned int)pc, ps, pl) &&
+		       sel_from(d, (unsigned int)pc, s, p, k - 1);
+	}
 	case '+':
 		c = sel_prev_elem(d, node);
 		return c && compound_match(d, c, ps, pl) &&
@@ -7377,12 +8088,16 @@ static int sel_from(struct br_doc *d, unsigned int node, const char *s,
 			    sel_from(d, c, s, p, k - 1))
 				return 1;
 		return 0;
-	default:
-		for (c = d->nodes[node].parent; c; c = d->nodes[c].parent)
-			if (compound_match(d, c, ps, pl) &&
-			    sel_from(d, c, s, p, k - 1))
+	default: {
+		int pc;
+
+		for (pc = sel_parent(d, node); pc >= 0;
+		     pc = sel_parent(d, (unsigned int)pc))
+			if (compound_match(d, (unsigned int)pc, ps, pl) &&
+			    sel_from(d, (unsigned int)pc, s, p, k - 1))
 				return 1;
 		return 0;
+	}
 	}
 }
 
@@ -7530,8 +8245,31 @@ static int cascade_pe;
 
 struct rule_match {
 	unsigned short idx;
-	short spec;
+	short spec;             /* precedence of normal declarations */
+	short spec_imp;         /* precedence of !important declarations */
 };
+
+/* Cascade precedence = band * CASCADE_BAND + specificity (capped below the
+ * band).  Normal declarations: layers in order (1..BR_MAX_LAYERS), then
+ * unlayered rules, then the style attribute.  !important reverses the
+ * layer order: unlayered lowest, the first layer highest, the style
+ * attribute above all.  Both fit a short. */
+#define CASCADE_BAND        512
+#define CASCADE_UNLAYERED   (BR_MAX_LAYERS + 1)
+#define CASCADE_INLINE      (BR_MAX_LAYERS + 2)
+
+static int cascade_rank(unsigned int layer, unsigned int spec, int important)
+{
+	unsigned int band;
+
+	if (spec >= CASCADE_BAND)
+		spec = CASCADE_BAND - 1;
+	if (important)
+		band = layer ? CASCADE_UNLAYERED - layer : 0;
+	else
+		band = layer ? layer : CASCADE_UNLAYERED;
+	return (int)(band * CASCADE_BAND + spec);
+}
 
 static struct rule_match rule_matches[RULE_MATCH_MAX];
 static unsigned int nrule_matches;
@@ -7556,7 +8294,10 @@ static void rule_try(struct br_doc *d, unsigned int node, unsigned int idx)
 	spec = (int)r->spec;
 	if (nrule_matches < RULE_MATCH_MAX) {
 		rule_matches[nrule_matches].idx = (unsigned short)idx;
-		rule_matches[nrule_matches].spec = (short)spec;
+		rule_matches[nrule_matches].spec =
+			(short)cascade_rank(r->layer, (unsigned int)spec, 0);
+		rule_matches[nrule_matches].spec_imp =
+			(short)cascade_rank(r->layer, (unsigned int)spec, 1);
 		nrule_matches++;
 	}
 }
@@ -8037,8 +8778,69 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 	}
 }
 
+/* The element's custom properties for rules flagged USES_SCOPED: the
+ * definitions of its matched rules in cascade order (precedence first,
+ * then document order), over the document-wide table.  Inheritance from
+ * ancestors is not modelled; a name no matched rule defines falls back to
+ * the global table as before.  Tailwind (`.shadow { --tw-shadow: ...;
+ * box-shadow: var(--tw-shadow) }`) and Infima's grid (`.col--3` sets
+ * `--ifm-col-width`, `.col[class*=col--]` uses it) rely on this. */
+static void css_env_build(struct br_doc *d)
+{
+	static unsigned short order[RULE_MATCH_MAX];
+	unsigned int i, need = 0, n = 0;
+
+	css_env_active = 0;
+	css_nlocal = 0;
+	for (i = 0; i < nrule_matches; i++)
+		if (d->rules[rule_matches[i].idx].var_scope &
+		    BR_RULE_USES_SCOPED)
+			need = 1;
+	if (!need)
+		return;
+	/* Definitions apply lowest precedence first so the winner is
+	 * written last (stable: document order within a precedence). */
+	for (i = 0; i < nrule_matches; i++) {
+		struct br_rule *r = &d->rules[rule_matches[i].idx];
+		unsigned int j = n;
+
+		if (!(r->var_scope & BR_RULE_DEFINES_SCOPED))
+			continue;
+		while (j > 0 && rule_matches[order[j - 1]].spec >
+				rule_matches[i].spec) {
+			order[j] = order[j - 1];
+			j--;
+		}
+		order[j] = i;
+		n++;
+	}
+	for (i = 0; i < n; i++) {
+		struct br_rule *r = &d->rules[rule_matches[order[i]].idx];
+		const char *raw = attr_ptr(d, r->raw_off);
+		unsigned int save = css_nlocal, k;
+
+		/* Collect this block's definitions after the earlier ones,
+		 * replacing a name already present. */
+		{
+			unsigned int base = save;
+
+			css_local_append(raw, r->raw_len);
+			for (k = base; k < css_nlocal; k++) {
+				int prev = css_local_find_before(
+					css_local[k].name, css_local[k].nlen, base);
+
+				if (prev >= 0) {
+					css_local[prev] = css_local[k];
+					css_local[k].nlen = 0;
+				}
+			}
+		}
+	}
+	css_env_active = 1;
+}
+
 static void cascade_decl(struct br_style *st, const struct br_decl *dcl,
-			 int spec, short *best, short *best_imp)
+			 int spec, int spec_imp, short *best, short *best_imp)
 {
 	unsigned char p = dcl->prop;
 
@@ -8048,9 +8850,9 @@ static void cascade_decl(struct br_style *st, const struct br_decl *dcl,
 	if (p == PROP_BG_NONE)
 		p = PROP_BG;
 	if (dcl->important) {
-		if (spec >= best_imp[p]) {
+		if (spec_imp >= best_imp[p]) {
 			apply_decl(st, dcl);
-			best_imp[p] = (short)spec;
+			best_imp[p] = (short)spec_imp;
 		}
 	} else if (best_imp[p] < 0 && spec >= best[p]) {
 		apply_decl(st, dcl);
@@ -8229,10 +9031,10 @@ void br_style_for(struct br_doc *d, unsigned int node,
 		out->display = BR_DISPLAY_BLOCK;
 		break;
 	case BR_TAG_SVG:
-		/* The renderer treats an SVG as one replaced box; keeping it
-		 * block-level also gives it a usable intrinsic width inside
-		 * flex items such as a header logo. */
-		out->display = BR_DISPLAY_BLOCK;
+		/* An SVG is a replaced inline box, like <img>: Docusaurus'
+		 * external-link icon follows its link text on the same line.
+		 * Flex rows still treat it as an item (flex_wants_row). */
+		out->display = BR_DISPLAY_INLINE;
 		break;
 	default:
 		break;
@@ -8310,14 +9112,31 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	}
 
 	rule_collect(d, node);
+	css_env_build(d);
 	for (i = 0; i < nrule_matches; i++) {
 		struct br_rule *r = &d->rules[rule_matches[i].idx];
 		int spec = rule_matches[i].spec;
+		int spec_imp = rule_matches[i].spec_imp;
 		unsigned int k;
 
+		if ((r->var_scope & BR_RULE_USES_SCOPED) && css_env_active) {
+			/* Re-expand against this element's variables. */
+			struct br_decl decls[BR_DECLS];
+			unsigned int nd;
+
+			parse_decls(d, attr_ptr(d, r->raw_off), r->raw_len,
+				    decls, &nd);
+			for (k = 0; k < nd; k++)
+				cascade_decl(out, &decls[k], spec, spec_imp,
+					     best, best_imp);
+			continue;
+		}
 		for (k = 0; k < r->nd; k++)
-			cascade_decl(out, &r->d[k], spec, best, best_imp);
+			cascade_decl(out, &r->d[k], spec, spec_imp, best,
+				     best_imp);
 	}
+	css_env_active = 0;
+	css_nlocal = 0;
 
 	if (!cascade_pe && d->nodes[node].style_off) {
 		struct br_decl decls[BR_DECLS];
@@ -8326,7 +9145,10 @@ void br_style_for(struct br_doc *d, unsigned int node,
 
 		parse_decls(d, v, s_len(v), decls, &nd);
 		for (k = 0; k < nd; k++)
-			cascade_decl(out, &decls[k], 1000, best, best_imp);
+			cascade_decl(out, &decls[k],
+				     CASCADE_INLINE * CASCADE_BAND,
+				     CASCADE_INLINE * CASCADE_BAND, best,
+				     best_imp);
 	}
 
 	if (out->font_unit) {
@@ -8750,7 +9572,15 @@ int br_parse(struct br_doc *d, const char *html, unsigned int len)
 					q++;
 				}
 				attr_end = q;
-				if (q > attr_start && html[q - 1] == '/')
+				/* `/>` closes the tag only when the slash is
+				 * not the end of an unquoted attribute value:
+				 * Docusaurus writes `<a href=/installation/>`,
+				 * which used to self-close the link and leave
+				 * its label outside it. */
+				if (q > attr_start && html[q - 1] == '/' &&
+				    (q - 1 == attr_start ||
+				     is_space(html[q - 2]) ||
+				     html[q - 2] == '"' || html[q - 2] == '\''))
 					selfclose = 1;
 				i = q < len ? q + 1 : len;
 			}
@@ -8915,6 +9745,14 @@ int br_parse(struct br_doc *d, const char *html, unsigned int len)
 				if (tag == BR_TAG_UNKNOWN)
 					d->nodes[idx].name_off =
 						store_attr(d, name, n, 31);
+				/* HTML ignores the self-closing flag on a
+				 * normal element (`<div/>` opens a div); only
+				 * SVG content (and unknown/custom tags, kept
+				 * as before) honours it. */
+				if (selfclose && tag != BR_TAG_UNKNOWN &&
+				    tag != BR_TAG_SVG &&
+				    !stack_has_svg(d, stack, sp))
+					selfclose = 0;
 				if (!selfclose) {
 					sp++;
 					stack[sp] = (unsigned short)idx;
