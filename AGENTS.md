@@ -329,7 +329,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   kernel stack this CPU is still unwinding.  Excess wake-up races are handled
   by skipping a queued process that is still marked running on another CPU.
   The **big kernel lock** (`bkl_*`) is a sleeping recursive mutex: every
-  ring-3 syscall and every kernel thread takes it, voluntary block/sleep
+  ring-3 syscall (except `SYS_GET_TICKS_MS`, one lock-free counter read: as
+  QuickJS's interrupt check it slept on a contended BKL every ~10000
+  operations) and every kernel thread takes it; `sched` prints the
+  contended acquisitions, total wait and longest hold (with its holder)
+  since the last `sched`.  Voluntary block/sleep
   points drop it (`sched_yield`), and long serial/raw-network waits release it
   via `bkl_pause()`/`bkl_resume()`.  A BKL holder is not timer-preempted, so it can
   safely be in the middle of kernel data structures.  Kernel threads are pinned

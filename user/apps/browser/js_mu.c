@@ -676,9 +676,14 @@ void *js_touserdata(js_State *J, int idx, const char *tag)
 static int mu_interrupt(JSRuntime *rt, void *opaque)
 {
 	js_State *J = (js_State *)opaque;
+	static unsigned int calls;
 
 	(void)rt;
-	return J->limited && (int)(u_ticks_ms() - J->deadline) >= 0;
+	/* QuickJS asks every ~10000 operations; a 20 s budget needs nothing
+	 * like that precision, and each clock read is a syscall. */
+	if (!J->limited || (++calls & 15))
+		return 0;
+	return (int)(u_ticks_ms() - J->deadline) >= 0;
 }
 
 /* An async function or a promise chain that fails with nobody listening

@@ -553,6 +553,13 @@ int syscall_dispatch(int num, int a1, int a2, int a3)
 	if (p && p->state == PROC_DEAD)
 		process_exit();
 
+	/* The clock is one aligned 32-bit read and needs no lock.  It is the
+	 * hottest syscall (QuickJS's interrupt check, every poll loop), and
+	 * under the BKL a busy kernel holder made each call sleep for a
+	 * scheduler tick: the ION's browser ran its scripts 50x slower. */
+	if (num == SYS_GET_TICKS_MS)
+		return (int)get_ticks_ms();
+
 	bkl_lock();
 	r = syscall_dispatch_locked(num, a1, a2, a3);
 	bkl_unlock();
