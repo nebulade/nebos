@@ -10,13 +10,15 @@ static void invlpg_va(unsigned int va)
 	__asm__ volatile ("invlpg (%0)" : : "r"(va) : "memory");
 }
 
+/* Heap frames may be highmem, so clear them through a kmap slot. */
 static void zero_page(unsigned int phys)
 {
-	unsigned int *p = (unsigned int *)phys;
+	unsigned int *p = (unsigned int *)kmap(phys);
 	unsigned int i;
 
 	for (i = 0; i < PAGE_SIZE / 4; i++)
 		p[i] = 0;
+	kunmap(p);
 }
 
 /* Map new pages [from, to) of the arena.  On failure release only the pages
@@ -27,7 +29,7 @@ static int map_pages(struct process *p, unsigned int from, unsigned int to,
 	unsigned int i;
 
 	for (i = from; i < to; i++) {
-		unsigned int phys = mm_alloc_page();
+		unsigned int phys = mm_alloc_user_page();
 		unsigned int va = USER_HEAP_BASE + i * PAGE_SIZE;
 
 		if (!phys)

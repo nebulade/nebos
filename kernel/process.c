@@ -446,14 +446,14 @@ int process_create_user_tty(const char *name, const void *image, unsigned int si
 	}
 
 	/* Map the user stack just below USER_STACK_TOP.  Keep the top page's
-	 * physical address: the argument string is written through it (identity
-	 * mapped) after it is mapped in `cr3`. */
+	 * physical address: the argument string is written through a kmap of
+	 * it (the frame may be highmem) after it is mapped in `cr3`. */
 	{
 		unsigned int top_phys = 0;
 		unsigned int user_esp = USER_STACK_TOP;
 
 		for (i = 0; i < USER_STACK_PAGES; i++) {
-			unsigned int phys = mm_alloc_page();
+			unsigned int phys = mm_alloc_user_page();
 			unsigned int va = USER_STACK_TOP - (unsigned int)(i + 1) * 0x1000;
 			if (!phys ||
 			    !paging_map_page(cr3, va, phys,
@@ -470,11 +470,12 @@ int process_create_user_tty(const char *name, const void *image, unsigned int si
 		/* One C string argument at the top of the user stack with a fake
 		 * return address below it, so `_start(const char *arg)` reads it
 		 * as its first parameter without needing a crt0.  The virtual
-		 * addresses go into the frame; the writes go through the identity
-		 * map at the same offset from the physical page top. */
+		 * addresses go into the frame; the writes go through a kmap of the
+		 * top stack page at the same offset from its end. */
 		{
 			unsigned int va_top = USER_STACK_TOP;
-			unsigned char *base_phys = (unsigned char *)(top_phys + 0x1000);
+			unsigned char *top_map = kmap(top_phys);
+			unsigned char *base_phys = top_map + 0x1000;
 			unsigned char *str_phys;
 			unsigned int *frame_phys;
 			unsigned int len = 0;
@@ -484,7 +485,10 @@ int process_create_user_tty(const char *name, const void *image, unsigned int si
 				while (arg[len])
 					len++;
 			va = (va_top - (len + 1)) & ~15u;
-			if (va - 8 < USER_STACK_TOP - USER_STACK_PAGES * 0x1000) {
+			/* The string and frame are written through one kmap'd
+			 * page, so they must fit the top stack page. */
+			if (va - 8 < USER_STACK_TOP - 0x1000) {
+				kunmap(top_map);
 				mm_free_page(cr3);
 				kfree(p);
 				irq_restore(flags);
@@ -497,6 +501,7 @@ int process_create_user_tty(const char *name, const void *image, unsigned int si
 			frame_phys[0] = 0;   /* fake return address */
 			frame_phys[1] = va;  /* the argument pointer (user VA) */
 			user_esp = va - 8;
+			kunmap(top_map);
 		}
 		base = stack_alloc(&owned);
 		if (!base) {

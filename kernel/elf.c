@@ -84,15 +84,21 @@ unsigned int elf_load(unsigned int cr3, const void *image, unsigned int size)
 			unsigned int pva = pbase + p * 0x1000;
 			unsigned int phys = paging_page_phys(cr3, pva);
 			unsigned int start, end, dst, src, n;
+			unsigned char *page;
 
 			if (!phys) {
-				phys = mm_alloc_page();
+				phys = mm_alloc_user_page();
 				if (!phys)
 					return 0;
-				memzero((void *)phys, 0x1000);
 				if (!paging_map_page(cr3, pva, phys,
-						     PTE_USER | PTE_WRITABLE | PTE_PRESENT))
+						     PTE_USER | PTE_WRITABLE | PTE_PRESENT)) {
+					mm_free_page(phys);
 					return 0;
+				}
+				page = kmap(phys);
+				memzero(page, 0x1000);
+			} else {
+				page = kmap(phys);
 			}
 
 			/* Copy the file-backed part that falls in this page. */
@@ -104,7 +110,7 @@ unsigned int elf_load(unsigned int cr3, const void *image, unsigned int size)
 				dst = start - pva;
 				src = off + (start - va);
 				n = end - start;
-				memcopy((void *)(phys + dst),
+				memcopy(page + dst,
 					(const char *)image + src, n);
 			}
 
@@ -116,8 +122,9 @@ unsigned int elf_load(unsigned int cr3, const void *image, unsigned int size)
 			if (end > pva + 0x1000)
 				end = pva + 0x1000;
 			if (end > start)
-				memzero((void *)(phys + (start - pva)),
+				memzero(page + (start - pva),
 					end - start);
+			kunmap(page);
 		}
 	}
 

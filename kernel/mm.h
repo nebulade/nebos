@@ -18,7 +18,8 @@
 #define E820_MAGIC       0xE820E820
 #define E820_MAX_ENTRIES 32
 
-/* Frame allocator covers physical RAM [0, MM_MAX_PHYS).  Bitmap: 1 bit/page.
+/* Frame allocator covers physical RAM [0, MM_HIGH_LIMIT): lowmem below
+ * MM_MAX_PHYS, highmem above it.  Bitmap: 1 bit/page.
  * The ceiling lives in phys.h so the UEFI loader cannot drift; see
  * kernel.ld for the loaded-image bound. */
 
@@ -47,14 +48,22 @@ struct e820_map {
 
 void mm_init(void);
 
-/* Return the base address of a free 4 KB page, or 0 if none. */
+/* Return the base address of a free 4 KB lowmem page (identity-mapped,
+ * below MM_MAX_PHYS), or 0 if none. */
 unsigned int mm_alloc_page(void);
+
+/* A frame for a ring-3 mapping, preferring highmem; 0 if none.  It may lie
+ * above MM_MAX_PHYS: only touch it through kmap() or the user mapping. */
+unsigned int mm_alloc_user_page(void);
+
+/* Free pages above MM_MAX_PHYS (a slow count, for reporting). */
+unsigned int mm_free_high_pages(void);
 void mm_free_page(unsigned int addr);
 
 /* Free a page-aligned boot-time reservation (never low 1 MB / the shadow). */
 void mm_free_range(unsigned int base, unsigned int size);
 
-/* Return n contiguous pages (base address), or 0 if unavailable. */
+/* Return n contiguous lowmem pages (base address), or 0 if unavailable. */
 unsigned int mm_alloc_pages(unsigned int n);
 
 unsigned int mm_free_pages(void);

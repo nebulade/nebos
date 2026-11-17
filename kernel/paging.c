@@ -14,6 +14,7 @@
 #include "mm.h"
 #include "mtrr.h"
 #include "process.h"
+#include "sched.h"
 #include "serial.h"
 #include "vga.h"
 #include "wm_abi.h"
@@ -26,6 +27,26 @@ _Static_assert(MM_MAX_PHYS <= USER_WIN_BASE &&
 	       MM_MAX_PHYS <= WM_CONTENT_VA_BASE &&
 	       MM_MAX_PHYS <= USER_HEAP_BASE,
 	       "identity map overlaps a ring-3 window");
+_Static_assert(MM_KMAP_VA >= USER_STACK_TOP &&
+	       MM_KMAP_VA + 0x400000u <= USER_WIN_BASE &&
+	       (MM_KMAP_VA & 0x3FFFFFu) == 0,
+	       "kmap window must be a free 4 MB slot below USER_WIN_BASE");
+
+/* kmap: KMAP_SLOTS nested mappings per CPU in the shared window page table. */
+#define KMAP_PDE    (MM_KMAP_VA >> 22)
+#define KMAP_SLOTS  4
+static unsigned int *kmap_pt;
+static unsigned int kmap_depth[MAX_CPUS];
+
+/* Every PDE writer below leaves the kmap slot alone: a BIOS-placed ACPI
+ * table, MMIO BAR or LFB in that 4 MB range cannot be identity-mapped. */
+static int kmap_pde_guard(unsigned int i)
+{
+	if (i != KMAP_PDE)
+		return 0;
+	serial_puts(SERIAL_COM1, "paging: refusing to map over the kmap window\n");
+	return 1;
+}
 
 /* CR4 bits that must not survive a BIOS protected-mode call.  A BIOS that
  * returns with CR4.PAE or EFER.LME set makes the first CR0.PG enable either
@@ -140,6 +161,8 @@ static void lfb_apply_pages(unsigned int *pd)
 		unsigned int page = i << 22;
 		unsigned int flags = PDE_PS | PDE_WRITABLE | PDE_PRESENT;
 
+		if (kmap_pde_guard(i))
+			continue;
 		if (!lfb_wc_ok || page < lfb_wc_base ||
 		    page + 0x400000 > lfb_wc_base + lfb_wc_size)
 			flags |= PDE_PCD;
@@ -172,7 +195,9 @@ void paging_map_ram(unsigned int base, unsigned int size)
 	if (!page_dir)
 		return;
 	for (i = p0; i < p1 && i < 1024; i++)
-		page_dir[i] = (i << 22) | PDE_PS | PDE_WRITABLE | PDE_PRESENT;
+		if (!kmap_pde_guard(i))
+			page_dir[i] = (i << 22) | PDE_PS | PDE_WRITABLE |
+				      PDE_PRESENT;
 }
 
 void paging_init(void)
@@ -203,6 +228,18 @@ void paging_init(void)
 	/* Identity-map RAM [0, MM_MAX_PHYS) with 4 MB pages (write-back). */
 	for (i = 0; i < MM_MAX_PHYS / 0x400000; i++)
 		page_dir[i] = (i << 22) | PDE_PS | PDE_WRITABLE | PDE_PRESENT;
+
+	/* The kmap window: a supervisor page table every process directory
+	 * shares (paging_new_directory copies the PDE). */
+	kmap_pt = (unsigned int *)mm_alloc_page();
+	if (!kmap_pt) {
+		serial_puts(SERIAL_COM1, "paging: out of memory (kmap)\n");
+		for (;;)
+			__asm__ volatile ("cli; hlt");
+	}
+	for (i = 0; i < 1024; i++)
+		kmap_pt[i] = 0;
+	page_dir[KMAP_PDE] = (unsigned int)kmap_pt | PDE_WRITABLE | PDE_PRESENT;
 
 	/* The OHCI ED/TD/interrupt-buffer page is DMA'd by the SB950's legacy
 	 * USB controller, which does not snoop dirty CPU cache lines.  Split
@@ -424,7 +461,8 @@ void paging_map_mmio_cr3(unsigned int cr3, unsigned int phys_base, unsigned int 
 	unsigned int i;
 
 	for (i = p0; i < p1 && i < 1024; i++)
-		pd[i] = (i << 22) | PDE_PS | PDE_PCD |
+		if (!kmap_pde_guard(i))
+			pd[i] = (i << 22) | PDE_PS | PDE_PCD |
 			PDE_WRITABLE | PDE_PRESENT;
 }
 
@@ -463,4 +501,48 @@ static void uc_page_cr3(unsigned int cr3, unsigned int va)
 		pt = (unsigned int *)(entry & 0xFFFFF000u);
 	}
 	pt[pte] |= PDE_PCD;
+}
+
+/* Temporary kernel mapping of one frame.  Lowmem is returned through the
+ * identity map; a highmem frame gets this CPU's next window slot with
+ * preemption disabled, so the task cannot migrate or be switched out while
+ * the slot is live.  Nothing may sleep or yield before kunmap(). */
+void *kmap(unsigned int phys)
+{
+	struct cpu *c;
+	unsigned int slot, va;
+
+	phys &= 0xFFFFF000u;
+	if (phys < MM_MAX_PHYS)
+		return (void *)phys;
+	preempt_disable();
+	c = this_cpu();
+	if (c->id >= MAX_CPUS || kmap_depth[c->id] >= KMAP_SLOTS) {
+		serial_puts(SERIAL_COM1, "paging: kmap slots exhausted\n");
+		for (;;)
+			__asm__ volatile ("cli; hlt");
+	}
+	slot = c->id * KMAP_SLOTS + kmap_depth[c->id]++;
+	va = MM_KMAP_VA + slot * PAGE_SIZE;
+	kmap_pt[slot] = phys | PTE_WRITABLE | PTE_PRESENT;
+	__asm__ volatile ("invlpg (%0)" : : "r"(va) : "memory");
+	return (void *)va;
+}
+
+/* Undo the most recent kmap() on this CPU (mappings nest LIFO). */
+void kunmap(void *addr)
+{
+	unsigned int va = (unsigned int)addr & 0xFFFFF000u;
+	struct cpu *c;
+	unsigned int slot;
+
+	if (va < MM_MAX_PHYS)
+		return;
+	c = this_cpu();
+	slot = (va - MM_KMAP_VA) / PAGE_SIZE;
+	kmap_pt[slot] = 0;
+	__asm__ volatile ("invlpg (%0)" : : "r"(va) : "memory");
+	if (kmap_depth[c->id])
+		kmap_depth[c->id]--;
+	preempt_enable();
 }

@@ -37,6 +37,14 @@ unsigned int paging_new_directory(void);
 #define PTE_WRITABLE 0x002
 #define PTE_USER     0x004
 
+/* Temporary kernel access to any frame, including highmem (above
+ * MM_MAX_PHYS).  Lowmem returns the identity address; highmem takes a
+ * per-CPU slot in the MM_KMAP_VA window with preemption disabled until the
+ * matching kunmap().  Mappings nest (LIFO, 4 per CPU); do not sleep, yield
+ * or take the BKL in between. */
+void *kmap(unsigned int phys);
+void kunmap(void *addr);
+
 /* Map one 4 KB page (va -> phys) in page directory `cr3`, allocating a page
  * table if needed.  Returns 1 on success, 0 on out-of-memory. */
 int paging_map_page(unsigned int cr3, unsigned int va, unsigned int phys,

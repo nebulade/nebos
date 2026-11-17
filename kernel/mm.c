@@ -7,12 +7,18 @@
 
 /* One bit per 4 KB page; bit set = in use.
  *
- * The bitmap covers [0, top of RAM) rounded up to 128 KB, at most
- * MM_MAX_PHYS.  It is not in BSS (1 GB needs 32 KB, and the kernel image
- * must end below 0x90000): mm_init() places it in the first E820 RAM run
- * above the VGA-shadow reserve that avoids the boot rootfs pack and the
- * LFB, then marks those pages used.  The small static array is only the
- * fallback when no E820 map exists (the 16 MB guess) or nothing fits. */
+ * The bitmap covers [0, top of RAM) rounded up to 128 KB, at most 4 GB
+ * (MM_HIGH_LIMIT).  It is not in BSS (4 GB needs 128 KB, and the kernel
+ * image must end below 0x90000): mm_init() places it in the first lowmem
+ * E820 RAM run above the VGA-shadow reserve that avoids the boot rootfs
+ * pack and the LFB, then marks those pages used.  The small static array is
+ * only the fallback when no E820 map exists (the 16 MB guess) or nothing
+ * fits.
+ *
+ * Two zones share the bitmap: lowmem [0, MM_MAX_PHYS) is identity-mapped
+ * and serves every kernel allocation; highmem above it is handed out only
+ * by mm_alloc_user_page() for ring-3 pages, which the kernel reaches
+ * through kmap() (paging.c).  Each zone keeps its own first-free hint. */
 #define MM_FALLBACK_PHYS   0x1000000u      /* 16 MB */
 #define MM_FALLBACK_WORDS  (MM_FALLBACK_PHYS / PAGE_SIZE / 32)
 #define MM_PLACE_MIN       (MM_SHADOW_BASE + MM_SHADOW_RESERVE)
@@ -22,7 +28,9 @@ static unsigned int *bitmap = fallback_bitmap;
 static unsigned int bitmap_words;   /* words covered by the bitmap */
 static unsigned int bitmap_bits;    /* bitmap_words * 32 */
 static unsigned int bitmap_bytes;   /* page-rounded size when placed in RAM */
-static unsigned int first_free;     /* lowest word that may hold a free bit */
+static unsigned int low_words;      /* bitmap words below MM_MAX_PHYS */
+static unsigned int first_free;     /* lowest lowmem word with a free bit */
+static unsigned int first_free_high; /* same for highmem (>= low_words) */
 static unsigned int free_pages;
 static unsigned int total_ram_kb;
 
@@ -124,7 +132,7 @@ static void find_boot_regions(void)
 	sz = (unsigned int)fb->pitch * fb->height;
 	if (!sz)
 		sz = 0x1000000;
-	if (fb->valid && fb->lfb_base && fb->lfb_base < MM_MAX_PHYS) {
+	if (fb->valid && fb->lfb_base) {
 		lfb_lo = fb->lfb_base;
 		lfb_hi = lfb_lo + sz;
 	}
@@ -193,8 +201,8 @@ void mm_init(void)
 
 			if (e->type != E820_RAM || e->length == 0)
 				continue;
-			if (end > MM_MAX_PHYS)
-				end = MM_MAX_PHYS;
+			if (end > MM_HIGH_LIMIT)
+				end = MM_HIGH_LIMIT;
 			if (end > e->base) {
 				total_ram_kb +=
 					(unsigned int)((end - e->base) >> 10);
@@ -225,6 +233,9 @@ void mm_init(void)
 		}
 	}
 	bitmap_bits = bitmap_words * 32u;
+	low_words = MM_MAX_PHYS / (32u * PAGE_SIZE);
+	if (low_words > bitmap_words)
+		low_words = bitmap_words;
 
 	/* Everything starts in-use. */
 	for (i = 0; i < bitmap_words; i++)
@@ -278,6 +289,7 @@ void mm_init(void)
 		}
 	}
 	first_free = 0;
+	first_free_high = low_words;
 
 	serial_puts(SERIAL_COM1, "mm: bitmap ");
 	serial_putdec(SERIAL_COM1, bitmap_words * 4u);
@@ -285,17 +297,18 @@ void mm_init(void)
 	serial_putdec(SERIAL_COM1, bitmap_bits / 256u);
 	serial_puts(SERIAL_COM1, " MB at ");
 	serial_puthex(SERIAL_COM1, (unsigned int)bitmap);
-	serial_puts(SERIAL_COM1, "\n");
+	serial_puts(SERIAL_COM1, ", highmem free ");
+	serial_putdec(SERIAL_COM1, mm_free_high_pages() / 256u);
+	serial_puts(SERIAL_COM1, " MB\n");
 }
 
-/* Lowest free page.  Words below first_free are known to be full, so a
- * steady stream of allocations does not rescan the low, busy part. */
-unsigned int mm_alloc_page(void)
+/* Scan words [from, to) for the lowest free bit; claim it. */
+static unsigned int claim_bit(unsigned int from, unsigned int to,
+			      unsigned int *hint)
 {
 	unsigned int w;
-	unsigned int flags = irq_disable_save();
 
-	for (w = first_free; w < bitmap_words; w++) {
+	for (w = from; w < to; w++) {
 		unsigned int word = bitmap[w];
 
 		if (word != 0xFFFFFFFFu) {
@@ -303,17 +316,56 @@ unsigned int mm_alloc_page(void)
 
 			bitmap[w] = word | (1u << i);
 			free_pages--;
-			first_free = w;
-			irq_restore(flags);
+			*hint = w;
 			return (w * 32u + i) * PAGE_SIZE;
 		}
 	}
-	first_free = bitmap_words;
-	irq_restore(flags);
+	*hint = to;
 	return 0;
 }
 
-/* Lowest run of n free pages.  Full words break a run and empty words
+/* Lowest free page.  Words below first_free are known to be full, so a
+ * steady stream of allocations does not rescan the low, busy part. */
+unsigned int mm_alloc_page(void)
+{
+	unsigned int flags = irq_disable_save();
+	unsigned int pa = claim_bit(first_free, low_words, &first_free);
+
+	irq_restore(flags);
+	return pa;
+}
+
+/* A frame for a ring-3 mapping: highmem first, lowmem when highmem is
+ * exhausted (or absent).  The result may be above MM_MAX_PHYS, so the
+ * kernel must not dereference it directly; use kmap(). */
+unsigned int mm_alloc_user_page(void)
+{
+	unsigned int flags = irq_disable_save();
+	unsigned int pa = claim_bit(first_free_high, bitmap_words,
+				    &first_free_high);
+
+	if (!pa)
+		pa = claim_bit(first_free, low_words, &first_free);
+	irq_restore(flags);
+	return pa;
+}
+
+unsigned int mm_free_high_pages(void)
+{
+	unsigned int w, n = 0;
+
+	for (w = low_words; w < bitmap_words; w++) {
+		unsigned int x = ~bitmap[w];
+
+		while (x) {
+			x &= x - 1;
+			n++;
+		}
+	}
+	return n;
+}
+
+/* Lowest run of n free lowmem pages.  Full words break a run and empty words
  * extend it 32 pages at a time; only mixed words are walked bit by bit. */
 unsigned int mm_alloc_pages(unsigned int n)
 {
@@ -326,7 +378,7 @@ unsigned int mm_alloc_pages(unsigned int n)
 
 	flags = irq_disable_save();
 	p = first_free * 32u;
-	while (p < bitmap_bits) {
+	while (p < low_words * 32u) {
 		if ((p & 31u) == 0) {
 			unsigned int word = bitmap[p / 32u];
 
@@ -382,8 +434,12 @@ void mm_free_page(unsigned int addr)
 	if (bit_test(idx)) {
 		bit_clear(idx);
 		free_pages++;
-		if (idx / 32u < first_free)
-			first_free = idx / 32u;
+		if (idx / 32u < low_words) {
+			if (idx / 32u < first_free)
+				first_free = idx / 32u;
+		} else if (idx / 32u < first_free_high) {
+			first_free_high = idx / 32u;
+		}
 	}
 	irq_restore(flags);
 }

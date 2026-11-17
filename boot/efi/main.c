@@ -19,7 +19,11 @@
 
 #define MAX_PHYS    ((UINT32)MM_MAX_PHYS)
 #define PAGE_SIZE_  0x1000u
-#define MAX_PAGES   (MAX_PHYS / PAGE_SIZE_)
+/* The synthesized E820 map covers RAM up to 4 GB: the kernel identity-maps
+ * the first MAX_PHYS (lowmem) and uses the rest as highmem for ring-3
+ * pages.  The rootfs buffer must still be lowmem. */
+#define MAP_LIMIT   ((UINT64)MM_HIGH_LIMIT)
+#define MAP_PAGES   ((UINT32)(MAP_LIMIT / PAGE_SIZE_))
 #define E820_ADDR   0x1000u
 
 /* The kernel image is linked to live at 0x7E00.  Its file image must stay
@@ -44,11 +48,11 @@ extern unsigned char tramp_blob_end[];
  * generous and keeps the retry loop simple. */
 static UINT8 memmap_buf[65536] __attribute__((aligned(8)));
 
-/* One bit per 4 KB page over the kernel's 1 GB identity window.  Starts
+/* One bit per 4 KB page below 4 GB (128 KB).  Starts
  * all-used; only EfiConventional/BootServices memory is freed.  EfiLoader*
  * (this image and the staging buffer) stays reserved, which is safe and
  * costs only a few hundred KB. */
-static UINT8 page_used[MAX_PAGES / 8];
+static UINT8 page_used[MAP_PAGES / 8];
 
 struct fb_saved {
 	int      valid;
@@ -343,11 +347,11 @@ static void free_range(UINT64 base, UINT64 len)
 	UINT64 end;
 	UINT32 p0, p1, p;
 
-	if (base >= MAX_PHYS)
+	if (base >= MAP_LIMIT)
 		return;
 	end = base + len;
-	if (end > MAX_PHYS)
-		end = MAX_PHYS;
+	if (end > MAP_LIMIT)
+		end = MAP_LIMIT;
 	p0 = (UINT32)((base + PAGE_SIZE_ - 1) / PAGE_SIZE_);
 	p1 = (UINT32)(end / PAGE_SIZE_);
 	for (p = p0; p < p1; p++)
@@ -360,11 +364,11 @@ static void use_range(UINT64 base, UINT64 len)
 	UINT64 end;
 	UINT32 p0, p1, p;
 
-	if (base >= MAX_PHYS)
+	if (base >= MAP_LIMIT)
 		return;
 	end = base + len;
-	if (end > MAX_PHYS)
-		end = MAX_PHYS;
+	if (end > MAP_LIMIT)
+		end = MAP_LIMIT;
 	p0 = (UINT32)(base / PAGE_SIZE_);
 	p1 = (UINT32)((end + PAGE_SIZE_ - 1) / PAGE_SIZE_);
 	for (p = p0; p < p1; p++)
@@ -399,11 +403,11 @@ static void build_e820(EFI_MEMORY_DESCRIPTOR *map, UINTN map_size,
 	}
 
 	/* The scanout is MMIO, not RAM; make sure it can never be handed out
-	 * even when its BAR happens to sit below the 1 GB ceiling. */
+	 * even when its BAR happens to sit below 4 GB next to RAM. */
 	if (fb->valid)
 		use_range(fb->base, fb->size);
 
-	for (p = 0; p < MAX_PAGES; ) {
+	for (p = 0; p < MAP_PAGES; ) {
 		UINT32 start;
 
 		if (page_is_used(p)) {
@@ -411,7 +415,7 @@ static void build_e820(EFI_MEMORY_DESCRIPTOR *map, UINTN map_size,
 			continue;
 		}
 		start = p;
-		while (p < MAX_PAGES && !page_is_used(p))
+		while (p < MAP_PAGES && !page_is_used(p))
 			p++;
 		if (count < 32) {
 			UINT64 len = (UINT64)(p - start) * PAGE_SIZE_;
