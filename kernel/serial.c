@@ -1,4 +1,5 @@
 #include "serial.h"
+#include "bootcon.h"
 #include "serial_ring_buf.h"
 #include "netlog.h"
 #include "pci.h"
@@ -28,8 +29,10 @@ void serial_putc(unsigned int port, char c)
 	 * the mirror is enabled and the NIC is up).  This must happen even when
 	 * COM1 itself is unusable -- boards without a serial port are exactly
 	 * the ones that use netlog. */
-	if (port == SERIAL_COM1)
+	if (port == SERIAL_COM1) {
+		bootcon_scan_char(c);
 		netlog_char(c);
+	}
 
 	/* A machine without a serial port can leave LSR.THRE clear forever
 	 * (the port is decoded but the UART is absent or clocked off).  Never

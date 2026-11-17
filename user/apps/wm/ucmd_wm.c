@@ -66,6 +66,10 @@ static int last_title_id = -1, last_title_x, last_title_y;
 static unsigned int prev_buttons;
 static int full_redraw = 1;
 static int boot_term_spawned;
+static int boot_scan_spawned;
+static int boot_scan_pid;
+static int boot_scan_placed;
+static unsigned int boot_scan_deadline;
 static unsigned int bar_kexec_busy, bar_kexec_progress, bar_kexec_total;
 static int bar_temp_c = -1;
 static int bar_batt_pct = -1;
@@ -143,6 +147,25 @@ static int free_window_slot(void)
 		if (!wins[i].info.used)
 			return 1;
 	return 0;
+}
+
+/* Find a window by owner pid without waiting for the cached sync state:
+ * boot ordering needs it before the terminal is spawned. */
+static int window_index_pid(int pid, struct wm_window_info *out)
+{
+	unsigned int i;
+
+	for (i = 0; i < WM_MAX_WINDOWS; i++) {
+		struct wm_window_info info;
+
+		if (u_wm_info(i, &info) == 1 && info.used &&
+		    (int)info.pid == pid) {
+			if (out)
+				*out = info;
+			return (int)i;
+		}
+	}
+	return -1;
 }
 
 static unsigned int rgb16(unsigned int r, unsigned int g, unsigned int b)
@@ -1380,18 +1403,52 @@ static void do_update(struct wm_status *st)
 	if (osd_hide && osd_visible)
 		osd_repaint = 1;
 
-	/* Spawn the first terminal once the kernel says the storage scan is
-	 * done, so a shell command can never race the mount table. */
+	/* The boot-scan window is created before the terminal so the terminal
+	 * stays the newest (last) window and keeps the keyboard focus.  Wait
+	 * for the scan window to exist before starting the terminal; a failed
+	 * or wedged helper is bounded so the shell is never held back. */
 	if (st->boot_ready && !boot_term_spawned) {
-		boot_term_spawned = 1;
-		if (!free_window_slot()) {
-			bar_notice("window limit");
-			full_redraw = 1;
-		} else if (u_wm_create_term() < 0) {
-			bar_notice("cannot start term");
-			full_redraw = 1;
-		} else {
-			full_redraw = 1;
+		if (!boot_scan_spawned) {
+			boot_scan_spawned = 1;
+			if (free_window_slot()) {
+				boot_scan_pid = u_spawn("/ramfs/bin/bootscan",
+							"", 0, "/");
+				if (boot_scan_pid > 0)
+					boot_scan_deadline = msg_now + 2000u;
+			}
+			if (boot_scan_pid <= 0)
+				boot_scan_placed = 1;
+		}
+		if (boot_scan_pid > 0 && !boot_scan_placed) {
+			struct wm_window_info wi;
+			int idx = window_index_pid(boot_scan_pid, &wi);
+
+			if (idx >= 0) {
+				int nx = (int)fbw - (int)wi.w - 16;
+				int ny = WM_BAR_H + 8;
+
+				if (nx < 8)
+					nx = 8;
+				u_wm_set_geom((unsigned int)idx, nx, ny);
+				boot_scan_placed = 1;
+			} else if (!u_alive((unsigned int)boot_scan_pid) ||
+				   (int)(msg_now - boot_scan_deadline) >= 0) {
+				if (u_alive((unsigned int)boot_scan_pid))
+					u_kill((unsigned int)boot_scan_pid);
+				boot_scan_placed = 1;
+			}
+		}
+		if (boot_scan_placed) {
+			boot_term_spawned = 1;
+			if (!free_window_slot()) {
+				bar_notice("window limit");
+				full_redraw = 1;
+			} else if (u_wm_create_term() < 0) {
+				bar_notice("cannot start term");
+				full_redraw = 1;
+			} else {
+				full_redraw = 1;
+			}
 		}
 	}
 

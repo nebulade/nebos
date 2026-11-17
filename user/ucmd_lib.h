@@ -168,6 +168,18 @@ static inline unsigned int u_ticks_ms(void)
 	return (unsigned int)u_syscall0(SYS_GET_TICKS_MS);
 }
 
+/* Boot storage-scan log (the `bootscan` window).  STAT fills the ring
+ * counters; READ copies one SYS_BOOTLOG_CHUNK chunk at absolute offset. */
+static inline int u_bootlog_stat(struct sys_bootlog *out)
+{
+	return u_syscall2(SYS_BOOTLOG, SYS_BOOTLOG_STAT, (int)out);
+}
+
+static inline int u_bootlog_read(unsigned int off, char *buf)
+{
+	return u_syscall3(SYS_BOOTLOG, SYS_BOOTLOG_READ, (int)off, (int)buf);
+}
+
 /* Cursor position of this process's terminal screen (linear cell index);
  * used by `top` to repaint its frame in place. */
 static inline void u_sleep_ms(unsigned int ms)

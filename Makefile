@@ -379,7 +379,7 @@ $(UL)/wifi/wpa.o: XFLAGS = $(SECTION_CFLAGS)
 # single-file command needs nothing else; one that links libraries gets an
 # explicit .elf rule below.
 UCMDS = cpuinfo ls cat save rm mkdir rmdir \
-        meminfo mouseinfo storage top process \
+        meminfo mouseinfo storage top process bootscan \
         clock colors edit wm term spin \
         netinfo netip netdns host dhcp \
         netsend netrecv ping pong netlog \
@@ -435,6 +435,11 @@ $(call app,files).elf: $(call app,files).o $(NGUI_APP) $(UCMD_LD) $(LIBC_A)
 # Task manager: process table with CPU, memory and network history graphs.
 $(call app,process).elf: $(call app,process).o $(NGUI_APP) $(UCMD_LD) $(LIBC_A)
 	$(ULINK)
+
+# Boot scan window: live tail of the bootscan kernel thread's serial output.
+$(call app,bootscan).elf: $(call app,bootscan).o $(NGUI_APP) $(UCMD_LD) $(LIBC_A)
+	$(ULINK)
+$(call app,bootscan).o: OPT = -Os
 
 $(call app,mines).elf: $(call app,mines).o $(NGUI_APP) $(UCMD_LD) $(LIBC_A)
 	$(ULINK)

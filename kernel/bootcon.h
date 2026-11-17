@@ -13,6 +13,9 @@
 #define BOOTCON_H
 
 #define BOOTCON_LOG_PAGES 8
+/* Ring for the storage scan thread's own serial output (see bootcon.c).  It
+ * is allocated on demand from the frame allocator, not BSS. */
+#define BOOTCON_SCAN_PAGES 4
 
 void bootcon_init(void);
 int  bootcon_ok(void);
@@ -34,5 +37,22 @@ void bootcon_log_init(void);
  * returned buffer is NUL terminated; *len is the number of valid bytes. */
 const char *bootcon_log(unsigned int *len);
 int bootcon_log_truncated(void);
+
+/* Capture the bootscan kernel thread's serial output.  begin() is called by
+ * the thread itself (it allocates the ring and records the thread pid), end()
+ * stops the capture when the thread returns.  serial_putc() feeds every COM1
+ * character through bootcon_scan_char(), which keeps only the owning
+ * thread's output.  The ring survives end() so the `bootscan` window can
+ * still tail the completed log. */
+void bootcon_scan_begin(void);
+void bootcon_scan_end(void);
+void bootcon_scan_char(char c);
+unsigned int bootcon_scan_total(void);
+unsigned int bootcon_scan_start(void);
+unsigned int bootcon_scan_capacity(void);
+int bootcon_scan_running(void);
+/* Copy up to max bytes from absolute offset off; off is clamped to the
+ * oldest byte still in the ring.  Returns the byte count. */
+unsigned int bootcon_scan_read(unsigned int off, char *dst, unsigned int max);
 
 #endif

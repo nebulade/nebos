@@ -166,16 +166,25 @@ int sys_win_create(const struct win_create *in, struct win_info *out)
 	return r;
 }
 
-/* One serial line when the first application window (normally the boot
- * terminal) presents a frame: the end point of the boot-time measurement
- * ("[boot] ..." lines are relative to the PIT start, this is uptime). */
+/* One serial line when the first terminal presents a frame: the end point of
+ * the boot-time measurement ("[boot] ..." lines are relative to the PIT
+ * start, this is uptime).  The bootscan log window presents before it and is
+ * deliberately not counted here. */
 volatile int wm_first_window_presented;
+
+static int is_term_proc(void)
+{
+	const char *n = current_proc() ? current_proc()->name : "";
+
+	return n[0] == 't' && n[1] == 'e' && n[2] == 'r' && n[3] == 'm' &&
+	       n[4] == '\0';
+}
 
 static void boot_first_present(void)
 {
 	static int done;
 
-	if (done)
+	if (done || !is_term_proc())
 		return;
 	done = 1;
 	wm_first_window_presented = 1;

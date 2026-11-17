@@ -402,11 +402,14 @@ static void boot_wifi_autoconnect(void)
  * (floppy motor, ATA/AHCI timeouts) go through vfs_scan_relax() and the WM
  * and the first terminal run meanwhile.  Disk file operations wait for
  * vfs_scan_busy; /ramfs and /share do not.  The WiFi autoconnect needs
- * /data, so it runs here after the mount. */
+ * /data, so it runs here after the mount.  Every COM1 character this thread
+ * writes is also captured into the bootcon scan ring, which the ring-3
+ * `bootscan` window tails live (it is spawned before the first terminal). */
 static volatile int boot_dhcp_done;
 
 static void boot_storage_main(void)
 {
+	bootcon_scan_begin();
 	vfs_mount_all();
 	sys_mount_load_config();
 	boot_trace("storage");
@@ -416,6 +419,7 @@ static void boot_storage_main(void)
 		process_sleep_ms(20);
 	boot_wifi_autoconnect();
 	boot_trace("wifi auto");
+	bootcon_scan_end();
 }
 
 void kernel_main(void);
@@ -589,8 +593,9 @@ void kernel_main(void)
 	/* Publish the storage scan before anything can run a command: disk
 	 * paths wait for vfs_scan_busy (owned by the idle context until the
 	 * bootscan thread's vfs_mount_all() takes it over), /ramfs and /share
-	 * do not.  Then let the WM spawn the first terminal at once; neither
-	 * it nor the WM needs the NIC probe or the disks below. */
+	 * do not.  Then let the WM spawn the bootscan window and the first
+	 * terminal at once; neither it nor the WM needs the NIC probe or the
+	 * disks below. */
 	vfs_scan_owner_pid = 0;
 	vfs_scan_busy = 1;
 #ifndef NOWM
@@ -601,10 +606,10 @@ void kernel_main(void)
 #endif
 
 #ifndef NOWM
-	/* Let the WM put the first terminal on screen before the USB bring-up
-	 * below: kernel_main is the idle context, so halting here hands the
-	 * CPU to the WM and the new terminal.  Bounded, in case no terminal
-	 * ever presents (missing /ramfs/bin/term). */
+	/* Let the WM put the bootscan log window and the first terminal on
+	 * screen before the USB bring-up below: kernel_main is the idle
+	 * context, so halting here hands the CPU to the WM and those windows.
+	 * Bounded, in case no terminal ever presents. */
 	{
 		unsigned int t0 = get_ticks_ms();
 

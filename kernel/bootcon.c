@@ -14,6 +14,7 @@
 #include "bootinfo.h"
 #include "font_8x16.h"
 #include "mm.h"
+#include "process.h"
 #include "serial.h"
 #include "vga.h"
 
@@ -40,6 +41,14 @@ static char *log_buf;
 static unsigned int log_cap;
 static unsigned int log_len;
 static int log_truncated;
+
+/* Serial output of the bootscan kernel thread (bootcon_scan_begin). */
+static char *scan_buf;
+static unsigned int scan_cap;
+static unsigned int scan_total;
+static unsigned int scan_start;
+static unsigned int scan_pid;
+static int scan_active;
 
 static void fb_px(unsigned int x, unsigned int y, unsigned int r,
 		  unsigned int g, unsigned int b)
@@ -256,6 +265,80 @@ const char *bootcon_log(unsigned int *len)
 int bootcon_log_truncated(void)
 {
 	return log_truncated;
+}
+
+/* ---- bootscan thread serial capture ---------------------------------- */
+
+void bootcon_scan_begin(void)
+{
+	unsigned int mem;
+
+	if (!scan_buf) {
+		mem = mm_alloc_pages(BOOTCON_SCAN_PAGES);
+		if (!mem) {
+			scan_cap = 0;
+			scan_active = 0;
+			return;
+		}
+		scan_buf = (char *)mem;
+		scan_cap = BOOTCON_SCAN_PAGES * PAGE_SIZE;
+	}
+	scan_pid = current_proc() ? current_proc()->pid : 0;
+	scan_total = 0;
+	scan_start = 0;
+	scan_active = 1;
+}
+
+void bootcon_scan_end(void)
+{
+	scan_active = 0;
+}
+
+void bootcon_scan_char(char c)
+{
+	if (!scan_active || !scan_cap)
+		return;
+	if (!current_proc() || current_proc()->pid != scan_pid)
+		return;
+	if (c == '\r')
+		return;                 /* serial_puts emits CR before every LF */
+	if (scan_total - scan_start >= scan_cap)
+		scan_start = scan_total - scan_cap + 1;
+	scan_buf[scan_total % scan_cap] = c;
+	scan_total++;
+}
+
+unsigned int bootcon_scan_total(void)
+{
+	return scan_total;
+}
+
+unsigned int bootcon_scan_start(void)
+{
+	return scan_start;
+}
+
+unsigned int bootcon_scan_capacity(void)
+{
+	return scan_cap;
+}
+
+int bootcon_scan_running(void)
+{
+	return scan_active;
+}
+
+unsigned int bootcon_scan_read(unsigned int off, char *dst, unsigned int max)
+{
+	unsigned int n = 0;
+
+	if (!scan_buf || !scan_cap)
+		return 0;
+	if (off < scan_start)
+		off = scan_start;
+	while (off < scan_total && n < max)
+		dst[n++] = scan_buf[off++ % scan_cap];
+	return n;
 }
 
 void bootcon_dec(unsigned int v)
