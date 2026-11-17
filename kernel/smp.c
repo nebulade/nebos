@@ -61,6 +61,7 @@ static void start_one_ap(unsigned int cpu, unsigned int top)
 	info[1] = top;
 	info[2] = (unsigned int)smp_ap_main;
 	info[3] = cpu;
+	info[4] = 0;
 	__sync_synchronize();
 
 	ap_started[cpu] = 0;
@@ -130,6 +131,14 @@ void smp_init(void)
 		}
 		online_aps++;
 		cpu_count = online_aps + 1;
+		/* CR0 as the AP woke up (its CD/NW are cleared by the
+		 * trampoline): 0x60000011 means it would have run uncached. */
+		serial_puts(SERIAL_COM1, "smp: AP ");
+		serial_putdec(SERIAL_COM1, i);
+		serial_puts(SERIAL_COM1, " start cr0 ");
+		serial_puthex(SERIAL_COM1,
+			      ((volatile unsigned int *)AP_INFO_ADDR)[4]);
+		serial_puts(SERIAL_COM1, "\n");
 	}
 
 	serial_puts(SERIAL_COM1, "smp: ");

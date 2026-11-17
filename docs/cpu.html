@@ -162,6 +162,7 @@
 			<li>Allocate an AP idle PCB and kernel stack via <code>process_init_ap()</code>.</li>
 			<li>Fill the startup block at <code>0x6F00</code> with CR3, stack top, C entry and CPU index.</li>
 			<li>Send INIT, then SIPI-SIPI, with a second SIPI retry.</li>
+			<li>The trampoline clears <code>CR0.CD</code>/<code>CR0.NW</code>: INIT leaves an AP with caching disabled (<code>CR0 = 0x60000010</code>), and before this every ring-3 process on an AP ran about 100× slower on real hardware (QEMU does not model caches). The wake-up value is written back to <code>0x6F10</code> and logged as <code>smp: AP n start cr0 …</code>.</li>
 			<li>The AP enters <code>smp_ap_main</code>, initialises its LAPIC timer and idle loop, and waits.</li>
 			<li>After device/FS setup, <code>smp_enable_sched()</code> lets APs take user work.</li>
 		</ol>
