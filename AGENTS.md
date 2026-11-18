@@ -391,7 +391,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   (both hand the kernel the same ACPI tables); the Bochs/QEMU ports are
   only the emulator fallback.  If no path works the command returns instead
   of halting: the WM shows `poweroff failed` and the FADT/S5/`SCI_EN` state
-  is in the netlog.
+  is in the netlog.  `acpi_reset()` caches and writes the ACPI 2.0
+  `RESET_REG`/`RESET_VALUE` pair (`RESET_REG_SUP`), and is what `reboot`
+  tries before the Intel PCH, keyboard-controller and triple-fault
+  fallbacks.
 - **Memory**: `phys.h` — `MM_MAX_PHYS` (1 GB, the lowmem/identity-map
   ceiling, also used by the UEFI loader for the pack buffer), `MM_KMAP_VA`
   (`0x4FC00000`) and `MM_HIGH_LIMIT` (4 GB).  Lowmem ends where ring-3 space
@@ -3269,11 +3272,13 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     OVMF delivers the ISA IRQs through the 8259 path; the kernel nevertheless
     masks the IOAPIC's normal redirection entries after ACPI init, so
     firmware-left vectors cannot collide with the PIC or LAPIC timer.
-    UEFI runtime services are not used: `reboot` still pulses the keyboard
-    controller and `poweroff` uses ACPI S5 (the FADT PM1a/PM1b control blocks
-    and the DSDT `\_S5` sleep type, enabling ACPI through the SMI command
-    when `SCI_EN` is clear) on both BIOS and UEFI boots, with the
-    Bochs/QEMU ports as an emulator fallback.  The image is 17 MB: the
+    UEFI runtime services are not used: `reboot` writes the ACPI 2.0
+    `RESET_REG`/`RESET_VALUE` when `RESET_REG_SUP` is set, then falls back
+    to the Intel PCH 0xCF9, the keyboard controller and a triple fault;
+    `poweroff` uses ACPI S5 (the FADT PM1a/PM1b control blocks and the DSDT
+    `\_S5` sleep type, enabling ACPI through the SMI command when `SCI_EN`
+    is clear) on both BIOS and UEFI boots, with the Bochs/QEMU ports as an
+    emulator fallback.  The image is 17 MB: the
     9 MB kernel + rootfs disk and the 8 MB ESP.  Maxwell GPUs such as the
     GTX 960 use the firmware VBE/GOP framebuffer only; there is no native
     NVIDIA driver, and `nv50_probe()` is gated to the ION/nv50 chipsets.

@@ -28,6 +28,10 @@ unsigned int acpi_rtc_century_reg(void);
  * issued, -1 when the firmware provides no usable S5 path. */
 int acpi_poweroff(void);
 
+/* Reset through the FADT RESET_REG/RESET_VALUE.  Returns 0 when the register
+ * write was issued, -1 when the firmware provides no usable reset register. */
+int acpi_reset(void);
+
 /* Write the DSDT (as mapped at boot) to a VFS path, for diagnostics. */
 int acpi_dump_dsdt(const char *path);
 

@@ -133,6 +133,11 @@ $(B)/kernel/e1000e.o: OPT = -Oz
 # and the kernel is close to the low-memory wall; squeeze them hard.
 $(B)/kernel/acpi.o: OPT = -Oz
 $(B)/kernel/poweroff.o: OPT = -Oz
+$(B)/kernel/reboot.o: OPT = -Oz
+$(B)/kernel/terminal.o: OPT = -Oz
+# process.o is the largest -O2 object and not on a drawing path; -Oz keeps
+# the kernel under the 0x90000 wall now that S5/reset live in it.
+$(B)/kernel/process.o: OPT = -Oz
 
 # The AP trampoline is linked at 0x6000 and embedded as a binary blob; ld
 # names its symbols after the input path, so run it inside the build dir

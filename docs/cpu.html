@@ -180,7 +180,12 @@
 			Emulators whose tables do not decode <code>\_S5</code> fall back to
 			the Bochs/QEMU shutdown ports. A failed poweroff returns to the
 			desktop instead of halting, and the boot/poweroff log carries the
-			PM1, <code>\_S5</code> and <code>SCI_EN</code> state.
+			PM1, <code>\_S5</code> and <code>SCI_EN</code> state. The same FADT
+			walk caches the ACPI 2.0 <code>RESET_REG</code>/<code>RESET_VALUE</code>
+			(when <code>RESET_REG_SUP</code> is set); <code>reboot</code> writes
+			it first, then tries the Intel PCH <code>0xCF9</code>, the keyboard
+			controller and a triple fault. That is what resets a UEFI machine
+			with no working legacy keyboard controller.
 		</p>
 		<ol>
 			<li>Copy the AP trampoline to <code>0x6000</code> (SIPI vector <code>0x06</code>).</li>
@@ -406,6 +411,7 @@
 			<li><code>kernel/tss.c</code>, <code>kernel/tss.h</code> — per-CPU TSS</li>
 			<li><code>kernel/acpi.c</code>, <code>kernel/ioapic.c</code>, <code>kernel/lapic.c</code>, <code>kernel/smp.c</code> — SMP, IOAPIC masking and the FADT S5 shutdown data</li>
 			<li><code>kernel/poweroff.c</code> — ACPI S5 poweroff with the emulator port fallback</li>
+			<li><code>kernel/reboot.c</code> — FADT ACPI reset with PCH/KBC/triple-fault fallbacks</li>
 			<li><code>kernel/ap_tramp.S</code> — AP startup blob</li>
 			<li><code>kernel/timer.S</code>, <code>kernel/idle.c</code>, <code>kernel/power.c</code></li>
 			<li><code>kernel/thermal.c</code> — Intel DTS and AMD D18F3xA4 sampling</li>
