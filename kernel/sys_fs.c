@@ -22,6 +22,7 @@
 #include "kmalloc.h"
 #include "paging.h"
 #include "process.h"
+#include "usbmsc.h"
 #include "vfs.h"
 
 /* Wait for a destructive format that owns the disks while its FAT is
@@ -326,16 +327,30 @@ int sys_blk_read(unsigned int index, unsigned int lba, void *buf)
 	if (!paging_user_range_ok(current_proc()->cr3, (unsigned int)buf,
 				  sizeof(sec), 1))
 		return SYS_EINVAL;
-	sys_fs_enter();
+	fs_format_wait();
+	fs_scan_wait();
 	if (index >= blk_dev_count) {
-		sys_fs_exit();
+		__asm__ volatile ("cli");
 		return SYS_ENODEV;
 	}
 	d = &blk_devs[index];
+	/* A raw read does not touch the FAT driver's static buffers, and a USB
+	 * disk can make its HCD wait sleep.  Publish it like a scan (disk file
+	 * operations wait for it) but keep preemption enabled, so
+	 * usb_can_sleep()/vfs_scan_poll() can yield instead of holding the BKL
+	 * and preemption through a multi-second device timeout. */
+	vfs_scan_owner_pid = current_proc()->pid;
+	vfs_scan_busy = 1;
+	__asm__ volatile ("sti");
+	if (d->kind == BLK_USB)
+		usbmsc_set_probe_only(1);
 	r = SYS_EIO;
 	if (d->present && lba < d->total_sectors && blk_read(d, lba, sec, 1) == 0)
 		r = 0;
-	sys_fs_exit();
+	if (d->kind == BLK_USB)
+		usbmsc_set_probe_only(0);
+	__asm__ volatile ("cli");
+	vfs_scan_busy = 0;
 	if (r == 0)
 		for (i = 0; i < sizeof(sec); i++)
 			((unsigned char *)buf)[i] = sec[i];

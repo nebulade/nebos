@@ -803,7 +803,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   its raw-sector loop, so the WM and terminals keep running; `sys_fs_begin()`
   applies the `format_busy` wait only to disk-backed mounts, so `/ramfs` and
   `/share` stay usable during a format.  Expect a brief stall (not ticks —
-  the PIT keeps running) while a command reads or writes a disk.  Directory
+  the PIT keeps running) while a command reads or writes a disk.  A raw
+  sector read (`SYS_BLK_READ`, the Disks app's partition view) publishes
+  itself as a scan-owned section but does not disable preemption: disk file
+  operations wait, while the USB HCD waits can sleep/yield, so a stuck USB
+  disk cannot freeze the WM.  A `BLK_USB` raw read also sets
+  `usbmsc_set_probe_only(1)` for a single 5 s attempt instead of the full
+  reset/retry chain.  Directory
   listings cache the first
   64 entries of the last FAT directory (`fat_cache` in `vfs.c`), so the
   WebDAV server's index 0..N-1 sequence is one directory walk instead of N;
