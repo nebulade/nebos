@@ -25,6 +25,11 @@ void usbmsc_set_probe_only(int on);
  * deadline again (the boot background probe consumes it once). */
 void usbmsc_begin_full_scan(void);
 
+/* 1 when the last media read on this MSC slot failed.  The raw-sector view
+ * uses it to return immediately instead of timing out on a stuck device
+ * again; a full scan clears it. */
+int usbmsc_slot_failed(unsigned int unit);
+
 /* Block I/O for BLK_USB devices (unit = usbmsc slot index). */
 int usbmsc_read(unsigned int unit, unsigned int lba, void *buf,
 		unsigned int count);

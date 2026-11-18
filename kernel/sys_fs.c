@@ -334,6 +334,13 @@ int sys_blk_read(unsigned int index, unsigned int lba, void *buf)
 		return SYS_ENODEV;
 	}
 	d = &blk_devs[index];
+	if (d->kind == BLK_USB && usbmsc_slot_failed(d->unit)) {
+		/* The boot probe (or an earlier raw read) already failed on
+		 * this device; do not time out on it again just to show the
+		 * partition view.  `storage` clears the mark and retries. */
+		__asm__ volatile ("cli");
+		return SYS_EIO;
+	}
 	/* A raw read does not touch the FAT driver's static buffers, and a USB
 	 * disk can make its HCD wait sleep.  Publish it like a scan (disk file
 	 * operations wait for it) but keep preemption enabled, so

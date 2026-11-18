@@ -809,7 +809,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   operations wait, while the USB HCD waits can sleep/yield, so a stuck USB
   disk cannot freeze the WM.  A `BLK_USB` raw read also sets
   `usbmsc_set_probe_only(1)` for a single 5 s attempt instead of the full
-  reset/retry chain.  Directory
+  reset/retry chain; once a slot has failed, `usbmsc_slot_failed()` makes
+  later raw reads return `EIO` immediately, and a full `storage` scan
+  clears the mark.  Directory
   listings cache the first
   64 entries of the last FAT directory (`fat_cache` in `vfs.c`), so the
   WebDAV server's index 0..N-1 sequence is one directory walk instead of N;
