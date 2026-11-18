@@ -361,6 +361,8 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 		return sys_wm_set_cursor((int)a1);
 	case SYS_WM_MOUSE_CAPTURE:
 		return sys_wm_mouse_capture((int)a1);
+	case SYS_WM_WALLPAPER:
+		return sys_wm_wallpaper((int)a1);
 	case SYS_SCREEN_INFO: {
 		struct sys_screen *out = (struct sys_screen *)a1;
 

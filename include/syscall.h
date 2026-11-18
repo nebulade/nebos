@@ -123,6 +123,8 @@
 				  WM only: cursor for its chrome/drags */
 #define SYS_WM_MOUSE_CAPTURE 121 /* (int on) -> 0/-1; WM only: own the pointer
 				    while it drags or resizes a window */
+#define SYS_WM_WALLPAPER  123 /* (int op) -> 0/<0; op 1 = a client installed a
+				 new wallpaper, bump wm_status.wallpaper_seq */
 
 /* Storage management (see sys_fs.c, the `disks` app).  SYS_BLK_READ reads one
  * raw 512-byte sector of block device `index` (SYS_BLKDEV order) so ring 3

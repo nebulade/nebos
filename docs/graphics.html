@@ -156,7 +156,12 @@
 			A normal window has no visible frame; an invisible resize band
 			(1 px inside, 3 px outside its outer edge) is the resize grab
 			area, and the active title bar uses the toolkit's highlight
-			colour.
+			colour. The desktop starts as a flat colour; <code>view</code>'s
+			<em>Background</em> button stores a pre-scaled RGB565 file
+			(<code>/data/WALLPAPR.BIN</code> on an installed board, else
+			<code>/share/wallpaper</code>) and signals the WM through
+			<code>SYS_WM_WALLPAPER</code>, which reloads and stretches it
+			under the windows. The WM has no image decoder of its own.
 			Click-to-focus, drag-by-title-bar and close are routed through the
 			same pointer path. To the left of the rightmost AC/battery status
 			icon, a network status icon shows the Adwaita
@@ -467,7 +472,7 @@
 			</div>
 			<div class="card">
 				<h3>view</h3>
-				<p>Image viewer with fit, 1:1, zoom, pan, EXIF orientation and animated GIF playback.</p>
+				<p>Image viewer with fit, 1:1, zoom, pan, EXIF orientation and animated GIF playback. Its <em>Background</em> button (or the <code>b</code> key) installs the image as the desktop wallpaper, persisted in <code>/data/WALLPAPR.BIN</code> when the data volume is mounted.</p>
 			</div>
 			<div class="card">
 				<h3>clock / colors / settime</h3>

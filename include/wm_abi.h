@@ -69,6 +69,26 @@ struct wm_status {
 	unsigned int backlight_present;
 	unsigned int backlight_level;
 	unsigned int backlight_seq;
+	/* Bumped when a client installs a new wallpaper (SYS_WM_WALLPAPER);
+	 * the WM reloads its copy when this changes. */
+	unsigned int wallpaper_seq;
+};
+
+/* Wallpaper file: one header followed by tightly packed RGB565 pixels,
+ * width * height * 2 bytes.  The viewer pre-scales to at most 1440x810 and
+ * the WM stretches the stored image to the framebuffer, so no image decoder
+ * is linked into the WM.  The installed data volume wins over the RAM copy. */
+#define WM_WALLPAPER_MAGIC "NBWAL1\0"
+#define WM_WALLPAPER_DATA  "/data/WALLPAPR.BIN"
+#define WM_WALLPAPER_SHARE "/share/wallpaper"
+#define WM_WALLPAPER_MAX_W 1440
+#define WM_WALLPAPER_MAX_H 810
+
+struct wm_wallpaper_hdr {
+	char magic[8];
+	unsigned int width;
+	unsigned int height;
+	unsigned int reserved;
 };
 
 struct wm_window_info {

@@ -128,7 +128,9 @@ make clean
 ```
 
 - Build flags (in `Makefile`): `-m32 -march=i586 -ffreestanding -fno-pie -nostdlib
-  -fno-stack-protector -mno-sse -mno-sse2 -mno-mmx -O2`.
+  -fno-stack-protector -mno-sse -mno-sse2 -mno-mmx -O2`.  The ring-3 WM and
+  viewer are per-object `-Os` with function sections, like the other size-
+  sensitive GUIs, because the 2 MB gzip rootfs pack is close to its cap.
 - `make browser-host` is a development-only harness, not part of the images: it
   builds `browser.c`, ngui, the image/TLS stack and QuickJS as a 32-bit Linux
   program against the same `SYS_*` ABI (`host/syscall.c`, an SDL3 window,
@@ -514,6 +516,20 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   window behind it.  While dragged or resized the WM owns the pointer
   (`SYS_WM_MOUSE_CAPTURE`), so canvas clients see no held button and cannot
   start a scrollbar drag.  The kernel hit-test uses the same order.
+  The desktop background is `COL_BG` until a wallpaper is installed.  The
+  image viewer pre-renders the current image to a screen-aspect RGB565
+  buffer (at most 1440x810, cropped to cover) and writes one
+  `struct wm_wallpaper_hdr` (magic `NBWAL1`, width, height) plus the pixels to
+  `/data/WALLPAPR.BIN` when the data volume is mounted, else the RAM-only
+  `/share/wallpaper`.  It then calls `SYS_WM_WALLPAPER` (123, op 1), which
+  bumps `wm_status.wallpaper_seq`; the WM's loop sees the new sequence,
+  reloads the file (`/data` first, then `/share`), rebuilds its x/y
+  nearest-neighbour maps and repaints.  The WM has no image decoder: it
+  stretches the stored buffer into every desktop damage rectangle under the
+  bar and windows, with a static 2.4 MB buffer plus a 256 KB RGB565-to-BGRA
+  table for 32 bpp (and direct stores for 16/24 bpp).  A missing or invalid
+  file falls back to `COL_BG`.  The file survives a reboot on an installed
+  board because it lives on the `NEBOSDATA` volume.
   The NebOS banner in the top-left corner is the start button.  Clicking it
   opens the WM's Windows-like start menu, a flat overlay panel drawn by the
   WM (not a window, so it does not consume a `WM_MAX_WINDOWS` slot).  It is
@@ -912,6 +928,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   works.  Files are 8.3 only until FAT LFN write support exists.  A reinstall
   replaces P1..P3 and keeps P4; `net-install` never touches it.  The data
   volume is not available on the live USB unless that stick was installed.
+  The image viewer stores the desktop wallpaper in `WALLPAPR.BIN` here (the
+  WM's `wall_load()` looks for it at boot and after a change).
 - **SATA/AHCI**: `ahci.c/h` — polled AHCI driver (first controller only, PCI
   class `01:06:01`, no IRQs, no NCQ): port bring-up with COMRESET, IDENTIFY
   (shared `ata_identify_parse()` with `ata.c`) and READ/WRITE DMA EXT through
@@ -2225,7 +2243,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   animated GIF frames are supported as well; arithmetic JPEG/CMYK are not.
   The viewer, `ucmd_view.c`, owns a canvas window and reads its file through
   `SYS_READ_FILE`; it uses fit/1:1/zoom/pan, shows format/dimensions/size,
-  animates GIFs, and gives a clear error for unsupported variants.  The chat
+  animates GIFs, and gives a clear error for unsupported variants.  Its
+  toolbar's *Background* button (or `b`) calls `view_set_wallpaper()`: it
+  reads `SYS_SCREEN_INFO`, cover-scales the image into a screen-aspect
+  RGB565 buffer capped at 1440x810, writes `/data/WALLPAPR.BIN` or
+  `/share/wallpaper` and signals the WM.  The status bar shows
+  "Wallpaper set" (or the failure) for four seconds.  The chat
   client decodes fetched message images and avatars into a 480x320 / 32x32
   cache (passing those bounds to `img_options.max_w/h`) and draws them with
   `img_draw()`.  Host
@@ -2906,7 +2929,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    with `--gc-sections`; the current full pack with the UI fonts, both
    WiFi firmwares (7265D 1,036,312 bytes, ~442 KiB gzip; 6000 454,608 bytes,
    ~204 KiB gzip), the RTL8821A firmware and tables (31,898 + 11,668
-   bytes) and `install/kernel.bin` is ~2.00 MiB gzip (~3 KB under the
+   bytes) and `install/kernel.bin` is ~2.00 MiB gzip (~4 KB under the
    cap), inflating to ~4.13 MB, which adds about
    half a second to the boot; the floppy lite pack is ~641 KiB gzip and
    deliberately omits the firmware, `install/kernel.bin` and the browser
@@ -3415,3 +3438,13 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     The cursor shape follows the WM poll, so it can lag the pointer by
     one WM loop.  The 4 KB save buffer and the cursor code (~8 KB in all) are included in
     `_end` ~0x8df80, ~8 KB below the `0x90000` wall.
+
+40. Wallpaper limits: one screen-aspect image pre-scaled to at most
+    1440x810 (cropped to cover, no crop/position choice), no slideshow and
+    no Clear action in the viewer.  The WM reads the whole file when
+    `SYS_WM_WALLPAPER` bumps the sequence, so installing/switching a
+    wallpaper blocks the WM for the FAT read; the storage is
+    `/data/WALLPAPR.BIN` on installed boards and the RAM-only
+    `/share/wallpaper` otherwise.  The WM keeps a 2.4 MB static copy plus a
+    256 KB RGB565->BGRA table (16/24 bpp convert per pixel), all inside the
+    4 MB user image window, and has no image decoder of its own.

@@ -52,6 +52,7 @@ static int wm_frame_active;
 static int wm_first_frame;
 static int wm_boot_ready;
 static int wm_boot_logged;
+static unsigned int wm_wallpaper_seq;
 static unsigned int wm_last_start;
 static unsigned int wm_last_seen;
 
@@ -1115,6 +1116,7 @@ int wm_server_poll(struct wm_status *out)
 		out->backlight_level = level > 0 ? (unsigned int)level : 0;
 		out->backlight_seq = backlight_seq();
 	}
+	out->wallpaper_seq = wm_wallpaper_seq;
 	wm_full_redraw = 0;
 	return 0;
 }
@@ -1122,6 +1124,13 @@ int wm_server_poll(struct wm_status *out)
 void wm_server_boot_ready(void)
 {
 	wm_boot_ready = 1;
+}
+
+/* SYS_WM_WALLPAPER: a client (the image viewer) wrote a new wallpaper file.
+ * Bumping the sequence makes the WM reload it and repaint the desktop. */
+void wm_server_wallpaper_changed(void)
+{
+	wm_wallpaper_seq++;
 }
 
 int wm_server_begin(void)

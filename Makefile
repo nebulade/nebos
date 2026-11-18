@@ -412,6 +412,11 @@ $(call app,edit).o $(call app,wm).o $(call app,files).o $(call app,mines).o \
 $(call app,settime).o $(call app,solitaire).o $(U)/apps/gallery/gallery.o \
 $(U)/apps/hello/hello.o: XFLAGS =
 $(call app,settime).o $(call app,solitaire).o: OPT = -Os
+# Both link with --gc-sections; the section-per-function build lets the pack
+# drop their unreachable helpers (the rootfs cap is tight).
+$(call app,wm).o: XFLAGS = $(SECTION_CFLAGS)
+$(call app,view).o: XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
+$(call app,wm).o $(call app,view).o: OPT = -Os
 
 # membench times memcpy/memset over a libc heap buffer.
 $(call app,membench).elf: $(call app,membench).o $(UCMD_LD) $(LIBC_A)

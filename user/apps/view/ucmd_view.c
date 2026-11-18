@@ -5,6 +5,7 @@
  * and draws it with fit/1:1/zoom/pan support. */
 
 #include <stdlib.h>
+#include <string.h>
 
 #include "ucmd_lib.h"
 #include "ngui.h"
@@ -21,6 +22,7 @@
 #define VIEW_ID_ONE    2
 #define VIEW_ID_OUT    3
 #define VIEW_ID_IN     4
+#define VIEW_ID_WALL   5
 
 #define VIEW_BG        NGUI_RGB(24, 26, 32)
 #define VIEW_VIEW_BG   NGUI_RGB(16, 17, 21)
@@ -48,6 +50,8 @@ struct viewer {
 	unsigned int gif_frames, gif_index, gif_delay, gif_next_ms;
 	int last_w, last_h;
 	char err[64];
+	char notice[40];
+	unsigned int notice_until;
 	char name[20];
 	char title[20];
 	int dirty;
@@ -226,11 +230,106 @@ static void view_zoom_step(struct ngui *ui, int in)
 	view_set_scale(ui, s);
 }
 
+static void view_notice(const char *s)
+{
+	s_copy(v.notice, s, sizeof(v.notice));
+	v.notice_until = u_ticks_ms() + 4000;
+	v.dirty = 1;
+}
+
+/* Pre-render the image as a screen-aspect RGB565 wallpaper (at most
+ * 1440x810) and hand it to the WM.  The WM has no image decoder; it only
+ * scales this buffer to the desktop.  A mounted data volume gets the
+ * persistent copy, otherwise the RAM copy is used. */
+static void view_set_wallpaper(void)
+{
+	const char *magic = WM_WALLPAPER_MAGIC;
+	const char *path = WM_WALLPAPER_SHARE;
+	struct wm_wallpaper_hdr *h;
+	struct sys_stat st;
+	struct img_blit b;
+	unsigned char *buf;
+	unsigned int sw, sh, tw, th, pixbytes, total, i;
+	unsigned long long sx, sy, scale, dw, dh;
+
+	if (!v.have_img) {
+		view_notice("No image to use");
+		return;
+	}
+	if (u_screen_size(&sw, &sh) != 0 || !sw || !sh) {
+		view_notice("Cannot read screen size");
+		return;
+	}
+	tw = sw;
+	th = sh;
+	if (tw > WM_WALLPAPER_MAX_W) {
+		th = (unsigned int)((unsigned long long)th *
+				    WM_WALLPAPER_MAX_W / tw);
+		tw = WM_WALLPAPER_MAX_W;
+	}
+	if (th > WM_WALLPAPER_MAX_H) {
+		tw = (unsigned int)((unsigned long long)tw *
+				    WM_WALLPAPER_MAX_H / th);
+		th = WM_WALLPAPER_MAX_H;
+	}
+	if (!tw)
+		tw = 1;
+	if (!th)
+		th = 1;
+	pixbytes = tw * th * 2u;
+	total = sizeof(*h) + pixbytes;
+	buf = (unsigned char *)malloc(total);
+	if (!buf) {
+		view_notice("Not enough memory");
+		return;
+	}
+	memset(buf, 0, total);
+	h = (struct wm_wallpaper_hdr *)buf;
+	for (i = 0; i < sizeof(h->magic); i++)
+		h->magic[i] = magic[i];
+	h->width = tw;
+	h->height = th;
+
+	/* Cover the screen, cropping the longer source axis. */
+	sx = (((unsigned long long)tw << 16) + v.iw - 1) / v.iw;
+	sy = (((unsigned long long)th << 16) + v.ih - 1) / v.ih;
+	scale = sx > sy ? sx : sy;
+	if (!scale)
+		scale = 1;
+	dw = ((unsigned long long)v.iw * scale) >> 16;
+	dh = ((unsigned long long)v.ih * scale) >> 16;
+	memset(&b, 0, sizeof(b));
+	b.dst = (unsigned short *)(buf + sizeof(*h));
+	b.dst_w = (int)tw;
+	b.dst_h = (int)th;
+	b.clip_w = (int)tw;
+	b.clip_h = (int)th;
+	b.x = ((int)tw - (int)dw) / 2;
+	b.y = ((int)th - (int)dh) / 2;
+	b.scale = (unsigned int)scale;
+	img_draw(&v.img, &b);
+
+	if (u_stat("/data", &st) == 0 && st.is_dir)
+		path = WM_WALLPAPER_DATA;
+	if (u_syscall3(SYS_WRITE_FILE, (int)path, (int)buf, (int)total) < 0) {
+		free(buf);
+		view_notice("Cannot save wallpaper");
+		return;
+	}
+	u_syscall1(SYS_WM_WALLPAPER, 1);
+	free(buf);
+	view_notice("Wallpaper set");
+}
+
 static void format_status(char *buf, unsigned int cap)
 {
 	unsigned int n = 0;
 
 	buf[0] = '\0';
+	if (v.notice[0]) {
+		s_copy(buf, v.notice, cap);
+		return;
+	}
 	if (v.have_img) {
 		unsigned int scale = view_scale(&v.ui);
 
@@ -313,6 +412,12 @@ static void draw_toolbar(struct ngui *ui, struct ngui_rect r)
 		v.dirty = 1;
 	}
 	x += 32;
+	if (v.have_img && x + 90 < r.x + r.w) {
+		b = (struct ngui_rect){x, by, 84, 20};
+		if (ngui_button(ui, VIEW_ID_WALL, b, "Background"))
+			view_set_wallpaper();
+		x += 89;
+	}
 	if (v.have_img && x + 70 < r.x + r.w) {
 		char z[16];
 		unsigned int n = 0;
@@ -573,6 +678,10 @@ void _start(const char *arg)
 		int k;
 		unsigned int now = u_ticks_ms();
 
+		if (v.notice[0] && (int)(now - v.notice_until) >= 0) {
+			v.notice[0] = '\0';
+			v.dirty = 1;
+		}
 		if (v.gif_frames > 1 &&
 		    (int)(now - v.gif_next_ms) >= 0) {
 			unsigned int d = v.gif_delay;
@@ -614,6 +723,8 @@ void _start(const char *arg)
 			} else if (k == '-' || k == '_') {
 				view_zoom_step(ui, 0);
 				v.dirty = 1;
+			} else if (k == 'b' || k == 'B') {
+				view_set_wallpaper();
 			} else if (k == NGUI_KEY_LEFT || k == NGUI_KEY_RIGHT ||
 				   k == NGUI_KEY_UP || k == NGUI_KEY_DOWN) {
 				if (v.have_img) {

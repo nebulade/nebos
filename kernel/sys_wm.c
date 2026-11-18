@@ -309,3 +309,11 @@ int sys_wm_mouse_capture(int on)
 {
 	return wm_server_set_pointer_capture(on);
 }
+
+int sys_wm_wallpaper(int op)
+{
+	if (op != 1)
+		return -1;
+	wm_server_wallpaper_changed();
+	return 0;
+}
