@@ -1853,7 +1853,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `setProperty`/`removeProperty`), `innerHTML` (fragment parser in
   `browser_html.c`), `textContent`/`nodeValue`, child/sibling/parent
   traversal, `matches` and `getBoundingClientRect` (real block/table/
-  absolute/image boxes; inline text boxes are still approximate).  `<a>` elements expose
+  absolute/image boxes; an inline span, or an inline-block that stays in
+  the text line, is the union of its placed line runs, built in
+  `flush_line()` from each run's owning box, one line-box tall per line;
+  the box also makes it a click target).  `<a>` elements expose
   the DOM URL components (`href`/`protocol`/`host`/`hostname`/`port`/
   `pathname`/`search`/`hash`/`origin`) resolved against the page URL.
   `document` exposes `createElement`/`createTextNode`/`createComment`/
