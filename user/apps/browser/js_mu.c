@@ -23,6 +23,7 @@ static unsigned int u_ticks_ms(void)
 #include "js_mu.h"
 
 #define MU_TRIES      64
+#define MU_REJ_MAX    32       /* unhandled rejections held per job run */
 #define MU_STACK_INIT 256
 /* QuickJS recurses on the C stack for every JavaScript call, and the ring-3
  * stack is only 128 KB (USER_STACK_PAGES).  Outermost entries into the
@@ -87,6 +88,10 @@ struct js_State {
 	void *jsstack;          /* private engine stack (MU_OWN_STACK) */
 	js_ModuleResolve mod_resolve;
 	js_ModuleLoad mod_load;
+	/* Rejections with no handler yet; reported at the end of the job
+	 * run if still unhandled (see mu_rejection). */
+	JSValue rej_promise[MU_REJ_MAX], rej_reason[MU_REJ_MAX];
+	int nrej;
 };
 
 struct mu_ud {
@@ -691,16 +696,14 @@ static int mu_interrupt(JSRuntime *rt, void *opaque)
  * trace.  The error goes to the report hook, like an uncaught exception.
  * A handler attached later in the same job cannot be detected here, so a
  * rejection that is handled late is still reported once. */
-static void mu_rejection(JSContext *ctx, JSValueConst promise,
-			 JSValueConst reason, int is_handled, void *opaque)
+static void mu_report_rejection(js_State *J, JSValueConst reason)
 {
-	js_State *J = (js_State *)opaque;
+	JSContext *ctx = J->ctx;
 	const char *msg, *stack = 0;
 	JSValue st = JS_UNDEFINED;
 	char buf[768];
 
-	(void)promise;
-	if (is_handled || !J->report)
+	if (!J->report)
 		return;
 	msg = JS_ToCString(ctx, reason);
 	if (JS_IsObject(reason)) {
@@ -718,6 +721,53 @@ static void mu_rejection(JSContext *ctx, JSValueConst promise,
 		JS_FreeCString(ctx, msg);
 	else
 		JS_FreeValue(ctx, JS_GetException(ctx));
+}
+
+/* QuickJS calls this when a promise is rejected with no handler, and again
+ * (is_handled) once one is attached.  `Promise.reject(e).then(f).catch(g)`
+ * -- google's gbar does exactly that -- rejects before the handlers exist,
+ * so reporting at once printed "Uncaught (in promise)" for errors that
+ * were caught.  Like a browser, keep the rejection until the microtask
+ * checkpoint (the end of mu_do_jobs) and report it only if no handler
+ * turned up by then. */
+static void mu_rejection(JSContext *ctx, JSValueConst promise,
+			 JSValueConst reason, int is_handled, void *opaque)
+{
+	js_State *J = (js_State *)opaque;
+	int i;
+
+	if (is_handled) {
+		for (i = 0; i < J->nrej; i++) {
+			if (JS_VALUE_GET_PTR(J->rej_promise[i]) !=
+			    JS_VALUE_GET_PTR(promise))
+				continue;
+			JS_FreeValue(ctx, J->rej_promise[i]);
+			JS_FreeValue(ctx, J->rej_reason[i]);
+			J->nrej--;
+			J->rej_promise[i] = J->rej_promise[J->nrej];
+			J->rej_reason[i] = J->rej_reason[J->nrej];
+			break;
+		}
+		return;
+	}
+	if (J->nrej >= MU_REJ_MAX) {
+		mu_report_rejection(J, reason);
+		return;
+	}
+	J->rej_promise[J->nrej] = JS_DupValue(ctx, promise);
+	J->rej_reason[J->nrej] = JS_DupValue(ctx, reason);
+	J->nrej++;
+}
+
+static void mu_flush_rejections(js_State *J)
+{
+	while (J->nrej > 0) {
+		int i = --J->nrej;
+
+		mu_report_rejection(J, J->rej_reason[i]);
+		JS_FreeValue(J->ctx, J->rej_promise[i]);
+		JS_FreeValue(J->ctx, J->rej_reason[i]);
+	}
 }
 
 js_State *js_newstate(js_Alloc alloc, void *actx, int flags)
@@ -765,6 +815,11 @@ void js_freestate(js_State *J)
 		return;
 	J->bot = 0;
 	mu_popto(J, 0);
+	while (J->nrej > 0) {
+		J->nrej--;
+		JS_FreeValue(J->ctx, J->rej_promise[J->nrej]);
+		JS_FreeValue(J->ctx, J->rej_reason[J->nrej]);
+	}
 	JS_FreeValue(J->ctx, J->registry);
 	JS_FreeContext(J->ctx);
 	JS_FreeRuntime(J->rt);
@@ -873,6 +928,7 @@ static void mu_do_jobs(struct mu_entry *e)
 			js_pop(J, 1);
 		}
 	}
+	mu_flush_rejections(J);
 }
 
 void js_runjobs(js_State *J)

@@ -12747,9 +12747,10 @@ static void draw_status(struct ngui_rect r)
 	ngui_fill_rect(&ui, r, ui.theme.panel);
 	ngui_fill_rect(&ui, (struct ngui_rect){r.x, r.y, r.w, 1},
 		       ui.theme.border);
-	/* A form control under the pointer is not a link. */
-	if (hover && !br_href(&doc, (unsigned int)hover) &&
-	    form_is_control((unsigned int)hover))
+	/* Only a real link target is shown: a form control, or an element
+	 * that is merely clickable through a script listener (google.com's
+	 * jsaction wrapper around its search field), is not a link. */
+	if (hover && !br_href(&doc, (unsigned int)hover))
 		hover = 0;
 	if (hover) {
 		const char *href = br_href(&doc, (unsigned int)hover);

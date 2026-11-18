@@ -1817,7 +1817,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `getAttribute`/`setAttribute`/`hasAttribute`, `appendChild`/
   `insertBefore`/`removeChild`/`replaceChild`/`cloneNode`/`remove`,
   `querySelector(All)`/`getElementsByTagName`/`getElementsByClassName`,
-  `classList` (including `toggle`'s force argument), `dataset`, inline
+  `classList` (including `toggle`'s force argument), `dataset` (`in` is
+  true only for an existing `data-*` attribute), inline
   `style` (`cssText`, property get/set and `getPropertyValue`/
   `setProperty`/`removeProperty`), `innerHTML` (fragment parser in
   `browser_html.c`), `textContent`/`nodeValue`, child/sibling/parent
@@ -1865,7 +1866,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   script runs.  The 20 s budget restarts after every blocking fetch, so it
   measures script time, not the network.  Unhandled promise rejections are
   reported (`JS_SetHostPromiseRejectionTracker`), as Vite apps boot from an
-  async IIFE.  `js_prelude.js` (embedded by `js_prelude.S`, run once per
+  async IIFE; like a browser, a rejection is held until the end of the job
+  run (the microtask checkpoint, `mu_do_jobs`) and reported only if no
+  handler was attached by then (`Promise.reject(e).then(f).catch(g)` used
+  to print "Uncaught").  `js_prelude.js` (embedded by `js_prelude.S`, run once per
   state before the page's scripts) implements the Web APIs in JavaScript on
   three C primitives (`__nb_http`, `__nb_storage`, `__nb_resolve`):
   `fetch`/`Request`/`Response`/`Headers`, `XMLHttpRequest`, `URL`/
@@ -1876,7 +1880,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   (PKCE; `queueMicrotask` uses the engine's Promise captured at startup,
   because core-js swaps in a Promise polyfill that schedules through
   `queueMicrotask`, and `PromiseRejectionEvent` exists so it keeps the
-  native one), `NodeFilter` and `document.createNodeIterator` (a document-
+  native one), `performance` with a page-relative `now()`, `timeOrigin`,
+  `timing.navigationStart`, User Timing (`mark`/`measure`/`clearMarks`/
+  `clearMeasures`, `getEntries*()`; no resource or navigation entries) and
+  an inert `PerformanceObserver`, the `CSS` namespace (`CSS.escape`, and
+  `CSS.supports` answering like the cascade's `@supports`), `NodeFilter` and `document.createNodeIterator` (a document-
   order snapshot that skips nodes removed meanwhile; DOMPurify), real
   accessors on the shared node prototype for `nodeName`/`nodeType`/
   `parentNode`/`nextSibling`/`childNodes`/`attributes` and the

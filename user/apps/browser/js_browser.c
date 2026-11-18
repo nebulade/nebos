@@ -1281,10 +1281,13 @@ static int dataset_has(js_State *state, void *p, const char *name)
 		return 0;
 	data_name(name, attr, sizeof(attr));
 	value = br_find_attr(D, node, attr);
-	if (value)
-		js_pushstring(state, value);
-	else
-		js_pushundefined(state);
+	/* A missing data-* attribute is not a property: answering with
+	 * undefined made `"x" in el.dataset` true for every name, and
+	 * google.com's click handler, which looks for the nearest element
+	 * with `"cthref" in dataset`, navigated every click to "null". */
+	if (!value)
+		return 0;
+	js_pushstring(state, value);
 	return 1;
 }
 
