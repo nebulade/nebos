@@ -422,7 +422,7 @@ make net-cmds                   # replace /ramfs only</code></pre>
 			<li><code>user/lib/libc/</code>, <code>libc.a</code> — optional ring-3 libc and its host test</li>
 			<li><code>third_party/quickjs/</code> (see its <code>VENDOR</code>), <code>user/apps/browser/js_mu.c/h</code>, <code>user/apps/browser/js_browser.c/h</code> — vendored JavaScript engine, its MuJS-style stack API and the browser bindings; <code>user/apps/browser/js_test.c</code> host tests</li>
 			<li><code>host/</code> — Linux SDL3 browser harness: <code>host/syscall.c</code> implements the <code>SYS_*</code> ABI, <code>host/window_sdl3.c</code> the Wayland window/input, <code>host/fs.c</code>/<code>host/net.c</code>/<code>host/proc.c</code> the host file, socket and <code>curl __serve</code> services, and <code>host/window_headless.c</code> the screenshot mode; <span class="file">ucmd_lib.h</span> selects the host prototypes with <code>UCMD_HOST</code></li>
-			<li><code>user/lib/ufont/ufont.c</code>, <code>user/lib/ufont/ufont_ttf.c</code>, <code>fonts/</code> — UI font engine and subsets; <code>user/lib/ufont/ufont_test.c</code> host test</li>
+			<li><code>user/lib/ufont/ufont.c</code>, <code>user/lib/ufont/ufont_ttf.c</code>, <code>fonts/</code> — UI font engine and subsets; <code>user/lib/ufont/ufont_test.c</code> host test (with the <code>testdata/fonts/sans.woff</code> round trip; <code>tools/mkwoff.py</code> rebuilds it)</li>
 			<li><code>kernel/kexec.c</code>, <code>tools/kexec_send.c</code> — serial reload</li>
 			<li><code>kernel/netkexec.c</code>, <code>tools/netkexec_send.c</code> — network reload</li>
 			<li><code>kernel/netlog.c</code>, <code>tools/netmonitor.c</code> — UDP console</li>

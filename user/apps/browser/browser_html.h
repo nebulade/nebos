@@ -16,7 +16,7 @@
 #define BR_CSS_SIZE      262144  /* inline <style> text; google.com has ~94 KB */
 #define BR_MAX_RULES     8192
 #define BR_RULE_FALLBACK 256
-#define BR_MAX_FACES     8
+#define BR_MAX_FACES     16
 #define BR_FACE_FAMILY   40
 #define BR_FACE_URL      192
 #define BR_MAX_VARS      512
@@ -386,8 +386,17 @@ const char *br_bg_image_url(unsigned int idx);
 unsigned int br_root_font_px(void);
 
 /* @font-face table.  Ids are 1-based; the browser resolves URLs against the
- * stored base (the stylesheet URL or the page URL) and loads the faces. */
+ * stored base (the stylesheet URL or the page URL) and loads the faces.
+ * Each (family, weight, style) is one entry; br_style.font_face holds the
+ * family's first entry and the browser picks the variant at layout. */
+struct br_font_face_info {
+	int family_id;              /* 1-based id of the family's first face */
+	unsigned int wmin, wmax;    /* weight range, 400 = normal */
+	int italic;
+	int used;                   /* named by a font-family declaration */
+};
 int br_font_face_count(void);
+int br_font_face_info(int id, struct br_font_face_info *out);
 const char *br_font_face_url(int id);
 const char *br_font_face_base(int id);
 const char *br_font_face_family(int id);

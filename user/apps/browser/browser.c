@@ -72,6 +72,12 @@ static unsigned int decode_arena_size;
 #define SCRIPT_CACHE_MAX      24
 #define SCRIPT_CACHE_FILE_MAX BR_SCRIPT_MAX
 #define SCRIPT_CACHE_PREFIX   "bjs-"
+/* Web fonts cached for the boot; /share holds 64 entries / 16 MB in all. */
+#define FONT_CACHE_MAX        8
+#define FONT_CACHE_PREFIX     "bfont-"
+/* The ufont arena (built-in faces, @font-face files and glyph masks); the
+ * 512 KB default holds the built-in set but not a page's web fonts. */
+#define BR_FONT_ARENA         (3u * 1024u * 1024u)
 #define BR_MAX_SHEETS   6
 #define BR_HISTORY      16
 #define BR_URL_MAX      4096   /* = UHTTP_PATH_MAX: google.com's JS URL is ~3.7 KB */
@@ -181,6 +187,8 @@ static unsigned short img_h[BR_MAX_NODES];
  * body.  Decode arenas are allocated per image instead of living here. */
 static unsigned char *image_io_buf;
 static struct ufont_face *font_faces[BR_MAX_FACES];
+/* [family id - 1][bold * 2 + italic] -> 1-based face id, 0 = built-in. */
+static unsigned char font_pick[BR_MAX_FACES][4];
 #define image_file_buf (image_io_buf)
 #define image_comp_buf (image_io_buf + BR_IMG_FILE_MAX)
 #define BR_PAGE_COMP_MAX (2u * BR_IMG_FILE_MAX)
@@ -655,6 +663,7 @@ static int heap_start(void)
 static void heap_clear(void)
 {
 	memset(font_faces, 0, sizeof(font_faces));
+	memset(font_pick, 0, sizeof(font_pick));
 	ngui_font_detach(&ui);
 	svg_cache_clear();
 	decode_arena = 0;        /* lives in the page heap too */
@@ -3973,44 +3982,233 @@ static int read_url(const char *url, unsigned int cap, unsigned char **out,
 	return 0;
 }
 
-/* Load every @font-face the parser registered.  Local files go through
- * ufont_face_open_path(); remote files use the fetch helper (identity, the
- * TTF parser has no gzip).  A failed face stays NULL: layout then falls back
- * to the built-in regular/bold/italic/mono set. */
+static unsigned int css_cache_hash(const char *s);
+
+/* Remote fonts are cached under /share for the current boot like the
+ * stylesheets, as the raw response (a WOFF stays compressed). */
+static int font_cache_count;
+
+static void font_cache_path(const char *url, char *out, unsigned int cap)
+{
+	unsigned int n = 0;
+
+	s_append(out, &n, "/share/" FONT_CACHE_PREFIX, cap);
+	s_append_dec(out, &n, css_cache_hash(url), cap);
+}
+
+static void font_cache_init(void)
+{
+	struct sys_dirent d;
+	int i;
+
+	font_cache_count = 0;
+	for (i = 0; u_syscall3(SYS_LIST_DIR, (int)"/share", i,
+			       (int)&d) == 1; i++)
+		if (starts_with(d.name, FONT_CACHE_PREFIX))
+			font_cache_count++;
+}
+
+/* Read one font file (local path, boot cache or network) into a fresh
+ * malloc'ed buffer.  Returns its length, or -1. */
+static int font_fetch(const char *abs, unsigned char **out)
+{
+	unsigned char *buf;
+	char path[96];
+	int rv;
+
+	*out = 0;
+	buf = (unsigned char *)malloc(UFONT_MAX_FILE + 512u);
+	if (!buf)
+		return -1;
+	if (abs[0] == '/') {
+		struct sys_stat st;
+
+		/* FAT reads may write past the length: the 512 bytes of
+		 * slack above cover the final partial sector. */
+		if (u_stat(abs, &st) != 0 || st.is_dir || st.size == 0 ||
+		    st.size > UFONT_MAX_FILE) {
+			free(buf);
+			return -1;
+		}
+		rv = u_syscall3(SYS_READ_FILE, (int)abs, (int)buf,
+				(int)st.size);
+		if (rv != (int)st.size) {
+			free(buf);
+			return -1;
+		}
+		*out = buf;
+		return rv;
+	}
+	if (!is_http(abs)) {
+		free(buf);
+		return -1;
+	}
+	font_cache_path(abs, path, sizeof(path));
+	rv = u_syscall3(SYS_READ_FILE, (int)path, (int)buf,
+			(int)UFONT_MAX_FILE);
+	if (rv > 0 && (unsigned int)rv < UFONT_MAX_FILE) {
+		*out = buf;
+		return rv;
+	}
+	{
+		char err[64];
+		int tr = 0;
+
+		rv = fetch_remote(abs, UFONT_MAX_FILE, 0, 0, buf,
+				  UFONT_MAX_FILE, image_io_buf,
+				  BR_PAGE_COMP_MAX, &fetch_meta, &tr, err,
+				  sizeof(err));
+		/* An error page is not a font: never parse or cache it. */
+		if (rv > 0 && !tr && fetch_meta.status >= 300) {
+			snprintf(err, sizeof(err), "HTTP %d", fetch_meta.status);
+			rv = 0;
+		}
+		if (rv <= 0 || tr) {
+			u_puts("[font] failed: ");
+			u_puts(abs);
+			u_puts(rv <= 0 ? " " : " truncated ");
+			u_puts(rv <= 0 ? err : "");
+			u_putc('\n');
+			free(buf);
+			return -1;
+		}
+	}
+	if (font_cache_count < FONT_CACHE_MAX &&
+	    u_syscall3(SYS_WRITE_FILE, (int)path, (int)buf, rv) >= 0)
+		font_cache_count++;
+	*out = buf;
+	return rv;
+}
+
+/* Open one @font-face entry: fetch, unwrap WOFF, parse into the ufont
+ * arena.  A WOFF2 or CFF (OTTO) file is reported and left unloaded. */
+static struct ufont_face *font_open_entry(int id)
+{
+	const char *url = br_font_face_url(id);
+	const char *base = br_font_face_base(id);
+	char abs[BR_URL_MAX];
+	unsigned char *buf, *sfnt;
+	unsigned int slen = 0;
+	struct ufont_face *f = 0;
+	const char *why = 0;
+	int n;
+
+	if (!url || !url[0] ||
+	    resolve_link(base && base[0] ? base : page_url, url, abs,
+			 sizeof(abs)) != 0)
+		return 0;
+	n = font_fetch(abs, &buf);
+	if (n <= 0)
+		return 0;
+	sfnt = buf;
+	slen = (unsigned int)n;
+	if (ufont_is_woff2(buf, slen)) {
+		why = "WOFF2 not supported";
+	} else if (ufont_is_woff(buf, slen)) {
+		sfnt = ufont_woff_decode(buf, slen, &slen);
+		if (!sfnt)
+			why = "bad WOFF";
+	}
+	if (!why) {
+		f = ufont_face_open_mem(sfnt, slen);
+		if (!f)
+			why = (slen >= 4 && sfnt[0] == 'O' && sfnt[1] == 'T' &&
+			       sfnt[2] == 'T' && sfnt[3] == 'O') ?
+				"CFF outlines not supported" :
+				"not a TrueType font or arena full";
+	}
+	if (sfnt && sfnt != buf)
+		free(sfnt);
+	free(buf);
+	u_puts(f ? "[font] loaded " : "[font] skipped ");
+	u_puts(br_font_face_family(id));
+	u_puts(": ");
+	u_puts(abs);
+	if (why) {
+		u_puts(" (");
+		u_puts(why);
+		u_putc(')');
+	}
+	u_putc('\n');
+	return f;
+}
+
+/* Distance of a face from the requested weight: 0 inside its range.  A
+ * bold request prefers heavier faces and a normal one lighter faces, as
+ * the CSS font-matching steps do. */
+static unsigned int font_weight_dist(const struct br_font_face_info *fi,
+				     unsigned int want)
+{
+	if (want >= fi->wmin && want <= fi->wmax)
+		return 0;
+	if (want > fi->wmax)
+		return (want - fi->wmax) * 2u + (want >= 500 ? 1u : 0u);
+	return (fi->wmin - want) * 2u + (want < 500 ? 1u : 0u);
+}
+
+/* Load the @font-face entries a font-family declaration named: per family
+ * the regular face first, then bold, italic and the rest, so a full arena
+ * drops the least common variants.  Then precompute, for every family and
+ * (bold, italic) combination, the loaded face CSS font matching picks;
+ * layout reads only that table.  A family with no loaded face keeps
+ * font_pick 0, and its text uses the built-in set. */
 static void load_font_faces(void)
 {
-	unsigned int i;
+	int n = br_font_face_count(), pass, id;
 
 	memset(font_faces, 0, sizeof(font_faces));
-	for (i = 1; i <= (unsigned int)br_font_face_count() &&
-	     i <= BR_MAX_FACES; i++) {
-		const char *url = br_font_face_url((int)i);
-		const char *base = br_font_face_base((int)i);
-		char abs[BR_URL_MAX];
+	memset(font_pick, 0, sizeof(font_pick));
+	if (n > BR_MAX_FACES)
+		n = BR_MAX_FACES;
+	for (pass = 0; pass < 4; pass++) {
+		for (id = 1; id <= n; id++) {
+			struct br_font_face_info fi;
+			int cls;
 
-		if (!url || !url[0])
-			continue;
-		if (resolve_link(base && base[0] ? base : page_url, url, abs,
-				 sizeof(abs)) != 0)
-			continue;
-		if (abs[0] == '/') {
-			font_faces[i - 1] = ufont_face_open_path(abs);
-		} else if (is_http(abs)) {
-			unsigned char *buf;
-			char err[64];
-			int rv, tr = 0;
-
-			buf = (unsigned char *)malloc(UFONT_MAX_FILE);
-			if (!buf)
+			if (br_font_face_info(id, &fi) != 0 || !fi.used)
 				continue;
-			rv = fetch_remote(abs, UFONT_MAX_FILE, 0, 0, buf,
-					  UFONT_MAX_FILE, image_io_buf,
-					  BR_PAGE_COMP_MAX, &fetch_meta, &tr,
-					  err, sizeof(err));
-			if (rv > 0)
-				font_faces[i - 1] = ufont_face_open_mem(buf,
-									rv);
-			free(buf);
+			if (!fi.italic && fi.wmin <= 400 && fi.wmax >= 400)
+				cls = 0;
+			else if (!fi.italic && fi.wmin <= 700 &&
+				 fi.wmax >= 700)
+				cls = 1;
+			else if (fi.italic && fi.wmin <= 400 &&
+				 fi.wmax >= 400)
+				cls = 2;
+			else
+				cls = 3;
+			if (cls == pass)
+				font_faces[id - 1] = font_open_entry(id);
+		}
+	}
+	for (id = 1; id <= n; id++) {
+		struct br_font_face_info fam;
+		int combo;
+
+		if (br_font_face_info(id, &fam) != 0 || fam.family_id != id)
+			continue;
+		for (combo = 0; combo < 4; combo++) {
+			unsigned int want = (combo & 2) ? 700u : 400u;
+			int italic = combo & 1, k, best = 0;
+			unsigned int best_score = 0;
+
+			for (k = 1; k <= n; k++) {
+				struct br_font_face_info fi;
+				unsigned int score;
+
+				if (!font_faces[k - 1] ||
+				    br_font_face_info(k, &fi) != 0 ||
+				    fi.family_id != id)
+					continue;
+				score = font_weight_dist(&fi, want) +
+					((fi.italic != 0) != (italic != 0) ?
+					 100000u : 0u);
+				if (!best || score < best_score) {
+					best = k;
+					best_score = score;
+				}
+			}
+			font_pick[id - 1][combo] = (unsigned char)best;
 		}
 	}
 }
@@ -6066,18 +6264,24 @@ static void navigate(const char *input, int push)
 
 /* ---- layout ---- */
 
+static struct ufont_face *face_for(unsigned int family, int bold, int italic)
+{
+	unsigned int id;
+
+	if (!family || family > BR_MAX_FACES)
+		return 0;
+	id = font_pick[family - 1][(bold ? 2 : 0) | (italic ? 1 : 0)];
+	return id ? font_faces[id - 1] : 0;
+}
+
 static struct ufont_face *style_face(const struct br_style *st)
 {
-	if (st && st->font_face && st->font_face <= BR_MAX_FACES)
-		return font_faces[st->font_face - 1];
-	return 0;
+	return st ? face_for(st->font_face, st->bold, st->italic) : 0;
 }
 
 static struct ufont_face *run_face(const struct lay_run *r)
 {
-	if (r->font_face && r->font_face <= BR_MAX_FACES)
-		return font_faces[r->font_face - 1];
-	return 0;
+	return face_for(r->font_face, r->bold, r->italic);
 }
 
 static unsigned int face_text_width(struct ngui *gui,
@@ -13457,6 +13661,7 @@ void _start(const char *arg)
 		u_puts("browser: no graphics window\n");
 		u_exit(1);
 	}
+	ufont_set_arena_bytes(BR_FONT_ARENA);
 	ngui_init(&ui, (unsigned short *)wi.fb, (int)wi.width, (int)wi.height);
 	url_in.placeholder = "http://...";
 	br_set_theme(ui.theme.text, ui.theme.bg, ui.theme.panel,
@@ -13468,6 +13673,7 @@ void _start(const char *arg)
 	origin_cache_load();
 	css_cache_init();
 	script_cache_init();
+	font_cache_init();
 	persist_restore();
 	hist_load();
 	page_scroll.offset = 0;

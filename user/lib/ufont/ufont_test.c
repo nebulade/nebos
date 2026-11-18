@@ -126,6 +126,49 @@ int main(void)
 		       ufont_advance_cp(ef, 16, 0x1F349),
 		       ufont_advance_cp(ef, 16, 0x1F600));
 	}
+	{
+		/* WOFF 1.0: the same Arimo subset wrapped by tools/mkwoff.py
+		 * must decode to a face that measures exactly like the TTF. */
+		unsigned char *wdata = read_file("testdata/fonts/sans.woff",
+						 &len);
+		unsigned char *sfnt;
+		unsigned int slen = 0;
+		struct ufont_face *wf;
+		const char *t = "Hello, world! \xC4\xE9";
+
+		if (!wdata || !ufont_is_woff(wdata, len) ||
+		    ufont_is_woff2(wdata, len)) {
+			fprintf(stderr, "cannot read the WOFF fixture\n");
+			return 1;
+		}
+		/* Corrupted length field and truncated input are refused. */
+		wdata[11] ^= 1;
+		if (ufont_woff_decode(wdata, len, &slen) != 0) {
+			fprintf(stderr, "bad WOFF length was accepted\n");
+			return 1;
+		}
+		wdata[11] ^= 1;
+		if (ufont_woff_decode(wdata, len - 100, &slen) != 0) {
+			fprintf(stderr, "truncated WOFF was accepted\n");
+			return 1;
+		}
+		sfnt = ufont_woff_decode(wdata, len, &slen);
+		free(wdata);
+		wf = sfnt ? ufont_face_open_mem(sfnt, slen) : 0;
+		free(sfnt);
+		if (!wf) {
+			fprintf(stderr, "cannot decode the WOFF fixture\n");
+			return 1;
+		}
+		if (ufont_text_width(wf, 16, t, -1, 0) !=
+		    ufont_text_width(face, 16, t, -1, 0) ||
+		    ufont_text_width(wf, 31, t, -1, 0) !=
+		    ufont_text_width(face, 31, t, -1, 0)) {
+			fprintf(stderr, "WOFF face measures differently\n");
+			return 1;
+		}
+		printf("woff: %u-byte sfnt, widths match the TTF\n", slen);
+	}
 	ufont_metrics(face, 16, &m);
 	printf("16px: ascent=%d descent=%d gap=%d line=%d\n",
 	       m.ascent, m.descent, m.line_gap, m.line_height);

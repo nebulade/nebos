@@ -11,7 +11,7 @@
 #include <stddef.h>
 
 #define UFONT_ARENA_BYTES   (512u * 1024u)
-#define UFONT_MAX_FILE      (256u * 1024u)
+#define UFONT_MAX_FILE      (1024u * 1024u)
 #define UFONT_CACHE_SLOTS   512
 
 struct ufont_face;
@@ -30,14 +30,28 @@ struct ufont_metrics {
 	int line_height;
 };
 
-/* Allocate the shared arena (256 KB).  Returns 0 on success. */
+/* Allocate the shared arena (UFONT_ARENA_BYTES unless
+ * ufont_set_arena_bytes() asked for more).  Returns 0 on success. */
 int ufont_arena_init(void);
 void ufont_reset(void);
+/* Arena size for the next ufont_arena_init(); an app that loads web fonts
+ * (the browser) raises it before its first face is opened.  0 restores the
+ * default.  It does not resize an arena that already exists. */
+void ufont_set_arena_bytes(unsigned int bytes);
 
 /* Open a face from memory or from a VFS path.  The path form lives in
  * ufont_file.c and is not linked into the host tests. */
 struct ufont_face *ufont_face_open_mem(const void *data, unsigned int len);
 struct ufont_face *ufont_face_open_path(const char *path);
+
+/* WOFF 1.0 support (ufont_woff.c, needs inflate): rebuild the sfnt from the
+ * per-table zlib streams.  Returns a malloc'ed TrueType/OpenType image (the
+ * caller frees it after ufont_face_open_mem()) or 0.  WOFF2 is detected but
+ * not decoded. */
+int ufont_is_woff(const void *data, unsigned int len);
+int ufont_is_woff2(const void *data, unsigned int len);
+unsigned char *ufont_woff_decode(const void *data, unsigned int len,
+				 unsigned int *out_len);
 
 void ufont_metrics(const struct ufont_face *face, int px,
 		   struct ufont_metrics *out);

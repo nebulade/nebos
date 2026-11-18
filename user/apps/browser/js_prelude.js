@@ -1396,10 +1396,43 @@ doc.charset = "UTF-8";
 doc.contentType = "text/html";
 doc.referrer = "";
 doc.dir = "";
-doc.fonts = { ready: Promise.resolve(), add: function () {},
-	      load: function () { return Promise.resolve([]); },
-	      check: function () { return true; },
-	      addEventListener: function () {} };
+/* CSS Font Loading API surface.  Faces come from the stylesheets'
+ * @font-face rules, loaded before layout; a script-built FontFace resolves
+ * at once but is not rendered (the cascade resolves families at parse). */
+g.FontFace = function (family, source, desc) {
+	this.family = String(family);
+	this.source = source;
+	desc = desc || {};
+	this.style = desc.style || "normal";
+	this.weight = String(desc.weight || "normal");
+	this.display = desc.display || "auto";
+	this.unicodeRange = desc.unicodeRange || "U+0-10FFFF";
+	this.status = "loaded";
+	this.loaded = Promise.resolve(this);
+};
+g.FontFace.prototype.load = function () { return this.loaded; };
+(function () {
+	var faces = [];
+	var fonts = {
+		status: "loaded", ready: null, onloading: null,
+		onloadingdone: null, onloadingerror: null,
+		add: function (f) { if (faces.indexOf(f) < 0) faces.push(f); return fonts; },
+		delete: function (f) { var i = faces.indexOf(f); if (i < 0) return false; faces.splice(i, 1); return true; },
+		has: function (f) { return faces.indexOf(f) >= 0; },
+		clear: function () { faces.length = 0; },
+		forEach: function (cb, t) { faces.slice().forEach(function (f) { cb.call(t, f, f, fonts); }); },
+		values: function () { return faces.slice()[Symbol.iterator](); },
+		load: function () { return Promise.resolve([]); },
+		check: function () { return true; },
+		addEventListener: function () {},
+		removeEventListener: function () {}
+	};
+	fonts.ready = Promise.resolve(fonts);
+	fonts.keys = fonts.values;
+	fonts[Symbol.iterator] = fonts.values;
+	Object.defineProperty(fonts, "size", { get: function () { return faces.length; } });
+	doc.fonts = fonts;
+})();
 /* A separate inert document (jQuery's parseHTML context, DOMPurify): its
  * nodes live in the page's node arena but are detached, so writing to its
  * body never touches the page.  Returning the page document here made

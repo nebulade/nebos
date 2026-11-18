@@ -325,6 +325,10 @@ UFONT_OBJS = $(addprefix $(UL)/ufont/,ufont.o ufont_ttf.o ufont_draw.o ufont_fil
 $(UFONT_OBJS): OPT = -Os
 $(UFONT_OBJS): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
 $(UL)/ufont/ufont_ttf.o: OPT = -O2
+# WOFF 1.0 unwrapping needs inflate, so only the browser links it.
+UFONT_WOFF = $(UL)/ufont/ufont_woff.o
+$(UFONT_WOFF): OPT = -Os
+$(UFONT_WOFF): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
 
 # ngui: the userland immediate-mode GUI toolkit.  -Os: every GUI app links
 # the whole toolkit, and the rootfs pack has a cap.
@@ -502,7 +506,7 @@ $(BROWSER_OBJS): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
 $(BR)/browser_html.o: XFLAGS = $(SECTION_CFLAGS)
 $(BR)/js_mu.o: XFLAGS = $(SECTION_CFLAGS) -Wno-unused-parameter $(LIBC_INC) -I$(QJS_DIR)
 
-browser.elf: $(BR)/browser.o $(BR)/browser_html.o $(BR)/svg_raster.o $(BR)/js_browser.o $(BR)/js_prelude.o $(UHTTP_OBJS) $(NGUI_APP) $(IMGLIB_OBJS) $(INFLATE) $(TLSLIB_OBJS) $(BR)/js_mu.o $(QJS_OBJS) $(UCMD_LD) $(LIBC_A)
+browser.elf: $(BR)/browser.o $(BR)/browser_html.o $(BR)/svg_raster.o $(BR)/js_browser.o $(BR)/js_prelude.o $(UHTTP_OBJS) $(NGUI_APP) $(UFONT_WOFF) $(IMGLIB_OBJS) $(INFLATE) $(TLSLIB_OBJS) $(BR)/js_mu.o $(QJS_OBJS) $(UCMD_LD) $(LIBC_A)
 	$(ULINK)
 
 # hello: the first ring-3 test program (its own linker script).
@@ -550,7 +554,7 @@ HOST_BROWSER_APP_SRCS = $(addprefix user/apps/browser/,browser.c \
                         $(HOST_UHTTP_SRCS) user/lib/ngui/ngui.c \
                         common/font_8x16.c \
                         $(addprefix user/lib/ufont/,ufont.c ufont_ttf.c \
-                        ufont_draw.c ufont_file.c) \
+                        ufont_draw.c ufont_file.c ufont_woff.c) \
                         $(HOST_IMGLIB_SRCS) common/inflate.c $(HOST_TLS_SRCS) \
                         user/apps/browser/js_mu.c user/lib/libc/malloc.c \
                         $(HOST_QUERY_SRCS)
@@ -593,15 +597,15 @@ host-curl: $(HOST_CURL_OBJS)
 
 # ---- Host tests (no kernel needed) -----------------------------------------
 
-UFONT_TEST_SRCS = $(addprefix user/lib/ufont/,ufont_test.c ufont.c ufont_ttf.c ufont_draw.c)
-ufont_test: $(UFONT_TEST_SRCS) user/lib/ufont/ufont.h user/lib/ufont/ufont_internal.h fonts/emoji.ttf
-	gcc -O2 -Wall -Wextra -Iinclude -o $@ $(UFONT_TEST_SRCS)
+UFONT_TEST_SRCS = $(addprefix user/lib/ufont/,ufont_test.c ufont.c ufont_ttf.c ufont_draw.c ufont_woff.c) common/inflate.c
+ufont_test: $(UFONT_TEST_SRCS) user/lib/ufont/ufont.h user/lib/ufont/ufont_internal.h fonts/emoji.ttf testdata/fonts/sans.woff
+	gcc -O2 -Wall -Wextra -Iinclude -Icommon -o $@ $(UFONT_TEST_SRCS)
 
 test-font: ufont_test
 	./ufont_test
 
-test-font-asan: $(UFONT_TEST_SRCS) user/lib/ufont/ufont.h user/lib/ufont/ufont_internal.h fonts/emoji.ttf
-	gcc -O1 -g -fsanitize=address,undefined -Iinclude -o ufont_test_asan $(UFONT_TEST_SRCS)
+test-font-asan: $(UFONT_TEST_SRCS) user/lib/ufont/ufont.h user/lib/ufont/ufont_internal.h fonts/emoji.ttf testdata/fonts/sans.woff
+	gcc -O1 -g -fsanitize=address,undefined -Iinclude -Icommon -o ufont_test_asan $(UFONT_TEST_SRCS)
 	./ufont_test_asan
 
 fonts:

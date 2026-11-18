@@ -15,6 +15,7 @@ struct ufont_cache_ent {
 
 static unsigned char *arena;
 static unsigned int arena_cap;
+static unsigned int arena_req = UFONT_ARENA_BYTES;
 static unsigned int arena_used;
 static unsigned int glyph_base;
 static struct ufont_face *faces[UFONT_MAX_FACES];
@@ -55,14 +56,19 @@ static void cache_clear(void)
 		arena_used = glyph_base;
 }
 
+void ufont_set_arena_bytes(unsigned int bytes)
+{
+	arena_req = bytes ? bytes : UFONT_ARENA_BYTES;
+}
+
 int ufont_arena_init(void)
 {
 	if (arena)
 		return 0;
-	arena = (unsigned char *)malloc(UFONT_ARENA_BYTES);
+	arena = (unsigned char *)malloc(arena_req);
 	if (!arena)
 		return -1;
-	arena_cap = UFONT_ARENA_BYTES;
+	arena_cap = arena_req;
 	arena_used = 0;
 	glyph_base = 0;
 	nfaces = 0;

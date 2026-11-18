@@ -16,7 +16,7 @@ Targets i586 (first-gen Pentium); runs under QEMU or on real hardware.
 | `user/` | `ucmd_lib.h` (the ring-3 syscall wrappers) and `ucmd.ld` |
 | `user/apps/<name>/` | One ring-3 program per directory: entry file `ucmd_<name>.c` plus private modules (`browser/` holds `browser.c`, `browser_html.c`, `js_*.c`, `svg_raster.c`; `chat/` holds `chat_login.c`; `gallery/` holds the real `gallery.c` behind the `ucmd_gallery.c` launcher; `hello/` has its own `hello.ld`) |
 | `user/lib/<lib>/` | Ring-3 libraries: `libc`, `ngui`, `ufont`, `img`, `tls` (crypto incl. `wpa_crypto.c`), `uhttp`, `ujson`, `uwm` (`uwm_lib.c`), `wifi` (`wifi_store.c`, `wpa.c`); host tests live next to their library |
-| `tools/` | Host tools (`mkpack.c`, `mkrootfs.c`, `mkrtwtbl.c`, `mkcursors.c`, `mkicons.c`, `kexec_send.c`, `netkexec_send.c`, `netmonitor.c`, `flash.sh`, `xcursor_trim.py`), the QMP test scripts and `cursor_test.c` |
+| `tools/` | Host tools (`mkpack.c`, `mkrootfs.c`, `mkrtwtbl.c`, `mkcursors.c`, `mkicons.c`, `mkwoff.py`, `kexec_send.c`, `netkexec_send.c`, `netmonitor.c`, `flash.sh`, `xcursor_trim.py`), the QMP test scripts and `cursor_test.c` |
 | `assets/` | Imported assets: `assets/cursors/adwaita/` (the Adwaita 24 px Xcursor files) and `assets/icons/adwaita/` (the Adwaita symbolic SVGs used as UI icons), both LGPL-3 / CC-BY-SA-3.0, with README and licences |
 | `host/` | Linux SDL3 browser harness |
 
@@ -734,7 +734,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   NTP" button fetches UTC through `SYS_NTP_SYNC` and writes it with
   `SYS_RTC_SET`; the `date` command prints the classic `date` line and a
   small `+FORMAT` subset.
-- **Fonts**: `ufont.c/h`, `ufont_ttf.c`, `ufont_draw.c`, `ufont_file.c` — a
+- **Fonts**: `ufont.c/h`, `ufont_ttf.c`, `ufont_draw.c`, `ufont_file.c`,
+  `ufont_woff.c` — a
   fixed-point (26.6, no FPU) TrueType parser and antialiased rasterizer for
   ring-3 text.  The byte/Latin-1 path remains the default; cmap format 4 and
   format 12 are supported, and the new UTF-8 `ngui_text_utf8*`/
@@ -744,16 +745,23 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   Mono subsets plus Noto Emoji in `fonts/`, packed into `/ramfs/fonts`.  The
   emoji subset is limited to common single-codepoint glyphs that fit the
   rasterizer (256 points / 16 contours); ZWJ sequences, flags, color glyphs
-  and shaping are not supported.  `ufont` owns one 512 KB `malloc` arena for
-  face data and glyph masks; the built-in faces plus up to 11 `@font-face`
-  faces share it.  `ngui_font_attach/detach` (ngui) and `usurf_font_attach`
+  and shaping are not supported.  `ufont` owns one `malloc` arena for face
+  data and glyph masks (512 KB, `UFONT_ARENA_BYTES`; the browser asks for
+  3 MB with `ufont_set_arena_bytes()` before `ngui_init`, since its web
+  fonts live there too); up to 32 faces (`UFONT_MAX_FACES`), files up to
+  1 MB (`UFONT_MAX_FILE`).  `ufont_woff.c` (linked only into the browser
+  and the host test, because it needs `inflate`) rebuilds the sfnt from a
+  WOFF 1.0 file's per-table zlib streams; WOFF2 is detected
+  (`ufont_is_woff2`) but not decoded.  `ngui_font_attach/detach` (ngui) and `usurf_font_attach`
   (`uwm_lib`) load faces and leave the 8×16 bitmap fallback when they are
   absent.  The **browser calls `ngui_font_detach` before `heap_reset()` and
   reattaches after `heap_start()`**, because its page heap is reset on every
   navigation.  Terminal and editor cells deliberately keep the 8×16 bitmap
   grid; ngui text fields use the proportional face with measured caret,
   selection and horizontal scrolling.  Host test: `make test-font`
-  (`ufont_test.c`); `make fonts`
+  (`ufont_test.c`, including the WOFF round trip against
+  `testdata/fonts/sans.woff`, which `tools/mkwoff.py` builds from
+  `fonts/sans.ttf` with stdlib zlib); `make fonts`
   regenerates the subsets.  No hinting, CFF/variable fonts, shaping, bidi or
   full Unicode yet.
 - **Shell**: `ucmd_term.c` is the windowed shell (rows, scrollback, Tab,
@@ -1664,10 +1672,32 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   starts at the canvas edge.  Every new box context resets `line_left` with
   `line_x`; a stale one made `flush_line()` emit an empty line and pushed
   later flex items, grid columns and table cells down 2 px.
-  `@font-face` loads one regular TTF per family from a local path or HTTP URL
-  (the browser fetches remote faces before layout).  The compatibility
+  **Web fonts**: `scan_font_faces()` registers every `@font-face` as one
+  entry per (family, `font-weight` value or variable-font range,
+  `font-style`) in a 16-entry table (`BR_MAX_FACES`, `struct br_font_def`);
+  a later rule with the same triple replaces the URL.  From the `src` list
+  it takes the first `url()` whose `format()` hint (or, without one, the
+  extension) is TrueType/OpenType or WOFF 1.0, skipping `local()`, WOFF2,
+  EOT, SVG and `data:` entries; a face whose `unicode-range` does not cover
+  ASCII is dropped (Google Fonts lists the cyrillic/greek/latin-ext subsets
+  of one family/weight before the latin one).  `font-family` and the
+  `font` shorthand store the family's first entry id in
+  `br_style.font_face` and mark the family used.  `load_font_faces()` runs
+  after the sheets are parsed and before layout, fetches only used
+  families (regular first, then bold, italic, the rest, so a full arena
+  drops the rarest variants), unwraps WOFF and opens each face; it then
+  fills `font_pick[family][bold*2+italic]` with the face CSS font matching
+  picks (style first, then the nearest weight, heavier for bold), which
+  `style_face()`/`run_face()` read at layout.  A family without a loaded
+  face uses the built-in set.  Local paths are read directly; remote fonts
+  go through a fetch helper (a non-2xx answer is refused) and are cached
+  for the boot as `/share/bfont-<hash>` (8 files).  Every outcome is logged
+  as `[font] loaded|skipped|failed`.  `FontFace` and `document.fonts`
+  exist in the prelude (a set that accepts faces, `ready`/`load` resolve at
+  once, `check` is true), but a script-built face is not rendered.  The
+  compatibility
   ladder is `testdata/browser/compat/`
-  (`make compat-serve`); pages 010–070 and 030a pass (036a needs the
+  (`make compat-serve`); pages 010–074 and 030a pass (036a needs the
   POST echo server).  Closed `<details>` are skipped and `<video>` gets a
   placeholder box.  Inline `<svg>` is rendered by `svg_raster.c/h`
   (freestanding, host test `make test-svg`): every path command including
@@ -2953,10 +2983,15 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     margin/padding percentages/`em` resolve against the containing
     width/element font (root for `rem`).  Text
     is Latin-1 only (non-Latin-1 characters become `?`); there is no shaping,
-    bidi, WOFF/unicode-range or full-Unicode fallback.  `@font-face` supports
-    one regular TTF/OTF per family; bold/italic/inherited weights fall back to
-    the installed faces, and the `font` shorthand does not resolve a custom
-    family (use `font-family`).
+    bidi or full-Unicode fallback.  `@font-face` takes TrueType-outline
+    TTF/OTF and WOFF 1.0 (no WOFF2, CFF outlines, `data:` sources or
+    `local()` lookups); variable fonts render their default instance; a
+    missing bold/italic variant uses the nearest loaded face of the family
+    (no synthetic bold/oblique); a family is resolved when its rule is
+    parsed, so an `@font-face` in a later sheet than the rule that names it,
+    or a family named only in a `style` attribute or a per-element
+    `var()` re-expansion, is not loaded; faces are fetched one at a time,
+    and `FontFace`/`document.fonts.add()` faces are not rendered.
     Pages that need multi-row grid templates, `color-mix()` or full
     transforms can still lay out imperfectly.  Remote `<img>` decodes in the
     fetch helper at its CSS/attribute box (the helper request carries
@@ -3046,9 +3081,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     subset and only covers single-codepoint glyphs that fit the 256-point /
     16-contour rasterizer: ZWJ sequences, flags, skin-tone sequences and
     color glyphs fall back to a tofu/`?`.  Small sizes (below ~12 px) are
-    softer than the bitmap font.  The 512 KB arena is shared by the built-in
-    faces (including emoji), up to 11 `@font-face` faces and glyph masks; a
-    very text-heavy page can exhaust it and fall back to re-rasterizing
+    softer than the bitmap font.  The arena (512 KB, 3 MB in the browser) is
+    shared by the built-in faces (including emoji), the page's `@font-face`
+    files and glyph masks; a web font whose file does not fit is skipped and
+    its text uses the built-in faces, and a very text-heavy page can exhaust
+    it and fall back to re-rasterizing
     evicted glyphs.  The browser must detach/re-attach its font arena around
     `heap_reset()`; terminal/editor cell grids stay on the 8×16 bitmap font,
     while ngui text fields use the proportional face.
