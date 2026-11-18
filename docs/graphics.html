@@ -309,7 +309,11 @@
 			counters, so the WM cannot lose one. <code>content_gen</code> comes
 			from a global counter and is unique per window creation, so a new
 			window that reuses a just-closed slot forces the WM to remap its
-			front canvas instead of reusing a stale mapping.
+			front canvas instead of reusing a stale mapping. The ring-3 WM
+			revalidates the generation after <code>u_wm_begin()</code>:
+			the kernel refuses client self-resizes while a frame is active,
+			so a resize between the pre-frame map refresh and the draw can no
+			longer unmap the canvas under the WM.
 		</p>
 		<p>
 			<code>SYS_WIN_CREATE</code> creates a generic canvas window.

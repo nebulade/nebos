@@ -606,7 +606,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   counters, so the WM can never lose one.  `content_gen` comes from a global
   counter and is unique per window creation, so a close followed by a new
   window in the same slot forces a remap instead of reusing a stale front
-  canvas mapping.  Closing a window kills its owner;
+  canvas mapping.  The ring-3 WM refreshes `SYS_WM_INFO`/`SYS_WM_WIN_MAP`
+  before opening a frame and revalidates each content generation again after
+  `u_wm_begin()` (`remap_window_contents()`): a client self-resize between
+  the pre-frame refresh and the frame begin used to unmap the canvas under
+  the draw and kill the WM with a #PF.  Closing a window kills its owner;
   the reaper frees the canvas.  `clock`, `colors`, `settime`,
   `term`, `files` and the other apps are canvas clients.  The old
   `SYS_GFX_BEGIN/PRESENT/END` terminal-takeover service and the kernel
