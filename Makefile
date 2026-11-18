@@ -919,7 +919,10 @@ cmds-lite.pack: $(PACK_DEPS)
 # floppy images use the firmware-less lite pack (rootfs.bin).
 CMDS_GZ     = $(shell command -v libdeflate-gzip >/dev/null 2>&1 && \
 		     echo "libdeflate-gzip -12 -c" || echo "gzip -9 -n -c")
-CMDS_GZ_MAX = 2097152
+# The compressed rootfs cap: PACK_MAX in boot/vesa_stage.S (the legacy stage
+# copies the pack to 0x900000..0xD00000) and the embedded cap in
+# boot/efi/main.c must match.
+CMDS_GZ_MAX = 4194304
 cmds_lite_gz.bin: cmds-lite.pack
 	$(CMDS_GZ) $< > $@
 

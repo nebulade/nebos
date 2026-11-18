@@ -9,7 +9,9 @@ void program_kexec_main(void);
  * fixed region below the VGA window, which forced the low-memory map to move
  * whenever the kernel grew. */
 #define KEXEC_LOAD  0x7E00
-#define KEXEC_MAX   0x400000
+/* Kernel + gzip rootfs (PACK_MAX is 4 MB) or a raw runtime pack, which
+ * ramfs caps at RAMFS_MAX_DECOMPRESSED (8 MB). */
+#define KEXEC_MAX   0x800000
 
 /* Allocate the staging buffer for an image of `size` bytes (contiguous,
  * page-aligned, identity-mapped).  Sets kexec_stage; returns 1 on success. */

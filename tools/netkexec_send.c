@@ -177,7 +177,7 @@ int main(int argc, char **argv)
 	if (pack_path)
 		pdata = read_file(pack_path, &psize);
 	size = ksize + psize;
-	if (size <= 0 || size > 0x400000) {   /* matches kexec.h KEXEC_MAX */
+	if (size <= 0 || size > 0x800000) {   /* matches kexec.h KEXEC_MAX */
 		fprintf(stderr, "netkexec_send: bad total size %ld\n", size);
 		return 1;
 	}

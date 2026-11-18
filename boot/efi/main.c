@@ -698,7 +698,7 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	embed_psize = (UINT32)(pack_image_end - pack_image_start);
 	if (embed_ksize == 0 || embed_ksize > KERNEL_MAX)
 		fail_before(st, "kernel image size invalid");
-	if (embed_psize == 0 || embed_psize > 0x400000u)
+	if (embed_psize == 0 || embed_psize > 0x400000u) /* PACK_MAX */
 		fail_before(st, "rootfs image size invalid");
 	kernel_size = embed_ksize;
 	pack_size = embed_psize;

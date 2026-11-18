@@ -21,7 +21,7 @@
 #include "vfs.h"
 
 #define PAYLOAD_MAGIC 0x504E584B /* "KXNP" little-endian */
-#define PAYLOAD_MAX   0x400000   /* sanity cap, like KEXEC_MAX */
+#define PAYLOAD_MAX   0x800000   /* raw pack; RAMFS_MAX_DECOMPRESSED, KEXEC_MAX */
 
 int payload_pending(void)
 {
