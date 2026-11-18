@@ -90,6 +90,13 @@ void js_browser_tick(void);
 int js_browser_event(unsigned int node, const char *type, int bubbles,
 		     int cancelable);
 
+/* Dispatch a mouse event (mouseover/mouseout/mouseenter/mouseleave/
+ * mousemove) at a node with client coordinates and relatedTarget (a node
+ * index, or -1 for null).  Returns 0 when a handler called
+ * preventDefault(). */
+int js_browser_mouse_event(unsigned int node, const char *type,
+			   int bubbles, int related, int x, int y);
+
 int js_browser_active(void);
 
 #endif

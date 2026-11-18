@@ -599,6 +599,24 @@ static unsigned int store_attr(struct br_doc *d, const char *s,
 	}
 }
 
+/* href is stored even when empty: `<a href="">` is a link to the page
+ * itself (a hand cursor, a click target; scripts usually cancel the
+ * click, like Bootstrap's data-toggle="modal").  Offset 0 would mean "no
+ * href", so an empty value gets its own NUL byte. */
+static unsigned int store_href(struct br_doc *d, const char *s,
+			       unsigned int len)
+{
+	unsigned int off;
+
+	if (len)
+		return store_attr(d, s, len, BR_URL_ATTR_MAX);
+	if (d->attrs_used + 2 >= BR_ATTR_SIZE)
+		return 0;
+	off = d->attrs_used;
+	d->attrs[d->attrs_used++] = '\0';
+	return off;
+}
+
 static const char *attr_ptr(struct br_doc *d, unsigned int off)
 {
 	return off ? d->attrs + off : "";
@@ -1734,7 +1752,7 @@ static void attr_note_known(struct br_doc *d, struct br_node *n,
 		n->style_off = len ? store_attr(d, value, len,
 						       BR_STYLE_ATTR_MAX) : 0;
 	else if (same_string(name, "href"))
-		n->href_off = len ? store_attr(d, value, len, BR_URL_ATTR_MAX) : 0;
+		n->href_off = store_href(d, value, len);
 	else if (same_string(name, "src"))
 		n->src_off = len ? store_attr(d, value, len, BR_URL_ATTR_MAX) : 0;
 	else if (same_string(name, "alt"))
@@ -2310,8 +2328,7 @@ static void parse_attrs(struct br_doc *d, struct br_node *n,
 		}
 		note_attr_flag(n, name);
 		if (str_eq(name, "href"))
-			n->href_off = store_attr(d, s + vstart, vlen,
-						 BR_URL_ATTR_MAX);
+			n->href_off = store_href(d, s + vstart, vlen);
 		else if (str_eq(name, "class"))
 			n->class_off = store_attr(d, s + vstart, vlen,
 						  BR_CLASS_MAX);
@@ -9522,7 +9539,13 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	resolve_size_units(out);
 	if (!cascade_pe && (d->nodes[node].flags & BR_NODE_HIDDEN))
 		out->display = BR_DISPLAY_NONE;
-	if (out->vis_hidden || out->opacity_hidden ||
+	/* Invisible in-flow content is dropped (it would otherwise take
+	 * space this engine cannot hide well).  An absolute/fixed box keeps
+	 * its display: it moves nothing, and scripts measure it while it is
+	 * still transparent (Bootstrap's tooltip is `opacity: 0` until it
+	 * gets `.in`).  The layout lays it out without painting it. */
+	if (((out->vis_hidden || out->opacity_hidden) &&
+	     out->pos != 1 && out->pos != 2) ||
 	    (out->overflow_hidden && out->height_kind == 1 &&
 	     out->height == 0))
 		out->display = BR_DISPLAY_NONE;

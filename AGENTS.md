@@ -138,7 +138,8 @@ make clean
   compat ladder without a display; `--keys 'clo{down}{enter}'` types into
   the headless window (100 ms per key from 300 ms after the first frame;
   `{enter} {esc} {tab} {bs} {del} {up} {down} {left} {right} {ctrl-l}
-  {wait}`, and `{click:X,Y}` for a left click at canvas coordinates).  It needs the multilib `lib32-sdl3`,
+  {wait}`, `{click:X,Y}` for a left click at canvas coordinates and
+  `{move:X,Y}` to only move the pointer, for hover).  It needs the multilib `lib32-sdl3`,
   `lib32-wayland` and `lib32-libxkbcommon`; host sockets replace the NebOS TCP
   stack and the kernel/WM paths are not exercised.
 - QEMU guests default to 1 GB (`QEMU_MEM`), the lowmem size (`MM_MAX_PHYS`
@@ -1995,7 +1996,24 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `offsetWidth`/`clientWidth` of an element without a laid-out box report
   the viewport width (Vue apps measure on mount and picked a phone layout
   for 0), and `window` gets a `resize` event after the first layout of a
-  scripted page and whenever the page width changes.  The logged-in
+  scripted page and whenever the page width changes.  A geometry read
+  after a DOM change (`offsetWidth`, `getBoundingClientRect`, ...) runs a
+  synchronous layout first (`js_force_layout()`: measure + render into the
+  page back buffer, at most 40 ms per 100 ms), like a browser's forced
+  reflow; `documentElement.clientWidth/Height` are the viewport.
+  **Hover**: each frame the element under the pointer (`hover_target()`:
+  the innermost box, or the link/control hit inside it) is compared with
+  the last one, and `page_hover_events()` dispatches `mouseout`/
+  `mouseover` (bubbling, with `relatedTarget`) and `mouseleave`/
+  `mouseenter` on the ancestors left/entered (`js_browser_mouse_event()`),
+  which is what jQuery's `mouseenter` and Bootstrap tooltips listen to;
+  there is no `mousemove`.  An absolute/fixed box with `opacity: 0` or
+  `visibility: hidden` keeps its box (laid out, not painted, not
+  hit-tested) so scripts can measure it; in-flow ones are still dropped.
+  An absolute/fixed box with an auto width and one horizontal offset is
+  shrink-to-fit, absolute/fixed children add nothing to a parent's
+  shrink-to-fit width and do not end a float row, and `<a href="">` is a
+  link to the page itself.  The logged-in
   dashboard (sidebar with expandable groups, header, app grid, hash-routed
   views) was verified in QEMU against a local stand-in that proxies the
   public dashboard assets and mocks `/api/v1` and the OIDC endpoints.  The

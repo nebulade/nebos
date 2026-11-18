@@ -898,6 +898,41 @@ int js_browser_event(unsigned int node, const char *type, int bubbles,
 	return rv;
 }
 
+int js_browser_mouse_event(unsigned int node, const char *type,
+			   int bubbles, int related, int x, int y)
+{
+	int slot, rv;
+
+	if (!J || !D)
+		return 1;
+	for (slot = 0; slot < JS_EVENT_SLOTS; slot++)
+		if (!events[slot].used)
+			break;
+	if (slot == JS_EVENT_SLOTS)
+		return 1;
+	js_setlimit(J, JS_RUN_LIMIT, 0);
+	js_newobject(J);
+	js_pushnumber(J, x); js_setproperty(J, -2, "clientX");
+	js_pushnumber(J, y); js_setproperty(J, -2, "clientY");
+	js_pushnumber(J, x); js_setproperty(J, -2, "pageX");
+	js_pushnumber(J, y); js_setproperty(J, -2, "pageY");
+	js_pushnumber(J, x); js_setproperty(J, -2, "screenX");
+	js_pushnumber(J, y); js_setproperty(J, -2, "screenY");
+	js_pushnumber(J, 0); js_setproperty(J, -2, "button");
+	js_pushnumber(J, 0); js_setproperty(J, -2, "buttons");
+	js_pushnumber(J, 0); js_setproperty(J, -2, "which");
+	if (related >= 0)
+		push_node(J, (unsigned int)related + 1);
+	else
+		js_pushnull(J);
+	js_setproperty(J, -2, "relatedTarget");
+	/* -1: the object on top (index 0 would mean "none supplied"). */
+	rv = dispatch_object(J, node, -1, type, bubbles, 1);
+	js_pop(J, 2);
+	js_runjobs(J);
+	return rv;
+}
+
 static unsigned int node_type_value(unsigned int node)
 {
 	struct br_node *n;
@@ -2366,6 +2401,18 @@ static int node_has(js_State *state, void *p, const char *name)
 	    !strcmp(name, "scrollWidth") || !strcmp(name, "scrollHeight")) {
 		int x = 0, y = 0, w = 0, h = 0;
 
+		/* The root element's client size is the viewport: jQuery's
+		 * $(window).height() reads documentElement.clientHeight, and
+		 * Bootstrap's tooltip clamps itself to that (0 pushed every
+		 * tooltip above the page). */
+		if (n->type == BR_NODE_ELEM && n->tag == BR_TAG_HTML &&
+		    (!strcmp(name, "clientWidth") ||
+		     !strcmp(name, "clientHeight"))) {
+			js_pushnumber(state, !strcmp(name, "clientWidth") ?
+				      (host.width ? (int)host.width : 1024) :
+				      (host.height ? (int)host.height : 768));
+			return 1;
+		}
 		/* Before the first layout an element has no box; a block's
 		 * width is then best guessed as the viewport (Vue apps measure
 		 * offsetWidth on mount and pick a phone layout for 0).  A

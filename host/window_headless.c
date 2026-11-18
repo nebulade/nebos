@@ -109,7 +109,8 @@ void host_headless_pump(unsigned int timeout_ms)
 }
 
 /* --keys `{click:X,Y}`: the pointer moves there and a left press is
- * queued, its release on the next event poll. */
+ * queued, its release on the next event poll; `{move:X,Y}` only moves
+ * it (hover). */
 static int ptr_x, ptr_y;
 static unsigned int ptr_buttons;
 static int click_pending;       /* 1 press queued, 2 release queued */
@@ -176,6 +177,14 @@ int host_headless_key(void)
 	if (!*key_pos || now < key_due)
 		return 0;
 	code = (unsigned char)*key_pos++;
+	if (code == '{' && !strncmp(key_pos, "move:", 5)) {
+		const char *end = strchr(key_pos, '}');
+
+		sscanf(key_pos + 5, "%d,%d", &ptr_x, &ptr_y);
+		key_pos = end ? end + 1 : key_pos + strlen(key_pos);
+		key_due = now + 300;
+		return 0;
+	}
 	if (code == '{' && !strncmp(key_pos, "click:", 6)) {
 		const char *end = strchr(key_pos, '}');
 
