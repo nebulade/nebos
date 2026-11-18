@@ -24,6 +24,13 @@ unsigned int acpi_ioapic_base(unsigned int index);
  * firmware does not provide one (old non-ACPI hardware). */
 unsigned int acpi_rtc_century_reg(void);
 
+/* Put the machine into ACPI S5 (soft off).  Returns 0 when the S5 write was
+ * issued, -1 when the firmware provides no usable S5 path. */
+int acpi_poweroff(void);
+
+/* Write the DSDT (as mapped at boot) to a VFS path, for diagnostics. */
+int acpi_dump_dsdt(const char *path);
+
 void acpi_dump(void);
 
 #endif

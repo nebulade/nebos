@@ -2,6 +2,7 @@
    Commands are spawned as separate processes for preemptive multitasking. */
 
 #include "io.h"
+#include "acpi.h"
 #include "backlight.h"
 #include "power.h"
 #include "bootcon.h"
@@ -16,7 +17,7 @@
 #include "timer.h"
 
 extern void program_reboot_main(void);
-extern void program_poweroff_main(void);
+extern void program_poweroff_main(const char *arg);
 extern void program_display_main(void);
 extern void program_gfxbench_main(void);
 extern void program_serial_loop_main(const char *arg);
@@ -60,6 +61,7 @@ struct kcmd {
 /* The terminal's spawn/path helpers are defined later in this file. */
 
 static int cmd_bootlog(struct term *t, const char *args);
+static int cmd_acpidump(struct term *t, const char *args);
 static int cmd_dbg(struct term *t, const char *args);
 static int cmd_format(struct term *t, const char *args);
 static int cmd_install(struct term *t, const char *args);
@@ -71,7 +73,6 @@ static int cmd_kexec(struct term *t, const char *args);
 static int cmd_keytest(struct term *t, const char *args);
 static int cmd_kill(struct term *t, const char *args);
 static int cmd_backlight(struct term *t, const char *args);
-static int cmd_poweroff(struct term *t, const char *args);
 static int cmd_ps(struct term *t, const char *args);
 static int cmd_renice(struct term *t, const char *args);
 static int cmd_sched(struct term *t, const char *args);
@@ -83,8 +84,9 @@ static int cmd_serial(struct term *t, const char *args);
 static const struct kcmd cmds[] = {
 	{ "help",       "help",                          CK_CUSTOM, CMD_BUILTIN, 0, 0, 0, cmd_help },
 	{ "bootlog",    "bootlog",                       CK_CUSTOM, CMD_BUILTIN, 0, 0, 0, cmd_bootlog },
+	{ "acpidump",   "acpidump",                      CK_CUSTOM, 0, 0, 0, 0, cmd_acpidump },
 	{ "reboot",     "reboot",                        CK_CUSTOM, 0, 0, 0, 0, cmd_reboot },
-	{ "poweroff",   "poweroff",                      CK_CUSTOM, 0, 0, 0, 0, cmd_poweroff },
+	{ "poweroff",   "poweroff",                      CK_SPAWN_ARG, 0, 0, program_poweroff_main, 0, 0 },
 	{ "display",    "display",                       CK_SPAWN, 0, program_display_main, 0, 0, 0 },
 	{ "gfxbench",   "gfxbench",                      CK_SPAWN, 0, program_gfxbench_main, 0, 0, 0 },
 	{ "backlight",  "backlight [0-100|up|down]",     CK_CUSTOM, 0, 0, 0, 0, cmd_backlight },
@@ -155,6 +157,18 @@ static void help_print(void)
 /* ---- Command handlers that run inline in the terminal ---- */
 
 
+
+/* Save the mapped DSDT to /share for offline analysis (acpidump). */
+static int cmd_acpidump(struct term *t, const char *args)
+{
+	(void)t;
+	(void)args;
+	if (acpi_dump_dsdt("/share/DSDT.BIN") == 0)
+		io_putstr("acpi: saved /share/DSDT.BIN\n");
+	else
+		io_putstr("acpi: dump failed\n");
+	return 0;
+}
 
 /* Dump the whole boot console text captured by bootcon_puts().  The ring-3
  * terminal keeps scrollback, so no paging is needed; sleep briefly every
@@ -316,14 +330,6 @@ static int cmd_kill(struct term *t, const char *args)
 		io_putstr("kill: no such process\n");
 	else
 		io_putstr("killed\n");
-	return 0;
-}
-
-static int cmd_poweroff(struct term *t, const char *args)
-{
-	(void)t;
-	(void)args;
-	program_poweroff_main();
 	return 0;
 }
 

@@ -216,6 +216,8 @@ static int sm_power_open;
 static int sm_start_hot;
 static int sm_hot;              /* hovered app index, -1 = none */
 static int sm_power_hot;        /* 0 none, 1 Power, 2 Reboot, 3 Power off */
+static int poweroff_pid;        /* the kcmd spawned by Power off */
+static unsigned int poweroff_deadline;
 
 static void sm_layout_get(struct sm_layout *l);
 static void sm_draw(void);
@@ -2454,9 +2456,16 @@ static void handle_mouse(struct wm_status *st)
 				if (u_spawn_kcmd("reboot", "", 0) < 0)
 					bar_notice("reboot failed");
 			} else if (hit == SM_HIT_POWEROFF) {
+				int pid;
+
 				sm_close();
-				if (u_spawn_kcmd("poweroff", "", 0) < 0)
+				pid = u_spawn_kcmd("poweroff", "", 0);
+				if (pid < 0) {
 					bar_notice("poweroff failed");
+				} else {
+					poweroff_pid = pid;
+					poweroff_deadline = u_ticks_ms() + 6000;
+				}
 			} else if (hit >= 0) {
 				sm_launch(hit);
 			} else if (hit != SM_HIT_MENU) {
@@ -2702,6 +2711,13 @@ void _start(const char *arg)
 
 		if (u_wm_poll(&st) != 0)
 			u_exit(1);
+		/* A poweroff that could not cut the power returns instead of
+		 * halting; tell the user rather than leaving a dead menu. */
+		if (poweroff_pid > 0 &&
+		    (int)(u_ticks_ms() - poweroff_deadline) >= 0) {
+			bar_notice("poweroff failed");
+			poweroff_pid = 0;
+		}
 		if (st.wallpaper_seq != wall_seq_seen) {
 			wall_seq_seen = st.wallpaper_seq;
 			wall_load();

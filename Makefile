@@ -129,6 +129,10 @@ KERNEL_OS = terminal disk fat nvidia nv50 uhci ohci ehci xhci asix rndis \
 	peek ne2000 r8168 blkdev fatdetect fatformat format install usbmsc dbg vfs
 $(addprefix $(B)/kernel/,$(addsuffix .o,$(KERNEL_OS))): OPT = -Os
 $(B)/kernel/e1000e.o: OPT = -Oz
+# The ACPI table/S5 parser and the poweroff path are cold boot/shutdown code
+# and the kernel is close to the low-memory wall; squeeze them hard.
+$(B)/kernel/acpi.o: OPT = -Oz
+$(B)/kernel/poweroff.o: OPT = -Oz
 
 # The AP trampoline is linked at 0x6000 and embedded as a binary blob; ld
 # names its symbols after the input path, so run it inside the build dir

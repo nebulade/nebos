@@ -355,7 +355,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   and the shadow flush) or the BKL is held; voluntary blocks/yields go through
   the `int 0x81` gate.
 - **SMP / ACPI**: `acpi.c/h` (RSDP → RSDT/XSDT → MADT; CPU/LAPIC and IOAPIC
-  base lists; 4 MB table page mapping; malformed tables are ignored),
+  base lists; 4 MB table page mapping; the FADT PM1 control blocks, flags and
+  the DSDT (or SSDT) `\_S5` sleep types; malformed tables are ignored),
   `ioapic.c/h` (masks the normal IOAPIC redirection entries after ACPI init so
   the 8259/LINT0 path is deterministic; ExtINT entries are preserved),
   `lapic.c/h`
@@ -375,6 +376,21 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   into `struct process.fpu` and FRSTORs the incoming one (FNINIT for a
   process that never ran); the kernel uses no x87, and its SSE helpers
   touch only XMM registers, which ring 3 (`-mno-sse`) never uses.
+  `acpi_poweroff()` enables ACPI through the FADT SMI command (or the
+  conventional `0xB2`/`0xF1` pair) when `SCI_EN` is clear, then sets
+  `SLP_TYP` and `SLP_EN` in PM1a/PM1b with a read-modify-write that keeps
+  `SCI_EN` set (the type first, `SLP_EN` in a second write).  The values
+  come from the FADT and the decoded `\_S5` package.  Intel-style
+  southbridges also clear `SMI_EN.SLP_SMI_EN` (bit 4 at PMBASE+0x30) so
+  the sleep write is not turned into an SMI.  NVIDIA nForce/MCP boards (the
+  ION) run S5 through the firmware SMM instead: the same path writes the
+  sleep state into the BIOS NVS (ASSB=5, AOTB/OSTP for Linux, AAXB=0) and
+  arms PS1S/PS1E in the SMI block, matching the DSDT's `_PTS(5)`.  So
+  `poweroff` performs a real ACPI S5 shutdown on BIOS and UEFI boots alike
+  (both hand the kernel the same ACPI tables); the Bochs/QEMU ports are
+  only the emulator fallback.  If no path works the command returns instead
+  of halting: the WM shows `poweroff failed` and the FADT/S5/`SCI_EN` state
+  is in the netlog.
 - **Memory**: `phys.h` — `MM_MAX_PHYS` (1 GB, the lowmem/identity-map
   ceiling, also used by the UEFI loader for the pack buffer), `MM_KMAP_VA`
   (`0x4FC00000`) and `MM_HIGH_LIMIT` (4 GB).  Lowmem ends where ring-3 space
@@ -2341,7 +2357,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
 ## Shell commands
 
 `cd [path]`, `ls [path]`, `cat <path>`, `save <path> <text>`, `rm <path>`,
-`mkdir <path>`, `rmdir <path>`, `hello`, `reboot`, `poweroff`,
+`mkdir <path>`, `rmdir <path>`, `hello`, `acpidump` (writes the mapped
+DSDT to `/share/DSDT.BIN`), `reboot`, `poweroff`,
 `display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb`, `touchpad [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional]`, `lspci [id]`, `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `bootscan` (the live boot storage-scan window), `sched`, `format [-y] <device> [size]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
 `ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `spin [ms]`, `membench` (ring-3 speed check: TSC, ALU, heap/BSS memcpy, syscall rates), `backlight [0-100|up|down]` (also `probe`), `keytest` (raw scancode tap), `help`, `clear`, `serial test`, `kexec`, `dbg`, `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), `browser [url|file]` (disk app launcher), and `chat [config-path]` (Cloudron Chat client).
 
@@ -3209,8 +3226,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     OVMF delivers the ISA IRQs through the 8259 path; the kernel nevertheless
     masks the IOAPIC's normal redirection entries after ACPI init, so
     firmware-left vectors cannot collide with the PIC or LAPIC timer.
-    UEFI runtime services are not used, so
-    `reboot`/`poweroff` still use the legacy ports.  The image is 17 MB: the
+    UEFI runtime services are not used: `reboot` still pulses the keyboard
+    controller and `poweroff` uses ACPI S5 (the FADT PM1a/PM1b control blocks
+    and the DSDT `\_S5` sleep type, enabling ACPI through the SMI command
+    when `SCI_EN` is clear) on both BIOS and UEFI boots, with the
+    Bochs/QEMU ports as an emulator fallback.  The image is 17 MB: the
     9 MB kernel + rootfs disk and the 8 MB ESP.  Maxwell GPUs such as the
     GTX 960 use the firmware VBE/GOP framebuffer only; there is no native
     NVIDIA driver, and `nv50_probe()` is gated to the ION/nv50 chipsets.

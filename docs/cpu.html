@@ -157,6 +157,31 @@
 			the intended century. Boards without ACPI get no century write and
 			keep the 1970–2069 read window.
 		</p>
+		<p>
+			It also caches the FADT power-management blocks and scans the DSDT
+			(or an SSDT) for <code>\_S5</code>. The <code>poweroff</code> command
+			read-modify-writes the sleep type into PM1a/PM1b, keeping the existing
+			<code>SCI_EN</code> bit set — writing only the sleep bits clears it,
+			and some real chipsets then ignore the request. It writes
+			<code>SLP_TYP</code> first and <code>SLP_EN</code> in a second write.
+			Intel-style southbridges clear <code>SMI_EN.SLP_SMI_EN</code> (bit 4
+			at <code>PMBASE+0x30</code>): while that bit is set the chipset turns
+			the <code>SLP_EN</code> write into an SMI instead of a power
+			transition. NVIDIA nForce/MCP boards (the ION) run S5 through the
+			firmware SMM instead: the kernel writes the sleep state into the
+			BIOS NVS (<code>ASSB=5</code>, Linux <code>AOTB</code>/<code>OSTP</code>,
+			<code>AAXB=0</code>) and arms <code>PS1S</code>/<code>PS1E</code> in
+			the SMI block, matching the DSDT's <code>_PTS(5)</code>, before the
+			<code>SLP_EN</code> write. If <code>SCI_EN</code> is clear it first
+			enables ACPI mode through the FADT SMI command (or the conventional
+			<code>0xB2</code>/<code>0xF1</code> pair). BIOS and UEFI boots share
+			this path because both hand the kernel the same ACPI tables; only the
+			RSDP discovery differs (EBDA scan versus the loader's boot info).
+			Emulators whose tables do not decode <code>\_S5</code> fall back to
+			the Bochs/QEMU shutdown ports. A failed poweroff returns to the
+			desktop instead of halting, and the boot/poweroff log carries the
+			PM1, <code>\_S5</code> and <code>SCI_EN</code> state.
+		</p>
 		<ol>
 			<li>Copy the AP trampoline to <code>0x6000</code> (SIPI vector <code>0x06</code>).</li>
 			<li>Allocate an AP idle PCB and kernel stack via <code>process_init_ap()</code>.</li>
@@ -379,7 +404,8 @@
 			<li><code>kernel/process.c</code>, <code>kernel/process.h</code> — PCBs and lifecycle</li>
 			<li><code>kernel/switch.S</code> — context switch</li>
 			<li><code>kernel/tss.c</code>, <code>kernel/tss.h</code> — per-CPU TSS</li>
-			<li><code>kernel/acpi.c</code>, <code>kernel/ioapic.c</code>, <code>kernel/lapic.c</code>, <code>kernel/smp.c</code> — SMP and IOAPIC masking</li>
+			<li><code>kernel/acpi.c</code>, <code>kernel/ioapic.c</code>, <code>kernel/lapic.c</code>, <code>kernel/smp.c</code> — SMP, IOAPIC masking and the FADT S5 shutdown data</li>
+			<li><code>kernel/poweroff.c</code> — ACPI S5 poweroff with the emulator port fallback</li>
 			<li><code>kernel/ap_tramp.S</code> — AP startup blob</li>
 			<li><code>kernel/timer.S</code>, <code>kernel/idle.c</code>, <code>kernel/power.c</code></li>
 			<li><code>kernel/thermal.c</code> — Intel DTS and AMD D18F3xA4 sampling</li>
