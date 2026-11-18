@@ -475,7 +475,8 @@ static void handle_pointer(void)
 	struct win_pointer p;
 
 	while (u_win_event(&e) == 1) {
-		if (e.type == WIN_EV_POINTER_DOWN) {
+		if (e.type == WIN_EV_POINTER_DOWN &&
+		    ((e.button ? e.button : e.buttons) & 1)) {
 			if (e.x >= (int)(wi.width - SB_W) && e.y >= 0 &&
 			    e.y < (int)wi.height) {
 				unsigned int track_h, thumb_h, thumb_y;

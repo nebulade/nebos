@@ -162,11 +162,17 @@ struct ngui {
 	/* Scroll accumulated since the previous frame, in pixels. */
 	int scroll_x, scroll_y;
 
-	/* Press/release edges collected by ngui_begin(). */
+	/* Press/release edges collected by ngui_begin().  `pressed` and
+	 * `released` are the left button; the right-button edges let an app
+	 * open a context menu without taking the normal click path. */
 	unsigned int pressed;
 	unsigned int released;
+	unsigned int right_pressed;
+	unsigned int right_released;
 	int press_x, press_y;
 	int release_x, release_y;
+	int right_press_x, right_press_y;
+	int right_release_x, right_release_y;
 	int clicked;
 	int focus_claimed;
 

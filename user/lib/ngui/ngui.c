@@ -210,6 +210,7 @@ int ngui_begin(struct ngui *ui)
 
 	ui->dirty = 0;
 	ui->pressed = ui->released = 0;
+	ui->right_pressed = ui->right_released = 0;
 	ui->clicked = 0;
 	ui->focus_claimed = 0;
 	ui->hot = 0;
@@ -256,14 +257,33 @@ int ngui_begin(struct ngui *ui)
 		if (r != 1)
 			break;
 		if (ev.type == WIN_EV_POINTER_DOWN) {
-			ui->pressed |= 1;
-			ui->press_x = ev.x;
-			ui->press_y = ev.y;
-			ui->clicked = 1;
+			unsigned int b = ev.button ? ev.button : ev.buttons;
+
+			if (b & 1) {
+				ui->pressed |= 1;
+				ui->press_x = ev.x;
+				ui->press_y = ev.y;
+				ui->clicked = 1;
+			}
+			if (b & 2) {
+				ui->right_pressed |= 1;
+				ui->right_press_x = ev.x;
+				ui->right_press_y = ev.y;
+			}
 		} else if (ev.type == WIN_EV_POINTER_UP) {
-			ui->released |= 1;
-			ui->release_x = ev.x;
-			ui->release_y = ev.y;
+			unsigned int b = ev.button ? ev.button :
+				(~ev.buttons & 3);
+
+			if (b & 1) {
+				ui->released |= 1;
+				ui->release_x = ev.x;
+				ui->release_y = ev.y;
+			}
+			if (b & 2) {
+				ui->right_released |= 1;
+				ui->right_release_x = ev.x;
+				ui->right_release_y = ev.y;
+			}
 		}
 	}
 
@@ -323,7 +343,8 @@ int ngui_begin(struct ngui *ui)
 	ui->last_inside = ui->inside;
 	ui->last_focused = ui->focused;
 
-	if (ui->pressed || ui->released)
+	if (ui->pressed || ui->released || ui->right_pressed ||
+	    ui->right_released)
 		want = 1;
 	if (want)
 		ui->motion_pending = 0;

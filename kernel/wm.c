@@ -978,7 +978,8 @@ int wm_server_close(unsigned int index)
 }
 
 static void wm_queue_ptr_event(struct window *w, unsigned int type,
-			       int x, int y, unsigned int buttons)
+			       int x, int y, unsigned int buttons,
+			       unsigned int button)
 {
 	unsigned int next = (w->ptr_head + 1) % 8;
 
@@ -988,6 +989,7 @@ static void wm_queue_ptr_event(struct window *w, unsigned int type,
 	w->ptr_events[w->ptr_head].x = x;
 	w->ptr_events[w->ptr_head].y = y;
 	w->ptr_events[w->ptr_head].buttons = buttons;
+	w->ptr_events[w->ptr_head].button = button;
 	w->ptr_head = next;
 	/* Wake a window blocked in SYS_WIN_KEY_WAIT so a click (e.g. on the
 	 * terminal's scrollbar) is handled now, not on the next poll timeout. */
@@ -1008,26 +1010,36 @@ static void wm_route_pointer(unsigned int mx, unsigned int my,
 		return;
 	}
 
-	if (press & 1) {
-		int edges = 0;
-		int idx = wm_resize_target((int)mx, (int)my, &edges);
+	if (press & 3) {
+		int idx = wm_ptr_capture;
 
-		if (idx >= 0 && !edges) {
+		if (idx < 0) {
+			int edges = 0;
+
+			idx = wm_resize_target((int)mx, (int)my, &edges);
+			if (edges)
+				idx = -1;
+		}
+		if (idx >= 0 && idx < (int)MAX_WINDOWS) {
 			struct window *w = &windows[idx];
 			int cx = (int)mx - win_content_x(w);
 			int cy = (int)my - win_content_y(w);
 
-			if (w->canvas_window && cx >= 0 && cy >= 0 &&
-			    cx < (int)w->canvas.w && cy < (int)w->canvas.h &&
-			    (w->popover ||
-			     !win_in_resize_border(w, mx, my))) {
+			/* A second button pressed after a capture may leave the
+			 * content, but still belongs to the window that owns the
+			 * pointer. */
+			if (w->used && w->canvas_window &&
+			    (wm_ptr_capture == idx ||
+			     (cx >= 0 && cy >= 0 && cx < (int)w->canvas.w &&
+			      cy < (int)w->canvas.h &&
+			      (w->popover || !win_in_resize_border(w, mx, my))))) {
 				wm_queue_ptr_event(w, WIN_EV_POINTER_DOWN,
-						   cx, cy, buttons);
+						   cx, cy, buttons, press & 3);
 				wm_ptr_capture = idx;
 			}
 		}
 	}
-	if ((release & 1) && wm_ptr_capture >= 0) {
+	if ((release & 3) && wm_ptr_capture >= 0) {
 		struct window *w = &windows[wm_ptr_capture];
 
 		if (w->used && w->canvas_window) {
@@ -1035,9 +1047,10 @@ static void wm_route_pointer(unsigned int mx, unsigned int my,
 			int cy = (int)my - win_content_y(w);
 
 			wm_queue_ptr_event(w, WIN_EV_POINTER_UP,
-					   cx, cy, buttons);
+					   cx, cy, buttons, release & 3);
 		}
-		wm_ptr_capture = -1;
+		if (!(buttons & 3))
+			wm_ptr_capture = -1;
 	}
 	wm_ptr_buttons = buttons;
 }

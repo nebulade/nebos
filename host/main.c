@@ -6,7 +6,8 @@
  * --keys types into a headless window, one key every 100 ms from 300 ms
  * after the first frame: plain characters, plus {enter} {esc} {tab} {bs}
  * {del} {up} {down} {left} {right} {ctrl-l}, {wait} (a 1 s pause) and
- * {click:X,Y} (a left click at canvas coordinates X,Y) and {move:X,Y}
+ * {click:X,Y} (a left click at canvas coordinates X,Y),
+ * {rclick:X,Y} (a right click) and {move:X,Y}
  * (move the pointer there without a click, for hover).
  */
 #include <signal.h>

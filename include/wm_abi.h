@@ -155,6 +155,7 @@ struct win_event {
 	unsigned int type;         /* WIN_EV_POINTER_* */
 	int x, y;                  /* content-relative */
 	unsigned int buttons;      /* buttons after the event */
+	unsigned int button;       /* button that changed: bit0 left, bit1 right */
 };
 
 #endif

@@ -55,7 +55,7 @@ static int pop_key(void)
 	return k;
 }
 
-static void push_event(unsigned int type, int x, int y)
+static void push_event(unsigned int type, int x, int y, unsigned int button)
 {
 	unsigned int next = (ev_head + 1) % EVQ_MAX;
 	struct win_event *ev;
@@ -67,6 +67,7 @@ static void push_event(unsigned int type, int x, int y)
 	ev->x = x;
 	ev->y = y;
 	ev->buttons = mouse_buttons;
+	ev->button = button;
 	ev_head = next;
 }
 
@@ -238,7 +239,7 @@ static void handle_event(SDL_Event *e)
 				mouse_buttons &= ~bit;
 			push_event(e->type == SDL_EVENT_MOUSE_BUTTON_DOWN ?
 				   WIN_EV_POINTER_DOWN : WIN_EV_POINTER_UP,
-				   mouse_x, mouse_y);
+				   mouse_x, mouse_y, bit);
 		}
 		break;
 	}

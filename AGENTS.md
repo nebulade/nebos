@@ -616,8 +616,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `SYS_GFX_BEGIN/PRESENT/END` terminal-takeover service and the kernel
   text-canvas renderer are removed.  Pointer input: `SYS_WIN_POINTER` reports
   the content-relative position, buttons and focus, and `SYS_WIN_EVENT` queues
-  press/release edges with a capture window, so a click that starts in a
-  window still gets its release after the pointer leaves.  The userland
+  left and right press/release edges with a capture window (its `button` field
+  says which button changed), so a click that starts in a window still gets
+  its release after the pointer leaves.  `ngui` exposes `right_pressed`/
+  `right_released` beside the left `pressed`/`released` edges, which widgets
+  do not consume; the browser uses them for its page context menu.  The userland
   `ngui.c/h` immediate-mode toolkit builds on those: clipped RGB565
   primitives, buttons, text input, the Adwaita symbolic icons and scrolling panes
   (`ngui_scroll`: an overlay scrollbar that is hidden while the pointer is
@@ -1245,8 +1248,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   ngui) uses the same ids for the bar's network and battery icons.
   `tools/mkicons.c` rasterizes
   each SVG with the browser's `svg_raster.c` into a 16x16 8-bit coverage
-  mask and writes one `NBICO1` bundle (16-byte header + masks, 24 icons,
-  ~6.2 KB, ~1.3 KB gzip) packed as `icons/adwaita16.icn` in **both** packs.
+  mask and writes one `NBICO1` bundle (16-byte header + masks, 25 icons,
+  ~6.3 KB, ~1.4 KB gzip) packed as `icons/adwaita16.icn` in **both** packs.
   Its XML reader handles only what symbolic icons use (`<svg viewBox>`,
   `<g>`, `<path>`, `<rect>`, `<circle>`, `<ellipse>`,
   fill/fill-rule/opacity) and
@@ -1788,6 +1791,29 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   Up/Down preview a row in the bar, Delete forgets the highlighted row,
   Esc closes the list (and drops the completion), a click opens a row.
   The in-session back/forward stack (`history[]`, 16 entries) is separate.
+  **Downloads**: right-clicking the page opens an in-window context menu
+  (`ngui.right_pressed`): over an `<img>` or a CSS `background-image` it
+  offers *Save image*, over a link *Save link*, and anywhere *Save page*
+  (not for `about:` URLs).  `dl_queue()` puts one job in a 24-entry static
+  list; a dedicated fifth `curl __serve` helper outside `fetch_workers`
+  fetches it, so a navigation that cancels the page's image workers does not
+  cancel the download.  The request line is `<seq> <cap> DL <url>`; the
+  helper skips gzip, reads the body in 16 KB slices and writes
+  `/share/bf...prog` (`seq`, bytes received, Content-Length or 0) at most
+  every 100 ms.  When `/data` is mounted the browser copies the body to
+  `/data/DOWNLOAD`, else `/share/DOWNLOAD`, with a FAT-safe 8.3 name from
+  the URL basename (MIME-type extension when there is none, `~N` collision
+  suffixes), then drops the helper files.  The body cap is the helper's
+  4 MB.  The toolbar's download button opens a panel with the newest twelve
+  jobs: live percentage/progress bar for the active one, size for a finished
+  file, error text for a failure, and a *Clear* action for completed
+  entries.  The icon carries a progress bar while a job runs and an accent
+  dot for unseen completions.  The list is `/share/bdownloads` plus
+  `/data/BDOWN.DAT` (8.3, plaintext `NBDL1\n` then
+  `state\nsize\nname\npath\n`), so history survives a reload/reboot; the
+  panel reads `/share` first, else `/data`.  One download runs at a time
+  (the extra helper keeps the page pool intact) and it continues while the
+  page scrolls, a new page loads or the window loses focus.
   Images are prefetched up to four at a time and only when their measured
   position is within the viewport plus 160 px; deferred images are loaded as
   the page scrolls.  Network work runs in up to `FETCH_WORKERS` (four)
@@ -2875,9 +2901,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    with `--gc-sections`; the current full pack with the UI fonts, both
    WiFi firmwares (7265D 1,036,312 bytes, ~442 KiB gzip; 6000 454,608 bytes,
    ~204 KiB gzip), the RTL8821A firmware and tables (31,898 + 11,668
-   bytes) and `install/kernel.bin` is ~1.98 MiB gzip (~20 KB under the
-   cap), inflating to ~4.1 MB, which adds about
-   half a second to the boot; the floppy lite pack is ~638 KiB gzip and
+   bytes) and `install/kernel.bin` is ~2.00 MiB gzip (~3 KB under the
+   cap), inflating to ~4.13 MB, which adds about
+   half a second to the boot; the floppy lite pack is ~641 KiB gzip and
    deliberately omits the firmware, `install/kernel.bin` and the browser
    (`BROWSER` on `root.img` is the floppy copy).  `libdeflate-gzip -12` is still preferred.  Over
    115200 serial a raw `cmds-dev` pack (4.1 MiB) now takes about four
@@ -3103,6 +3129,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     normal browser's.  `@layer` ranks nested layers flat by first
     appearance (a parent layer's own rules lose to its sublayers, the spec
     says the reverse).
+    Downloads are capped at the helper's 4 MB, run one at a time, cannot be
+    cancelled or retried from the panel, use 8.3 names on both `/data` and
+    `/share`, skip `data:`/`mailto:`/`javascript:` targets, and the panel
+    shows only the newest twelve of 24 entries.  The history file is
+    last-writer-wins between browser windows.
     TLS is phase A (no certificate verification); `https` is shown as
     unverified.  The disk app
     is loaded from FAT at spawn time, so a cold floppy start takes a few

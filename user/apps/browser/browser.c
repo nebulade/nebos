@@ -93,7 +93,8 @@ enum {
 	ID_BACK,
 	ID_FORWARD,
 	ID_RELOAD,
-	ID_HOME
+	ID_HOME,
+	ID_DOWNLOADS
 };
 
 #define ACT_NAV      (1u << 0)
@@ -105,6 +106,59 @@ enum {
 
 #define ACT_WAIT_NAV (ACT_NAV | ACT_BACK | ACT_FORWARD | ACT_RELOAD | \
 		      ACT_HOME | ACT_CLOSE)
+
+/* ---- downloads --------------------------------------------------------
+ * A context-menu download is one entry in dl_tab; one curl __serve helper
+ * fetches at a time so the page's own workers keep their slots.  The body
+ * lands in /share/bf..., then the browser copies it to /data/DOWNLOAD (or
+ * /share/DOWNLOAD without an installed disk).  The list doubles as the
+ * toolbar panel's history and is persisted best-effort next to the other
+ * browser state. */
+#define DL_MAX          24
+#define DL_URL_MAX      1024
+#define DL_NAME_MAX     32
+#define DL_PATH_MAX     64
+#define DL_ERR_MAX      64
+#define DL_FILE_MAX     (4u * 1024u * 1024u)   /* the helper's FETCH_MAX */
+#define DL_PANEL_W      380
+#define DL_ROW_H        38
+#define DL_PANEL_ROWS   12
+#define DL_DIR_DATA     "/data/DOWNLOAD"
+#define DL_DIR_SHARE    "/share/DOWNLOAD"
+#define DL_SHARE_LIST   "/share/bdownloads"
+#define DL_DATA_LIST    "/data/BDOWN.DAT"
+
+enum { DL_QUEUED, DL_RUNNING, DL_SAVING, DL_DONE, DL_FAILED };
+
+struct dl_ent {
+	unsigned char used;
+	unsigned char state;
+	char err[DL_ERR_MAX];
+	char name[DL_NAME_MAX];
+	char path[DL_PATH_MAX];
+	char url[DL_URL_MAX];
+	unsigned int got, total, size, stamp;
+};
+
+static struct dl_ent dl_tab[DL_MAX];
+static int dl_active = -1;
+static unsigned int dl_stamp = 1;
+static int dl_unseen;
+static int dl_panel_open;
+static struct ngui_rect dl_button_rect, dl_panel_rect, dl_clear_rect;
+static int dl_panel_rows;
+
+/* Context menu opened by a right click on the page. */
+#define CTX_MAX     3
+#define CTX_ROW_H   28
+#define CTX_LABEL_MAX 28
+static int ctx_open;
+static int ctx_x, ctx_y, ctx_w, ctx_h, ctx_n;
+static unsigned int ctx_action[CTX_MAX];
+static char ctx_label[CTX_MAX][CTX_LABEL_MAX];
+static char ctx_url[CTX_MAX][DL_URL_MAX];
+
+enum { CTX_SAVE_IMAGE, CTX_SAVE_LINK, CTX_SAVE_PAGE };
 
 struct br_image {
 	int state;                  /* 0 empty, 1 ready */
@@ -1376,8 +1430,8 @@ static int fetch_worker_submit_req(struct fetch_worker *w, const char *url,
 				   const char *ctype, const char *post,
 				   unsigned int post_len, unsigned int node,
 				   int bg, unsigned int dec_w,
-				   unsigned int dec_h, char *err,
-				   unsigned int errcap);
+				   unsigned int dec_h, int download,
+				   char *err, unsigned int errcap);
 static int script_cache_has(const char *url);
 static void script_cache_put(const char *url, const unsigned char *data,
 			     unsigned int len);
@@ -1387,6 +1441,8 @@ static int fetch_worker_poll(struct fetch_worker *w, char *err,
 static void fetch_workers_cancel_busy(void);
 static void worker_wait_ui(void);
 static int fetch_worker_status(const struct fetch_worker *w);
+static void dl_poll(void);
+static void dl_load(void);
 
 /* Nonzero while JavaScript is suspended in a synchronous fetch()/XHR or a
  * module load: the wait must not pump input, or a click would dispatch DOM
@@ -3260,6 +3316,7 @@ struct fetch_worker {
 	char done[FETCH_PATH_MAX];
 	char post[FETCH_PATH_MAX];
 	char px[FETCH_PATH_MAX];
+	char prog[FETCH_PATH_MAX];
 	/* Optional preload job attached to this worker. */
 	unsigned int node;
 	int bg;
@@ -3268,6 +3325,9 @@ struct fetch_worker {
 };
 
 static struct fetch_worker fetch_workers[FETCH_WORKERS];
+/* One extra helper, outside the page pool, so a download survives a
+ * navigation that kills the image jobs. */
+static struct fetch_worker dl_worker;
 static int fetch_tty = -2;
 static void fetch_tty_drain(void);
 static unsigned int fetch_session;
@@ -3313,6 +3373,7 @@ static void worker_wait_ui(void)
 {
 	unsigned int action = 0;
 
+	dl_poll();
 	if (!ngui_begin(&ui))
 		return;
 	draw(&action);
@@ -3365,7 +3426,24 @@ static void fetch_pool_init(void)
 		fetch_path(w->done, sizeof(w->done), "done", fetch_session, i);
 		fetch_path(w->post, sizeof(w->post), "post", fetch_session, i);
 		fetch_path(w->px, sizeof(w->px), "px", fetch_session, i);
+		fetch_path(w->prog, sizeof(w->prog), "prog", fetch_session, i);
 	}
+	dl_worker.pid = -1;
+	dl_worker.slot = FETCH_WORKERS;
+	fetch_path(dl_worker.req, sizeof(dl_worker.req), "req",
+		   fetch_session, FETCH_WORKERS);
+	fetch_path(dl_worker.body, sizeof(dl_worker.body), "body",
+		   fetch_session, FETCH_WORKERS);
+	fetch_path(dl_worker.meta, sizeof(dl_worker.meta), "meta",
+		   fetch_session, FETCH_WORKERS);
+	fetch_path(dl_worker.done, sizeof(dl_worker.done), "done",
+		   fetch_session, FETCH_WORKERS);
+	fetch_path(dl_worker.post, sizeof(dl_worker.post), "post",
+		   fetch_session, FETCH_WORKERS);
+	fetch_path(dl_worker.px, sizeof(dl_worker.px), "px",
+		   fetch_session, FETCH_WORKERS);
+	fetch_path(dl_worker.prog, sizeof(dl_worker.prog), "prog",
+		   fetch_session, FETCH_WORKERS);
 }
 
 static void fetch_worker_stop(struct fetch_worker *w)
@@ -3397,6 +3475,7 @@ static void fetch_worker_stop(struct fetch_worker *w)
 		u_syscall1(SYS_UNLINK, (int)w->body);
 		u_syscall1(SYS_UNLINK, (int)w->post);
 		u_syscall1(SYS_UNLINK, (int)w->req);
+		u_syscall1(SYS_UNLINK, (int)w->prog);
 	}
 }
 
@@ -3543,8 +3622,8 @@ static int fetch_worker_submit_req(struct fetch_worker *w, const char *url,
 				   const char *ctype, const char *post,
 				   unsigned int post_len, unsigned int node,
 				   int bg, unsigned int dec_w,
-				   unsigned int dec_h, char *err,
-				   unsigned int errcap);
+				   unsigned int dec_h, int download,
+				   char *err, unsigned int errcap);
 
 static int fetch_worker_submit(struct fetch_worker *w, const char *url,
 			       unsigned int cap, const char *post,
@@ -3556,9 +3635,9 @@ static int fetch_worker_submit(struct fetch_worker *w, const char *url,
 	if (post && !post_len)
 		return fetch_worker_submit_req(w, url, cap, "POST",
 			"application/x-www-form-urlencoded", post, 0, node,
-			bg, 0, 0, err, errcap);
+			bg, 0, 0, 0, err, errcap);
 	return fetch_worker_submit_req(w, url, cap, 0, 0, post, post_len,
-				       node, bg, 0, 0, err, errcap);
+				       node, bg, 0, 0, 0, err, errcap);
 }
 
 /* Image job: ask the helper to decode at these display bounds as well. */
@@ -3569,7 +3648,7 @@ static int fetch_worker_submit_image(struct fetch_worker *w, const char *url,
 				     unsigned int errcap)
 {
 	return fetch_worker_submit_req(w, url, cap, 0, 0, 0, 0, node, bg,
-				       dec_w, dec_h, err, errcap);
+				       dec_w, dec_h, 0, err, errcap);
 }
 
 /* `method` NULL keeps the classic GET / form-POST request line; otherwise
@@ -3579,8 +3658,8 @@ static int fetch_worker_submit_req(struct fetch_worker *w, const char *url,
 				   const char *ctype, const char *post,
 				   unsigned int post_len, unsigned int node,
 				   int bg, unsigned int dec_w,
-				   unsigned int dec_h, char *err,
-				   unsigned int errcap)
+				   unsigned int dec_h, int download,
+				   char *err, unsigned int errcap)
 {
 	static char req[BR_URL_MAX + 256];
 	unsigned int n = 0;
@@ -3632,6 +3711,8 @@ static int fetch_worker_submit_req(struct fetch_worker *w, const char *url,
 		s_append_dec(req, &n, post_len, sizeof(req));
 		s_append(req, &n, " ", sizeof(req));
 	}
+	if (download)
+		s_append(req, &n, "DL ", sizeof(req));
 	s_append(req, &n, url, sizeof(req));
 	s_append(req, &n, "\n", sizeof(req));
 
@@ -3813,6 +3894,7 @@ static void fetch_worker_release(struct fetch_worker *w)
 	u_syscall1(SYS_UNLINK, (int)w->post);
 	u_syscall1(SYS_UNLINK, (int)w->px);
 	u_syscall1(SYS_UNLINK, (int)w->req);
+	u_syscall1(SYS_UNLINK, (int)w->prog);
 	w->busy = 0;
 	w->ready = 0;
 	w->image_job = 0;
@@ -3886,6 +3968,616 @@ static int fetch_worker_status(const struct fetch_worker *w)
 	return w->m.status;
 }
 
+/* ---- download manager ------------------------------------------------- */
+
+static char dl_dir[DL_PATH_MAX];
+static unsigned int dl_last_prog_ms;
+
+/* 8.3-safe uppercase name: FAT's directory reader also accepts these. */
+static void dl_clean(char *dst, unsigned int cap, const char *src,
+		     unsigned int len)
+{
+	unsigned int i, n = 0;
+
+	for (i = 0; i < len && n + 1 < cap; i++) {
+		unsigned char c = (unsigned char)src[i];
+
+		if (c >= 'a' && c <= 'z')
+			c = (unsigned char)(c - 'a' + 'A');
+		if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+		      c == '-' || c == '_'))
+			c = '_';
+		dst[n++] = (char)c;
+	}
+	dst[n] = '\0';
+}
+
+static const char *dl_ctype_ext(const char *ctype, char out[4])
+{
+	static const struct {
+		const char *needle;
+		const char *ext;
+	} map[] = {
+		{ "html", "HTM" }, { "xml", "XML" }, { "json", "JSN" },
+		{ "javascript", "JS" }, { "css", "CSS" },
+		{ "jpeg", "JPG" }, { "png", "PNG" }, { "gif", "GIF" },
+		{ "bmp", "BMP" }, { "webp", "WBP" }, { "svg", "SVG" },
+		{ "tiff", "TIF" }, { "pdf", "PDF" }, { "zip", "ZIP" },
+		{ "mpeg", "MPG" }, { "mp4", "MP4" }, { "audio", "MP3" },
+		{ "plain", "TXT" }, { "text", "TXT" },
+	};
+	unsigned int i;
+
+	out[0] = '\0';
+	for (i = 0; ctype && i < sizeof(map) / sizeof(map[0]); i++)
+		if (contains_ci(ctype, map[i].needle)) {
+			s_copy(out, map[i].ext, 4);
+			break;
+		}
+	return out;
+}
+
+/* Derive BASE[.EXT] from the URL basename.  A URL that ends in '/' (or a
+ * host-only URL) uses the host as the base and lets the MIME type supply
+ * the extension. */
+static void dl_url_name(const char *url, const char *ctype, char *base,
+			unsigned int basecap, char *ext, unsigned int extcap)
+{
+	const char *p = url, *host = 0, *end, *dot = 0, *slash;
+	char raw[96];
+	unsigned int n;
+	int from_host = 0;
+
+	slash = strstr(url, "://");
+	if (slash) {
+		host = slash + 3;
+		p = strrchr(host, '/');
+		if (!p) {
+			p = host;
+			from_host = 1;
+		} else {
+			p++;
+		}
+	} else {
+		slash = strrchr(url, '/');
+		if (slash)
+			p = slash + 1;
+	}
+	end = p;
+	while (*end && *end != '?' && *end != '#')
+		end++;
+	if (end == p && host) {
+		p = host;
+		end = p;
+		while (*end && *end != '/' && *end != '?' && *end != '#')
+			end++;
+		from_host = 1;
+	}
+	n = (unsigned int)(end - p);
+	if (n >= sizeof(raw))
+		n = sizeof(raw) - 1;
+	memcpy(raw, p, n);
+	raw[n] = '\0';
+	if (from_host) {
+		char *dot = strchr(raw, '.');
+
+		if (dot)
+			*dot = '\0';
+		n = (unsigned int)strlen(raw);
+	}
+	if (!from_host) {
+		dot = strrchr(raw, '.');
+		if (dot == raw)
+			dot = 0;
+	}
+	if (dot) {
+		dl_clean(ext, extcap, dot + 1,
+			 (unsigned int)strlen(dot + 1));
+		if (!ext[0])
+			dot = 0;
+	}
+	if (!dot)
+		dl_ctype_ext(ctype, ext);
+	dl_clean(base, basecap, raw, dot ? (unsigned int)(dot - raw) : n);
+	if (!base[0])
+		s_copy(base, "DOWNLOAD", basecap);
+}
+
+static int dl_path_taken(const char *path)
+{
+	struct sys_stat st;
+
+	return u_syscall2(SYS_FS_STAT, (int)path, (int)&st) == 0;
+}
+
+static int dl_prepare_dir(void)
+{
+	struct sys_stat st;
+	const char *want;
+
+	if (u_syscall2(SYS_FS_STAT, (int)"/data", (int)&st) == 0 && st.is_dir)
+		want = DL_DIR_DATA;
+	else
+		want = DL_DIR_SHARE;
+	s_copy(dl_dir, want, sizeof(dl_dir));
+	if (u_syscall2(SYS_FS_STAT, (int)dl_dir, (int)&st) == 0 && st.is_dir)
+		return 0;
+	u_syscall1(SYS_MKDIR, (int)dl_dir);
+	if (u_syscall2(SYS_FS_STAT, (int)dl_dir, (int)&st) == 0 && st.is_dir)
+		return 0;
+	if (strcmp(want, DL_DIR_DATA) == 0) {
+		s_copy(dl_dir, DL_DIR_SHARE, sizeof(dl_dir));
+		if (u_syscall2(SYS_FS_STAT, (int)dl_dir, (int)&st) == 0 &&
+		    st.is_dir)
+			return 0;
+		u_syscall1(SYS_MKDIR, (int)dl_dir);
+		if (u_syscall2(SYS_FS_STAT, (int)dl_dir, (int)&st) == 0 &&
+		    st.is_dir)
+			return 0;
+	}
+	return -1;
+}
+
+/* Pick an unused 8.3 name in dl_dir; fills name and path. */
+static int dl_make_path(const char *url, const char *ctype, char *name,
+			unsigned int namecap, char *path,
+			unsigned int pathcap)
+{
+	char base[16], ext[8], cand[DL_NAME_MAX];
+	unsigned int k, n = 0;
+
+	dl_url_name(url, ctype, base, sizeof(base), ext, sizeof(ext));
+	if (s_len(base) > 8)
+		base[8] = '\0';
+	if (s_len(ext) > 3)
+		ext[3] = '\0';
+	for (k = 0; k < 100; k++) {
+		int keep = k < 10 ? 6 : 5;
+
+		if (k == 0) {
+			if (ext[0])
+				snprintf(cand, sizeof(cand), "%s.%s", base, ext);
+			else
+				s_copy(cand, base, sizeof(cand));
+		} else {
+			char b[9];
+
+			s_copy(b, base, sizeof(b));
+			if (s_len(b) > (unsigned int)keep)
+				b[keep] = '\0';
+			if (ext[0])
+				snprintf(cand, sizeof(cand), "%s~%u.%s", b,
+					 k, ext);
+			else
+				snprintf(cand, sizeof(cand), "%s~%u", b, k);
+		}
+		n = 0;
+		s_append(path, &n, dl_dir, pathcap);
+		s_append(path, &n, "/", pathcap);
+		s_append(path, &n, cand, pathcap);
+		if (!dl_path_taken(path)) {
+			s_copy(name, cand, namecap);
+			return 0;
+		}
+	}
+	return -1;
+}
+
+static void dl_ensure_name(struct dl_ent *e)
+{
+	char base[16], ext[8];
+
+	if (e->name[0] || !e->url[0])
+		return;
+	dl_url_name(e->url, "", base, sizeof(base), ext, sizeof(ext));
+	if (s_len(base) > 8)
+		base[8] = '\0';
+	if (s_len(ext) > 3)
+		ext[3] = '\0';
+	if (ext[0])
+		snprintf(e->name, sizeof(e->name), "%s.%s", base, ext);
+	else
+		s_copy(e->name, base, sizeof(e->name));
+}
+
+static void dl_write_list(void)
+{
+	static char buf[6144];
+	unsigned int n = 0, last = 0;
+	int out, i;
+
+	s_append(buf, &n, "NBDL1\n", sizeof(buf));
+	for (out = 0; out < DL_MAX; out++) {
+		int best = -1;
+
+		for (i = 0; i < DL_MAX; i++) {
+			struct dl_ent *e = &dl_tab[i];
+
+			if (!e->used || e->stamp <= last ||
+			    (e->state != DL_DONE && e->state != DL_FAILED))
+				continue;
+			if (best < 0 || e->stamp < dl_tab[best].stamp)
+				best = i;
+		}
+		if (best < 0)
+			break;
+		last = dl_tab[best].stamp;
+		s_append_dec(buf, &n, dl_tab[best].state, sizeof(buf));
+		s_append(buf, &n, "\n", sizeof(buf));
+		s_append_dec(buf, &n, dl_tab[best].size, sizeof(buf));
+		s_append(buf, &n, "\n", sizeof(buf));
+		s_append(buf, &n, dl_tab[best].name, sizeof(buf));
+		s_append(buf, &n, "\n", sizeof(buf));
+		s_append(buf, &n, dl_tab[best].path, sizeof(buf));
+		s_append(buf, &n, "\n", sizeof(buf));
+	}
+	u_syscall3(SYS_WRITE_FILE, (int)DL_SHARE_LIST, (int)buf, (int)n);
+	u_syscall3(SYS_WRITE_FILE, (int)DL_DATA_LIST, (int)buf, (int)n);
+}
+
+static void dl_load(void)
+{
+	static char buf[6144];
+	char *p;
+	int rn, i = 0;
+
+	rn = u_syscall3(SYS_READ_FILE, (int)DL_SHARE_LIST, (int)buf,
+			(int)(sizeof(buf) - 1));
+	if (rn < 6 || memcmp(buf, "NBDL1\n", 6) != 0)
+		rn = u_syscall3(SYS_READ_FILE, (int)DL_DATA_LIST, (int)buf,
+				(int)(sizeof(buf) - 1));
+	if (rn < 6 || memcmp(buf, "NBDL1\n", 6) != 0)
+		return;
+	buf[rn] = '\0';
+	p = buf + 6;
+	while (i < DL_MAX && *p) {
+		unsigned int state = meta_uint(&p);
+		unsigned int size = meta_uint(&p);
+		char name[DL_NAME_MAX], path[DL_PATH_MAX];
+
+		meta_str(&p, name, sizeof(name));
+		meta_str(&p, path, sizeof(path));
+		if ((state != DL_DONE && state != DL_FAILED) || !name[0])
+			continue;
+		dl_tab[i].used = 1;
+		dl_tab[i].state = (unsigned char)state;
+		dl_tab[i].size = size;
+		dl_tab[i].got = size;
+		dl_tab[i].total = size;
+		dl_tab[i].stamp = dl_stamp++;
+		s_copy(dl_tab[i].name, name, sizeof(dl_tab[i].name));
+		s_copy(dl_tab[i].path, path, sizeof(dl_tab[i].path));
+		i++;
+	}
+}
+
+static struct dl_ent *dl_active_ent(void)
+{
+	return dl_active >= 0 ? &dl_tab[dl_active] : 0;
+}
+
+static int dl_percent(void)
+{
+	struct dl_ent *e = dl_active_ent();
+
+	if (!e)
+		return -1;
+	if (e->state == DL_SAVING || e->state == DL_DONE)
+		return 100;
+	if (!e->total)
+		return -1;
+	if (e->got >= e->total)
+		return 100;
+	return (int)((unsigned long long)e->got * 100 / e->total);
+}
+
+static int dl_history_count(void)
+{
+	int i, n = 0;
+
+	for (i = 0; i < DL_MAX; i++)
+		if (dl_tab[i].used && (dl_tab[i].state == DL_DONE ||
+				       dl_tab[i].state == DL_FAILED))
+			n++;
+	return n;
+}
+
+static void dl_start_next(void);
+
+static void dl_fail(int idx, const char *why, int stop_helper)
+{
+	struct dl_ent *e = &dl_tab[idx];
+	char msg[DL_ERR_MAX + 24];
+	unsigned int n = 0;
+
+	e->state = DL_FAILED;
+	s_copy(e->err, why && why[0] ? why : "download failed",
+	       sizeof(e->err));
+	dl_ensure_name(e);
+	e->got = 0;
+	if (stop_helper)
+		fetch_worker_stop(&dl_worker);
+	dl_active = -1;
+	s_append(msg, &n, "Download failed: ", sizeof(msg));
+	s_append(msg, &n, e->err, sizeof(msg));
+	set_status(msg, 1, 6000);
+	if (!dl_panel_open)
+		dl_unseen++;
+	dl_write_list();
+	ngui_invalidate(&ui);
+	dl_start_next();
+}
+
+static int dl_commit(int idx, const unsigned char *data, unsigned int len,
+		     const char *ctype, int release_helper)
+{
+	struct dl_ent *e = &dl_tab[idx];
+	char name[DL_NAME_MAX], path[DL_PATH_MAX];
+	int wr;
+
+	if (dl_prepare_dir() != 0) {
+		dl_fail(idx, "no writable download folder", release_helper);
+		return -1;
+	}
+	if (dl_make_path(e->url, ctype, name, sizeof(name), path,
+			 sizeof(path)) != 0) {
+		dl_fail(idx, "cannot choose a file name", release_helper);
+		return -1;
+	}
+	if (release_helper) {
+		/* Keep the helper process, but drop its request files. */
+		fetch_worker_release(&dl_worker);
+	}
+	wr = u_syscall3(SYS_WRITE_FILE, (int)path, (int)data, (int)len);
+	if (wr < 0) {
+		dl_fail(idx, "cannot write the file", 0);
+		return -1;
+	}
+	e->state = DL_DONE;
+	e->size = len;
+	e->got = len;
+	e->total = len;
+	s_copy(e->name, name, sizeof(e->name));
+	s_copy(e->path, path, sizeof(e->path));
+	dl_active = -1;
+	if (!dl_panel_open)
+		dl_unseen++;
+	dl_write_list();
+	{
+		char msg[DL_PATH_MAX + 16];
+		unsigned int n = 0;
+
+		s_append(msg, &n, "Saved ", sizeof(msg));
+		s_append(msg, &n, e->path, sizeof(msg));
+		set_status(msg, 0, 5000);
+	}
+	ngui_invalidate(&ui);
+	dl_start_next();
+	return 0;
+}
+
+static void dl_local_read(int idx)
+{
+	struct dl_ent *e = &dl_tab[idx];
+	struct sys_stat st;
+	unsigned char *buf;
+	int rn;
+
+	if (u_syscall2(SYS_FS_STAT, (int)e->url, (int)&st) != 0 || st.is_dir) {
+		dl_fail(idx, "not a readable file", 0);
+		return;
+	}
+	if (st.size > DL_FILE_MAX) {
+		dl_fail(idx, "file is over the 4 MB limit", 0);
+		return;
+	}
+	buf = (unsigned char *)malloc(st.size + 512);
+	if (!buf) {
+		dl_fail(idx, "out of memory", 0);
+		return;
+	}
+	rn = u_syscall3(SYS_READ_FILE, (int)e->url, (int)buf,
+			(int)(st.size ? st.size : 1));
+	if (rn < 0) {
+		free(buf);
+		dl_fail(idx, "cannot read the file", 0);
+		return;
+	}
+	e->got = e->total = (unsigned int)rn;
+	e->state = DL_SAVING;
+	dl_commit(idx, buf, (unsigned int)rn, "", 0);
+	free(buf);
+}
+
+static void dl_remote_read(int idx)
+{
+	struct dl_ent *e = &dl_tab[idx];
+	unsigned char *buf;
+	int rn;
+
+	if (dl_worker.m.status < 200 || dl_worker.m.status >= 300) {
+		char why[32];
+		unsigned int n = 0;
+
+		s_append(why, &n, "HTTP ", sizeof(why));
+		s_append_dec(why, &n, (unsigned int)dl_worker.m.status,
+			     sizeof(why));
+		dl_fail(idx, why, 1);
+		return;
+	}
+	if (dl_worker.m.trunc) {
+		dl_fail(idx, "file is over the 4 MB limit", 1);
+		return;
+	}
+	e->got = e->total = dl_worker.m.len;
+	e->state = DL_SAVING;
+	if (dl_worker.m.len > DL_FILE_MAX) {
+		dl_fail(idx, "file is over the 4 MB limit", 1);
+		return;
+	}
+	buf = (unsigned char *)malloc(dl_worker.m.len + 512);
+	if (!buf) {
+		dl_fail(idx, "out of memory", 1);
+		return;
+	}
+	rn = dl_worker.m.len ? u_syscall3(SYS_READ_FILE,
+					  (int)dl_worker.body, (int)buf,
+					  (int)dl_worker.m.len) : 0;
+	if (rn < 0 || (unsigned int)rn < dl_worker.m.len) {
+		free(buf);
+		dl_fail(idx, "cannot read the response body", 1);
+		return;
+	}
+	dl_commit(idx, buf, dl_worker.m.len, dl_worker.m.ctype, 1);
+	free(buf);
+}
+
+static void dl_read_progress(void)
+{
+	static char buf[96];
+	char *p;
+	unsigned int seq;
+	struct dl_ent *e = dl_active_ent();
+	int rn;
+
+	if (!e || e->url[0] == '/')
+		return;
+	rn = u_syscall3(SYS_READ_FILE, (int)dl_worker.prog, (int)buf,
+			(int)(sizeof(buf) - 1));
+	if (rn <= 0)
+		return;
+	buf[rn] = '\0';
+	p = buf;
+	seq = meta_uint(&p);
+	if (seq != dl_worker.seq)
+		return;
+	e->got = meta_uint(&p);
+	e->total = meta_uint(&p);
+	ngui_invalidate(&ui);
+}
+
+static void dl_start_next(void)
+{
+	int i, pick = -1;
+	struct dl_ent *e;
+	char err[64];
+
+	if (dl_active >= 0)
+		return;
+	for (i = 0; i < DL_MAX; i++) {
+		if (!dl_tab[i].used || dl_tab[i].state != DL_QUEUED)
+			continue;
+		if (pick < 0 || dl_tab[i].stamp < dl_tab[pick].stamp)
+			pick = i;
+	}
+	if (pick < 0)
+		return;
+	dl_active = pick;
+	e = &dl_tab[pick];
+	e->state = DL_RUNNING;
+	e->err[0] = '\0';
+	e->got = e->total = 0;
+	dl_last_prog_ms = u_ticks_ms();
+	ngui_invalidate(&ui);
+	if (e->url[0] == '/')
+		return;         /* dl_poll reads local files */
+	err[0] = '\0';
+	if (fetch_worker_submit_req(&dl_worker, e->url, DL_FILE_MAX,
+				    0, 0, 0, 0, 0, 0, 0, 0, 1,
+				    err, sizeof(err)) != 0) {
+		dl_fail(pick, err[0] ? err : "cannot start the download", 1);
+	}
+}
+
+static void dl_poll(void)
+{
+	struct dl_ent *e;
+	unsigned int now;
+	char err[64];
+	int rv;
+
+	if (dl_active < 0) {
+		dl_start_next();
+		return;
+	}
+	e = &dl_tab[dl_active];
+	if (e->url[0] == '/') {
+		dl_local_read(dl_active);
+		return;
+	}
+	now = u_ticks_ms();
+	if ((unsigned int)(now - dl_last_prog_ms) >= 100) {
+		dl_last_prog_ms = now;
+		dl_read_progress();
+	}
+	err[0] = '\0';
+	rv = fetch_worker_poll(&dl_worker, err, sizeof(err));
+	if (rv == 0)
+		return;
+	if (rv < 0) {
+		dl_fail(dl_active, err[0] ? err : "download failed", 1);
+		return;
+	}
+	dl_remote_read(dl_active);
+}
+
+static int dl_queue(const char *url)
+{
+	int i, pick = -1;
+	struct dl_ent *e;
+
+	if (!url || !url[0] || s_len(url) >= DL_URL_MAX) {
+		set_status("Cannot download: bad URL", 1, 4000);
+		return -1;
+	}
+	if (!is_http(url) && url[0] != '/') {
+		set_status("Cannot download this URL", 1, 4000);
+		return -1;
+	}
+	for (i = 0; i < DL_MAX; i++)
+		if (!dl_tab[i].used) {
+			pick = i;
+			break;
+		}
+	if (pick < 0) {
+		for (i = 0; i < DL_MAX; i++)
+			if (dl_tab[i].state == DL_DONE ||
+			    dl_tab[i].state == DL_FAILED) {
+				if (pick < 0 ||
+				    dl_tab[i].stamp < dl_tab[pick].stamp)
+					pick = i;
+			}
+		if (pick < 0) {
+			set_status("Download list is full", 1, 4000);
+			return -1;
+		}
+	}
+	e = &dl_tab[pick];
+	memset(e, 0, sizeof(*e));
+	e->used = 1;
+	e->state = DL_QUEUED;
+	e->stamp = dl_stamp++;
+	s_copy(e->url, url, sizeof(e->url));
+	dl_ensure_name(e);
+	set_status("Download started", 0, 3000);
+	ngui_invalidate(&ui);
+	dl_start_next();
+	return 0;
+}
+
+static void dl_clear_history(void)
+{
+	int i;
+
+	for (i = 0; i < DL_MAX; i++)
+		if (dl_tab[i].used && (dl_tab[i].state == DL_DONE ||
+				       dl_tab[i].state == DL_FAILED))
+			dl_tab[i].used = 0;
+	dl_unseen = 0;
+	dl_write_list();
+	ngui_invalidate(&ui);
+}
+
 /* fetch()/XHR through a helper: one request, the status and body come back
  * whatever the HTTP status (a 401 is an answer, not a network error). */
 static int js_worker_http(const char *method, const char *url,
@@ -3902,7 +4594,7 @@ static int js_worker_http(const char *method, const char *url,
 		return -1;
 	}
 	if (fetch_worker_submit_req(w, url, JS_HTTP_MAX, method, ctype, body,
-				    body_len, 0, 0, 0, 0, err,
+				    body_len, 0, 0, 0, 0, 0, err,
 				    (unsigned int)errcap) != 0) {
 		fetch_worker_release(w);
 		return -1;
@@ -5323,7 +6015,7 @@ static int preload_finish_worker(struct fetch_worker *w)
 		if (w->image_job && w->dec_w && !w->dec_retried &&
 		    fetch_worker_submit_req(w, w->url, BR_IMG_FILE_MAX,
 					    0, 0, 0, 0, w->node, w->bg,
-					    0, 0, err, sizeof(err)) == 0) {
+					    0, 0, 0, err, sizeof(err)) == 0) {
 			w->image_job = 1;
 			w->dec_retried = 1;
 			w->deadline = u_ticks_ms() + BR_IMG_JOB_TIMEOUT_MS;
@@ -6267,6 +6959,8 @@ static void navigate(const char *input, int push)
 
 	if (!input)
 		return;
+	ctx_open = 0;
+	dl_panel_open = 0;
 	s_copy(target, input, sizeof(target));
 	t = trim(target);
 	if (!t[0])
@@ -12889,6 +13583,11 @@ static void draw_suggest(struct ngui_rect page)
 	}
 }
 
+static void ctx_close(void);
+static void ctx_open_from_right(struct ngui_rect page);
+static void ctx_press(struct ngui_rect page);
+static void draw_context(void);
+
 static void draw_toolbar(struct ngui_rect r, unsigned int *action)
 {
 	int x = r.x + 4, y = r.y + 4, h = 22;
@@ -12923,6 +13622,40 @@ static void draw_toolbar(struct ngui_rect r, unsigned int *action)
 		x += 32;
 	}
 
+	dl_button_rect = (struct ngui_rect){x, y, 28, h};
+	if (ngui_icon_button(&ui, ID_DOWNLOADS, dl_button_rect,
+			     NGUI_ICON_DOWNLOAD)) {
+		dl_panel_open = !dl_panel_open;
+		if (dl_panel_open) {
+			dl_unseen = 0;
+			ctx_close();
+			sug_close();
+			ngui_set_focus(&ui, 0);
+		}
+		ngui_invalidate(&ui);
+	}
+	if (dl_active >= 0) {
+		int p = dl_percent();
+
+		if (p < 0)
+			p = 0;
+		ngui_fill_rect(&ui, (struct ngui_rect){
+			dl_button_rect.x + 3,
+			dl_button_rect.y + dl_button_rect.h - 4,
+			dl_button_rect.w - 6, 2}, ui.theme.border);
+		if (p > 0)
+			ngui_fill_rect(&ui, (struct ngui_rect){
+				dl_button_rect.x + 3,
+				dl_button_rect.y + dl_button_rect.h - 4,
+				(dl_button_rect.w - 6) * p / 100, 2},
+				ui.theme.accent);
+	}
+	if (dl_unseen && !dl_panel_open)
+		ngui_fill_rect(&ui, (struct ngui_rect){
+			dl_button_rect.x + dl_button_rect.w - 6,
+			dl_button_rect.y + 2, 4, 4}, ui.theme.accent);
+	x += 32;
+
 	in_x = x + 2;
 	in_w = r.x + r.w - 6 - go_w - 4 - in_x;
 	if (in_w < 60)
@@ -12948,7 +13681,7 @@ static void draw_toolbar(struct ngui_rect r, unsigned int *action)
 
 static int page_hover_node(void)
 {
-	if (!ui.inside)
+	if (!ui.inside || ctx_open || dl_panel_open)
 		return 0;
 	if (ui.mouse_x < page_rect.x ||
 	    ui.mouse_x >= page_rect.x + page_rect.w - 12 ||
@@ -13215,6 +13948,231 @@ static void draw_status(struct ngui_rect r)
 	}
 }
 
+/* ---- downloads panel -------------------------------------------------- */
+
+static int dl_order[DL_MAX], dl_order_n;
+
+static void dl_order_build(void)
+{
+	int i, j;
+
+	dl_order_n = 0;
+	for (i = 0; i < DL_MAX; i++)
+		if (dl_tab[i].used)
+			dl_order[dl_order_n++] = i;
+	for (i = 1; i < dl_order_n; i++) {
+		int key = dl_order[i];
+		unsigned int stamp = dl_tab[key].stamp;
+
+		for (j = i - 1; j >= 0 &&
+		     dl_tab[dl_order[j]].stamp < stamp; j--)
+			dl_order[j + 1] = dl_order[j];
+		dl_order[j + 1] = key;
+	}
+}
+
+static void dl_size_text(unsigned int size, char *out, unsigned int cap)
+{
+	if (size >= 1024u * 1024u)
+		snprintf(out, cap, "%u.%u MB", size / (1024u * 1024u),
+			 (size % (1024u * 1024u)) * 10 / (1024u * 1024u));
+	else if (size >= 1024u)
+		snprintf(out, cap, "%u KB", size / 1024u);
+	else
+		snprintf(out, cap, "%u bytes", size);
+}
+
+static void dl_ent_label(const struct dl_ent *e, char *out, unsigned int cap)
+{
+	char base[16], ext[8];
+
+	if (e->name[0]) {
+		s_copy(out, e->name, cap);
+		return;
+	}
+	dl_url_name(e->url, "", base, sizeof(base), ext, sizeof(ext));
+	if (ext[0])
+		snprintf(out, cap, "%s.%s", base, ext);
+	else
+		s_copy(out, base, cap);
+}
+
+static void dl_ent_status(const struct dl_ent *e, char *out,
+			  unsigned int cap)
+{
+	char size[24];
+
+	switch (e->state) {
+	case DL_QUEUED:
+		s_copy(out, "Queued", cap);
+		break;
+	case DL_RUNNING: {
+		int p = dl_percent();
+
+		if (p >= 0) {
+			snprintf(out, cap, "Downloading %d%%", p);
+		} else {
+			dl_size_text(e->got, size, sizeof(size));
+			snprintf(out, cap, "Downloading %s", size);
+		}
+		break;
+	}
+	case DL_SAVING:
+		s_copy(out, "Saving...", cap);
+		break;
+	case DL_DONE:
+		dl_size_text(e->size, size, sizeof(size));
+		snprintf(out, cap, "Saved - %s", size);
+		break;
+	default:
+		if (e->err[0])
+			snprintf(out, cap, "Failed: %s", e->err);
+		else
+			s_copy(out, "Failed", cap);
+		break;
+	}
+}
+
+static void dl_panel_layout(struct ngui_rect page)
+{
+	int w = DL_PANEL_W, rows, avail, h, x, y;
+
+	dl_order_build();
+	rows = dl_order_n;
+	if (rows > DL_PANEL_ROWS)
+		rows = DL_PANEL_ROWS;
+	avail = (page.h - 46) / DL_ROW_H;
+	if (avail < 0)
+		avail = 0;
+	if (rows > avail)
+		rows = avail;
+	dl_panel_rows = rows;
+	if (w > page.w - 16)
+		w = page.w - 16;
+	if (w < 120)
+		w = 120;
+	h = 36 + (rows ? rows * DL_ROW_H : 28) + 6;
+	if (h > page.h - 8)
+		h = page.h - 8;
+	x = dl_button_rect.x + dl_button_rect.w - w;
+	if (x + w > page.x + page.w - 4)
+		x = page.x + page.w - 4 - w;
+	if (x < page.x + 4)
+		x = page.x + 4;
+	y = page.y + 2;
+	dl_panel_rect = (struct ngui_rect){x, y, w, h};
+	dl_clear_rect = (struct ngui_rect){x + w - 54, y + 6, 46, 20};
+}
+
+static void dl_panel_press(struct ngui_rect page)
+{
+	if (!dl_panel_open || !ui.pressed)
+		return;
+	dl_panel_layout(page);
+	if (ngui_rect_contains(&dl_panel_rect, ui.press_x, ui.press_y)) {
+		if (ngui_rect_contains(&dl_clear_rect, ui.press_x, ui.press_y))
+			dl_clear_history();
+		ui.pressed = ui.released = 0;
+		return;
+	}
+	if (!ngui_rect_contains(&dl_button_rect, ui.press_x, ui.press_y)) {
+		dl_panel_open = 0;
+		ngui_invalidate(&ui);
+		if (ngui_rect_contains(&page, ui.press_x, ui.press_y))
+			ui.pressed = ui.released = 0;
+	}
+}
+
+static void draw_downloads(struct ngui_rect page)
+{
+	int i;
+
+	if (!dl_panel_open)
+		return;
+	dl_panel_layout(page);
+	if (ui.inside && ngui_rect_contains(&dl_panel_rect, ui.mouse_x,
+					    ui.mouse_y))
+		ngui_set_cursor(&ui, CURSOR_DEFAULT);
+	if (dl_history_count() > 0 && ui.inside &&
+	    ngui_rect_contains(&dl_clear_rect, ui.mouse_x, ui.mouse_y))
+		ngui_set_cursor(&ui, CURSOR_POINTER);
+	ngui_fill_rect(&ui, dl_panel_rect, ui.theme.border);
+	ngui_fill_rect(&ui, (struct ngui_rect){dl_panel_rect.x + 1,
+			dl_panel_rect.y + 1, dl_panel_rect.w - 2,
+			dl_panel_rect.h - 2}, ui.theme.panel);
+	ngui_text_styled(&ui, dl_panel_rect.x + 10, dl_panel_rect.y + 8,
+			 "Downloads", 9, ui.theme.text, 1, 1);
+	if (dl_history_count() > 0) {
+		int cw = (int)ngui_text_width_ui(&ui, "Clear");
+		int hot = ui.inside && ngui_rect_contains(&dl_clear_rect,
+							  ui.mouse_x,
+							  ui.mouse_y);
+
+		ngui_text(&ui, dl_clear_rect.x + (dl_clear_rect.w - cw) / 2,
+			  dl_clear_rect.y + 1, "Clear",
+			  hot ? ui.theme.accent : ui.theme.text_dim);
+	}
+	if (dl_order_n > dl_panel_rows && dl_panel_rows > 0 &&
+	    dl_panel_rect.w > 260) {
+		char more[24];
+		int mw;
+
+		snprintf(more, sizeof(more), "%d more", dl_order_n - dl_panel_rows);
+		mw = (int)ngui_text_width_ui(&ui, more);
+		ngui_text(&ui, dl_clear_rect.x - mw - 8, dl_clear_rect.y + 1,
+			  more, ui.theme.text_dim);
+	}
+	if (!dl_order_n) {
+		ngui_text(&ui, dl_panel_rect.x + 12,
+			  dl_panel_rect.y + 40, "No downloads yet",
+			  ui.theme.text_dim);
+		return;
+	}
+	for (i = 0; i < dl_panel_rows; i++) {
+		struct dl_ent *e = &dl_tab[dl_order[i]];
+		struct ngui_rect rr = {dl_panel_rect.x + 1,
+			dl_panel_rect.y + 30 + i * DL_ROW_H,
+			dl_panel_rect.w - 2, DL_ROW_H};
+		char name[DL_NAME_MAX], status[96];
+		int hot = ui.inside &&
+			ngui_rect_contains(&rr, ui.mouse_x, ui.mouse_y);
+		enum ngui_icon icon = NGUI_ICON_DOWNLOAD;
+		unsigned short icon_color = ui.theme.text_dim;
+
+		dl_ent_label(e, name, sizeof(name));
+		dl_ent_status(e, status, sizeof(status));
+		if (e->state == DL_DONE) {
+			icon = NGUI_ICON_FILE;
+			icon_color = ui.theme.text_dim;
+		} else if (e->state == DL_FAILED) {
+			icon = NGUI_ICON_CLOSE;
+			icon_color = ui.theme.error;
+		} else {
+			icon_color = ui.theme.accent;
+		}
+		ngui_fill_rect(&ui, rr, hot ? ui.theme.panel_alt : ui.theme.panel);
+		ngui_icon(&ui, (struct ngui_rect){rr.x + 7, rr.y + 8, 20, 20},
+			  icon, icon_color);
+		ngui_text_ellipsis(&ui, rr, rr.x + 34, rr.y + 3, name,
+				   ui.theme.text);
+		ngui_text_ellipsis(&ui, rr, rr.x + 34, rr.y + 19, status,
+				   e->state == DL_FAILED ? ui.theme.error :
+				   ui.theme.text_dim);
+		if (e->state == DL_RUNNING || e->state == DL_SAVING) {
+			int p = dl_percent();
+			int bw = rr.w - 42;
+
+			ngui_fill_rect(&ui, (struct ngui_rect){rr.x + 34,
+					rr.y + rr.h - 6, bw, 3},
+					ui.theme.border);
+			if (p > 0)
+				ngui_fill_rect(&ui, (struct ngui_rect){
+					rr.x + 34, rr.y + rr.h - 6,
+					bw * p / 100, 3}, ui.theme.accent);
+		}
+	}
+}
+
 /* Mouse cursor over the page: the hovered node's CSS `cursor` (inherited);
  * for `auto`, a hand over links, the I-beam over text fields, and the
  * progress arrow anywhere on the page while it is still loading.  The
@@ -13263,6 +14221,9 @@ static void draw(unsigned int *action)
 	page = r;
 	if (sug_visible())
 		sug_click(action);
+	ctx_open_from_right(page);
+	ctx_press(page);
+	dl_panel_press(page);
 	draw_toolbar(toolbar, action);
 	draw_page(page);
 	draw_status(status);
@@ -13271,6 +14232,8 @@ static void draw(unsigned int *action)
 		draw_suggest(page);
 	else
 		sug_rect.w = 0;
+	draw_downloads(page);
+	draw_context();
 }
 
 static void redraw_now(void)
@@ -13304,7 +14267,14 @@ static void handle_keys(unsigned int *action)
 	while ((k = ngui_key(&ui)) != 0) {
 		switch (k) {
 		case NGUI_KEY_ESC:
-			*action |= ACT_CLOSE;
+			if (ctx_open) {
+				ctx_close();
+			} else if (dl_panel_open) {
+				dl_panel_open = 0;
+				ngui_invalidate(&ui);
+			} else {
+				*action |= ACT_CLOSE;
+			}
 			break;
 		case NGUI_KEY_TAB:
 		case 0x0C:              /* Ctrl+L */
@@ -13857,6 +14827,182 @@ static unsigned int find_box_hit(int x, int y)
 	return best;
 }
 
+/* ---- page context menu ------------------------------------------------ */
+
+static void ctx_add(unsigned int action, const char *label, const char *url)
+{
+	int i;
+
+	if (ctx_n >= CTX_MAX || !url || !url[0])
+		return;
+	for (i = 0; i < ctx_n; i++)
+		if (ctx_action[i] == action && s_eq(ctx_url[i], url))
+			return;
+	s_copy(ctx_label[ctx_n], label, sizeof(ctx_label[0]));
+	s_copy(ctx_url[ctx_n], url, sizeof(ctx_url[0]));
+	ctx_action[ctx_n] = action;
+	ctx_n++;
+}
+
+static unsigned int ctx_ancestor_tag(unsigned int node, unsigned char tag)
+{
+	unsigned int guard = 0;
+
+	while (node && node < doc.nnode && guard++ < BR_MAX_NODES) {
+		if (doc.nodes[node].type == BR_NODE_ELEM &&
+		    doc.nodes[node].tag == tag)
+			return node;
+		node = doc.nodes[node].parent;
+	}
+	return 0;
+}
+
+static void ctx_open_at(struct ngui_rect page, int x, int y)
+{
+	unsigned int hit = (unsigned int)find_hit(x, y);
+	unsigned int box = find_box_hit(x, y);
+	unsigned int img = 0;
+	char resolved[BR_URL_MAX];
+	const char *href;
+
+	ctx_open = 0;
+	ctx_n = 0;
+	if (box && doc.nodes[box].tag == BR_TAG_IMG)
+		img = box;
+	else if (hit && doc.nodes[hit].tag == BR_TAG_IMG)
+		img = hit;
+	else if (hit)
+		img = ctx_ancestor_tag(hit, BR_TAG_IMG);
+	if (!img && box)
+		img = ctx_ancestor_tag(box, BR_TAG_IMG);
+	if (img && br_src(&doc, img) &&
+	    resolve_link(page_url, br_src(&doc, img), resolved,
+			 sizeof(resolved)) == 0)
+		ctx_add(CTX_SAVE_IMAGE, "Save image", resolved);
+	/* A CSS background image is an image too; check the element under
+	 * the pointer and then its ancestors (a card's image behind text). */
+	if (!img) {
+		unsigned int n = box ? box : hit, guard = 0;
+
+		while (n && n < doc.nnode && guard++ < BR_MAX_NODES) {
+			struct br_style st;
+
+			style_for_node(n, &st);
+			if (st.bg_image > 0) {
+				const char *bg = br_bg_image_url(st.bg_image - 1);
+
+				if (bg && resolve_link(page_url, bg, resolved,
+						       sizeof(resolved)) == 0)
+					ctx_add(CTX_SAVE_IMAGE, "Save image",
+						resolved);
+				break;
+			}
+			n = doc.nodes[n].parent;
+		}
+	}
+	href = hit ? br_href(&doc, hit) : 0;
+	if (!href && box)
+		href = br_href(&doc, box);
+	if (href && resolve_link(page_url, href, resolved,
+				 sizeof(resolved)) == 0)
+		ctx_add(CTX_SAVE_LINK, "Save link", resolved);
+	if (page_url[0] && !starts_with(page_url, "about:"))
+		ctx_add(CTX_SAVE_PAGE, "Save page", page_url);
+	if (!ctx_n)
+		return;
+	ctx_w = 190;
+	ctx_h = ctx_n * CTX_ROW_H + 2;
+	ctx_x = x;
+	ctx_y = y;
+	if (ctx_x + ctx_w > page.x + page.w - 4)
+		ctx_x = page.x + page.w - 4 - ctx_w;
+	if (ctx_y + ctx_h > page.y + page.h - 4)
+		ctx_y = page.y + page.h - 4 - ctx_h;
+	if (ctx_x < page.x + 4)
+		ctx_x = page.x + 4;
+	if (ctx_y < page.y + 4)
+		ctx_y = page.y + 4;
+	ctx_open = 1;
+	ngui_invalidate(&ui);
+}
+
+static void ctx_close(void)
+{
+	if (!ctx_open)
+		return;
+	ctx_open = 0;
+	ngui_invalidate(&ui);
+}
+
+static void ctx_open_from_right(struct ngui_rect page)
+{
+	if (!ui.right_pressed)
+		return;
+	if (ngui_rect_contains(&page, ui.right_press_x, ui.right_press_y)) {
+		dl_panel_open = 0;
+		ngui_set_focus(&ui, 0);
+		sug_close();
+		ctx_open_at(page, ui.right_press_x, ui.right_press_y);
+	} else {
+		ctx_close();
+	}
+}
+
+static void ctx_press(struct ngui_rect page)
+{
+	struct ngui_rect r;
+	int row;
+
+	if (!ctx_open || !ui.pressed)
+		return;
+	r = (struct ngui_rect){ctx_x, ctx_y, ctx_w, ctx_h};
+	if (ngui_rect_contains(&r, ui.press_x, ui.press_y)) {
+		row = -1;
+		if (ui.press_y > ctx_y &&
+		    ui.press_y < ctx_y + 1 + ctx_n * CTX_ROW_H)
+			row = (ui.press_y - ctx_y - 1) / CTX_ROW_H;
+		if (row >= 0 && row < ctx_n)
+			dl_queue(ctx_url[row]);
+		ctx_close();
+		ui.pressed = ui.released = 0;
+		return;
+	}
+	if (ngui_rect_contains(&page, ui.press_x, ui.press_y)) {
+		ctx_close();
+		ui.pressed = ui.released = 0;
+		return;
+	}
+	ctx_close();
+}
+
+static void draw_context(void)
+{
+	struct ngui_rect r;
+	int i, hover = -1;
+
+	if (!ctx_open)
+		return;
+	r = (struct ngui_rect){ctx_x, ctx_y, ctx_w, ctx_h};
+	if (ui.inside && ngui_rect_contains(&r, ui.mouse_x, ui.mouse_y)) {
+		if (ui.mouse_y > ctx_y &&
+		    ui.mouse_y < ctx_y + 1 + ctx_n * CTX_ROW_H)
+			hover = (ui.mouse_y - ctx_y - 1) / CTX_ROW_H;
+		ngui_set_cursor(&ui, CURSOR_DEFAULT);
+	}
+	ngui_fill_rect(&ui, r, ui.theme.border);
+	for (i = 0; i < ctx_n; i++) {
+		struct ngui_rect rr = {ctx_x + 1,
+			ctx_y + 1 + i * CTX_ROW_H, ctx_w - 2, CTX_ROW_H};
+
+		ngui_fill_rect(&ui, rr, i == hover ? ui.theme.selection :
+			       ui.theme.panel);
+		ngui_text(&ui, rr.x + 10,
+			  rr.y + (rr.h - ngui_text_line_height(&ui,
+				 ui.font_px, 0)) / 2,
+			  ctx_label[i], ui.theme.text);
+	}
+}
+
 /* The element under the pointer for hover events: the innermost laid-out
  * box, or the link/control hit inside it (an inline <a> has no box of its
  * own but a hit rectangle).  -1 when none. */
@@ -13881,7 +15027,8 @@ static int hover_target(void)
 	int h, x = ui.mouse_x, y = ui.mouse_y;
 	unsigned int b;
 
-	if (!ui.inside || ui.buttons || sug_visible() ||
+	if (!ui.inside || ui.buttons || sug_visible() || ctx_open ||
+	    dl_panel_open ||
 	    x < page_rect.x || x >= page_rect.x + page_rect.w - 12 ||
 	    y < page_rect.y || y >= page_rect.y + page_rect.h)
 		return -1;
@@ -14013,6 +15160,7 @@ void _start(const char *arg)
 	font_cache_init();
 	persist_restore();
 	hist_load();
+	dl_load();
 	page_scroll.offset = 0;
 	page_scroll.content_h = 0;
 
@@ -14059,6 +15207,7 @@ void _start(const char *arg)
 			js_browser_window_event("resize");
 		}
 		persist_tick();
+		dl_poll();
 		if (pending_action)
 			continue;
 		now = u_ticks_ms();
@@ -14132,6 +15281,7 @@ void _start(const char *arg)
 		u_sleep_ms(10);
 	}
 	fetch_workers_stop_all();
+	fetch_worker_stop(&dl_worker);
 	u_win_close();
 	u_exit(0);
 }

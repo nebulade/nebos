@@ -35,7 +35,8 @@
 	X(NET_WIFI_3,    "wifi-3",  "network-wireless-signal-good-symbolic") \
 	X(NET_WIFI_4,    "wifi-4",  "network-wireless-signal-excellent-symbolic") \
 	X(NET_WIFI_OFF,  "wifi-off", "network-wireless-offline-symbolic") \
-	X(NET_USB,       "usb",     "phone-symbolic")
+	X(NET_USB,       "usb",     "phone-symbolic")               \
+	X(DOWNLOAD,      "download", "folder-download-symbolic")
 
 /* The NBICO1 bundle, read by ngui and the WM's uwm_lib. */
 #define ICON_BUNDLE_PATH "/ramfs/icons/adwaita16.icn"
