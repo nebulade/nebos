@@ -2541,6 +2541,8 @@ enum {
 	PROP_FILL_MODE, PROP_FILL, PROP_STROKE_MODE, PROP_STROKE,
 	PROP_STROKE_W, PROP_FILL_RULE, PROP_CONTENT,
 	PROP_ASPECT_W, PROP_ASPECT_H, PROP_CURSOR,
+	PROP_TX_PCT, PROP_TY_PCT, PROP_TR_MASK, PROP_TR_MS, PROP_TR_EASE,
+	PROP_PE_NONE,
 	PROP_COUNT
 };
 
@@ -3758,6 +3760,163 @@ static int parse_fixed_100(const char *s, unsigned int len,
 	*out = (signed short)((whole * 100 + frac) * (neg ? -1 : 1));
 	*pos = i;
 	return 1;
+}
+
+/* One translate() argument: px (or rem/em/vw through parse_len), or a
+ * percentage of the element's own box, which only layout can resolve. */
+static int translate_arg(const char *v, unsigned int vl, unsigned int *off,
+			 int *pct)
+{
+	unsigned int q = *off;
+	signed short h100;
+
+	*pct = 0;
+	while (q < vl && is_space(v[q]))
+		q++;
+	if (parse_fixed_100(v, vl, &q, &h100) && q < vl && v[q] == '%') {
+		*off = q + 1;
+		*pct = 1;
+		return h100 / 100;
+	}
+	return parse_len(v, vl, off);
+}
+
+/* "0.3s" / ".15s" / "300ms" -> milliseconds; -1 when not a time. */
+static int parse_time_ms(const char *s, unsigned int len, unsigned int *pos)
+{
+	unsigned int i = *pos;
+	long v = 0, scale = 1000;
+	int digits = 0;
+
+	while (i < len && is_space(s[i]))
+		i++;
+	while (i < len && s[i] >= '0' && s[i] <= '9') {
+		v = v * 10 + (s[i] - '0');
+		digits = 1;
+		i++;
+	}
+	if (i < len && s[i] == '.') {
+		i++;
+		while (i < len && s[i] >= '0' && s[i] <= '9') {
+			if (scale > 1) {
+				v = v * 10 + (s[i] - '0');
+				scale /= 10;
+			}
+			digits = 1;
+			i++;
+		}
+	}
+	if (!digits)
+		return -1;
+	if (i + 1 < len && s[i] == 'm' && s[i + 1] == 's') {
+		*pos = i + 2;
+		v = v * scale / 1000;
+	} else if (i < len && s[i] == 's') {
+		*pos = i + 1;
+		v = v * scale;
+	} else {
+		return -1;
+	}
+	if (v > 10000)
+		v = 10000;
+	return (int)v;
+}
+
+static int ease_code(const char *s, unsigned int n)
+{
+	if (contains_ci_len(s, n, "ease-in-out"))
+		return BR_EASE_IN_OUT;
+	if (contains_ci_len(s, n, "ease-out"))
+		return BR_EASE_OUT;
+	if (contains_ci_len(s, n, "ease-in"))
+		return BR_EASE_IN;
+	if (contains_ci_len(s, n, "linear"))
+		return BR_EASE_LINEAR;
+	if (contains_ci_len(s, n, "cubic-bezier"))
+		return BR_EASE_OUT;
+	return BR_EASE_EASE;
+}
+
+static int tr_prop_mask(const char *s, unsigned int n)
+{
+	int m = 0;
+
+	if (contains_ci_len(s, n, "all"))
+		m |= BR_TR_OPACITY | BR_TR_TRANSFORM;
+	if (contains_ci_len(s, n, "opacity"))
+		m |= BR_TR_OPACITY;
+	if (contains_ci_len(s, n, "transform"))
+		m |= BR_TR_TRANSFORM;
+	return m;
+}
+
+/* `transition` (shorthand, comma list) and its longhands, reduced to the
+ * set of animated properties the engine supports (opacity, transform),
+ * one duration (the longest listed) and the first easing.  A shorthand
+ * item without a property name means `all`. */
+static void add_transition(struct br_decl *out, unsigned int *nout,
+			   const char *prop,
+			   const char *v, unsigned int vl, int important)
+{
+	unsigned int i = 0;
+	int mask = 0, ms = 0, ease = -1;
+
+	if (str_eq(prop, "transition-property")) {
+		decl_add(out, nout, PROP_TR_MASK, tr_prop_mask(v, vl),
+			 important);
+		return;
+	}
+	if (str_eq(prop, "transition-timing-function")) {
+		decl_add(out, nout, PROP_TR_EASE, ease_code(v, vl), important);
+		return;
+	}
+	while (i < vl) {
+		unsigned int a = i, e, q;
+		int t, item_ms = -1;
+
+		while (i < vl && v[i] != ',') {
+			if (v[i] == '(')
+				while (i < vl && v[i] != ')')
+					i++;
+			i++;
+		}
+		e = i < vl ? i : vl;
+		for (q = a; q < e; q++) {
+			unsigned int p = q;
+
+			if ((q == a || is_space(v[q - 1])) &&
+			    (t = parse_time_ms(v, e, &p)) >= 0) {
+				if (item_ms < 0)
+					item_ms = t;    /* the second time is the delay */
+				q = p;
+			}
+		}
+		if (str_eq(prop, "transition-duration")) {
+			if (item_ms > ms)
+				ms = item_ms;
+		} else if (item_ms > 0) {
+			int m = tr_prop_mask(v + a, e - a);
+
+			if (!m && !contains_ci_len(v + a, e - a, "none"))
+				m = BR_TR_OPACITY | BR_TR_TRANSFORM;
+			if (m) {
+				mask |= m;
+				if (item_ms > ms)
+					ms = item_ms;
+				if (ease < 0)
+					ease = ease_code(v + a, e - a);
+			}
+		}
+		i = e + 1;
+	}
+	if (str_eq(prop, "transition-duration")) {
+		decl_add(out, nout, PROP_TR_MS, ms, important);
+		return;
+	}
+	decl_add(out, nout, PROP_TR_MASK, mask, important);
+	decl_add(out, nout, PROP_TR_MS, ms, important);
+	decl_add(out, nout, PROP_TR_EASE, ease < 0 ? BR_EASE_EASE : ease,
+		 important);
 }
 
 static int find_fn(const char *v, unsigned int len, const char *name,
@@ -5819,6 +5978,10 @@ static void parse_decls(struct br_doc *d, const char *s,
 			decl_add(out, nout, PROP_UNDERLINE, u, important);
 			decl_add(out, nout, PROP_STRIKE, stv, important);
 			decl_add(out, nout, PROP_OVERLINE, ov, important);
+		} else if (str_eq(prop, "pointer-events")) {
+			decl_add(out, nout, PROP_PE_NONE,
+				 vend - vstart >= 4 &&
+				 ci_eq_n(s + vstart, "none", 4), important);
 		} else if (str_eq(prop, "cursor")) {
 			int c = parse_cursor(s + vstart, vend - vstart);
 
@@ -5846,21 +6009,25 @@ static void parse_decls(struct br_doc *d, const char *s,
 						"collapse");
 			decl_add(out, nout, PROP_VIS_HIDDEN, h, important);
 		} else if (str_eq(prop, "opacity")) {
-			unsigned int q;
-			int h = 1, any = 0;
+			/* Stored as transparency (255 - alpha), so a missing
+			 * declaration means opaque.  `0`, `.5`, `0.9`, `50%`;
+			 * anything unparsable (inherit, var leftovers) is 1. */
+			unsigned int q = vstart;
+			signed short h100;
+			int a = 255;
 
-			for (q = vstart; q < vend; q++) {
-				if (s[q] >= '1' && s[q] <= '9') {
-					h = 0;
-					break;
-				}
-				if (s[q] >= '0' && s[q] <= '9')
-					any = 1;
+			if (parse_fixed_100(s, vend, &q, &h100)) {
+				int pct = q < vend && s[q] == '%';
+				long v = pct ? h100 / 100 : h100;
+
+				if (v < 0)
+					v = 0;
+				if (v > 100)
+					v = 100;
+				a = (int)(v * 255 / 100);
 			}
-			if (!any || contains_ci_len(s + vstart, vend - vstart,
-						    "inherit"))
-				h = 0;
-			decl_add(out, nout, PROP_OPACITY_HIDDEN, h, important);
+			decl_add(out, nout, PROP_OPACITY_HIDDEN, 255 - a,
+				 important);
 		} else if (str_eq(prop, "overflow") ||
 			   str_eq(prop, "overflow-x") ||
 			   str_eq(prop, "overflow-y")) {
@@ -6103,7 +6270,7 @@ static void parse_decls(struct br_doc *d, const char *s,
 		} else if (str_eq(prop, "transform")) {
 			const char *v = s + vstart;
 			unsigned int vl = vend - vstart;
-			int tx = 0, ty = 0;
+			int tx = 0, ty = 0, txp = 0, typ = 0;
 			int is_x = contains_ci_len(v, vl, "translatex");
 			int is_y = contains_ci_len(v, vl, "translatey");
 			unsigned int off = 0, arg;
@@ -6114,13 +6281,15 @@ static void parse_decls(struct br_doc *d, const char *s,
 				if (off < vl)
 					off++;
 				if (!is_y)
-					tx = parse_len(v, vl, &off);
+					tx = translate_arg(v, vl, &off, &txp);
 				if (!is_x) {
 					while (off < vl &&
 					       (is_space(v[off]) || v[off] == ','))
 						off++;
-					ty = parse_len(v, vl, &off);
+					ty = translate_arg(v, vl, &off, &typ);
 				}
+				decl_add(out, nout, PROP_TX_PCT, txp, important);
+				decl_add(out, nout, PROP_TY_PCT, typ, important);
 				decl_add(out, nout, PROP_TRANSFORM_X, tx,
 					 important);
 				decl_add(out, nout, PROP_TRANSFORM_Y, ty,
@@ -6167,6 +6336,12 @@ static void parse_decls(struct br_doc *d, const char *s,
 						 important);
 				}
 			}
+		} else if (str_eq(prop, "transition") ||
+			   str_eq(prop, "transition-property") ||
+			   str_eq(prop, "transition-duration") ||
+			   str_eq(prop, "transition-timing-function")) {
+			add_transition(out, nout, prop, s + vstart,
+				       vend - vstart, important);
 		} else if (str_eq(prop, "transform-origin")) {
 			add_transform_origin(out, nout, s + vstart,
 					     vend - vstart, important);
@@ -8848,7 +9023,8 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 		st->vis_hidden = (unsigned char)(dcl->val != 0);
 		break;
 	case PROP_OPACITY_HIDDEN:
-		st->opacity_hidden = (unsigned char)(dcl->val != 0);
+		st->opacity = (unsigned char)(255 - (dcl->val & 255));
+		st->opacity_hidden = (unsigned char)(st->opacity == 0);
 		break;
 	case PROP_FILL_MODE:
 		st->fill_mode = (unsigned char)dcl->val;
@@ -9038,6 +9214,24 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 		break;
 	case PROP_CURSOR:
 		st->cursor = (unsigned char)dcl->val;
+		break;
+	case PROP_PE_NONE:
+		st->pe_none = (unsigned char)(dcl->val != 0);
+		break;
+	case PROP_TX_PCT:
+		st->tx_pct = (unsigned char)(dcl->val != 0);
+		break;
+	case PROP_TY_PCT:
+		st->ty_pct = (unsigned char)(dcl->val != 0);
+		break;
+	case PROP_TR_MASK:
+		st->tr_mask = (unsigned char)dcl->val;
+		break;
+	case PROP_TR_MS:
+		st->tr_ms = (unsigned short)dcl->val;
+		break;
+	case PROP_TR_EASE:
+		st->tr_ease = (unsigned char)dcl->val;
 		break;
 	case PROP_FLOAT:
 		st->float_left = (unsigned char)dcl->val;
@@ -9287,7 +9481,12 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	out->z_index = 0;
 	out->z_set = 0;
 	out->tx = out->ty = 0;
+	out->tx_pct = out->ty_pct = 0;
 	out->transform_set = 0;
+	out->opacity = 255;
+	out->tr_mask = 0;
+	out->tr_ms = 0;
+	out->tr_ease = BR_EASE_EASE;
 	out->transform_scale = 0;
 	out->scale_x = out->scale_y = 100;
 	out->rotate_x100 = 0;

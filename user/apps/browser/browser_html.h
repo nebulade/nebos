@@ -11,6 +11,15 @@
 #define BR_CURSOR_AUTO 0
 
 #define BR_MAX_NODES     16384
+
+/* CSS transitions the engine animates (br_style.tr_mask). */
+#define BR_TR_OPACITY   1
+#define BR_TR_TRANSFORM 2
+#define BR_EASE_LINEAR  0
+#define BR_EASE_EASE    1
+#define BR_EASE_IN      2
+#define BR_EASE_OUT     3
+#define BR_EASE_IN_OUT  4
 #define BR_TEXT_SIZE     524288
 #define BR_ATTR_SIZE     4194304
 #define BR_CSS_SIZE      262144  /* inline <style> text; google.com has ~94 KB */
@@ -163,7 +172,12 @@ struct br_style {
 	signed short z_index;
 	unsigned char z_set;
 	signed short tx, ty;
+	unsigned char tx_pct, ty_pct; /* tx/ty are percent of the own box */
 	unsigned char transform_set;
+	unsigned char opacity;      /* 0..255 (255 opaque); not inherited */
+	unsigned char tr_mask;      /* BR_TR_*: transitioned properties */
+	unsigned char tr_ease;      /* BR_EASE_* */
+	unsigned short tr_ms;       /* transition duration */
 	unsigned char transform_scale; /* scale()/rotate() paint hint */
 	signed short scale_x, scale_y; /* hundredths, 100 = 1.0 */
 	signed short rotate_x100;      /* hundredths of a degree */
@@ -174,6 +188,7 @@ struct br_style {
 	unsigned char list_item;    /* li marker is drawn */
 	unsigned char nowrap;       /* white-space: nowrap (inherited) */
 	unsigned char uppercase;    /* text-transform: uppercase (inherited) */
+	unsigned char pe_none;      /* pointer-events: none (inherited) */
 	unsigned char cursor;       /* CSS cursor (inherited): BR_CURSOR_AUTO or
 				       enum cursor_shape + 1 */
 	unsigned char border_w[4];  /* top, right, bottom, left */

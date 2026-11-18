@@ -2114,8 +2114,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   scripted page and whenever the page width changes.  A geometry read
   after a DOM change (`offsetWidth`, `getBoundingClientRect`, ...) runs a
   synchronous layout first (`js_force_layout()`: measure + render into the
-  page back buffer, at most 40 ms per 100 ms), like a browser's forced
-  reflow; `documentElement.clientWidth/Height` are the viewport.
+  page back buffer), like a browser's forced reflow.  The guard is a count
+  (`FORCE_LAYOUT_PER_PASS`, 8 per main-loop pass), not a time budget: on
+  the ION one cloudron.io re-layout takes longer than any sensible budget,
+  and a refused reflow left Bootstrap placing its tooltip from stale boxes.
+  `documentElement.clientWidth/Height` are the viewport.
   **Hover**: each frame the element under the pointer (`hover_target()`:
   the innermost box, or the link/control hit inside it) is compared with
   the last one, and `page_hover_events()` dispatches `mouseout`/
@@ -2128,7 +2131,33 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   An absolute/fixed box with an auto width and one horizontal offset is
   shrink-to-fit, absolute/fixed children add nothing to a parent's
   shrink-to-fit width and do not end a float row, and `<a href="">` is a
-  link to the page itself.  The logged-in
+  link to the page itself.  A fixed box pinned by `top` and `bottom` with
+  an auto height spans the viewport between them (a modal backdrop).
+  **Opacity and transitions**: `opacity` is a 0..255 alpha
+  (`br_style.opacity`; `opacity_hidden` is alpha 0).  A translucent
+  absolute/fixed box gets group opacity: the deferred painter saves the
+  page area (`alpha_begin()`), paints the box and blends it back over its
+  layout box (`alpha_end()`); in-flow elements still paint opaque.
+  `transition`/`transition-property|duration|timing-function` reduce to a
+  mask of opacity/transform, one duration and an easing (`tr_mask`,
+  `tr_ms`, `tr_ease`).  The render pass remembers each element's last
+  target opacity and `translate()` offset (`pstate[]`; `translate()` takes
+  percentages of the own box, `tx_pct`/`ty_pct`); a changed target on an
+  element with a matching transition starts an animation from the value on
+  screen (`anim_value()`, up to 32 at once), the page re-renders every
+  pass while one runs, and `transitionend` is dispatched when it ends
+  (`anim_after_frame()`); animations of elements no longer painted are
+  dropped.  The start value is whatever the previous paint saw, which is
+  why a forced reflow is a paint pass: Bootstrap reads `offsetWidth` after
+  showing the modal and before adding `.in`, so its backdrop fades in and
+  the dialog slides down.  **Stacking for input**: each painted
+  absolute/fixed box with a background or a `z-index` (and without
+  `pointer-events: none`, parsed and inherited as `pe_none`) adds an
+  occluder hit below its own link hits (`hit_add_occluder()`): links
+  painted under it stop matching (`find_hit_ex()`), and the box search for
+  clicks/hover is limited to the covering box's subtree, so a click on a
+  modal's backdrop reaches `.modal` (Bootstrap closes it) instead of the
+  page behind.  The logged-in
   dashboard (sidebar with expandable groups, header, app grid, hash-routed
   views) was verified in QEMU against a local stand-in that proxies the
   public dashboard assets and mocks `/api/v1` and the OIDC endpoints.  The
@@ -3112,6 +3141,13 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     gives the name a different value, otherwise `var()` uses its fallback
     -- Font Awesome's competing `--fa-width` values made every icon 100%
     wide; rules touching such names are re-expanded per element against
+    Transitions animate only `opacity` (painted only on absolute/fixed
+    boxes; in-flow translucency paints opaque) and `translate()`; colours,
+    sizes, `scale`/`rotate`, `@keyframes` animations, per-property
+    durations/delays in one `transition` list and `transitioncancel`/
+    `transitionstart` are not supported, and every animation frame is a
+    full page re-render (~25 ms on the host, several times that on the
+    ION, so slides are choppy there).
     that element's own matched rules, but values are not inherited from
     ancestors' rules), percentage heights (against the containing block's definite
     height, `lay.cb_h`, with the viewport for `html`/`body`; used as a
