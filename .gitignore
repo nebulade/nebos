@@ -12,6 +12,7 @@ netmonitor
 mkpack
 mkrootfs
 mkrtwtbl
+jsstrip
 tls_test
 img_test
 img_test_asan

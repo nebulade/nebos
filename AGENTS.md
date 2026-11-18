@@ -16,7 +16,7 @@ Targets i586 (first-gen Pentium); runs under QEMU or on real hardware.
 | `user/` | `ucmd_lib.h` (the ring-3 syscall wrappers) and `ucmd.ld` |
 | `user/apps/<name>/` | One ring-3 program per directory: entry file `ucmd_<name>.c` plus private modules (`browser/` holds `browser.c`, `browser_html.c`, `js_*.c`, `svg_raster.c`; `chat/` holds `chat_login.c`; `gallery/` holds the real `gallery.c` behind the `ucmd_gallery.c` launcher; `hello/` has its own `hello.ld`) |
 | `user/lib/<lib>/` | Ring-3 libraries: `libc`, `ngui`, `ufont`, `img`, `tls` (crypto incl. `wpa_crypto.c`), `uhttp`, `ujson`, `uwm` (`uwm_lib.c`), `wifi` (`wifi_store.c`, `wpa.c`); host tests live next to their library |
-| `tools/` | Host tools (`mkpack.c`, `mkrootfs.c`, `mkrtwtbl.c`, `mkcursors.c`, `mkicons.c`, `mkwoff.py`, `kexec_send.c`, `netkexec_send.c`, `netmonitor.c`, `flash.sh`, `xcursor_trim.py`), the QMP test scripts and `cursor_test.c` |
+| `tools/` | Host tools (`mkpack.c`, `mkrootfs.c`, `mkrtwtbl.c`, `mkcursors.c`, `mkicons.c`, `jsstrip.c`, `mkwoff.py`, `kexec_send.c`, `netkexec_send.c`, `netmonitor.c`, `flash.sh`, `xcursor_trim.py`), the QMP test scripts and `cursor_test.c` |
 | `assets/` | Imported assets: `assets/cursors/adwaita/` (the Adwaita 24 px Xcursor files) and `assets/icons/adwaita/` (the Adwaita symbolic SVGs used as UI icons), both LGPL-3 / CC-BY-SA-3.0, with README and licences |
 | `host/` | Linux SDL3 browser harness |
 
@@ -1988,8 +1988,26 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   run (the microtask checkpoint, `mu_do_jobs`) and reported only if no
   handler was attached by then (`Promise.reject(e).then(f).catch(g)` used
   to print "Uncaught").  `js_prelude.js` (embedded by `js_prelude.S`, run once per
-  state before the page's scripts) implements the Web APIs in JavaScript on
+  state before the page's scripts; the build embeds
+  `build/user/apps/browser/js_prelude.min.js`, which the host tool
+  `tools/jsstrip.c` makes by dropping comments, indentation and the blanks
+  that do not separate two tokens -- ~4 KB of gzip in the rootfs pack, with
+  names and line breaks kept) implements the Web APIs in JavaScript on
   three C primitives (`__nb_http`, `__nb_storage`, `__nb_resolve`):
+  an en-US-only `Intl` (QuickJS has none; the Cloudron dashboard's date
+  helpers threw `'Intl' is not defined`): `DateTimeFormat` (fields,
+  `dateStyle`/`timeStyle`, `formatToParts`, always UTC, which is also
+  `resolvedOptions().timeZone`), `NumberFormat` (decimal/percent/currency/
+  unit, compact, significant digits, sign display), `RelativeTimeFormat`,
+  `DurationFormat`, `DisplayNames` (a small language/region table),
+  `Collator`, `PluralRules`, `ListFormat` and a stub `Locale`; it also
+  replaces `Date.prototype.toLocale*String`, `Number.prototype.
+  toLocaleString` and `String.prototype.localeCompare` (ICU-like: case- and
+  accent-blind first, whitespace < punctuation < digits < letters);
+  constraint validation (`checkValidity`/`reportValidity`/`validity`/
+  `setCustomValidity` on controls and forms: required, min/maxlength,
+  pattern, email/url syntax, number min/max; `reportValidity` shows no
+  bubble; the dashboard's domain dialog calls it on every input),
   `fetch`/`Request`/`Response`/`Headers`, `XMLHttpRequest`, `URL`/
   `URLSearchParams`, `TextEncoder`/`TextDecoder`, `btoa`/`atob`, `Blob`/
   `File`/`FormData` (urlencoded only), `AbortController`,
@@ -3037,6 +3055,12 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     small RX ring and stall TLS handshakes into a 10 s timeout; use e1000
     (the shared receive-window budget in `tcp.c` limits, but does not
     rule out, such overruns).
+    `Intl` is a small en-US subset: the locale argument is ignored (a
+    `de` formatter prints English), every date is formatted in UTC
+    whatever `timeZone` says, `DisplayNames` knows ~45 languages and ~18
+    regions (others fall back to the code), and number rounding goes
+    through binary `toFixed` (ICU rounds the decimal value, so a few
+    halfway cases differ).
     `DOMParser` and `document.implementation.createHTMLDocument` return an
     inert detached document (its nodes live in the page arena; markup goes
     through the innerHTML fragment parser, split at `<head>`/`<body>`),

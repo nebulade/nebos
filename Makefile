@@ -587,9 +587,9 @@ $(HOST_BUILD)/host/%.o: host/%.c
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $(DEPFLAGS) -c -o $@ $<
 
-$(HOST_BUILD)/js_prelude.o: user/apps/browser/js_prelude.S user/apps/browser/js_prelude.js
+$(HOST_BUILD)/js_prelude.o: user/apps/browser/js_prelude.S $(BR)/js_prelude.min.js
 	@mkdir -p $(dir $@)
-	$(HOST_CC) -m32 -Wa,-Iuser/apps/browser -c -o $@ $<
+	$(HOST_CC) -m32 -Wa,-I$(BR) -c -o $@ $<
 
 $(HOST_BUILD)/user/apps/browser/browser.o: HOST_EXTRA = -D_start=browser_start
 $(HOST_BUILD)/user/apps/curl/ucmd_curl.o: HOST_EXTRA = -D_start=curl_start
@@ -783,6 +783,19 @@ netmonitor: tools/netmonitor.c
 
 mkicons: tools/mkicons.c include/icon_abi.h user/apps/browser/svg_raster.c user/apps/browser/svg_raster.h
 	gcc -O2 -Wall -Wextra -Iinclude -o $@ tools/mkicons.c user/apps/browser/svg_raster.c -lm
+
+jsstrip: tools/jsstrip.c
+	gcc -O2 -Wall -Wextra -o $@ $<
+
+# The browser prelude is embedded without its comments and indentation
+# (tools/jsstrip.c): ~3.5 KB of gzip in the rootfs pack.
+$(BR)/js_prelude.min.js: user/apps/browser/js_prelude.js jsstrip
+	@mkdir -p $(@D)
+	./jsstrip $< $@
+
+$(BR)/js_prelude.o: user/apps/browser/js_prelude.S $(BR)/js_prelude.min.js
+	@mkdir -p $(@D)
+	$(AS) $(ASFLAGS) -I$(BR) -o $@ $<
 
 mkcursors: tools/mkcursors.c include/cursor_abi.h
 	gcc -O2 -Wall -Wextra -Iinclude -o $@ $<
@@ -1254,7 +1267,7 @@ clean:
 	      cmds.pack cmds-lite.pack cmds_pack_gz.bin cmds_lite_gz.bin \
 	      rootfs.bin rootfs-full.bin cmds.img \
 	      firmware/*.ucode firmware/*.tbl firmware/*.bin cursors/*.cur icons/*.icn \
-	      mkpack mkrootfs mkrtwtbl mkcursors mkicons cursor_test kexec_send netkexec_send netmonitor \
+	      mkpack mkrootfs mkrtwtbl mkcursors mkicons jsstrip cursor_test kexec_send netkexec_send netmonitor \
 	      browser-host host-curl \
 	      ufont_test ufont_test_asan svg_test touchpad_gesture_test \
 	      ujson_test uhttp_cookie_test chat_login_test tls_test wpa_test \

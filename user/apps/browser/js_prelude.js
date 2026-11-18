@@ -1228,7 +1228,46 @@ Object.defineProperty(nodeproto, "content", { configurable: true,
 function toNode(n) {
 	return typeof n === "object" && n !== null ? n : doc.createTextNode(String(n));
 }
+/* Constraint validation (no UI: reportValidity only answers): required,
+ * min/maxlength, pattern, email/url syntax, number min/max and
+ * setCustomValidity().  A form is valid when all its controls are. */
+function validity(e) {
+	var t = String(e.type || "").toLowerCase(), v = String(e.value || ""),
+	    a = function (n) { return e.getAttribute(n); }, r = {}, p;
+	if (e.disabled || /^(hidden|submit|button|reset|image)$/.test(t)) {
+		r.valid = true;
+		return r;
+	}
+	r.customError = !!e.__nb_cv;
+	r.valueMissing = e.hasAttribute("required") &&
+		(/^(checkbox|radio)$/.test(t) ? !e.checked : v === "");
+	if (v) {
+		r.tooShort = v.length < +(a("minlength") || 0);
+		r.tooLong = a("maxlength") !== null && v.length > +a("maxlength");
+		p = a("pattern");
+		try { r.patternMismatch = p !== null && !new RegExp("^(?:" + p + ")$").test(v); } catch (x) {}
+		r.typeMismatch = t === "email" ? !/^[^\s@]+@[^\s@]+$/.test(v) :
+			t === "url" && !/^[a-z][\w+.-]*:/i.test(v);
+		r.rangeUnderflow = t === "number" && a("min") !== null && +v < +a("min");
+		r.rangeOverflow = t === "number" && a("max") !== null && +v > +a("max");
+	}
+	r.valid = !Object.keys(r).some(function (k) { return r[k]; });
+	return r;
+}
+function checkValidity() {
+	var l = /^form$/i.test(this.tagName) ?
+		this.querySelectorAll("input,select,textarea") : [this], i;
+	for (i = 0; i < l.length; i++)
+		if (!validity(l[i]).valid) return false;
+	return true;
+}
+Object.defineProperty(nodeproto, "validity", { configurable: true,
+	get: function () { return validity(this); } });
 Object.assign(nodeproto, {
+	checkValidity: checkValidity,
+	reportValidity: checkValidity,
+	setCustomValidity: function (m) { this.__nb_cv = String(m); },
+
 	setAttributeNS: function (ns, n, v) {
 		this.setAttribute(String(n).replace(/^[^:]*:/, ""), v);
 	},
@@ -1661,6 +1700,456 @@ class PerformanceObserver {
 }
 PerformanceObserver.supportedEntryTypes = [];
 def("PerformanceObserver", PerformanceObserver);
+
+/* ---- Intl: QuickJS has none.  A small en-US-only subset; every locale
+ * argument is accepted and ignored, and dates are formatted in UTC (the
+ * libc's only zone, so Date's local getters agree). ---- */
+(function () {
+var MON = "January February March April May June July August September October November December".split(" "),
+	DAY = "Sunday Monday Tuesday Wednesday Thursday Friday Saturday".split(" ");
+function opt(o) { return o == null ? {} : Object(o); }
+function ctor(f, p) {
+	f.prototype = p;
+	f.supportedLocalesOf = function (l) {
+		return [].concat(l === undefined ? [] : l).map(String);
+	};
+	return f;
+}
+function parts2s(p) { return p.map(function (x) { return x.value; }).join(""); }
+function pad2(n) { return (n < 10 ? "0" : "") + n; }
+
+var CUR = { USD: "$", EUR: "€", GBP: "£", JPY: "¥", INR: "₹" };
+var UNIT = { byte: "byte", kilobyte: "kB", megabyte: "MB", gigabyte: "GB",
+	terabyte: "TB", petabyte: "PB", bit: "bit", kilobit: "kb",
+	megabit: "Mb", gigabit: "Gb", millisecond: "ms", second: "sec",
+	minute: "min", hour: "hr", day: "day", week: "wk", month: "mth",
+	year: "yr", percent: "%", meter: "m", kilometer: "km",
+	celsius: "°C" };
+function NumberFormat(l, o) {
+	if (!(this instanceof NumberFormat)) return new NumberFormat(l, o);
+	o = opt(o);
+	var st = o.style || "decimal", cur = st === "currency" ?
+		String(o.currency).toUpperCase() : undefined,
+	    dmin = cur ? (cur === "JPY" ? 0 : 2) : 0,
+	    dmax = cur ? dmin : st === "percent" ? 0 : 3,
+	    mn = o.minimumFractionDigits, mx = o.maximumFractionDigits;
+	if (mn === undefined) mn = mx === undefined ? dmin : Math.min(dmin, mx);
+	if (mx === undefined) mx = Math.max(mn, dmax);
+	this.o = { locale: "en-US", numberingSystem: "latn", style: st,
+		currency: cur, currencyDisplay: o.currencyDisplay || "symbol",
+		unit: o.unit, unitDisplay: o.unitDisplay || "short",
+		minimumIntegerDigits: o.minimumIntegerDigits || 1,
+		minimumFractionDigits: +mn, maximumFractionDigits: +mx,
+		maximumSignificantDigits: o.maximumSignificantDigits,
+		useGrouping: o.useGrouping === undefined ? "auto" : o.useGrouping,
+		notation: o.notation || "standard",
+		signDisplay: o.signDisplay || "auto" };
+}
+ctor(NumberFormat, {
+	formatToParts: function (x) {
+		var o = this.o, p = [], v = Number(x), neg = v < 0 ||
+			Object.is(v, -0), sfx = "", s, i, k;
+		function add(t, s) { if (s) p.push({ type: t, value: s }); }
+		if (isNaN(v)) return [{ type: "nan", value: "NaN" }];
+		v = Math.abs(v);
+		if (o.style === "percent") v *= 100;
+		function rnd(v) {
+			var sig = o.maximumSignificantDigits ||
+				(o.notation === "compact" && v < 99.5 ? 2 : 0), f, s;
+			if (sig) v = +v.toPrecision(sig);
+			f = sig ? Math.max(0, sig - 1 - Math.floor(Math.log10(v || 1))) :
+				o.notation === "compact" ? 0 : o.maximumFractionDigits;
+			s = v.toFixed(Math.min(f, 20));
+			while (/\.\d*0$/.test(s) && s.length - s.indexOf(".") - 1 >
+			       (sig ? 0 : o.minimumFractionDigits))
+				s = s.slice(0, -1);
+			return s.replace(/\.$/, "");
+		}
+		if (!isFinite(v)) s = "\u221e";
+		else if (o.notation === "compact") {
+			for (k = 0; k < 4 && +rnd(v / Math.pow(1000, k)) >= 1000; k++);
+			s = rnd(v / Math.pow(1000, k));
+			sfx = k ? "KMBT"[k - 1] : "";
+		} else s = rnd(v);
+		i = s.split(".");
+		while (i[0].length < o.minimumIntegerDigits) i[0] = "0" + i[0];
+		var sd = o.signDisplay, zero = +s === 0 || s === "0";
+		if (sd === "never" || (sd === "exceptZero" || sd === "negative") && zero)
+			neg = false;
+		add(neg ? "minusSign" : "plusSign", neg ? "-" :
+			sd === "always" || sd === "exceptZero" && !zero ? "+" : "");
+		if (o.currency) {
+			var sym = o.currencyDisplay === "code" ? o.currency + " " :
+				CUR[o.currency] || o.currency + " ";
+			add("currency", sym);
+		}
+		if (o.useGrouping !== false && !/^∞/.test(s) &&
+			(o.useGrouping !== "min2" || i[0].length > 4))
+			i[0].split(/(?=(?:\d{3})+$)/).forEach(function (d, n) {
+				if (n) add("group", ",");
+				add("integer", d);
+			});
+		else add(isFinite(v) ? "integer" : "infinity", i[0]);
+		if (i[1]) { add("decimal", "."); add("fraction", i[1]); }
+		add("compact", sfx);
+		if (o.style === "percent") add("percentSign", "%");
+		if (o.style === "unit") {
+			var u = o.unit, d = o.unitDisplay, w = UNIT[u] || u;
+			if (d === "long") w = " " + u + (+s === 1 ? "" : "s");
+			else w = (d === "narrow" ? "" : " ") + w +
+				(u === "day" && +s !== 1 && d !== "narrow" ? "s" : "");
+			add("unit", w);
+		}
+		return p;
+	},
+	resolvedOptions: function () { return Object.assign({}, this.o); }
+});
+Object.defineProperty(NumberFormat.prototype, "format", { get: function () {
+	var self = this;
+	return function (x) { return parts2s(self.formatToParts(x)); };
+} });
+
+var DFIELDS = ["weekday", "year", "month", "day"],
+	TFIELDS = ["dayPeriod", "hour", "minute", "second",
+		   "fractionalSecondDigits"];
+var DSTY = { full: { weekday: "long", month: "long", day: "numeric",
+		     year: "numeric" },
+	     long: { month: "long", day: "numeric", year: "numeric" },
+	     medium: { month: "short", day: "numeric", year: "numeric" },
+	     short: { month: "numeric", day: "numeric", year: "2-digit" } };
+function has(o, l) { return l.some(function (k) { return o[k] !== undefined; }); }
+/* need/def: "date"/"time"/"any", "date"/"time"/"all" (ECMA-402
+ * ToDateTimeOptions). */
+function dtopts(o, need, def) {
+	var r = {}, k;
+	o = opt(o);
+	for (k in o) r[k] = o[k];
+	if (o.dateStyle || o.timeStyle) {
+		if (o.dateStyle) Object.assign(r, DSTY[o.dateStyle]);
+		if (o.timeStyle) {
+			r.hour = "numeric"; r.minute = "2-digit";
+			if (o.timeStyle !== "short") r.second = "2-digit";
+			if (/full|long/.test(o.timeStyle)) r.timeZoneName = "short";
+		}
+	} else if (!(need !== "time" && has(o, DFIELDS) ||
+		     need !== "date" && has(o, TFIELDS))) {
+		if (def !== "time") r.year = r.month = r.day = "numeric";
+		if (def !== "date") r.hour = r.minute = r.second = "numeric";
+	}
+	r.locale = "en-US"; r.calendar = "gregory"; r.numberingSystem = "latn";
+	r.timeZone = "UTC";
+	if (r.hour) {
+		r.hour12 = o.hour12 !== undefined ? !!o.hour12 :
+			!/h2[34]/.test(o.hourCycle);
+		r.hourCycle = r.hour12 ? "h12" : "h23";
+	}
+	return r;
+}
+function DateTimeFormat(l, o) {
+	if (!(this instanceof DateTimeFormat)) return new DateTimeFormat(l, o);
+	this.o = this.o || dtopts(o, "any", "date");
+}
+function dtparts(o, d) {
+	var p = [], t = new Date(+d), h, m, n, txt;
+	function add(ty, v) { p.push({ type: ty, value: String(v) }); }
+	function lit(v) { add("literal", v); }
+	if (isNaN(t)) throw new RangeError("Invalid time value");
+	m = t.getUTCMonth(); n = t.getUTCFullYear();
+	function yr() { add("year", o.year === "2-digit" ? pad2(n % 100) : n); }
+	function dy() { add("day", o.day === "2-digit" ? pad2(t.getUTCDate()) : t.getUTCDate()); }
+	if (o.weekday) {
+		txt = DAY[t.getUTCDay()];
+		add("weekday", o.weekday === "long" ? txt : o.weekday === "narrow" ? txt[0] : txt.slice(0, 3));
+		if (o.month || o.day || o.year) lit(", ");
+	}
+	if (/^(long|short|narrow)$/.test(o.month)) {
+		txt = MON[m];
+		add("month", o.month === "long" ? txt : o.month === "narrow" ? txt[0] : txt.slice(0, 3));
+		if (o.day) { lit(" "); dy(); }
+		if (o.year) { lit(o.day ? ", " : " "); yr(); }
+	} else {
+		[["month", o.month], ["day", o.day], ["year", o.year]].forEach(function (f) {
+			if (!f[1]) return;
+			if (p.length && p[p.length - 1].type !== "literal") lit("/");
+			if (f[0] === "month") add("month", f[1] === "2-digit" ? pad2(m + 1) : m + 1);
+			else if (f[0] === "day") dy();
+			else yr();
+		});
+	}
+	if (o.hour || o.minute || o.second) {
+		if (p.length) lit(o.dateStyle && /full|long/.test(o.dateStyle) && o.timeStyle ? " at " : ", ");
+		h = t.getUTCHours();
+		if (o.hour) {
+			n = o.hour12 ? h % 12 || 12 : h;
+			add("hour", o.hour === "2-digit" || !o.hour12 ? pad2(n) : n);
+		}
+		if (o.minute) {
+			if (o.hour) lit(":");
+			add("minute", o.hour || o.minute === "2-digit" ? pad2(t.getUTCMinutes()) : t.getUTCMinutes());
+		}
+		if (o.second) {
+			if (o.hour || o.minute) lit(":");
+			add("second", o.hour || o.minute || o.second === "2-digit" ? pad2(t.getUTCSeconds()) : t.getUTCSeconds());
+		}
+		if (o.fractionalSecondDigits) {
+			lit(".");
+			add("fractionalSecond", String(1000 + t.getUTCMilliseconds()).slice(1, 1 + o.fractionalSecondDigits));
+		}
+		if (o.hour && o.hour12) { lit(" "); add("dayPeriod", h < 12 ? "AM" : "PM"); }
+	}
+	if (o.timeZoneName) { lit(" "); add("timeZoneName", "UTC"); }
+	return p;
+}
+ctor(DateTimeFormat, {
+	formatToParts: function (d) {
+		return dtparts(this.o, d === undefined ? Date.now() : d);
+	},
+	formatRange: function (a, b) {
+		return this.format(a) + " – " + this.format(b);
+	},
+	resolvedOptions: function () { return Object.assign({}, this.o); }
+});
+Object.defineProperty(DateTimeFormat.prototype, "format", { get: function () {
+	var self = this;
+	return function (d) { return parts2s(self.formatToParts(d)); };
+} });
+function dtf(need, def) {
+	return function (l, o) {
+		if (isNaN(this)) return "Invalid Date";
+		var f = Object.create(DateTimeFormat.prototype);
+		f.o = dtopts(o, need, def);
+		return f.format(this);
+	};
+}
+Date.prototype.toLocaleString = dtf("any", "all");
+Date.prototype.toLocaleDateString = dtf("date", "date");
+Date.prototype.toLocaleTimeString = dtf("time", "time");
+Number.prototype.toLocaleString = function (l, o) {
+	return NumberFormat(l, o).format(this);
+};
+
+var RTU = { second: "sec.", minute: "min.", hour: "hr.", day: "day",
+	week: "wk.", month: "mo.", quarter: "qtr.", year: "yr." };
+function RelativeTimeFormat(l, o) {
+	o = opt(o);
+	this.o = { locale: "en-US", numberingSystem: "latn",
+		style: o.style || "long", numeric: o.numeric || "always" };
+}
+ctor(RelativeTimeFormat, {
+	format: function (v, u) {
+		v = Number(v);
+		u = String(u).replace(/s$/, "");
+		if (!RTU[u]) throw new RangeError("Invalid unit: " + u);
+		if (this.o.numeric === "auto" && (v === 0 || Math.abs(v) === 1 &&
+						 u !== "second" && u !== "minute" && u !== "hour")) {
+			if (u === "second") return "now";
+			if (u === "day") return v ? v < 0 ? "yesterday" : "tomorrow" : "today";
+			return (v ? v < 0 ? "last " : "next " : "this ") + u;
+		}
+		var a = Math.abs(v), w = this.o.style === "long" || u === "day" ?
+			u + (a === 1 ? "" : "s") : u === "quarter" && a !== 1 ?
+			"qtrs." : RTU[u],
+		    s = NumberFormat().format(a) + " " + w;
+		return v < 0 || Object.is(v, -0) ? s + " ago" : "in " + s;
+	},
+	formatToParts: function (v, u) {
+		return [{ type: "literal", value: this.format(v, u) }];
+	},
+	resolvedOptions: function () { return Object.assign({}, this.o); }
+});
+
+var DUR = [["years", "yr", "y"], ["months", "mth", "mo"], ["weeks", "wk", "w"],
+	   ["days", "day", "d"], ["hours", "hr", "h"], ["minutes", "min", "m"],
+	   ["seconds", "sec", "s"], ["milliseconds", "ms", "ms"],
+	   ["microseconds", "μs", "μs"],
+	   ["nanoseconds", "ns", "ns"]];
+function DurationFormat(l, o) {
+	o = opt(o);
+	this.o = { locale: "en-US", numberingSystem: "latn",
+		style: o.style || "short" };
+}
+ctor(DurationFormat, {
+	format: function (d) {
+		var st = this.o.style, out = [];
+		d = opt(d);
+		if (st === "digital") {
+			var hms = [d.hours || 0, pad2(d.minutes || 0), pad2(d.seconds || 0)].join(":");
+			out = DUR.slice(0, 4).filter(function (u) { return d[u[0]]; })
+				.map(function (u) { return d[u[0]] + " " + u[0].slice(0, d[u[0]] === 1 ? -1 : undefined); });
+			out.push(hms);
+			return out.join(", ");
+		}
+		DUR.forEach(function (u) {
+			var v = d[u[0]];
+			if (!v) return;
+			out.push(st === "narrow" ? v + u[2] : v + " " +
+				(st === "long" ? u[0].slice(0, Math.abs(v) === 1 ? -1 : undefined) :
+				 u[1] + (u[1] === "day" && v !== 1 ? "s" : "")));
+		});
+		return out.join(st === "narrow" ? " " : ", ");
+	},
+	resolvedOptions: function () { return Object.assign({}, this.o); }
+});
+
+var LANG = { en: "English", de: "German", fr: "French", es: "Spanish",
+	it: "Italian", nl: "Dutch", pt: "Portuguese", ru: "Russian",
+	zh: "Chinese", ja: "Japanese", ko: "Korean", pl: "Polish",
+	tr: "Turkish", cs: "Czech", da: "Danish", sv: "Swedish",
+	fi: "Finnish", nb: "Norwegian Bokmål", no: "Norwegian",
+	uk: "Ukrainian", hu: "Hungarian", el: "Greek", ro: "Romanian",
+	vi: "Vietnamese", id: "Indonesian", ar: "Arabic", he: "Hebrew",
+	hi: "Hindi", fa: "Persian", sk: "Slovak", bg: "Bulgarian",
+	hr: "Croatian", sr: "Serbian", sl: "Slovenian", et: "Estonian",
+	lv: "Latvian", lt: "Lithuanian", ca: "Catalan", gl: "Galician",
+	eu: "Basque", th: "Thai", ms: "Malay", ta: "Tamil", bn: "Bangla",
+	"en-US": "American English", "en-GB": "British English",
+	"pt-BR": "Brazilian Portuguese", "pt-PT": "European Portuguese",
+	"es-MX": "Mexican Spanish", "fr-CA": "Canadian French" };
+var REG = { US: "United States", GB: "United Kingdom", DE: "Germany",
+	FR: "France", ES: "Spain", IT: "Italy", NL: "Netherlands",
+	BR: "Brazil", PT: "Portugal", CN: "China", TW: "Taiwan",
+	JP: "Japan", IN: "India", CA: "Canada", AU: "Australia",
+	AT: "Austria", CH: "Switzerland", RU: "Russia" };
+function DisplayNames(l, o) {
+	o = opt(o);
+	this.o = { locale: "en-US", style: o.style || "long",
+		type: o.type, fallback: o.fallback || "code" };
+}
+ctor(DisplayNames, {
+	of: function (c) {
+		c = String(c);
+		var t = this.o.type, s = c.split(/[-_]/), r;
+		if (t === "region") r = REG[c.toUpperCase()];
+		else if (t === "language") {
+			r = LANG[s[0].toLowerCase() + "-" + s[1]] || LANG[s[0].toLowerCase()];
+			if (r && s[1] && !LANG[s[0].toLowerCase() + "-" + s[1]]) r = REG[s[1].toUpperCase()] ?
+				r + " (" + REG[s[1].toUpperCase()] + ")" : r + " (" + s[1] + ")";
+		}
+		return r || (this.o.fallback === "none" ? undefined : c);
+	},
+	resolvedOptions: function () { return Object.assign({}, this.o); }
+});
+
+/* Collation: case- and accent-blind first (ICU's primary strength), then
+ * accents, then lower before upper; digit runs compare by value when
+ * numeric is set. */
+function fold(s) {
+	return /^[\x00-\x7f]*$/.test(s) ? s : s.normalize("NFD").replace(/[̀-ͯ]/g, "");
+}
+/* Code-point order within a class; ICU's classes order whitespace,
+ * punctuation/symbols, digits, letters. */
+function cls(c) {
+	return c <= 32 ? 0 : c >= 48 && c <= 57 ? 2 : c >= 65 && c <= 90 ||
+		c >= 97 && c <= 122 || c > 127 ? 3 : 1;
+}
+function cmp(a, b, num) {
+	var i = 0, j = 0, x, y, m, n;
+	while (i < a.length && j < b.length) {
+		x = a.charCodeAt(i); y = b.charCodeAt(j);
+		if (num && cls(x) === 2 && cls(y) === 2) {
+			m = /^0*(\d*)/.exec(a.slice(i).match(/^\d+/)[0])[1];
+			n = /^0*(\d*)/.exec(b.slice(j).match(/^\d+/)[0])[1];
+			if (m.length !== n.length) return m.length < n.length ? -1 : 1;
+			if (m !== n) return m < n ? -1 : 1;
+			i += a.slice(i).match(/^\d+/)[0].length;
+			j += b.slice(j).match(/^\d+/)[0].length;
+			continue;
+		}
+		if (x !== y) return cls(x) - cls(y) || (x < y ? -1 : 1);
+		i++; j++;
+	}
+	return i < a.length ? 1 : j < b.length ? -1 : 0;
+}
+function Collator(l, o) {
+	if (!(this instanceof Collator)) return new Collator(l, o);
+	o = opt(o);
+	var r = this.o = { locale: "en-US", usage: o.usage || "sort",
+		sensitivity: o.sensitivity || "variant",
+		ignorePunctuation: !!o.ignorePunctuation,
+		numeric: !!o.numeric, caseFirst: o.caseFirst || "false",
+		collation: "default" };
+	this.compare = function (a, b) {
+		a = String(a); b = String(b);
+		if (r.ignorePunctuation) {
+			a = a.replace(/[\s!-/:-@[-`{-~]/g, "");
+			b = b.replace(/[\s!-/:-@[-`{-~]/g, "");
+		}
+		var fa = fold(a), fb = fold(b),
+		    c = cmp(fa.toLowerCase(), fb.toLowerCase(), r.numeric);
+		if (c || r.sensitivity === "base") return c;
+		if (r.sensitivity !== "case" && (c = cmp(a.toLowerCase(), b.toLowerCase(), r.numeric)))
+			return c;
+		if (r.sensitivity === "accent") return 0;
+		c = -cmp(r.sensitivity === "case" ? fa : a, r.sensitivity === "case" ? fb : b, r.numeric);
+		return r.caseFirst === "upper" ? -c : c;
+	};
+}
+ctor(Collator, {
+	resolvedOptions: function () { return Object.assign({}, this.o); }
+});
+var coll0 = new Collator();
+String.prototype.localeCompare = function (t, l, o) {
+	return (o ? new Collator(l, o) : coll0).compare(this, t);
+};
+
+function PluralRules(l, o) {
+	o = opt(o);
+	this.o = { locale: "en-US", type: o.type || "cardinal",
+		pluralCategories: o.type === "ordinal" ?
+			["few", "one", "two", "other"] : ["one", "other"] };
+}
+ctor(PluralRules, {
+	select: function (n) {
+		n = Math.abs(Number(n));
+		if (this.o.type !== "ordinal") return n === 1 ? "one" : "other";
+		var a = n % 10, b = n % 100;
+		return a === 1 && b !== 11 ? "one" : a === 2 && b !== 12 ? "two" :
+			a === 3 && b !== 13 ? "few" : "other";
+	},
+	resolvedOptions: function () { return Object.assign({}, this.o); }
+});
+
+function ListFormat(l, o) {
+	o = opt(o);
+	this.o = { locale: "en-US", type: o.type || "conjunction",
+		style: o.style || "long" };
+}
+ctor(ListFormat, {
+	format: function (l) {
+		var a = Array.from(l || [], String), t = this.o.type,
+		    w = t === "disjunction" ? " or " : t === "unit" ? ", " :
+			this.o.style === "long" ? " and " : this.o.style === "short" ? " & " : ", ";
+		if (t === "unit" && this.o.style === "narrow") return a.join(" ");
+		if (a.length < 3) return a.join(w);
+		return a.slice(0, -1).join(", ") + (t === "unit" || w === ", " ?
+			", " : "," + w) + a[a.length - 1];
+	},
+	resolvedOptions: function () { return Object.assign({}, this.o); }
+});
+
+function Locale(t) {
+	var s = String(t).split(/[-_]/);
+	this.baseName = String(t).replace(/_/g, "-");
+	this.language = s[0].toLowerCase();
+	this.region = s.length > 1 && /^[A-Za-z]{2}$|^\d{3}$/.test(s[s.length - 1]) ?
+		s[s.length - 1].toUpperCase() : undefined;
+}
+Locale.prototype.toString = function () { return this.baseName; };
+Locale.prototype.maximize = Locale.prototype.minimize = function () { return this; };
+
+def("Intl", Object.defineProperty({
+	DateTimeFormat: DateTimeFormat, NumberFormat: NumberFormat,
+	RelativeTimeFormat: RelativeTimeFormat, DurationFormat: DurationFormat,
+	DisplayNames: DisplayNames, Collator: Collator,
+	PluralRules: PluralRules, ListFormat: ListFormat, Locale: Locale,
+	getCanonicalLocales: function (l) {
+		return [].concat(l === undefined ? [] : l).map(String);
+	},
+	supportedValuesOf: function (k) {
+		return k === "timeZone" ? ["UTC"] : k === "calendar" ? ["gregory"] : [];
+	}
+}, Symbol.toStringTag, { value: "Intl", configurable: true }));
+})();
 
 /* ---- CSS namespace ----
  * escape() is the CSSOM serialization of an identifier; supports() gives
