@@ -527,9 +527,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   nearest-neighbour maps and repaints.  The WM has no image decoder: it
   stretches the stored buffer into every desktop damage rectangle under the
   bar and windows, with a static 2.4 MB buffer plus a 256 KB RGB565-to-BGRA
-  table for 32 bpp (and direct stores for 16/24 bpp).  A missing or invalid
-  file falls back to `COL_BG`.  The file survives a reboot on an installed
-  board because it lives on the `NEBOSDATA` volume.
+  table for 32 bpp (and direct stores for 16/24 bpp).  A row pointer starts
+  at the row and is indexed with absolute screen x, so a partial damage rect
+  paints exactly the same pixels as a full redraw; adding x0 to both shifted
+  the wallpaper inside the rect and left the previous window pixels behind
+  while dragging.  A missing or invalid file falls back to `COL_BG`.  The
+  file survives a reboot on an installed board because it lives on the
+  `NEBOSDATA` volume.
   The NebOS banner in the top-left corner is the start button.  Clicking it
   opens the WM's Windows-like start menu, a flat overlay panel drawn by the
   WM (not a window, so it does not consume a `WM_MAX_WINDOWS` slot).  It is
