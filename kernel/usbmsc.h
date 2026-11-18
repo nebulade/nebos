@@ -15,6 +15,16 @@ void usbmsc_register(void);
  * the end of blk_scan(); the USB bus scan itself runs earlier at boot. */
 void usbmsc_blk_scan(void);
 
+/* Best-effort boot mounting: the first media read gets one bounded attempt
+ * instead of the normal retry chain, so a stuck device cannot hold
+ * vfs_scan_busy behind the boot scan.  A later `storage` rescan uses the
+ * full recovery path again. */
+void usbmsc_set_probe_only(int on);
+
+/* A full storage rescan gives every present device its long first-media-read
+ * deadline again (the boot background probe consumes it once). */
+void usbmsc_begin_full_scan(void);
+
 /* Block I/O for BLK_USB devices (unit = usbmsc slot index). */
 int usbmsc_read(unsigned int unit, unsigned int lba, void *buf,
 		unsigned int count);

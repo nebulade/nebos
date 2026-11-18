@@ -148,6 +148,7 @@ struct ehci_bulk {
 	unsigned int mps;
 	unsigned int buf_len;
 	unsigned int toggle;
+	unsigned int arm_ms;
 	int armed;
 	int sched;
 	struct ehci_ctrl *owner;
@@ -204,6 +205,7 @@ struct ehci_ctrl {
 	int recovering;
 	int sched_on;
 	int sched_refs;
+	unsigned int last_async_ms;	/* last async transfer, for idle IAA */
 	unsigned char addr_port[128];
 };
 
@@ -247,8 +249,13 @@ static void ehci_sched_set(struct ehci_ctrl *c, int on)
 {
 	unsigned int v, t0;
 
-	if (on == c->sched_on)
-		return;
+	if (on == c->sched_on) {
+		/* The software flag can be stale if the controller lost ASE
+		 * (an error or an unexpected reset); re-check the hardware
+		 * before assuming the async schedule is running. */
+		if (!on || (rd32(op_reg(c, EHCI_OP_USBCMD)) & CMD_ASE))
+			return;
+	}
 	v = rd32(op_reg(c, EHCI_OP_USBCMD));
 	if (on) {
 		wr32(op_reg(c, EHCI_OP_USBCMD), v | CMD_ASE);
@@ -464,16 +471,53 @@ static void bulk_configure(struct ehci_bulk *b, unsigned int addr,
 	b->armed = 0;
 }
 
+/* Ask the controller to release the async-schedule state it has cached.
+ * NVIDIA/MCP79 can keep a halted QH's old qTD cached and never fetch the
+ * re-armed one, so the first transfer after an idle gap (a USB disk's first
+ * read after enumeration) stays ACTIVE and times out forever.  Linux and
+ * U-Boot work around this with the IAAD doorbell. */
+static void ehci_iaa_wait(struct ehci_ctrl *c)
+{
+	unsigned int v, t0;
+
+	if (rd32(op_reg(c, EHCI_OP_USBSTS)) & STS_HALT) {
+		serial_puts(SERIAL_COM1, "ehci: controller halted\n");
+		return;
+	}
+	/* Drop a stale acknowledgement before ringing the doorbell. */
+	wr32(op_reg(c, EHCI_OP_USBSTS), STS_IAA);
+	v = rd32(op_reg(c, EHCI_OP_USBCMD));
+	wr32(op_reg(c, EHCI_OP_USBCMD), v | CMD_IAAD);
+	t0 = get_ticks_ms();
+	while (!(rd32(op_reg(c, EHCI_OP_USBSTS)) & STS_IAA)) {
+		if (get_ticks_ms() - t0 > 10) {
+			serial_puts(SERIAL_COM1, "ehci: IAA timeout\n");
+			break;
+		}
+		usb_poll_relax(t0);
+	}
+	wr32(op_reg(c, EHCI_OP_USBSTS), STS_IAA);
+}
+
 static void bulk_arm(struct ehci_bulk *b)
 {
+	unsigned int now;
+
 	if (!b->sched && b->owner) {
 		ehci_sched_get(b->owner);
 		b->sched = 1;
 	}
+	now = get_ticks_ms();
+	if (b->owner && b->owner->last_async_ms &&
+	    now - b->owner->last_async_ms >= 100)
+		ehci_iaa_wait(b->owner);
+	if (b->owner)
+		b->owner->last_async_ms = now;
 	b->qh->token = (b->qh->token & QTD_PING) |
 		       (b->toggle ? QTD_TOGGLE : 0);
 	qh_arm(b->qh, b->qtd);
 	b->armed = 1;
+	b->arm_ms = now;
 }
 
 static int ehci_bulk_out(unsigned int ctrl, unsigned int addr,
@@ -516,7 +560,7 @@ static int ehci_bulk_out(unsigned int ctrl, unsigned int addr,
 	bulk_arm(b);
 
 	if (qtd_wait(last, qtd, 2000) < 0) {
-		bulk_stop(b);
+		bulk_reset(b);
 		return -1;
 	}
 
@@ -525,8 +569,12 @@ static int ehci_bulk_out(unsigned int ctrl, unsigned int addr,
 		ztoken = last->token;
 	bulk_stop(b);
 	if ((token & QTD_ACTIVE) || qtd_error(token) ||
-	    (zlp && ((ztoken & QTD_ACTIVE) || qtd_error(ztoken))))
+	    (zlp && ((ztoken & QTD_ACTIVE) || qtd_error(ztoken)))) {
+		/* Clear the data toggle too: a failed transfer may have
+		 * advanced it or left the endpoint out of sync. */
+		bulk_reset(b);
 		return -1;
+	}
 
 	{
 		unsigned int packets = (len + mps - 1) / mps;
@@ -575,7 +623,10 @@ static int ehci_bulk_in(unsigned int ctrl, unsigned int addr,
 
 	b->armed = 0;
 	if (qtd_error(token)) {
-		bulk_stop(b);
+		/* A qTD error also leaves the endpoint's data toggle
+		 * unreliable; drop the state so the next transfer starts at
+		 * DATA0 with a fresh QH/qTD. */
+		bulk_reset(b);
 		return -1;
 	}
 
@@ -596,6 +647,63 @@ static int ehci_bulk_in(unsigned int ctrl, unsigned int addr,
 	qtd_fill(b->qtd, c->rx_buf, b->buf_len, QTD_PID_IN, 0);
 	bulk_arm(b);
 	return (int)actual;
+}
+
+/* Cancel a bulk transfer and clear the endpoint state, including the data
+ * toggle.  A timed-out bulk-IN qTD otherwise stays armed forever and every
+ * later transfer sees it as busy; a BOT reset also leaves the device at
+ * DATA0 while the host would keep its old toggle. */
+static void ehci_bulk_reset(unsigned int ctrl, unsigned int addr,
+			    unsigned int ep, int dir_in)
+{
+	struct ehci_ctrl *c;
+	struct ehci_bulk *b;
+
+	if (ctrl >= n_ctrls)
+		return;
+	c = &ctrls[ctrl];
+	b = dir_in ? &c->bin : &c->bout;
+	if (b->addr == addr && b->ep == ep) {
+		unsigned int token = b->qtd->token;
+
+		if ((token & QTD_ACTIVE) &&
+		    get_ticks_ms() - b->arm_ms > 100) {
+			unsigned int port = b->addr < 128 ?
+				c->addr_port[b->addr] : 0xFF;
+			unsigned int ps = 0;
+
+			if (port < c->n_ports)
+				ps = rd32(port_reg(c, port));
+			serial_puts(SERIAL_COM1, "ehci: stuck bulk ");
+			serial_puts(SERIAL_COM1, dir_in ? "in" : "out");
+			serial_puts(SERIAL_COM1, " sts ");
+			serial_puthex(SERIAL_COM1,
+				      rd32(op_reg(c, EHCI_OP_USBSTS)));
+			serial_puts(SERIAL_COM1, " cmd ");
+			serial_puthex(SERIAL_COM1,
+				      rd32(op_reg(c, EHCI_OP_USBCMD)));
+			serial_puts(SERIAL_COM1, " qtd ");
+			serial_puthex(SERIAL_COM1, token);
+			serial_puts(SERIAL_COM1, " qh ");
+			serial_puthex(SERIAL_COM1, b->qh->token);
+			serial_puts(SERIAL_COM1, " cur ");
+			serial_puthex(SERIAL_COM1, b->qh->current);
+			serial_puts(SERIAL_COM1, " port ");
+			serial_putdec(SERIAL_COM1, port + 1);
+			serial_puts(SERIAL_COM1, " ps ");
+			serial_puthex(SERIAL_COM1, ps);
+			serial_puts(SERIAL_COM1, " addr ");
+			serial_putdec(SERIAL_COM1, b->addr);
+			serial_puts(SERIAL_COM1, " ep ");
+			serial_putdec(SERIAL_COM1, b->ep);
+			serial_puts(SERIAL_COM1, " tgl ");
+			serial_putdec(SERIAL_COM1, b->toggle);
+			serial_putc(SERIAL_COM1, '\n');
+		}
+		if (c->sched_on && (token & QTD_ACTIVE))
+			ehci_iaa_wait(c);
+		bulk_reset(b);
+	}
 }
 
 /* ---- interrupt-IN endpoints ------------------------------------------- */
@@ -727,6 +835,14 @@ static int ehci_control(struct ehci_ctrl *c, unsigned int addr,
 	q2 = c->ctl_qtd[2];
 	ehci_sched_get(c);
 	c->ctl_busy = 1;
+
+	{
+		unsigned int now = get_ticks_ms();
+
+		if (c->last_async_ms && now - c->last_async_ms >= 100)
+			ehci_iaa_wait(c);
+		c->last_async_ms = now;
+	}
 
 	for (i = 0; i < 8; i++)
 		c->setup[i] = setup[i];
@@ -1428,5 +1544,6 @@ const struct usb_hcd_ops usb_ehci_ops = {
 	ehci_int_in_stop,
 	ehci_bulk_out,
 	ehci_bulk_in,
+	ehci_bulk_reset,
 	ehci_print_ports,
 };

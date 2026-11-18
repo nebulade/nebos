@@ -76,6 +76,10 @@ int usb_bulk_out(unsigned int ctrl, unsigned int addr, unsigned int ep,
 		 unsigned int len);
 int usb_bulk_in(unsigned int ctrl, unsigned int addr, unsigned int ep,
 		unsigned int mps, unsigned char *buf, unsigned int len);
+/* Cancel a bulk transfer and reset the endpoint's host-side state (toggle,
+ * armed qTD/ring) after a timeout or a BOT reset. */
+void usb_bulk_reset(unsigned int ctrl, unsigned int addr, unsigned int ep,
+		    int dir_in);
 
 /* 1 when the controller behind `ctrl` implements both bulk directions.
  * UHCI/OHCI do not, so device drivers that need bulk must check this. */

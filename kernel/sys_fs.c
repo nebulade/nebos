@@ -97,7 +97,7 @@ void sys_fs_scan(void)
 	fs_format_wait();
 	fs_scan_wait();
 	__asm__ volatile ("sti");
-	vfs_mount_all();
+	vfs_mount_all(0);
 	__asm__ volatile ("cli");
 }
 

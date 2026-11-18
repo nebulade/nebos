@@ -410,16 +410,21 @@ static volatile int boot_dhcp_done;
 static void boot_storage_main(void)
 {
 	bootcon_scan_begin();
-	vfs_mount_all();
+	vfs_mount_all(1);
 	sys_mount_load_config();
 	boot_trace("storage");
+	/* USB storage can NAK its first read for seconds while a card reader or
+	 * stick initialises.  Close the live scan first, then mount it behind
+	 * the usable desktop; the boot window no longer waits for it. */
+	bootcon_scan_end();
+	vfs_mount_usb();
+	sys_mount_load_config();
 	/* As before, WiFi only starts after the boot DHCP attempt on the
 	 * wired NIC, so two DHCP clients never overlap. */
 	while (!boot_dhcp_done)
 		process_sleep_ms(20);
 	boot_wifi_autoconnect();
 	boot_trace("wifi auto");
-	bootcon_scan_end();
 }
 
 void kernel_main(void);
@@ -662,7 +667,7 @@ void kernel_main(void)
 	boot_trace("storage begin");
 	storage_inline = 0;
 	if (process_create("bootscan", boot_storage_main) <= 0) {
-		vfs_mount_all();
+		vfs_mount_all(0);
 		boot_trace("storage");
 		storage_inline = 1;
 	}

@@ -880,4 +880,5 @@ const struct usb_hcd_ops usb_ohci_ops = {
 	0,
 	0,
 	0,
+	0,
 };

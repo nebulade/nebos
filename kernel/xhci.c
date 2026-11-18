@@ -105,6 +105,7 @@ static unsigned int portsc_neutral(unsigned int ps)
 #define TRB_ADDR_DEV		11
 #define TRB_CONFIG_EP		12
 #define TRB_EVAL_CTX		13
+#define TRB_STOP_EP		15
 #define TRB_TRANSFER		32
 #define TRB_COMPLETION		33
 
@@ -1247,6 +1248,38 @@ static int xhci_bulk_in(unsigned int ctrl, unsigned int addr, unsigned int ep,
 	return 0;
 }
 
+/* Drop a bulk transfer after a timeout or a BOT reset.  Stop the endpoint
+ * first so the xHC no longer references the old ring page, then clear the
+ * software state; the next bulk call configures a fresh ring. */
+static void xhci_bulk_reset(unsigned int ctrl, unsigned int addr,
+			    unsigned int ep, int dir_in)
+{
+	struct xhci_slot *s = slot_by_addr(addr);
+	struct xhci_bulk *b = dir_in ? &bulk_in : &bulk_out;
+	unsigned int flags, slot, ep_id;
+
+	(void)ctrl;
+	if (!found || !s)
+		return;
+
+	spin_lock_irqsave(&xhci_lock, &flags);
+	if (!b->active || b->slot != s->slot_id || b->ep != ep) {
+		spin_unlock_irqrestore(&xhci_lock, flags);
+		return;
+	}
+	slot = b->slot;
+	ep_id = b->ep_id;
+	spin_unlock_irqrestore(&xhci_lock, flags);
+
+	xhci_cmd(0, 0, TRB_TYPE(TRB_STOP_EP) | (slot << 24) | (ep_id << 16),
+		 0);
+
+	spin_lock_irqsave(&xhci_lock, &flags);
+	if (b->active && b->slot == slot && b->ep == ep)
+		bulk_reset(b);
+	spin_unlock_irqrestore(&xhci_lock, flags);
+}
+
 static int xhci_bulk_out(unsigned int ctrl, unsigned int addr, unsigned int ep,
 		    unsigned int mps, const unsigned char *buf,
 		    unsigned int len)
@@ -1826,5 +1859,6 @@ const struct usb_hcd_ops usb_xhci_ops = {
 	stop_int,
 	xhci_bulk_out,
 	xhci_bulk_in,
+	xhci_bulk_reset,
 	0,
 };

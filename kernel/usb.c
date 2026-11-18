@@ -881,6 +881,16 @@ int usb_bulk_in(unsigned int ctrl, unsigned int addr, unsigned int ep,
 					    mps, buf, len);
 }
 
+void usb_bulk_reset(unsigned int ctrl, unsigned int addr, unsigned int ep,
+		    int dir_in)
+{
+	if (ctrl >= n_usb_ctrls || !usb_ctrls[ctrl].ops->bulk_reset ||
+	    usb_scan_foreign())
+		return;
+	usb_ctrls[ctrl].ops->bulk_reset(usb_ctrls[ctrl].local, addr, ep,
+					dir_in);
+}
+
 int usb_bulk_supported(unsigned int ctrl)
 {
 	if (ctrl >= n_usb_ctrls)

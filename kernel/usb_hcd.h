@@ -90,6 +90,12 @@ struct usb_hcd_ops {
 		       unsigned int ep, unsigned int mps,
 		       unsigned char *buf, unsigned int len);
 
+	/* Abort a bulk transfer and reset the host-side endpoint state
+	 * (data toggle, armed qTD/ring), so the next bulk_in/out starts
+	 * clean after a timeout or a BOT reset.  May be NULL. */
+	void (*bulk_reset)(unsigned int ctrl, unsigned int addr,
+			   unsigned int ep, int dir_in);
+
 	/* Optional: print raw root-port status during `lsusb` (print mode
 	 * only).  Used by EHCI to show PORTSC while debugging routing. */
 	void (*print_ports)(unsigned int ctrl);

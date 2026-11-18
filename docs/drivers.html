@@ -290,7 +290,7 @@
 				<tbody>
 					<tr><td>UHCI</td><td>PCI I/O ports</td><td>1</td><td>Frame list at <code>0x3000</code>; control QH plus one QH per interrupt slot.</td></tr>
 					<tr><td>OHCI</td><td>PCI MMIO</td><td>up to 4</td><td>HCCA from the page allocator, static ED/TD sets in the uncacheable <code>ohci_dma_page</code>, TDs start at <code>CC = NotAccessed</code>. Before reset it requests SMM ownership (<code>HcCommandStatus.OCR</code>, clear <code>HcControl.IR</code>) and disables the AMD southbridge USB SMI on <code>1002:4385</code>.</td></tr>
-					<tr><td>EHCI</td><td>PCI MMIO</td><td>up to 4</td><td>Async QH/qTD schedule, page-allocated descriptors, polling only, no periodic list.</td></tr>
+					<tr><td>EHCI</td><td>PCI MMIO</td><td>up to 4</td><td>Async QH/qTD schedule, page-allocated descriptors, polling only, no periodic list. The async-advance doorbell (<code>IAAD</code>) is rung after an idle gap and before cancelling a stuck transfer; the MCP79 can otherwise keep a halted QH's old qTD cached and never fetch a USB disk's first read after enumeration.</td></tr>
 					<tr><td>xHCI</td><td>PCI MMIO</td><td>—</td><td>USB2 and USB3 root ports; direct SuperSpeed devices use a 512-byte EP0 and the port speed in the slot context (USB3 hubs are not decoded). Halts and waits for <code>HCH</code> around <code>HCRST</code>; EP0 max packet is the speed's fixed value (8/64/512), and a full-speed EP0 is corrected with Evaluate Context after the first descriptor read (the VIA VL805 on the 970A-DS3P babbled on a high-speed stick otherwise); a SuperSpeed port is not PED-disabled before its reset; failed control transfers are always logged with their completion code; EP0 stages are encoded as one TD per stage (EDK2 style) because chained control TDs stall on Braswell.</td></tr>
 				</tbody>
 			</table>
@@ -360,8 +360,20 @@
 			Bulk-Only Transport with LUN 0 and 512-byte blocks: READ(10),
 			WRITE(10), SYNCHRONIZE CACHE and a BOT reset/endpoint-halt recovery.
 			Short bulk-IN chunks are accumulated within a BOT data stage; a
-			failed READ(10) gets REQUEST SENSE, retries and a 1-sector
-			fallback. Present devices are registered as <code>usb0..</code>
+			READ(10) that completed with a non-zero CSW status gets REQUEST
+			SENSE, retries and a 1-sector fallback, while a transport timeout
+			goes straight to the reset.  A timed-out bulk-IN transfer is
+			cancelled through the HCD's <code>bulk_reset</code> (EHCI disarms
+			the qTD and clears the data toggle; xHCI stops the endpoint before
+			dropping its ring), and the BOT reset clears both host-side toggles
+			after the CLEAR_FEATURE requests to match the device's DATA0 state
+			— QEMU tolerates the mismatch, real EHCI hardware does not.  After
+			the first failed attempt the driver re-applies SET_CONFIGURATION
+			once, resetting the device's endpoints and toggles without a port
+			reset. The boot background scan sets <code>usbmsc_set_probe_only</code>:
+			one 5 s first read without the reset/retry chain, so a stuck device
+			cannot hold the boot's disk scan; a <code>storage</code> rescan uses
+			the full path. Present devices are registered as <code>usb0..</code>
 			(<code>BLK_USB</code>) by <code>blk_scan()</code>, so
 			<code>storage</code>, the VFS, <code>format</code> and
 			<code>install</code> can use them.

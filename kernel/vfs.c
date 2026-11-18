@@ -14,6 +14,7 @@
 #include "share.h"
 #include "syscall.h"
 #include "timer.h"
+#include "usbmsc.h"
 
 vfs_mount_t vfs_mounts[VFS_MAX_MOUNTS];
 unsigned int vfs_mount_count;
@@ -607,17 +608,46 @@ static int name_eq(const char *a, const char *b)
 	return a[i] == '\0' && b[i] == '\0';
 }
 
+static unsigned int mbr_dword(const unsigned char *p)
+{
+	return (unsigned int)p[0] | ((unsigned int)p[1] << 8) |
+	       ((unsigned int)p[2] << 16) | ((unsigned int)p[3] << 24);
+}
+
+/* The NebOS MBR (boot/mbr.S) has a fixed layout: an active, FAT16-looking
+ * P1 at LBA 63 with 1024 sectors (boot sector + kernel) and P2 at LBA 1088
+ * (the rootfs partition, or the dummy entry that keeps the AT3IONT-I BIOS
+ * from classifying the stick as USB-ZIP).  Recognising that layout lets the
+ * boot stick skip the P1 content read, which is one USB round trip on every
+ * boot.  Anything that does not match exactly still goes through the
+ * content check below. */
+static int mbr_is_nebos_layout(const unsigned char *mbr)
+{
+	const unsigned char *p1 = mbr + 0x1BE;
+	const unsigned char *p2 = p1 + 16;
+
+	if (mbr[0] != 0xEB || mbr[1] != 0x42 || mbr[2] != 0x90)
+		return 0;
+	if (p1[0] != 0x80 || p1[4] != 0x06)
+		return 0;
+	if (mbr_dword(p1 + 8) != 63 || mbr_dword(p1 + 12) != 1024)
+		return 0;
+	return mbr_dword(p2 + 8) == 1088;
+}
+
 /* The P1 boot sector keeps only the NebOS header fields; a real FAT volume
  * never carries these values.  Older installed media still has the original
  * FAT-looking BPB (before boot.S was changed), so skip it explicitly instead
- * of mounting the raw kernel partition as a fake filesystem. */
+ * of mounting the raw kernel partition as a fake filesystem.
+ * Returns 1 = NebOS boot partition, 0 = not, -1 = the sector could not be
+ * read (skip it either way; a failed probe must not turn into a mount). */
 static int is_nebos_boot_partition(blk_dev_t *d, unsigned int start_lba)
 {
 	unsigned char s[512];
 	unsigned int i;
 
 	if (blk_read(d, start_lba, s, 1) != 0)
-		return 0;
+		return -1;
 	if (s[510] != 0x55 || s[511] != 0xAA)
 		return 0;
 	if (s[3] != 'N' || s[4] != 'E' || s[5] != 'B' || s[6] != 'O' ||
@@ -627,7 +657,7 @@ static int is_nebos_boot_partition(blk_dev_t *d, unsigned int start_lba)
 		return 0;
 	i = s[0x42] | (s[0x43] << 8) | (s[0x44] << 16) |
 	    ((unsigned int)s[0x45] << 24);
-	return i == ROOTFS_LBA;
+	return i == ROOTFS_LBA ? 1 : 0;
 }
 
 /* ---- mount policies ---- */
@@ -823,7 +853,8 @@ static void part_name(char *out, const char *base, unsigned int idx)
 static void mount_device(blk_dev_t *d, unsigned char *buf)
 {
 	mbr_part_t parts[4];
-	int n, j;
+	fat_info_t fi;
+	int n, j, neb_mbr;
 	int any_fat = 0;
 
 	if (!d->present)
@@ -833,24 +864,35 @@ static void mount_device(blk_dev_t *d, unsigned char *buf)
 		return;
 	}
 
-	/* IDE/SATA: MBR -> FAT partitions, else superfloppy. */
+	/* IDE/SATA/USB: MBR -> FAT partitions, else superfloppy. */
 	if (blk_read(d, 0, buf, 1) != 0)
 		return;
 	n = mbr_parse(buf, parts);
+	neb_mbr = mbr_is_nebos_layout(buf);
 	for (j = 0; j < n; j++) {
 		char pname[16];
+		int neb;
+
 		if (!parts[j].is_fat || parts[j].start_lba == 0 ||
 		    parts[j].sectors == 0)
 			continue;
-		/* The active NebOS partition holds the raw boot sector and
-		 * kernel, not a filesystem (old images still look like FAT). */
-		if (is_nebos_boot_partition(d, parts[j].start_lba))
+		/* The NebOS boot stick's P1 is the raw boot sector + kernel,
+		 * not a filesystem; the layout check above avoids a USB read
+		 * of it on every boot, the content check is the fallback. */
+		if (neb_mbr && parts[j].index == 0)
+			continue;
+		neb = is_nebos_boot_partition(d, parts[j].start_lba);
+		if (neb != 0)		/* NebOS or unreadable: not FAT */
 			continue;
 		any_fat = 1;
 		part_name(pname, d->name, parts[j].index);
 		mount_one(d, parts[j].start_lba, pname);
 	}
-	if (!any_fat)
+	/* A valid MBR whose partitions are all non-FAT (the NebOS boot stick)
+	 * is not a superfloppy; only probe one when the sector has no MBR
+	 * entries, or still looks like a FAT boot sector with stray partition
+	 * bytes (a formatted superfloppy). */
+	if (!any_fat && (n == 0 || fat_detect(buf, &fi) == 0))
 		mount_one(d, 0, d->name);
 }
 
@@ -876,7 +918,7 @@ static void unmount_device(const char *dev)
 	}
 }
 
-void vfs_mount_all(void)
+void vfs_mount_all(int skip_usb)
 {
 	static unsigned char buf[512];
 	unsigned int i;
@@ -896,9 +938,23 @@ void vfs_mount_all(void)
 
 	blk_scan();
 
-	for (i = 0; i < blk_dev_count; i++) {
-		unsigned int t0 = get_ticks_ms();
+	if (!skip_usb) {
+		/* A user-initiated `storage` rescan gets the full USB recovery
+		 * path, including the long first-read deadline. */
+		usbmsc_set_probe_only(0);
+		usbmsc_begin_full_scan();
+	}
 
+	for (i = 0; i < blk_dev_count; i++) {
+		unsigned int t0;
+
+		if (skip_usb && blk_devs[i].kind == BLK_USB) {
+			serial_puts(SERIAL_COM1, "vfs: ");
+			serial_puts(SERIAL_COM1, blk_devs[i].name);
+			serial_puts(SERIAL_COM1, " deferred\n");
+			continue;
+		}
+		t0 = get_ticks_ms();
 		mount_device(&blk_devs[i], buf);
 		serial_puts(SERIAL_COM1, "vfs: ");
 		serial_puts(SERIAL_COM1, blk_devs[i].name);
@@ -922,6 +978,44 @@ static int device_is_mounted(const char *dev)
 		if (mount_belongs_to(&vfs_mounts[i], dev))
 			return 1;
 	return 0;
+}
+
+/* Mount the USB disks the boot scan deferred.  A card reader or a stick
+ * can NAK its first media read for several seconds while it initialises, so
+ * this runs after the bootscan window has closed: the desktop, /ramfs,
+ * /share and the network are already usable while it waits. */
+void vfs_mount_usb(void)
+{
+	static unsigned char buf[512];
+	unsigned int i;
+	int any = 0;
+
+	vfs_scan_owner_pid = current_proc() ? current_proc()->pid : 0;
+	vfs_scan_busy = 1;
+	usbmsc_set_probe_only(1);
+
+	for (i = 0; i < blk_dev_count; i++) {
+		blk_dev_t *d = &blk_devs[i];
+		unsigned int t0;
+
+		if (d->kind != BLK_USB || !d->present ||
+		    device_is_mounted(d->name))
+			continue;
+		t0 = get_ticks_ms();
+		mount_device(d, buf);
+		serial_puts(SERIAL_COM1, "vfs: ");
+		serial_puts(SERIAL_COM1, d->name);
+		serial_puts(SERIAL_COM1, " mount ");
+		serial_putdec(SERIAL_COM1, get_ticks_ms() - t0);
+		serial_puts(SERIAL_COM1, " ms\n");
+		any = 1;
+	}
+
+	usbmsc_set_probe_only(0);
+	if (any)
+		serial_puts(SERIAL_COM1, "vfs: usb storage scanned\n");
+
+	vfs_scan_busy = 0;
 }
 
 static void remount(blk_dev_t *d)

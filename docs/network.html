@@ -208,9 +208,9 @@
 			network (or all of them without an SSID).
 		</p>
 		<p>
-			After the boot DHCP attempt and the storage scan, the
-			<code>bootscan</code> thread spawns <code>wifi autoconnect</code>
-			when that file exists. It samples the active NIC's
+			After the boot DHCP attempt, the storage scan and the deferred
+			USB mount pass, the <code>bootscan</code> thread spawns
+			<code>wifi autoconnect</code> when that file exists. It samples the active NIC's
 			<code>link_up()</code> state: a wired cable that is physically up
 			keeps the Ethernet path, while no wired link lets WiFi scan and
 			join the strongest network present whose SSID is in the saved list,

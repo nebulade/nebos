@@ -78,8 +78,14 @@ extern unsigned int vfs_mount_count;
 
 /* Scan devices and mount all detected FAT filesystems.  The ramfs/share
  * mounts are kept available throughout the scan; file syscalls that run on
- * another CPU wait until it completes (see vfs_scan_busy). */
-void vfs_mount_all(void);
+ * another CPU wait until it completes (see vfs_scan_busy).  skip_usb defers
+ * BLK_USB devices to vfs_mount_usb(), so a slow card reader cannot hold up
+ * the boot scan or the other volumes. */
+void vfs_mount_all(int skip_usb);
+/* Mount the USB block devices registered by the boot scan, appending to the
+ * existing table.  Runs after the boot scan window has closed; safe to call
+ * more than once (already-mounted devices are skipped). */
+void vfs_mount_usb(void);
 /* Re-mount only one block device after it was formatted. */
 void vfs_remount_device(blk_dev_t *d);
 
