@@ -3504,6 +3504,30 @@ static struct fetch_worker *fetch_worker_alloc(void)
 	return 0;
 }
 
+/* A worker for a synchronous foreground fetch (the page, a module, a
+ * script's fetch()/XHR).  When image prefetches hold every helper, the
+ * newest image job (least progress) is abandoned: fetch_worker_stop()
+ * re-arms its node, so a later scan loads it again.  Failing instead made
+ * cloudron.io's catalogue XHR return status 0 while its icons loaded. */
+static struct fetch_worker *fetch_worker_alloc_fg(void)
+{
+	struct fetch_worker *w = fetch_worker_alloc(), *victim = 0;
+	int i;
+
+	if (w)
+		return w;
+	for (i = 0; i < FETCH_WORKERS; i++) {
+		struct fetch_worker *c = &fetch_workers[i];
+
+		if (c->busy && c->image_job &&
+		    (!victim || (int)(c->seq - victim->seq) > 0))
+			victim = c;
+	}
+	if (victim)
+		fetch_worker_stop(victim);
+	return victim;
+}
+
 static int fetch_worker_submit_req(struct fetch_worker *w, const char *url,
 				   unsigned int cap, const char *method,
 				   const char *ctype, const char *post,
@@ -3815,7 +3839,7 @@ static int fetch_remote(const char *url, unsigned int cap,
 			struct fetch_meta *m, int *truncated,
 			char *err, unsigned int errcap)
 {
-	struct fetch_worker *w = fetch_worker_alloc();
+	struct fetch_worker *w = fetch_worker_alloc_fg();
 	int rv;
 
 	fetch_last_error = 0;
@@ -3859,7 +3883,7 @@ static int js_worker_http(const char *method, const char *url,
 			  unsigned int body_len, struct js_http_resp *r,
 			  char *err, int errcap)
 {
-	struct fetch_worker *w = fetch_worker_alloc();
+	struct fetch_worker *w = fetch_worker_alloc_fg();
 	unsigned char *plain;
 	int rv, tr = 0;
 

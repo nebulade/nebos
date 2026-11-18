@@ -683,6 +683,10 @@ class XMLHttpRequest {
 		try {
 			out = send(this._m, this._u, this._h, body);
 		} catch (e) {
+			/* Like a browser's console network error: the page
+			 * only sees status 0, so say why. */
+			con.error("XMLHttpRequest " + this._m + " " + this._u +
+				  ": " + (e && e.message));
 			err = true;
 		}
 		setTimeout(function () {
@@ -1047,6 +1051,22 @@ domClass("HTMLLinkElement", tag("LINK"));
 domClass("HTMLScriptElement", tag("SCRIPT"));
 domClass("HTMLStyleElement", tag("STYLE"));
 domClass("HTMLCanvasElement", tag("CANVAS"));
+domClass("HTMLMediaElement", function (o) {
+	return o.nodeType === 1 && (o.tagName === "VIDEO" || o.tagName === "AUDIO");
+});
+domClass("HTMLVideoElement", tag("VIDEO"));
+domClass("HTMLAudioElement", tag("AUDIO"));
+
+/* <video>/<audio> are placeholders: the C hook hands these methods to
+ * media elements only (so `"play" in div` stays false).  play() resolves
+ * without playing: pages call it without a catch on scroll, and a
+ * rejection would only add an "Uncaught" line per element. */
+def("__nb_media", {
+	play: function () { return Promise.resolve(); },
+	pause: function () {},
+	load: function () {},
+	canPlayType: function () { return ""; }
+});
 def("Window", function Window() {});
 
 /* ---- Custom Elements ----

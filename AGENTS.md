@@ -1769,7 +1769,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   TCP/TLS connection (TLS stays per-process).  Idle helpers stay warm across
   navigations, so a same-origin load reuses the TCP/TLS connection and a
   cross-origin job just drops the old one in `uhttp_open`; only busy helpers
-  are killed when the page changes.  The helpers' DNS/TLS log lines (and the
+  are killed when the page changes.  A synchronous foreground fetch (the page,
+  a module, a script's `fetch()`/XHR) that finds every helper busy takes
+  the newest image job's helper (`fetch_worker_alloc_fg()`; the image node
+  is re-armed and loads later) instead of failing with "network busy".  The helpers' DNS/TLS log lines (and the
   browser's own `[js]` lines, since `u_tty_create()` rebinds its output) go to
   a private 4 KB tty that nobody renders; the browser drains and discards it
   from every poll loop (`fetch_tty_drain`), because a full tty ring blocks its
@@ -3022,7 +3025,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     or ten idle seconds stops them, so their sockets do not block raw
     commands.  The helper requests gzip; a page
     that is only small when compressed can exceed the 2 MB page/832 KB CSS
-    caps.  Video/audio elements are placeholders.  Bare `&` characters are
+    caps.  Video/audio elements are placeholders (`play()` resolves without
+    playing, `pause`/`load` do nothing, `paused` is true).  Bare `&` characters are
     consumed by the entity decoder instead of looping forever.  A page with
     no `html`/`body` background gets the dark default canvas unless its
     computed text colour is dark, in which case the canvas is white like a
