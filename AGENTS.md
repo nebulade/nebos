@@ -2536,7 +2536,12 @@ briefly reporting disconnected.
   Disabling clears ASE and acknowledges `STS_IAA`; leaving the IAA doorbell
   status set stalls the next enable.  Bulk `in`/`out` use one qTD per call
   (up to five 4 KB buffer pages), which is enough for the ASIX AX88772 RX/TX
-  path.  The HCD vtable's optional `bulk_reset` disarms the endpoint's qTD,
+  path.  A bulk-IN qTD is armed with exactly the length of the call that
+  starts it and is not pre-armed for a later, possibly shorter chunk: a
+  device that ends a transfer on a max-packet boundary without a zero-length
+  packet (a USB stick's 512-byte READ(10) data stage) would otherwise leave a
+  larger qTD ACTIVE forever.  The HCD vtable's optional `bulk_reset` disarms
+  the endpoint's qTD,
   clears its data toggle and drops the bulk state, so a timed-out bulk-IN
   transfer cannot leave the endpoint permanently armed; xHCI stops the
   endpoint before dropping its ring.  After an async-transfer gap of 100 ms

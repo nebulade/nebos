@@ -79,10 +79,14 @@ struct usb_hcd_ops {
 	void (*int_in_stop)(unsigned int slot);
 
 	/* Bulk transfers (USB Ethernet / mass storage).  bulk_in is
-	 * start-or-poll: the first call arms the transfer and returns 0,
-	 * later calls return the frame length, 0 while NAKed, or -1.  A
-	 * delivered chunk stays in the caller's buffer until the next call,
-	 * which re-arms the transfer.  May be NULL. */
+	 * start-or-poll: the first call arms the transfer and returns 0;
+	 * later calls return the completed length, 0 while it is still in
+	 * progress, or -1.  The transfer is armed with exactly that call's
+	 * length, so a device that ends an exact multiple of the max packet
+	 * size without a zero-length packet still completes; the next call
+	 * after a completion arms a new transfer with its own length.  The
+	 * delivered chunk is copied into the caller's buffer before the
+	 * return.  May be NULL. */
 	int (*bulk_out)(unsigned int ctrl, unsigned int addr,
 			unsigned int ep, unsigned int mps,
 			const unsigned char *buf, unsigned int len);
