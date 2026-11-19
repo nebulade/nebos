@@ -1420,15 +1420,29 @@ static int wm_window_at(int px, int py)
 }
 
 /* Resize band of a normal window: WM_RESIZE_IN px inside and WM_RESIZE_OUT
- * px outside every edge.  Mirrors the ring-3 WM's resize_edges_at(). */
+ * px outside every edge, with WM_CORNER_IN px corner squares.  Mirrors the
+ * ring-3 WM's resize_edges_at(). */
 static int wm_in_resize_band(const struct window *w, int mx, int my)
 {
 	int l = w->x, t = w->y;
 	int r = l + (int)w->pw, b = t + (int)w->ph;
+	unsigned int xl, xr, yt, yb;
 	int near_x, near_y;
 
 	if (w->popover || my < WM_BAR_H)
 		return 0;
+	/* Corner squares as unsigned range tests: [edge-OUT, edge+CORNER_IN)
+	 * on one axis, intersected across the two axes. */
+	xl = (unsigned int)(mx - (l - WM_RESIZE_OUT)) <
+	     WM_RESIZE_OUT + WM_CORNER_IN;
+	xr = (unsigned int)(mx - (r - WM_CORNER_IN)) <
+	     WM_RESIZE_OUT + WM_CORNER_IN;
+	yt = (unsigned int)(my - (t - WM_RESIZE_OUT)) <
+	     WM_RESIZE_OUT + WM_CORNER_IN;
+	yb = (unsigned int)(my - (b - WM_CORNER_IN)) <
+	     WM_RESIZE_OUT + WM_CORNER_IN;
+	if ((xl | xr) & (yt | yb))
+		return 1;
 	near_x = mx >= l - WM_RESIZE_OUT && mx < r + WM_RESIZE_OUT;
 	near_y = my >= t - WM_RESIZE_OUT && my < b + WM_RESIZE_OUT;
 	return (near_y && mx >= l - WM_RESIZE_OUT && mx < l + WM_RESIZE_IN) ||

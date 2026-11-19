@@ -20,7 +20,10 @@
  * outer edge and WM_RESIZE_OUT px outside it.  Presses in the inside part
  * are not routed to the window content; the whole band starts a resize. */
 #define WM_RESIZE_IN  1
-#define WM_RESIZE_OUT 3
+#define WM_RESIZE_OUT 4
+/* Corner grab squares reach this far inside the window along both edges, so
+ * the diagonal resize is easier to hit than the thin edge band. */
+#define WM_CORNER_IN  12
 
 /* Keep at least this much of the title bar on-screen when a window is dragged
  * past an edge, so it can always be grabbed and brought back. */

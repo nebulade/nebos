@@ -155,7 +155,8 @@
 			draggable
 			terminal and canvas windows with a title bar and close button.
 			A normal window has no visible frame; an invisible resize band
-			(1 px inside, 3 px outside its outer edge) is the resize grab
+			(1 px inside, 4 px outside its outer edge, with 12 px corner
+			squares) is the resize grab
 			area, and the active title bar uses the toolkit's highlight
 			colour. The desktop starts as a flat colour; <code>view</code>'s
 			<em>Background</em> button stores a pre-scaled RGB565 file
@@ -430,8 +431,9 @@
 			which makes side-by-side placement exact. Windows can be dragged past the left, right and
 			bottom edges; <code>WM_DRAG_VISIBLE</code> (48 px) of the title bar
 			always stays on-screen for recovery, and the top bar is never
-			overlapped. An invisible resize band (1 px inside, 3 px outside)
-			runs along every edge and corner: the grabbed edges follow the
+			overlapped. An invisible resize band (1 px inside, 4 px outside)
+			runs along every edge, with 12 px corner squares: the grabbed
+			edges follow the
 			pointer while the opposite edges stay put, clamped to the work
 			area. While a drag or resize is active the WM owns the pointer,
 			so the window content does not see the held button.

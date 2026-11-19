@@ -1176,7 +1176,8 @@ static void draw_rect(int x, int y, unsigned int w, unsigned int h)
 
 /* Invisible resize border: edge bits for a point in the band around the
  * window's outer edge (WM_RESIZE_IN px inside and WM_RESIZE_OUT px outside).
- * Popovers have no chrome and never resize. */
+ * The corner squares reach WM_CORNER_IN px along both edges.  Popovers have
+ * no chrome and never resize. */
 #define WM_EDGE_LEFT   1
 #define WM_EDGE_RIGHT  2
 #define WM_EDGE_TOP    4
@@ -1191,6 +1192,19 @@ static int resize_edges_at(const struct uwin *u, int mx, int my)
 
 	if (w->popover)
 		return 0;
+	/* Corners win over the thin edge bands so the diagonal grab is easy. */
+	if (mx >= l - WM_RESIZE_OUT && mx < l + WM_CORNER_IN &&
+	    my >= t - WM_RESIZE_OUT && my < t + WM_CORNER_IN)
+		return WM_EDGE_LEFT | WM_EDGE_TOP;
+	if (mx >= r - WM_CORNER_IN && mx < r + WM_RESIZE_OUT &&
+	    my >= t - WM_RESIZE_OUT && my < t + WM_CORNER_IN)
+		return WM_EDGE_RIGHT | WM_EDGE_TOP;
+	if (mx >= l - WM_RESIZE_OUT && mx < l + WM_CORNER_IN &&
+	    my >= b - WM_CORNER_IN && my < b + WM_RESIZE_OUT)
+		return WM_EDGE_LEFT | WM_EDGE_BOTTOM;
+	if (mx >= r - WM_CORNER_IN && mx < r + WM_RESIZE_OUT &&
+	    my >= b - WM_CORNER_IN && my < b + WM_RESIZE_OUT)
+		return WM_EDGE_RIGHT | WM_EDGE_BOTTOM;
 	near_x = mx >= l - WM_RESIZE_OUT && mx < r + WM_RESIZE_OUT;
 	near_y = my >= t - WM_RESIZE_OUT && my < b + WM_RESIZE_OUT;
 	if (near_y && mx >= l - WM_RESIZE_OUT && mx < l + WM_RESIZE_IN)
