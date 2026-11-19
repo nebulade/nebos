@@ -2207,6 +2207,16 @@ static int node_has(js_State *state, void *p, const char *name)
 			return 1;
 		}
 	}
+	/* <canvas>: getContext() and friends from the prelude
+	 * (__nb_canvas); there is no drawing backend. */
+	if (n->type == BR_NODE_ELEM && n->tag == BR_TAG_CANVAS &&
+	    (!strcmp(name, "getContext") || !strcmp(name, "toDataURL") ||
+	     !strcmp(name, "toBlob") ||
+	     !strcmp(name, "transferControlToOffscreen"))) {
+		js_getglobal(state, "__nb_canvas");
+		js_getproperty(state, -1, name);
+		return 1;
+	}
 	/* <video>/<audio> are placeholder boxes: give them the
 	 * HTMLMediaElement methods from the prelude (__nb_media) and report a
 	 * paused, never-loaded element.  The global object stays below the

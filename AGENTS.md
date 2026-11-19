@@ -3253,7 +3253,10 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     an inert document (`.call(parsed, "body")`) answer for that document:
     DOMPurify used to get the page's real `<body>` and empty it.
     Also missing: `defer`/`async` ordering,
-    `document.implementation.createDocument`, canvas/2D contexts, user-state
+    `document.implementation.createDocument`, canvas/2D/WebGL contexts
+    (`<canvas>.getContext()` returns `null` for every type, like a browser
+    with them disabled, so MapLibre on maps.nebulon.de reports "Failed to
+    initialize WebGL" instead of a TypeError), user-state
     pseudo-classes (`:hover`, `:focus`, ...), `:nth-child(... of S)` and
     pseudo-elements other than `::before`/`::after`; generated content is
     text, or an empty icon box with a background colour and a `data:`
