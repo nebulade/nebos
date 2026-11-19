@@ -53,6 +53,8 @@ enum {
 
 struct prow {
 	unsigned int pid;
+	unsigned int parent_pid;
+	unsigned int depth;       /* tree indentation, 0 for roots */
 	unsigned int state;
 	unsigned int weight;
 	unsigned int cpu_pm;
@@ -441,6 +443,62 @@ static void sort_rows(void)
 	}
 }
 
+static int row_index_of_pid(unsigned int pid)
+{
+	unsigned int i;
+
+	for (i = 0; i < nrows; i++)
+		if (rows[i].pid == pid)
+			return (int)i;
+	return -1;
+}
+
+/* Append `pid` and its descendants depth-first.  The flat rows were sorted
+ * first, so siblings keep the selected column order. */
+static void append_subtree(unsigned int pid, unsigned int depth,
+			   struct prow *out, unsigned int *nout,
+			   unsigned char *seen)
+{
+	int idx = row_index_of_pid(pid);
+	unsigned int i;
+
+	if (idx < 0 || *nout >= PMAX || seen[idx])
+		return;
+	seen[idx] = 1;
+	out[*nout] = rows[idx];
+	out[*nout].depth = depth;
+	(*nout)++;
+	for (i = 0; i < nrows; i++)
+		if (!seen[i] && rows[i].parent_pid == pid)
+			append_subtree(rows[i].pid, depth + 1, out, nout, seen);
+}
+
+/* Reorder the sorted flat table as a process tree.  A process whose parent is
+ * not in the snapshot is treated as a root; cycles are broken by the seen
+ * mask. */
+static void tree_order(void)
+{
+	struct prow out[PMAX];
+	unsigned char seen[PMAX];
+	unsigned int i, n = 0;
+
+	if (nrows > PMAX)
+		nrows = PMAX;
+	for (i = 0; i < nrows; i++)
+		seen[i] = 0;
+	for (i = 0; i < nrows; i++) {
+		unsigned int p = rows[i].parent_pid;
+
+		if (!seen[i] && (!p || row_index_of_pid(p) < 0))
+			append_subtree(rows[i].pid, 0, out, &n, seen);
+	}
+	for (i = 0; i < nrows; i++)
+		if (!seen[i])
+			append_subtree(rows[i].pid, 0, out, &n, seen);
+	for (i = 0; i < n; i++)
+		rows[i] = out[i];
+}
+
 /* Turn a snapshot into table rows, computing CPU% from the previous sample. */
 static void build_rows(const struct sys_procinfo *cur, unsigned int n,
 		       unsigned int wall, int with_delta)
@@ -467,6 +525,8 @@ static void build_rows(const struct sys_procinfo *cur, unsigned int n,
 				}
 		}
 		r->pid = cur[i].pid;
+		r->parent_pid = cur[i].parent_pid;
+		r->depth = 0;
 		r->state = cur[i].state;
 		r->weight = cur[i].weight;
 		r->cpu_pm = pm;
@@ -476,6 +536,7 @@ static void build_rows(const struct sys_procinfo *cur, unsigned int n,
 		s_copy(r->name, sizeof(r->name), cur[i].name);
 	}
 	sort_rows();
+	tree_order();
 }
 
 /* Bytes over `wall` ms -> bytes per second without overflowing the
@@ -994,8 +1055,19 @@ static void draw_process_row(struct ngui *u, const struct ngui_rect *list,
 	fmt_span(b, sizeof(b), p->cpu_ticks);
 	text_right(u, xs[COL_TIME] + ws[COL_TIME] - 8, y + 2, b, fg);
 
-	ngui_text(u, xs[COL_NAME], y + 2, p->name,
-		  p->kernel && !selected ? u->theme.text_dim : fg);
+	{
+		int nx = xs[COL_NAME];
+		unsigned int d;
+
+		for (d = 0; d + 1 < p->depth; d++)
+			ngui_text(u, nx + (int)d * 14, y + 2, "|",
+				  selected ? fg : u->theme.text_dim);
+		if (p->depth)
+			ngui_text(u, nx + (int)(p->depth - 1) * 14, y + 2,
+				  "|-", selected ? fg : u->theme.text_dim);
+		ngui_text(u, nx + (int)p->depth * 14, y + 2, p->name,
+			  p->kernel && !selected ? u->theme.text_dim : fg);
+	}
 }
 
 static void draw_table(struct ngui *u, struct ngui_rect list)
@@ -1070,10 +1142,12 @@ static void draw_kill_button(struct ngui *u, struct ngui_rect r)
 			   u->theme.text_dim);
 		return;
 	}
-	if (sel->kernel || sel->pid == own_pid) {
+	if (sel->kernel || sel->pid == own_pid ||
+	    s_ci_cmp(sel->name, "init") == 0) {
 		ngui_fill_round_rect(u, br, 6, 6, 6, 6, u->theme.panel_alt);
 		text_right(u, br.x + br.w - 10, br.y + 4,
-			   sel->kernel ? "kernel thread" : "this window",
+			   sel->kernel ? "kernel thread" :
+			   sel->pid == own_pid ? "this window" : "system init",
 			   u->theme.text_dim);
 		ngui_cursor_rect(u, br, CURSOR_NOT_ALLOWED);
 		return;
@@ -1146,6 +1220,8 @@ static void draw_footer(struct ngui *u, struct ngui_rect r)
 		line[0] = '\0';
 		s_append(line, &n, "pid ", sizeof(line));
 		s_append_uint(line, &n, sel->pid, sizeof(line));
+		s_append(line, &n, "  ppid ", sizeof(line));
+		s_append_uint(line, &n, sel->parent_pid, sizeof(line));
 		s_append(line, &n, "  ", sizeof(line));
 		s_append(line, &n, sel->name, sizeof(line));
 		s_append(line, &n, "  ", sizeof(line));

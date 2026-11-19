@@ -90,8 +90,8 @@
 #define SYS_NTP_EREPLY  (-6)  /* malformed, unsynchronised or KoD reply */
 #define SYS_NTP_EBUSY   (-7)  /* another process owns the receiver */
 
-/* Window-manager service (see wm_abi.h).  Only the kernel-spawned WM process
- * may call the WM_* entries; ordinary commands get -1. */
+/* Window-manager service (see wm_abi.h).  Only init's child named "wm" may
+ * attach and call the WM_* entries; ordinary commands get -1. */
 #define SYS_WM_ATTACH      57  /* (struct wm_screen_info *out) -> 0/-1 */
 #define SYS_WM_INFO        58  /* (index, struct wm_window_info *out) -> 1/0/-1 */
 #define SYS_WM_MAP         59  /* (index, struct wm_map_info *out) -> 0/-1 */
@@ -257,22 +257,38 @@ struct sys_bootlog {
 #define SYS_FS_STAT        98  /* (path, struct sys_stat *out) -> 0/<0 */
 
 /* Terminal / process services used by the ring-3 shell. */
-#define SYS_TTY_CREATE     73  /* () -> tty id 1..TTY_MAX / -1 */
+#define SYS_TTY_CREATE     73  /* () -> tty id 1..TTY_MAX / -1; binds the caller */
 #define SYS_TTY_READ       74  /* (id, buf, max) -> bytes / 0 / -1 */
-#define SYS_SPAWN          75  /* (path, arg, tty, cwd) -> pid / <0 */
+#define SYS_SPAWN          75  /* (const struct sys_spawn *in) -> pid / <0 */
 #define SYS_SPAWN_KCMD     76  /* (name, arg, tty) -> pid / <0 */
 #define SYS_ALIVE          77  /* (pid) -> 1/0 */
-#define SYS_KILL           78  /* (pid) -> 0/-1 */
+#define SYS_KILL           78  /* (pid) -> 0 / -1 / -2 (init protected);
+				  kills the whole subtree */
 #define SYS_CHDIR          79  /* (path) -> 0/-1 */
 #define SYS_WIN_KEY_WAIT   80  /* (timeout_ms) -> key / 0 timeout / -1 */
 #define SYS_SCHEDINFO      81  /* (struct sys_schedinfo *out) -> 0/-1 */
+
+/* Spawn flags.  The default parent is the caller; DETACH attaches the child
+ * to the caller's parent (the terminal/WM session) instead, or to 0 when that
+ * parent is absent/dead. */
+#define SYS_SPAWN_DETACH   0x1
 
 struct sys_spawn {
 	const char *path;
 	const char *arg;
 	const char *cwd;
 	unsigned int tty;
+	unsigned int flags;      /* SYS_SPAWN_* */
 };
+
+/* Init control-channel support.  SYS_TTY_ALLOC creates a tty owned by the
+ * caller without rebinding its own stdout; SYS_TTY_WRITE is a non-blocking
+ * write to any valid tty (init's control channel and client response rings);
+ * SYS_TTY_CLOSE frees a tty the caller owns.  TTY_MAX is 16. */
+#define SYS_TTY_ALLOC     124 /* () -> tty id 1..TTY_MAX / -1 */
+#define SYS_TTY_WRITE     125 /* (id, buf, len) -> 0/-1 (no partial writes) */
+#define SYS_TTY_CLOSE     126 /* (id) -> 0/-1; owner only */
+#define SYS_IS_INIT       127 /* () -> 1 when the caller is the kernel's init */
 
 struct sys_netinfo {
 	unsigned int present;
@@ -377,6 +393,7 @@ struct sys_meminfo {
  * derived. */
 struct sys_procinfo {
 	unsigned int pid;
+	unsigned int parent_pid;  /* 0 = root/detached */
 	unsigned int state;       /* PROC_*: 1 ready, 2 running, 4 sleep, 5 block */
 	unsigned int cpu_ticks;   /* ticks spent as the running process */
 	unsigned int life_ticks;  /* ticks since creation, >= 1 */

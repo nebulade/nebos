@@ -8,6 +8,7 @@
 #include "process.h"
 #include "elf.h"
 #include "idle.h"
+#include "init.h"
 #include "io.h"
 #include "kmalloc.h"
 #include "mm.h"
@@ -30,6 +31,7 @@ static unsigned int next_pid_counter = 1; /* monotonic, wraps */
 static unsigned int fallback_stack_next;  /* 0..PROC_FALLBACK_STACK_MAX */
 static struct process *zombie_head, *zombie_tail;
 static struct wait_queue exit_wq;
+static void process_kill_children(unsigned int pid);
 
 /* Top of the in-image bootstrap stack (see kernel.ld). */
 extern char __boot_stack_top[];
@@ -143,6 +145,7 @@ static void proc_commit(struct process *p, int slot, const char *name,
 
 	p->esp = esp;
 	p->pid = next_pid_counter++;
+	p->parent_pid = parent ? parent->pid : 0;
 	p->slot = (unsigned int)slot;
 	p->stack_base = owned ? stack_base : 0;
 	p->cr3 = cr3;
@@ -412,9 +415,11 @@ int process_create_ptr(const char *name, void (*entry)(void *), void *arg)
 	return pid;
 }
 
-/* Load an ELF image into a fresh address space and run it as a ring-3 process. */
-int process_create_user_tty(const char *name, const void *image, unsigned int size,
-			    const char *arg, const char *cwd, unsigned int tty)
+/* Load an ELF image into a fresh address space and run it as a ring-3 process.
+ * `parent_pid` is recorded before the process becomes runnable. */
+int process_create_user_full(const char *name, const void *image, unsigned int size,
+			     const char *arg, const char *cwd, unsigned int tty,
+			     unsigned int parent_pid, unsigned int cflags)
 {
 	int slot, owned, pid;
 	unsigned int base, top, *sp, cr3, entry;
@@ -523,15 +528,43 @@ int process_create_user_tty(const char *name, const void *image, unsigned int si
 
 	proc_commit(p, slot, name, (unsigned int)sp, owned, base, cr3, top,
 		    0, 0);
+	p->parent_pid = parent_pid;
 	if (cwd)
 		cwd_copy(p, cwd);
 	if (tty)
 		p->tty = (int)tty;
+
+	/* A process may not outlive the parent that is creating it.  A detached
+	 * process falls back to the root when the session parent raced with the
+	 * spawn; a normal child is aborted instead. */
+	if (parent_pid && !process_is_alive(parent_pid)) {
+		if (cflags & PROC_CREATE_DETACH) {
+			p->parent_pid = 0;
+		} else {
+			process_kill(p->pid);
+			irq_restore(flags);
+			return -1;
+		}
+	}
+	/* Record the init pid before sched_add_ready(): an AP could otherwise
+	 * run init and fail SYS_IS_INIT or its WM's attach check. */
+	if (cflags & PROC_CREATE_INIT)
+		init_server_note_pid(p->pid);
+
 	sched_add_ready(p);
 	pid = (int)p->pid;
 
 	irq_restore(flags);
 	return pid;
+}
+
+int process_create_user_tty(const char *name, const void *image, unsigned int size,
+			    const char *arg, const char *cwd, unsigned int tty)
+{
+	unsigned int parent = current_proc() ? current_proc()->pid : 0;
+
+	return process_create_user_full(name, image, size, arg, cwd, tty,
+					parent, 0);
 }
 
 int process_create_user(const char *name, const void *image, unsigned int size,
@@ -644,6 +677,8 @@ void process_reap_dead(void)
 	for (p = list; p; ) {
 		struct process *next = p->zombie_next;
 
+		/* Safety net for a child born while its parent was dying. */
+		process_kill_children(p->pid);
 		sys_net_reap(p->pid);   /* release a held NIC */
 		tty_reap(p->pid);       /* drop its terminal queue */
 		if (p->stack_base)
@@ -679,8 +714,14 @@ void process_exit(void)
 {
 	struct process *p = current_proc();
 
-	if (p)
+	if (p) {
+		unsigned int flags = sched_lock_acquire();
+
 		p->state = PROC_DEAD;
+		sched_lock_release(flags);
+		/* A parent owns its subtree: no child may outlive it. */
+		process_kill_children(p->pid);
+	}
 	wait_wake_all(&exit_wq);
 	sched_yield();          /* switch away immediately via int 0x81 */
 	for (;;)
@@ -807,6 +848,7 @@ int process_procinfo(unsigned int index, struct sys_procinfo *out)
 
 		life = get_ticks_ms() - p->start_ticks;
 		out->pid        = p->pid;
+		out->parent_pid = p->parent_pid;
 		out->state      = p->state;
 		out->cpu_ticks  = p->cpu_ticks;
 		out->life_ticks = life ? life : 1;
@@ -831,6 +873,8 @@ int process_kill(unsigned int pid)
 
 	if (pid == 0)
 		return -1; /* cannot kill the kernel idle process */
+	if (pid == init_server_pid())
+		return -2; /* init is protected; the kernel restarts it */
 	flags = sched_lock_acquire();
 	for (i = 0; i < PROC_MAX; i++) {
 		struct process *p = procs[i];
@@ -847,6 +891,7 @@ int process_kill(unsigned int pid)
 	if (target == current_proc()) {
 		target->state = PROC_DEAD;
 		sched_lock_release(flags);
+		process_kill_children(pid);
 		wait_wake_all(&exit_wq);
 		sched_yield();     /* never resumes */
 		return 0;
@@ -867,7 +912,38 @@ int process_kill(unsigned int pid)
 		 * has switched away from it. */
 		smp_resched_cpu(on_cpu);
 	}
+	/* Queue the target first: if one of its descendants is the caller, the
+	 * recursive kill will switch away from this call. */
+	process_kill_children(pid);
 	return 0;
+}
+
+/* Kill every direct child of `pid`; process_kill() recurses.  The scan is
+ * repeated because a child may already have been reaped or marked dead while
+ * we were walking the table.  Called without sched_lock held. */
+static void process_kill_children(unsigned int pid)
+{
+	unsigned int i;
+
+	if (!pid)
+		return;   /* PID 0's child is init, which is protected */
+	for (;;) {
+		unsigned int child = 0;
+		unsigned int flags = sched_lock_acquire();
+
+		for (i = 0; i < PROC_MAX; i++) {
+			struct process *p = procs[i];
+
+			if (p && p->parent_pid == pid &&
+			    p->state != PROC_DEAD) {
+				child = p->pid;
+				break;
+			}
+		}
+		sched_lock_release(flags);
+		if (!child || process_kill(child) != 0)
+			break;
+	}
 }
 
 int process_set_weight(unsigned int pid, unsigned int weight)

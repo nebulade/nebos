@@ -108,7 +108,7 @@ $(B)/$(QJS_DIR)/%.o: $(QJS_DIR)/%.c
 
 # Link order is part of the image layout: keep it stable.  vesa_stage comes
 # from boot/ (it is the 0x7E00 entry), font_8x16/inflate from common/.
-KERNEL_LINK_ORDER = vesa_stage entry kernel timer switch sched process mm \
+KERNEL_LINK_ORDER = vesa_stage entry kernel timer switch sched process init mm \
 	kmalloc paging elf tss syscall sys_wm syscall_stub screen io tty rtc \
 	terminal wm reboot poweroff disk fat serial serial_ring_buf serial_loop \
 	vga blit cpu thermal it87 tpec ec cros_ec power_src power vga_copy \
@@ -399,7 +399,7 @@ UCMDS = cpuinfo ls cat save rm mkdir rmdir \
         netconsole netregs netloop netreset net100 netmac curl \
         files view sensors powerinfo mines solitaire \
         settime date gallery websrv browser chat \
-        wifi netmenu disks membench
+        wifi netmenu disks membench init service
 
 app = $(U)/apps/$(1)/ucmd_$(1)
 UCMD_ELFS = $(foreach a,$(UCMDS),$(call app,$(a)).elf)
@@ -488,6 +488,17 @@ $(call app,netmenu).elf: $(call app,netmenu).o $(WIFI_STORE) $(NGUI_APP) $(UCMD_
 # Storage manager: devices, partitions, mount policies, format/install.
 $(call app,disks).elf: $(call app,disks).o $(NGUI_APP) $(UCMD_LD) $(LIBC_A)
 	$(ULINK)
+
+# Init manager and its CLI/GUI client.  The shared service table/state/control
+# code is linked into both binaries.
+SERVICE_COMMON = $(U)/apps/service/service_proto.o \
+                 $(U)/apps/service/service_defs.o
+$(call app,init).elf: $(call app,init).o $(SERVICE_COMMON) $(UCMD_LD) $(LIBC_A)
+	$(ULINK)
+$(call app,service).elf: $(call app,service).o $(SERVICE_COMMON) $(NGUI_APP) $(UCMD_LD) $(LIBC_A)
+	$(ULINK)
+$(call app,init).o $(call app,service).o $(SERVICE_COMMON): OPT = -Os
+$(call app,init).o $(call app,service).o $(SERVICE_COMMON): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
 
 # chat: native Cloudron Chat client (ngui + uhttp/TLS + cookie jar + JSON +
 # the native OIDC login driver).

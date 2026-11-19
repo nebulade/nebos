@@ -7,6 +7,7 @@
 #include "cpu.h"
 #include "cros_ec.h"
 #include "idle.h"
+#include "init.h"
 #include "io.h"
 #include "ioapic.h"
 #include "lapic.h"
@@ -258,6 +259,7 @@ static void system_housekeeping(void)
 	netlog_flush();
 #ifndef NOWM
 	wm_handle_kexec();
+	init_server_supervise();
 	wm_server_supervise();
 	if (!wm_server_frame_active())
 		vga_fb_flush_budget(VGA_FLUSH_BUDGET_BYTES);
@@ -388,8 +390,11 @@ static void boot_wifi_autoconnect(void)
 		struct vfs_mount *m = 0;
 
 		if (vfs_load_file("/ramfs/bin/wifi", &f, &m) == 0) {
-			if (process_create_user("wifi", f.data, f.size,
-						"autoconnect", "/") > 0)
+			/* The bootscan thread exits right after starting
+			 * this helper, so it must be detached (parent 0). */
+			if (process_create_user_full("wifi", f.data, f.size,
+						     "autoconnect", "/", 0, 0,
+						     0) > 0)
 				serial_puts(SERIAL_COM1,
 					    "wifi: autoconnect started\n");
 			vfs_release_file(m, &f);
@@ -583,12 +588,13 @@ void kernel_main(void)
 	boot_val("ramfs files", ramfs_count());
 
 #ifndef NOWM
-	/* Start the WM before touching disks: the first frame can be painted
-	 * while storage and the network are still being probed. */
+	/* Hand the userland over to PID 1 before touching disks.  Init starts
+	 * the WM and the services; if /ramfs/bin/init is absent there is no WM
+	 * and the boot console stays visible. */
 	wm_server_init();
 	boot_trace("wm init");
-	wm_server_start();
-	boot_trace("wm");
+	init_server_start();
+	boot_trace("init");
 #else
 	/* Diagnostic build: boot to the console, no WM, no terminal. */
 	bootcon_puts("WM disabled (diagnostic build)\n");

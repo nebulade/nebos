@@ -430,9 +430,24 @@ static inline int u_tty_create(void)
 	return u_syscall0(SYS_TTY_CREATE);
 }
 
+static inline int u_tty_alloc(void)
+{
+	return u_syscall0(SYS_TTY_ALLOC);
+}
+
 static inline int u_tty_read(int id, char *buf, unsigned int max)
 {
 	return u_syscall3(SYS_TTY_READ, id, (int)buf, (int)max);
+}
+
+static inline int u_tty_write(int id, const char *buf, unsigned int len)
+{
+	return u_syscall3(SYS_TTY_WRITE, id, (int)buf, (int)len);
+}
+
+static inline int u_tty_close(int id)
+{
+	return u_syscall1(SYS_TTY_CLOSE, id);
 }
 
 static inline int u_spawn(const char *path, const char *arg, int tty,
@@ -444,7 +459,29 @@ static inline int u_spawn(const char *path, const char *arg, int tty,
 	s.arg = arg;
 	s.cwd = cwd;
 	s.tty = (unsigned int)tty;
+	s.flags = 0;
 	return u_syscall1(SYS_SPAWN, (int)&s);
+}
+
+/* Give the child to the caller's parent (the terminal/WM session) instead of
+ * the caller, so it survives a launcher/file-manager exit but not the
+ * session. */
+static inline int u_spawn_detached(const char *path, const char *arg, int tty,
+				   const char *cwd)
+{
+	struct sys_spawn s;
+
+	s.path = path;
+	s.arg = arg;
+	s.cwd = cwd;
+	s.tty = (unsigned int)tty;
+	s.flags = SYS_SPAWN_DETACH;
+	return u_syscall1(SYS_SPAWN, (int)&s);
+}
+
+static inline int u_is_init(void)
+{
+	return u_syscall0(SYS_IS_INIT);
 }
 
 static inline int u_spawn_kcmd(const char *name, const char *arg, int tty)
@@ -480,6 +517,11 @@ static inline int u_key_poll(void)
 static inline int u_schedinfo(struct sys_schedinfo *out)
 {
 	return u_syscall1(SYS_SCHEDINFO, (int)out);
+}
+
+static inline int u_procinfo(unsigned int index, struct sys_procinfo *out)
+{
+	return u_syscall2(SYS_PROCINFO, (int)index, (int)out);
 }
 
 static inline int u_cpu_temp(struct sys_cputemp *out)
@@ -533,6 +575,17 @@ static inline int u_cpufreq_set(int mode)
 static inline int u_stat(const char *path, struct sys_stat *out)
 {
 	return u_syscall2(SYS_FS_STAT, (int)path, (int)out);
+}
+
+static inline int u_read_file(const char *path, void *buf, unsigned int max)
+{
+	return u_syscall3(SYS_READ_FILE, (int)path, (int)buf, (int)max);
+}
+
+static inline int u_write_file(const char *path, const void *buf,
+			       unsigned int len)
+{
+	return u_syscall3(SYS_WRITE_FILE, (int)path, (int)buf, (int)len);
 }
 
 /* TCP server (the caller owns the NIC). */

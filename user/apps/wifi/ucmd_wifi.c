@@ -391,7 +391,7 @@ static void spawn_keeper(struct wpa_sm *sm, unsigned int conn_id)
 	tohex(id, 4, q);
 	q += 8;
 	*q = 0;
-	if (u_spawn("/ramfs/bin/wifi", arg, 0, "/") < 0)
+	if (u_spawn_detached("/ramfs/bin/wifi", arg, 0, "/") < 0)
 		u_puts("wifi: note: rekey helper did not start; the link will "
 		       "drop at the next group rekey\n");
 }

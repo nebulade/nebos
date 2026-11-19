@@ -233,7 +233,11 @@
 			<li><strong>Kernel threads</strong> are created with <code>process_create</code> and take the BKL automatically.</li>
 			<li><strong>Ring-3 processes</strong> are created from an ELF image with their own page directory, 32-page (128 KB) user stack and cwd.</li>
 			<li><strong>The kworker</strong> is an ordinary kernel process that performs housekeeping and zombie reaping, so it cannot be starved by a busy system.</li>
-			<li><strong>Stable naming:</strong> process names are 12 bytes; the PCB holds the TTY id, cwd, affinity mask, CPU accounting and the scheduling entity.</li>
+			<li><strong>Stable naming:</strong> process names are 12 bytes; the PCB holds the TTY id, cwd, affinity mask, CPU accounting, the parent pid and the scheduling entity.</li>
+			<li><strong>PID 1 is init.</strong> The kernel starts <code>/ramfs/bin/init</code> after the ramfs and <code>/share</code> mounts and before the WM. Init is a root process and the only creator of the WM and services; the kernel restarts it if it dies. <code>SYS_IS_INIT</code> lets the binary refuse a user-run start.</li>
+			<li><strong>Parent death is the default.</strong> <code>process_exit()</code>, <code>process_kill()</code> and the reaper kill a process's whole descendant subtree. A child born while its parent is dying is aborted, and the process monitor's <em>End task</em> kills the subtree too.</li>
+			<li><strong>Detached spawns.</strong> <code>SYS_SPAWN</code> takes a flags word. The default parents the child to the caller; <code>SYS_SPAWN_DETACH</code> skips the immediate parent and attaches the child to its parent (the terminal/WM session), or to 0 if that parent is gone. This keeps launched apps in the session tree: they outlive a file manager or chat window, but not the terminal/WM. Kernel commands (<code>SYS_SPAWN_KCMD</code>) stay parented. <code>SYS_PROCINFO</code> exposes <code>parent_pid</code>, and the graphical <code>process</code> monitor draws the table as an indented tree under each parent.</li>
+			<li><strong>Fatal faults.</strong> A ring-3 fault kills that process (and its descendants) and keeps the kernel running; a ring-0 fault still shows the panic banner and halts.</li>
 		</ul>
 
 		<figure class="figure">
@@ -406,7 +410,8 @@
 		<h2>Source map</h2>
 		<ul class="filelist">
 			<li><code>kernel/sched.c</code>, <code>kernel/sched.h</code> — scheduler core and BKL</li>
-			<li><code>kernel/process.c</code>, <code>kernel/process.h</code> — PCBs and lifecycle</li>
+			<li><code>kernel/process.c</code>, <code>kernel/process.h</code> — PCBs, parent tracking, subtree kill and lifecycle</li>
+			<li><code>kernel/init.c</code>, <code>kernel/init.h</code> — PID-1 init bootstrap, protection and restart</li>
 			<li><code>kernel/switch.S</code> — context switch</li>
 			<li><code>kernel/tss.c</code>, <code>kernel/tss.h</code> — per-CPU TSS</li>
 			<li><code>kernel/acpi.c</code>, <code>kernel/ioapic.c</code>, <code>kernel/lapic.c</code>, <code>kernel/smp.c</code> — SMP, IOAPIC masking and the FADT S5 shutdown data</li>

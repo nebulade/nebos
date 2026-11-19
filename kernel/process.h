@@ -37,6 +37,7 @@ struct process {
 	unsigned int esp;            /* offset 0: switch.S saves it here */
 	unsigned int state;
 	unsigned int pid;
+	unsigned int parent_pid;     /* 0 = root/detached */
 	unsigned int slot;           /* index in procs[], PROC_MAX for idle */
 	char         name[PROC_NAME_LEN];
 	unsigned int stack_base;     /* page to free on exit, or 0 (bootstrap/fallback) */
@@ -117,6 +118,15 @@ int process_create_user(const char *name, const void *image, unsigned int size,
 int process_create_user_tty(const char *name, const void *image,
 			unsigned int size, const char *arg, const char *cwd,
 			unsigned int tty);
+/* Full creation path: explicit parent pid and kernel-only flags.  The child is
+ * not made runnable until its parent (and, for PROC_CREATE_INIT, the init pid)
+ * has been recorded, so an AP cannot observe a half-initialised process. */
+#define PROC_CREATE_DETACH 0x1
+#define PROC_CREATE_INIT   0x2
+int process_create_user_full(const char *name, const void *image,
+			unsigned int size, const char *arg, const char *cwd,
+			unsigned int tty, unsigned int parent_pid,
+			unsigned int flags);
 /* Render target override for the running process (0 = the screen). */
 struct surface *process_render_target(void);
 void process_set_render_target(struct surface *s);

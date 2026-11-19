@@ -196,7 +196,7 @@
 			rows and a rounded Power tile. Every self-contained GUI
 			application in the pack gets a row with a coloured letter tile —
 			Terminal, Files, Web, Gallery, Chat, Clock, Text editor, Colors,
-			Mines, Cards, Disks, Tasks, Settings and Date &amp; Time — the
+			Mines, Cards, Disks, Tasks, Services, Settings and Date &amp; Time — the
 			pointer highlights the hovered row, and an outside press dismisses
 			the panel. Row height shrinks to keep the whole list inside the
 			work area on short panels. The last row, Power, opens a submenu
@@ -231,15 +231,20 @@
 		</p>
 		<p>
 			The WM is the ring-3 process loaded from
-			<code>/ramfs/bin/wm</code>; there is no kernel WM fallback. The
-			kernel window server in <span class="file">wm.c</span> owns the
-			shadow mapping, the per-window canvases, input routing, the cursor,
-			kexec detection and the boot-console handoff. It starts the first
-			terminal after the storage mount
-			(<code>wm_server_boot_ready</code>) and leaves the boot console
-			visible until the WM attaches. The console uses the same 8×16 face
-			and top-left origin as the terminal, so the first frame replaces it
-			without a size or position jump.
+			<code>/ramfs/bin/wm</code>; init is its only creator and there is
+			no kernel WM fallback. The kernel window server in
+			<span class="file">wm.c</span> owns the shadow mapping, the
+			per-window canvases, input routing, the cursor, kexec detection and
+			the boot-console handoff. <code>SYS_WM_ATTACH</code> admits only a
+			process named <code>wm</code> whose parent is the current init pid;
+			it maps the shadow, resets the window mapping state and disables
+			the boot console. If init or the WM binary is missing the console
+			stays visible. The WM starts the first terminal after the storage
+			mount (<code>wm_server_boot_ready</code>); the console uses the same
+			8×16 face and top-left origin as the terminal, so the first frame
+			replaces it without a size or position jump. A wedged WM is killed
+			by the kernel watchdog and init respawns it; its terminal, bootscan
+			window and start-menu apps die with it.
 		</p>
 
 		<figure class="figure">
@@ -452,7 +457,11 @@
 			</div>
 			<div class="card">
 				<h3>process</h3>
-				<p>Graphical task manager (the start menu's <em>Tasks</em> entry or <code>process</code>, the ngui counterpart of <code>top</code>): 60 s CPU, physical-memory and NIC-throughput graphs fed by one sample per second, and a sortable process table (PID, state, CPU%, memory, CPU time, name). A selected row shows its details and <em>End task</em> terminates it after a second confirming click; kernel threads and the monitor itself are protected. Headers sort, PgUp/PgDn and the wheel scroll, Esc closes.</p>
+				<p>Graphical task manager (the start menu's <em>Tasks</em> entry or <code>process</code>, the ngui counterpart of <code>top</code>): 60 s CPU, physical-memory and NIC-throughput graphs fed by one sample per second, and a process tree (PID, state, CPU%, memory, CPU time, name) whose rows are indented under their <code>parent_pid</code>; sibling groups sort by clicking a header. A selected row shows its pid/ppid and details and <em>End task</em> terminates the subtree after a second confirming click; kernel threads, the monitor itself and init are protected. PgUp/PgDn and the wheel scroll, Esc closes.</p>
+			</div>
+			<div class="card">
+				<h3>service</h3>
+				<p>Init's service manager client (<code>service --gui</code>, or the start menu's <em>Services</em> entry): <code>init</code>, <code>wm</code> and user services with Start/Stop/Restart/Kill, status and a live log pane. Kill asks for a second click; WM stop is refused because it is the session service.</p>
 			</div>
 			<div class="card">
 				<h3>gallery</h3>
@@ -593,6 +602,7 @@
 			<li><code>kernel/blit.c</code>, <code>kernel/blit.h</code> — pixel vtable</li>
 			<li><code>kernel/cpu.c</code> — SSE2 probing</li>
 			<li><code>kernel/wm.c</code>, <code>kernel/wm.h</code>, <code>include/wm_abi.h</code> — kernel window server and shared ABI</li>
+			<li><code>kernel/init.c</code>, <code>kernel/init.h</code> — starts PID 1; init is the only WM creator</li>
 			<li><code>user/apps/wm/ucmd_wm.c</code>, <code>user/lib/uwm/uwm_lib.c</code> — ring-3 WM</li>
 			<li><code>user/apps/netmenu/ucmd_netmenu.c</code> — top-bar control panel (network/WiFi, brightness, power mode, Date &amp; Time)</li>
 			<li><code>user/apps/settime/ucmd_settime.c</code>, <code>kernel/rtc.c</code>, <code>kernel/ntp.c</code> — Date &amp; Time editor, RTC access and SNTP sync</li>

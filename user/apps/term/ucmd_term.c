@@ -1075,8 +1075,11 @@ static void run_line(void)
 	if (word[0] == 'k' && word[1] == 'i' && word[2] == 'l' &&
 	    word[3] == 'l' && !word[4]) {
 		unsigned int pid = parse_num(args);
+		int r = pid ? u_kill(pid) : -1;
 
-		if (!pid || u_kill(pid) != 0)
+		if (r == -2)
+			term_puts("kill: init is protected\n");
+		else if (r != 0)
 			term_puts("kill: no such process\n");
 		prompt();
 		return;

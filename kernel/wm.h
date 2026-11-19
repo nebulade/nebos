@@ -61,7 +61,6 @@ int  wm_spawn_terminal(void);
 
 /* Kernel window server / ring-3 WM ABI (see wm_abi.h). */
 void wm_server_init(void);
-void wm_server_start(void);
 void wm_server_supervise(void);
 int  wm_server_is_wm(void);
 int  wm_server_frame_active(void);

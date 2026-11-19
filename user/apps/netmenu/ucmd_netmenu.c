@@ -585,7 +585,7 @@ static void start_connect(const char *pass)
 	conn_log[0] = '\0';
 	connect_start = u_ticks_ms();
 
-	pid = u_spawn("/ramfs/bin/wifi", "connectfile /share/netmenu.wifi",
+	pid = u_spawn_detached("/ramfs/bin/wifi", "connectfile /share/netmenu.wifi",
 		      connect_tty, "/");
 	if (pid < 0) {
 		u_syscall1(SYS_UNLINK, (int)"/share/netmenu.wifi");

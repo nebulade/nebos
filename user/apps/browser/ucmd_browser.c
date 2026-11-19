@@ -46,6 +46,10 @@ void _start(const char *arg)
 			u_puts("browser: started ");
 			u_puts(candidates[i]);
 			u_puts("\n");
+			/* Stay in the foreground (and keep the app in this
+			 * terminal/WM session) until it exits. */
+			while (u_alive((unsigned int)pid))
+				u_sleep_ms(100);
 			u_exit(0);
 		}
 	}

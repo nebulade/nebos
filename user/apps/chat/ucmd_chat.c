@@ -3720,7 +3720,7 @@ static void run_action(void)
 		break;
 	case ACT_OPEN_URL:
 		if (arg >= 0 && arg < nmsg && msgs[arg].preview_url)
-			u_spawn("/ramfs/bin/browser", msgs[arg].preview_url,
+			u_spawn_detached("/ramfs/bin/browser", msgs[arg].preview_url,
 				0, "/");
 		break;
 	case ACT_OLDER:

@@ -3,6 +3,7 @@
 #include "syscall.h"
 #include "backlight.h"
 #include "bootcon.h"
+#include "init.h"
 #include "io.h"
 #include "paging.h"
 #include "power.h"
@@ -380,6 +381,21 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 		return sched_snapshot((struct sys_schedinfo *)a1);
 	case SYS_TTY_CREATE:
 		return tty_create();
+	case SYS_TTY_ALLOC:
+		return tty_alloc();
+	case SYS_TTY_WRITE: {
+		int id = a1;
+		const char *buf = (const char *)a2;
+		unsigned int len = (unsigned int)a3;
+
+		if (!tty_valid(id) || !buf || !len ||
+		    !paging_user_range_ok(current_proc()->cr3,
+					  (unsigned int)buf, len, 0))
+			return -1;
+		return tty_try_write(id, buf, len);
+	}
+	case SYS_TTY_CLOSE:
+		return tty_close_owned(a1, current_proc()->pid);
 	case SYS_TTY_READ: {
 		int id = a1;
 		char *buf = (char *)a2;
@@ -391,16 +407,20 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 			return -1;
 		return tty_read(id, buf, max);
 	}
+	case SYS_IS_INIT:
+		return init_server_pid() == current_proc()->pid;
 	case SYS_SPAWN: {
 		struct sys_spawn in;
 		struct vfs_file f;
 		struct vfs_mount *m = 0;
+		struct process *self = current_proc();
 		char path[VFS_PATH_MAX], arg[VFS_PATH_MAX], cwd[VFS_PATH_MAX];
+		unsigned int parent_pid, cflags = 0;
 		const char *name;
 		int pid;
 		int lr;
 
-		if (!paging_user_range_ok(current_proc()->cr3,
+		if (!paging_user_range_ok(self->cr3,
 					  (unsigned int)a1, sizeof(in), 0))
 			return -1;
 		{
@@ -411,12 +431,20 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 			for (i = 0; i < sizeof(in); i++)
 				d[i] = (unsigned char)p[i];
 		}
+		if (in.flags & ~SYS_SPAWN_DETACH)
+			return -1;
 		if (in.tty && !tty_valid((int)in.tty))
 			return -1;
 		if (copy_user_string(path, sizeof(path), in.path) != 0 ||
 		    copy_user_string(arg, sizeof(arg), in.arg) != 0 ||
 		    copy_user_string(cwd, sizeof(cwd), in.cwd) != 0)
 			return -1;
+
+		parent_pid = self ? self->pid : 0;
+		if (in.flags & SYS_SPAWN_DETACH) {
+			parent_pid = self ? self->parent_pid : 0;
+			cflags = PROC_CREATE_DETACH;
+		}
 
 		/* A FAT load reads the floppy through IRQ 6, so open the
 		 * syscall's interrupts-off section for the duration (the same
@@ -435,8 +463,8 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 				q++;
 			}
 		}
-		pid = process_create_user_tty(name, f.data, f.size, arg, cwd,
-					      in.tty);
+		pid = process_create_user_full(name, f.data, f.size, arg, cwd,
+					       in.tty, parent_pid, cflags);
 		vfs_release_file(m, &f);
 		return pid;
 	}

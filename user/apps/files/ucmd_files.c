@@ -513,7 +513,7 @@ static void open_selected(void)
 	}
 	if (is_html_name(e->name)) {
 		path_join(cwd, e->name, path, sizeof(path));
-		pid = u_spawn("/ramfs/bin/browser", path, 0, cwd);
+		pid = u_spawn_detached("/ramfs/bin/browser", path, 0, cwd);
 		if (pid <= 0)
 			set_status("Cannot launch the browser", 1);
 		else
@@ -526,7 +526,7 @@ static void open_selected(void)
 			return;
 		}
 		path_join(cwd, e->name, path, sizeof(path));
-		pid = u_spawn("/ramfs/bin/view", path, 0, cwd);
+		pid = u_spawn_detached("/ramfs/bin/view", path, 0, cwd);
 		if (pid <= 0)
 			set_status("Cannot launch the viewer", 1);
 		else
@@ -538,7 +538,7 @@ static void open_selected(void)
 		return;
 	}
 	path_join(cwd, e->name, path, sizeof(path));
-	pid = u_spawn("/ramfs/bin/edit", path, 0, cwd);
+	pid = u_spawn_detached("/ramfs/bin/edit", path, 0, cwd);
 	if (pid <= 0)
 		set_status("Cannot launch the editor", 1);
 	else
@@ -613,7 +613,7 @@ static void do_action(unsigned int action)
 	if (action & ACT_NEW)
 		new_folder();
 	if ((action & ACT_DISKS) &&
-	    u_spawn("/ramfs/bin/disks", "", 0, "/") < 0)
+	    u_spawn_detached("/ramfs/bin/disks", "", 0, "/") < 0)
 		set_status("Cannot start disks", 1);
 	if (action & ACT_OPEN)
 		open_selected();

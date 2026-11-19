@@ -5,6 +5,7 @@
 #include "cursor_abi.h"
 #include "backlight.h"
 #include "bootcon.h"
+#include "init.h"
 #include "io.h"
 #include "kexec.h"
 #include "mm.h"
@@ -42,18 +43,15 @@ static int wm_cursor_override = CURSOR_NO_OVERRIDE;
 static int wm_pointer_owned;
 static int wm_ptr_capture = -1;
 
-/* Ring-3 WM lifecycle.  The kernel only admits the process it spawned; a
- * stale pid cannot keep drawing after a restart. */
-static unsigned int wm_expected_pid;
+/* Ring-3 WM lifecycle.  Init is the only creator: the attach auth below
+ * admits an init child named "wm"; the kernel never starts a WM itself. */
 static unsigned int wm_pid;
 static unsigned int wm_cr3;
 static int wm_attached;
 static int wm_frame_active;
 static int wm_first_frame;
 static int wm_boot_ready;
-static int wm_boot_logged;
 static unsigned int wm_wallpaper_seq;
-static unsigned int wm_last_start;
 static unsigned int wm_last_seen;
 
 static inline unsigned int irq_save_disable(void)
@@ -73,6 +71,7 @@ static inline void invlpg_va(unsigned int va)
 	__asm__ volatile ("invlpg (%0)" : : "r"(va) : "memory");
 }
 
+static void wm_server_wm_died(void);
 static void wm_focus_index(unsigned int idx);
 static void wm_focus_top(void);
 static void wm_close_window(unsigned int idx);
@@ -734,15 +733,28 @@ int wm_server_key_wait(unsigned int timeout_ms)
 
 int wm_server_attach(struct wm_screen_info *out)
 {
+	struct process *cur = current_proc();
 	struct surface *s;
 	unsigned int pages, i, bytes;
 
-	if (!out || !wm_expected_pid ||
-	    current_proc()->pid != wm_expected_pid || wm_attached) {
-		serial_puts(SERIAL_COM1, "wm: attach rejected (expected ");
-		serial_puthex(SERIAL_COM1, wm_expected_pid);
-		serial_puts(SERIAL_COM1, " current ");
-		serial_puthex(SERIAL_COM1, current_proc()->pid);
+	if (!out || !cur)
+		return -1;
+	/* A WM that died but was not reaped yet must not block its replacement. */
+	if (wm_pid && !process_is_alive(wm_pid)) {
+		wm_server_wm_died();
+		wm_pid = 0;
+	}
+	if (wm_attached ||
+	    !init_server_pid() ||
+	    cur->parent_pid != init_server_pid() ||
+	    cur->name[0] != 'w' || cur->name[1] != 'm' ||
+	    cur->name[2] != '\0') {
+		serial_puts(SERIAL_COM1, "wm: attach rejected (pid ");
+		serial_puthex(SERIAL_COM1, cur->pid);
+		serial_puts(SERIAL_COM1, " parent ");
+		serial_puthex(SERIAL_COM1, cur->parent_pid);
+		serial_puts(SERIAL_COM1, " init ");
+		serial_puthex(SERIAL_COM1, init_server_pid());
 		serial_puts(SERIAL_COM1, ")\n");
 		return -1;
 	}
@@ -781,7 +793,6 @@ int wm_server_attach(struct wm_screen_info *out)
 	wm_pid = current_proc()->pid;
 	wm_attached = 1;
 	wm_frame_active = 0;
-	wm_boot_logged = 0;
 	wm_last_seen = get_ticks_ms();
 	mouse_set_auto_draw(1);
 	wm_full_redraw = 1;
@@ -1214,71 +1225,25 @@ static void wm_server_wm_died(void)
 		windows[i].mapped_src = 0;
 	}
 	wm_full_redraw = 1;
-	serial_puts(SERIAL_COM1, "wm: ring-3 WM stopped; restarting\n");
-}
-
-void wm_server_start(void)
-{
-	struct vfs_file f;
-	struct vfs_mount *m = 0;
-	unsigned int flags;
-	int pid;
-
-	if (wm_expected_pid && process_is_alive(wm_expected_pid))
-		return;
-	if (wm_last_start && get_ticks_ms() - wm_last_start < 1000)
-		return;
-	wm_last_start = get_ticks_ms();
-
-	if (vfs_load_file("/ramfs/bin/wm", &f, &m) != 0) {
-		if (!wm_boot_logged) {
-			wm_boot_logged = 1;
-			serial_puts(SERIAL_COM1, "wm: /ramfs/bin/wm not found\n");
-			bootcon_puts("wm: /ramfs/bin/wm not found\n");
-		}
-		return;
-	}
-
-	flags = irq_save_disable();
-	pid = process_create_user("wm", f.data, f.size, "", "/");
-	if (pid > 0)
-		wm_expected_pid = (unsigned int)pid;
-	irq_restore(flags);
-	vfs_release_file(m, &f);
-	if (pid <= 0) {
-		if (!wm_boot_logged) {
-			wm_boot_logged = 1;
-			serial_puts(SERIAL_COM1, "wm: cannot load /ramfs/bin/wm\n");
-			bootcon_puts("wm: cannot load /ramfs/bin/wm\n");
-		}
-		return;
-	}
-	process_set_weight((unsigned int)pid, 16);
-	wm_boot_logged = 0;
-	serial_puts(SERIAL_COM1, "wm: ring-3 WM started\n");
+	serial_puts(SERIAL_COM1, "wm: ring-3 WM stopped\n");
 }
 
 void wm_server_supervise(void)
 {
 	unsigned int i, now = get_ticks_ms();
 
-	/* Watchdog: a WM that never attaches, or stops polling for several
-	 * seconds, is treated like a crash so a wedged UI can recover. */
-	if (wm_expected_pid && process_is_alive(wm_expected_pid) &&
-	    !process_is_sleeping(wm_expected_pid)) {
-		/* A sleeping WM is usually blocked on the BKL or its normal
-		 * 10 ms poll sleep; do not treat a long disk scan as a hang. */
-		if ((wm_attached && now - wm_last_seen > 15000) ||
-		    (!wm_attached && now - wm_last_start > 10000)) {
-			serial_puts(SERIAL_COM1, "wm: watchdog, killing WM\n");
-			process_kill(wm_expected_pid);
-		}
+	/* Watchdog: a WM that stops polling for several seconds is treated
+	 * like a crash so init can replace it.  Sleeping is not a hang: it is
+	 * usually the BKL or the normal 10 ms poll sleep. */
+	if (wm_pid && process_is_alive(wm_pid) &&
+	    !process_is_sleeping(wm_pid) && wm_attached &&
+	    now - wm_last_seen > 15000) {
+		serial_puts(SERIAL_COM1, "wm: watchdog, killing WM\n");
+		process_kill(wm_pid);
 	}
 
-	if (wm_expected_pid && !process_is_alive(wm_expected_pid)) {
+	if (wm_pid && !process_is_alive(wm_pid))
 		wm_server_wm_died();
-		wm_expected_pid = 0;
-	}
 
 	/* Owner processes that exited close their windows.  Only at a safe
 	 * point: the WM may still be between INFO/MAP and PRESENT. */
@@ -1293,10 +1258,6 @@ void wm_server_supervise(void)
 			wm_close_window(i);
 		}
 	}
-
-	if (wm_expected_pid && process_is_alive(wm_expected_pid))
-		return;
-	wm_server_start();
 }
 
 void wm_server_init(void)
@@ -1312,10 +1273,8 @@ void wm_server_init(void)
 	}
 	wm_full_redraw = 1;
 	wm_boot_ready = 0;
-	wm_boot_logged = 0;
 	wm_ptr_buttons = 0;
 	wm_ptr_capture = -1;
-	wm_expected_pid = 0;
 	wm_pid = 0;
 	wm_cr3 = 0;
 	wm_attached = 0;

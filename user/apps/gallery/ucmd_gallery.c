@@ -44,6 +44,8 @@ void _start(const char *arg)
 			u_puts("gallery: started ");
 			u_puts(candidates[i]);
 			u_puts("\n");
+			while (u_alive((unsigned int)pid))
+				u_sleep_ms(100);
 			u_exit(0);
 		}
 	}

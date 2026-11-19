@@ -846,7 +846,7 @@ open_files:
 		char cwd[24];
 
 		snprintf(cwd, sizeof(cwd), "/%s", m->name);
-		if (u_spawn("/ramfs/bin/files", "", 0, cwd) < 0)
+		if (u_spawn_detached("/ramfs/bin/files", "", 0, cwd) < 0)
 			set_status("Could not start files", 1);
 	}
 	return y + 38;

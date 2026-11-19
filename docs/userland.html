@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Userland | NebOS Architecture</title>
-<meta name="description" content="NebOS userland: ring-3 address space, ELF loading, the syscall ABI, the shell and PATH dispatch, the 47-command pack, GUI applications and the browser.">
+<meta name="description" content="NebOS userland: ring-3 address space, ELF loading, the syscall ABI, the shell and PATH dispatch, the 54-command pack, init/services, GUI applications and the browser.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -38,13 +38,13 @@
 			Ring-3 programs are static ELFs linked at <code>0x40000000</code>.
 			The shell resolves a command name against builtins, the per-terminal
 			PATH and the kernel command registry, then spawns it with one
-			argument string. The command pack supplies 47 PATH commands by default.
+			argument string. The command pack supplies 54 PATH commands by default, including the PID-1 <code>init</code> manager and the <code>service</code> client.
 		</p>
 		<div class="meta">
 			<span class="pill">int 0x80</span>
 			<span class="pill">one string argument</span>
-			<span class="pill">47 PATH commands</span>
-			<span class="pill">8 TTYs · 8 windows</span>
+			<span class="pill">54 PATH commands</span>
+			<span class="pill">16 TTYs · 8 windows</span>
 		</div>
 	</div>
 
@@ -52,6 +52,7 @@
 		<h2>On this page</h2>
 		<ul>
 			<li><a href="#model">Ring-3 model</a></li>
+			<li><a href="#services">Init &amp; services</a></li>
 			<li><a href="#libc">Ring-3 libc</a></li>
 			<li><a href="#spawn">Spawn path</a></li>
 			<li><a href="#syscalls">Syscall ABI</a></li>
@@ -86,6 +87,87 @@
 			are identical and the kernel is mapped, a ring-3 bug can read or write
 			any mapped kernel page. The privilege boundary protects against
 			accidental corruption from ordinary code, not against malicious code.</p>
+		</div>
+	</section>
+
+	<section id="services">
+		<h2>Init &amp; services</h2>
+		<p>
+			The kernel starts <code>/ramfs/bin/init</code> as PID 1 after the
+			ramfs and <code>/share</code> mounts, and before any WM exists.
+			Init is a normal ring-3 process; the kernel only loads it, records
+			<code>init_pid</code> before the process is runnable, refuses
+			<code>SYS_KILL(init)</code> and restarts it from the kworker if it
+			dies. A user-run <code>init</code> exits immediately because
+			<code>SYS_IS_INIT</code> is false.
+		</p>
+		<ul>
+			<li><strong>Init owns the WM.</strong> The kernel never starts a
+			WM. Init spawns <code>/ramfs/bin/wm</code>, watches its pid and
+			respawns it after an exit; the kernel's WM watchdog only kills a
+			wedged WM. <code>SYS_WM_ATTACH</code> accepts only an init child
+			named <code>wm</code>, maps the shadow and disables the boot
+			console. If init or the WM binary is missing the boot console
+			stays visible and there is no desktop.</li>
+			<li><strong>Services.</strong> The static table lives in
+			<span class="file">user/apps/service/service_defs.c</span>. The
+			first unit is <code>websrv</code> (<code>/ramfs/bin/websrv
+			8080</code>, autostart off). Init allocates one tty per running
+			service with <code>SYS_TTY_ALLOC</code>, drains it into a 32 KB
+			<code>/share/svc-&lt;name&gt;.log</code> and writes
+			<code>/share/svc-&lt;name&gt;.state</code> (state, desired, pid,
+			tty, start time). The control tty and the WM pid are in
+			<code>/share/init.state</code>; <code>/share/init.log</code> is
+			the manager log.</li>
+			<li><strong>Lifecycle.</strong> Start, stop, restart and kill are
+			requests to init; a service that exits unexpectedly is marked
+			stopped (no v1 auto-restart). There are no signals, so stop and
+			kill both terminate the process; kill is the forced variant and
+			init drains/closes the log tty when it observes the exit.
+			On an init restart the new init first kills every leftover ring-3
+			process (kernel threads survive), then restarts the WM and the
+			services whose saved desired state is running.</li>
+			<li><strong>Parent death and detach.</strong> Every process has a
+			<code>parent_pid</code>; exit, kill and the reaper kill the
+			descendant subtree. <code>SYS_SPAWN</code> is parented by default;
+			<code>SYS_SPAWN_DETACH</code> attaches the child to the caller's
+			parent (the terminal/WM session), so a file manager, chat window
+			or WiFi helper can launch something that outlives it without
+			leaking a root process. Terminal commands are parented and
+			foreground; the browser and gallery launchers spawn the real app
+			parented and wait for it, so Ctrl-C/terminal close kills it.
+			<code>SYS_SPAWN_KCMD</code> stays parented.</li>
+			<li><strong>CLI and GUI.</strong> <code>service</code> lists
+			<code>init</code>, <code>wm</code> and the user services;
+			<code>service status &lt;name&gt;</code>, <code>start</code>,
+			<code>stop</code>, <code>restart</code>, <code>kill</code>,
+			<code>logs &lt;name&gt;</code>, <code>logtail &lt;name&gt;</code>
+			and <code>service --gui</code> are the client. The GUI has a
+			service list, Start/Stop/Restart/Kill controls (Kill asks for a
+			second click), a log pane and a refresh loop; closing it does not
+			stop services. <code>wm</code> is a system service: Stop is
+			refused, Restart/Kill respawn it and close its windows.</li>
+			<li><strong>Protocol.</strong> A client allocates a response tty,
+			reads <code>/share/init.state</code> and writes
+			<code>NBI1 &lt;seq&gt; &lt;op&gt; &lt;name&gt; &lt;resp_tty&gt;</code>
+			to init's control tty; init replies
+			<code>NBI1 &lt;seq&gt; &lt;code&gt; &lt;pid&gt; &lt;message&gt;</code>.
+			<code>SYS_TTY_WRITE</code> is non-blocking and never writes a
+			partial message; <code>SYS_TTY_CLOSE</code> is owner-only.
+			<code>TTY_MAX</code> is 16.</li>
+			<li><strong>Not a service.</strong> <code>bootscan</code> is a
+			kernel thread plus a log viewer; <code>netconsole</code> and
+			<code>netkexec</code> are kernel facilities. The terminal is
+			started by the WM.</li>
+		</ul>
+		<div class="note">
+			<p><strong>NIC caveat.</strong> A running <code>websrv</code>
+			owns the raw NIC receiver. Browser/curl TCP connections and
+			<code>make net-dev</code> fail until <code>service stop
+			websrv</code>. Logs, state and the service table's enabled state
+			are RAM-only in this version; there is no persisted autostart.
+			The kernel and command pack have no old-ABI compatibility after
+			the spawn/tty changes.</p>
 		</div>
 	</section>
 
@@ -185,7 +267,7 @@
 
 				<rect class="svg-box green" x="216" y="146" width="376" height="58" rx="9"/>
 				<text class="svg-text" x="236" y="171">VFS load → process_create_user</text>
-				<text class="svg-sub" x="236" y="191">ELF segments · page directory · 8-page stack · arg</text>
+				<text class="svg-sub" x="236" y="191">ELF segments · page directory · 32-page stack · arg</text>
 
 				<rect class="svg-box amber" x="628" y="146" width="270" height="58" rx="9"/>
 				<text class="svg-text" x="646" y="171">kernel process</text>
@@ -203,6 +285,20 @@
 				kernel. Builtins are handled inline, before either lookup.
 			</figcaption>
 		</figure>
+		<p>
+			<code>SYS_SPAWN</code> takes a <code>struct sys_spawn</code> with
+			path, argument, cwd, tty and a flags word. The default parent is
+			the caller; <code>SYS_SPAWN_DETACH</code> attaches the child to the
+			caller's parent (the terminal/WM session), or to PID 0 when that
+			parent is gone. Every process has a <code>parent_pid</code>: exit,
+			kill and the reaper recursively kill descendants, so closing a
+			terminal kills its commands, closing the WM kills its apps, and an
+			init crash resets the userland tree. File managers, chat and the
+			WiFi helpers use detached spawns for launched apps/daemons; terminal
+			commands and <code>SYS_SPAWN_KCMD</code> stay parented. The browser
+			and gallery launchers spawn the real app parented and wait for it,
+			so a terminal launch is foreground and Ctrl-C kills the app.
+		</p>
 	</section>
 
 	<section id="syscalls">
@@ -225,7 +321,7 @@
 					<tr><td>System info</td><td>12–16, 49–51, 91–92, 102–103, 107</td><td>memory, E820, mouse, storage, blkdev, procinfo, cursor, CPU temp, sensors, EC sensors, Chrome EC sensors, AC/battery</td></tr>
 					<tr><td>Network</td><td>17–47, 106</td><td>NIC config/acquire, raw frames, DHCP/DNS/NTP, TCP client, ARP, cwd</td></tr>
 					<tr><td>Window &amp; WM</td><td>55, 57–72, 80, 83–87, 109</td><td>key poll, WM attach/info/map/present/create_term, window create/present/input/resize/scroll</td></tr>
-					<tr><td>Process &amp; memory</td><td>73–79, 81, 88–90, 108</td><td>TTY, spawn, getpid, alive, kill, chdir, scheduler info, heap alloc/grow/free</td></tr>
+					<tr><td>Process &amp; memory</td><td>73–79, 81, 88–90, 108, 124–127</td><td>TTY create/alloc/read/write/close, spawn flags, getpid, alive, kill subtree, chdir, scheduler info, heap alloc/grow/free, is-init</td></tr>
 					<tr><td>TCP server</td><td>93–97, 99–101</td><td>listen, accept, server recv/send/close, peer, speed, MAC set</td></tr>
 					<tr><td>WiFi</td><td>110</td><td><code>SYS_WIFI(op, a2, a3)</code>: up, status, scan/results, connect/disconnect, EAPOL RX/TX, set key, authorize, set/get PTK for the rekey helper (<span class="file">wifi.c</span>)</td></tr>
 					<tr><td>NIC menu</td><td>111–112</td><td><code>SYS_NET_DEVLIST</code> (present drivers with kind/active/link) and <code>SYS_NET_SELECT</code> (make a named netdev active)</td></tr>
@@ -326,7 +422,7 @@
 			</div>
 			<div class="card">
 				<h3>System</h3>
-				<p><code>cpuinfo</code> <code>meminfo</code> <code>storage</code> <code>top</code> <code>process</code> <code>mouseinfo</code> <code>touchpad</code> <code>sensors</code> <code>powerinfo</code> <code>date</code> <code>spin</code> <code>membench</code> <code>clock</code> <code>colors</code></p>
+				<p><code>init</code> <code>service</code> <code>cpuinfo</code> <code>meminfo</code> <code>storage</code> <code>top</code> <code>process</code> <code>mouseinfo</code> <code>touchpad</code> <code>sensors</code> <code>powerinfo</code> <code>date</code> <code>spin</code> <code>membench</code> <code>clock</code> <code>colors</code></p>
 			</div>
 			<div class="card">
 				<h3>Network</h3>
@@ -334,7 +430,7 @@
 			</div>
 			<div class="card">
 				<h3>GUI</h3>
-				<p><code>wm</code> <code>term</code> <code>bootscan</code> <code>files</code> <code>disks</code> <code>view</code> <code>mines</code> <code>solitaire</code> <code>process</code> <code>gallery</code> <code>browser</code> <code>chat</code> <code>clock</code> <code>colors</code> <code>settime</code></p>
+				<p><code>wm</code> <code>term</code> <code>bootscan</code> <code>files</code> <code>disks</code> <code>view</code> <code>mines</code> <code>solitaire</code> <code>process</code> <code>service --gui</code> <code>gallery</code> <code>browser</code> <code>chat</code> <code>clock</code> <code>colors</code> <code>settime</code></p>
 			</div>
 		</div>
 		<p>
@@ -343,7 +439,12 @@
 			<code>/share</code> (<code>BROWSER</code> or <code>GALLERY</code>)
 			before the pack copy and the FAT fallback on <code>root.img</code>.
 			This lets <code>make browser-dev</code> and <code>make gallery-dev</code>
-			update an app without rebuilding the pack.
+			update an app without rebuilding the pack.  The launchers spawn
+			the real app as a parented child and wait for it, so a terminal
+			launch stays foreground and Ctrl-C/terminal close kills the app;
+			when a GUI app launches them, that app uses a detached spawn so
+			the launcher/app subtree survives the file manager or chat window
+			but still dies with the terminal/WM session.
 		</p>
 	</section>
 
@@ -352,9 +453,10 @@
 		<ul>
 			<li><strong>files</strong> — browser for the VFS; opens text in <code>edit</code>, images in <code>view</code>, HTML in <code>browser</code>. First user of ngui.</li>
 			<li><strong>bootscan</strong> — live tail of the boot storage-scan kernel thread's output (the WM opens it before the terminal, flush right under the top bar). The kernel captures the thread's COM1 trail (mounts, probes, boot traces) into a ring exposed by <code>SYS_BOOTLOG</code>; the window follows the tail while the scan runs, keeps the scrollback afterwards, pauses the follow when scrolled up, and closes with Esc. The deferred USB mount pass runs after the window's ring closes, so its lines appear on COM1/netmon but not in the bootscan scrollback. Also startable from the shell.</li>
-			<li><strong>process</strong> — graphical task manager (start menu <em>Tasks</em> entry or <code>process</code>), the ngui counterpart of <code>top</code>. It samples once per second into 60 s histories of CPU busy (<code>SYS_SCHEDINFO</code> idle ticks summed over all CPUs), physical memory in use (<code>SYS_MEMINFO</code>) and NIC throughput (<code>SYS_NET_INFO.rx_bytes</code>/<code>tx_bytes</code> from the netdev frame counters), then draws the three graphs with ngui rectangles and lines. The table lists PID, state, CPU%, memory, total CPU time and name; clicking a header sorts by PID, state, CPU, memory, time or name, and PgUp/PgDn or the wheel scrolls. Selecting a row shows its details; <em>End task</em> asks for a second click and then calls <code>SYS_KILL</code>, while kernel threads (<code>kernel_thread</code> in the process snapshot) and the monitor itself are protected. Esc closes it.</li>
+			<li><strong>process</strong> — graphical task manager (start menu <em>Tasks</em> entry or <code>process</code>), the ngui counterpart of <code>top</code>. It samples once per second into 60 s histories of CPU busy (<code>SYS_SCHEDINFO</code> idle ticks summed over all CPUs), physical memory in use (<code>SYS_MEMINFO</code>) and NIC throughput (<code>SYS_NET_INFO.rx_bytes</code>/<code>tx_bytes</code> from the netdev frame counters), then draws the three graphs with ngui rectangles and lines. The table is a process tree: it lists PID, state, CPU%, memory, total CPU time and name, indents children under their <code>parent_pid</code>, and still sorts sibling groups by PID, state, CPU, memory, time or name when a header is clicked; PgUp/PgDn or the wheel scrolls. Selecting a row shows its pid/ppid and details; <em>End task</em> asks for a second click and then calls <code>SYS_KILL</code> (which kills the subtree), while kernel threads (<code>kernel_thread</code> in the process snapshot), the monitor itself and init are protected. Esc closes it.</li>
 			<li><strong>disks</strong> — storage manager (start menu <em>Disks</em> entry, or the <em>Disks</em> button in <code>files</code>): devices, MBR partitions and mounts; per-volume mount name, read-only and automount saved to <code>/data/MOUNTS.CFG</code>; Format and Install NebOS dialogs that run <code>format -y</code>/<code>install -y</code> on a private tty and show the log. See <a href="filesystems.html#disks">Filesystems → Storage manager</a>.</li>
 			<li><strong>gallery</strong> — live widget and primitive showcase; the real app ships in the pack.</li>
+			<li><strong>service</strong> — the init client: <code>service</code> lists <code>init</code>, <code>wm</code> and the user services, <code>status/start/stop/restart/kill/logs/logtail</code> act through init, and <code>service --gui</code> (or the start menu's <em>Services</em> entry) opens the ngui service list with Start/Stop/Restart/Kill (Kill needs a second click) and a live log pane. It is a stateless client: state and logs are read from <code>/share</code>, actions go over init's control tty.</li>
 			<li><strong>chat</strong> — native Cloudron Chat client (start menu <em>Chat</em> entry, or <code>chat [config-path]</code>): username/password/TOTP login through the Cloudron OIDC API or a pasted session cookie, channels and DMs with unread badges and presence, history with older paging, inline image attachments, link-preview cards (click one to open it in the browser) and profile-picture avatars, sending, REST polling, read markers, browse/join and new DM.  The session cookie (never the password) is saved in <code>/data/CHAT.CFG</code> when the persistent volume is mounted, or in the RAM-only <code>/share/chat.cfg</code> otherwise.  Keys: Enter sends, PgUp/PgDn scroll, Home at the top pages in older history, Ctrl+B browse, Ctrl+N new DM, Ctrl+R refresh, and with the composer unfocused (Esc) Up/Down switch conversations.  See <a href="network.html#chat">Network → Chat client</a>.</li>
 			<li><strong>solitaire</strong> — Klondike with drag-and-drop, scoring and a win animation.</li>
 			<li><strong>mines</strong> — second ngui canvas app; shares the toolkit and event model.</li>
@@ -438,8 +540,11 @@
 			<li><code>kernel/syscall.c</code>, <code>kernel/syscall_stub.S</code>, <code>include/syscall.h</code></li>
 			<li><code>kernel/sys_info.c</code> — kernel-state snapshots (memory, sensors, power)</li>
 			<li><code>kernel/rtc.c</code> — CMOS RTC read/write, format decoding and the 1970–2069 year window</li>
-			<li><code>kernel/process.c</code> — ELF load and spawn</li>
+			<li><code>kernel/process.c</code> — ELF load and spawn, parent tracking and subtree kill</li>
+			<li><code>kernel/init.c/h</code> — PID-1 init bootstrap, protection and restart</li>
 			<li><code>kernel/elf.c</code> — ELF parser</li>
+			<li><code>user/apps/init/ucmd_init.c</code> — init service manager, WM supervisor, logs/state and control tty</li>
+			<li><code>user/apps/service/ucmd_service.c</code>, <code>service_proto.c</code>, <code>service_defs.c</code>, <code>user/service_proto.h</code> — <code>service</code> CLI/GUI, shared units and the init protocol</li>
 			<li><code>user/apps/term/ucmd_term.c</code> — windowed shell, scrollback, PATH</li>
 			<li><code>kernel/terminal.c</code> — privileged kernel command registry</li>
 			<li><code>kernel/install.c</code> — privileged live-image clone installer</li>

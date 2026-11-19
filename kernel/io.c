@@ -238,7 +238,9 @@ static int io_tty(void)
 	struct process *p = current_proc();
 	int id = p ? p->tty : 0;
 
-	return tty_valid(id) ? id : 0;
+	if (!id)
+		return 0;        /* no tty: the boot/fallback console */
+	return tty_valid(id) ? id : -1;  /* stale tty: drop output */
 }
 
 
@@ -247,10 +249,12 @@ void io_putchar(char c)
 {
 	int id = io_tty();
 
-	if (id) {
+	if (id > 0) {
 		tty_write(id, &c, 1);
 		return;
 	}
+	if (id < 0)
+		return;
 	screen_putchar(io_current_screen(), c);
 }
 
@@ -258,16 +262,22 @@ void io_putstr(const char *s)
 {
 	int id = io_tty();
 
-	if (id) {
+	if (id > 0) {
 		tty_write_str(id, s);
 		return;
 	}
+	if (id < 0)
+		return;
 	screen_putstr(io_current_screen(), s);
 }
 
 void io_puthex(unsigned int n)
 {
-	if (io_tty()) {
+	int id = io_tty();
+
+	if (id < 0)
+		return;
+	if (id > 0) {
 		static const char hex[] = "0123456789ABCDEF";
 		char buf[9];
 		unsigned int i = 8;
