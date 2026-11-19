@@ -155,6 +155,125 @@ int usurf_icon(struct usurf *s, int x, int y, enum uwm_icon icon,
 	return usurf_icon_clip(s, x, y, icon, rgb, 0, 0, s->w, s->h);
 }
 
+/* ---- Window drop shadow ------------------------------------------------ */
+#define SHADOW_FALLOFF_N 11
+static const unsigned char shadow_falloff[SHADOW_FALLOFF_N] = {
+	0, 120, 110, 100, 90, 80, 69, 58, 46, 33, 20
+};
+
+/* Darken one band outside (wx,wy)-(wx1,wy1).  The alpha comes from the
+ * rounded distance to the window edge (max + 0.4 * min), so the four bands
+ * together form a soft ring whose corners fade in a curve instead of a
+ * square corner, without touching the window interior. */
+static void shadow_band(struct usurf *s, int x0, int y0, int x1, int y1,
+			int wx, int wy, int wx1, int wy1, int spread,
+			int bytes)
+{
+	int x, y;
+
+	for (y = y0; y < y1; y++) {
+		unsigned char *row = s->px + (unsigned long)y * s->pitch;
+		int dy = 0;
+
+		if (y < wy)
+			dy = wy - y;
+		else if (y >= wy1)
+			dy = y - wy1 + 1;
+		for (x = x0; x < x1; x++) {
+			int dx = 0, d, lo, hi;
+			unsigned int a, ia;
+			unsigned char *p;
+
+			if (x < wx)
+				dx = wx - x;
+			else if (x >= wx1)
+				dx = x - wx1 + 1;
+			lo = dx < dy ? dx : dy;
+			hi = dx < dy ? dy : dx;
+			d = hi + ((lo * 13) >> 5);
+			if (d <= 0 || d > spread)
+				continue;
+			if (d >= SHADOW_FALLOFF_N)
+				d = SHADOW_FALLOFF_N - 1;
+			a = shadow_falloff[d];
+			if (!a)
+				continue;
+			ia = 256 - a;
+			usurf_pixels++;
+			if (s->bpp == 16) {
+				unsigned short *q = (unsigned short *)row + x;
+				unsigned int v = *q;
+				unsigned int r = ((((v >> 11) & 0x1F) * ia)
+						  + 128) >> 8;
+				unsigned int g = ((((v >> 5) & 0x3F) * ia)
+						  + 128) >> 8;
+				unsigned int b = (((v & 0x1F) * ia)
+						  + 128) >> 8;
+
+				*q = (unsigned short)((r << 11) | (g << 5) | b);
+			} else {
+				p = row + x * bytes;
+				p[0] = (unsigned char)((p[0] * ia + 128) >> 8);
+				p[1] = (unsigned char)((p[1] * ia + 128) >> 8);
+				p[2] = (unsigned char)((p[2] * ia + 128) >> 8);
+				if (s->bpp == 32)
+					p[3] = 0xFF;
+			}
+		}
+	}
+}
+
+/* A soft drop shadow around a window rectangle: `spread` pixels outward,
+ * strongest next to the window.  The window interior is never touched and
+ * the whole ring is clipped to (cx,cy,cw,ch); callers pass the current
+ * damage rectangle so a partial repaint only darkens pixels it owns. */
+void usurf_window_shadow(struct usurf *s, int wx, int wy, int ww, int wh,
+			 int spread, int cx, int cy,
+			 unsigned int cw, unsigned int ch)
+{
+	int wx1 = wx + ww, wy1 = wy + wh;
+	int x0, y0, x1, y1, ix0, iy0, ix1, iy1;
+	int bytes;
+
+	if (!s || !s->px || ww <= 0 || wh <= 0 || spread <= 0)
+		return;
+	if (s->bpp != 16 && s->bpp != 24 && s->bpp != 32)
+		return;
+	bytes = (int)(s->bpp / 8);
+	x0 = wx - spread;
+	y0 = wy - spread;
+	x1 = wx1 + spread;
+	y1 = wy1 + spread;
+	ix0 = cx;
+	iy0 = cy;
+	ix1 = cx + (int)cw;
+	iy1 = cy + (int)ch;
+	if (ix0 < 0) ix0 = 0;
+	if (iy0 < 0) iy0 = 0;
+	if (ix1 > (int)s->w) ix1 = (int)s->w;
+	if (iy1 > (int)s->h) iy1 = (int)s->h;
+	if (x0 < ix0) x0 = ix0;
+	if (y0 < iy0) y0 = iy0;
+	if (x1 > ix1) x1 = ix1;
+	if (y1 > iy1) y1 = iy1;
+	if (x1 <= x0 || y1 <= y0)
+		return;
+	/* Corners belong to the top and bottom bands. */
+	shadow_band(s, x0, y0, x1, wy < y1 ? wy : y1,
+		    wx, wy, wx1, wy1, spread, bytes);
+	shadow_band(s, x0, wy1 > y0 ? wy1 : y0, x1, y1,
+		    wx, wy, wx1, wy1, spread, bytes);
+	{
+		int by0 = wy > y0 ? wy : y0;
+		int by1 = wy1 < y1 ? wy1 : y1;
+
+		shadow_band(s, x0, by0, wx < x1 ? wx : x1, by1,
+			    wx, wy, wx1, wy1, spread, bytes);
+		shadow_band(s, wx1 > x0 ? wx1 : x0, by0, x1, by1,
+			    wx, wy, wx1, wy1, spread, bytes);
+	}
+}
+
 /* ---- Full-colour app icons -------------------------------------------- */
 #define UWM_APP_BYTES (APP_ICON_PX * APP_ICON_PX * 3u)
 

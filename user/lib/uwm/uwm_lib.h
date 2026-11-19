@@ -66,6 +66,13 @@ int usurf_icon_clip(struct usurf *s, int x, int y, enum uwm_icon icon,
 		    unsigned int rgb, int cx, int cy,
 		    unsigned int cw, unsigned int ch);
 
+/* Soft drop shadow around a window rectangle: `spread` pixels outward,
+ * darkest next to the edge, clipped to (cx,cy,cw,ch).  The window interior
+ * is not modified. */
+void usurf_window_shadow(struct usurf *s, int wx, int wy, int ww, int wh,
+			 int spread, int cx, int cy,
+			 unsigned int cw, unsigned int ch);
+
 /* Draw one full-colour app icon from /ramfs/icons/apps96.icn, scaled to
  * size x size and centred at (x, y).  Returns 0 when the bundle (or that
  * id) is not available, so the caller can fall back to a letter tile. */

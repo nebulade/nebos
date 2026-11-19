@@ -551,7 +551,16 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   edge, and the close control is the Adwaita `window-close` icon in the top
   right (3 px from the edge, no red button fill); it is dimmed while idle,
   turns white while the pointer is over it and shows the hand cursor.  A
-  hover change repaints only the two affected button rectangles.  A resize
+  hover change repaints only the two affected button rectangles.  Every
+  normal window casts a soft 10 px (`WM_SHADOW_SPREAD`) drop shadow through
+  `usurf_window_shadow()` (`uwm_lib.c`): the ring darkens with a rounded
+  distance falloff, so its corners fade in a curve.  Shadows are painted
+  after the windows, back to front, so a front
+  window's shadow falls on the windows behind it and is clipped by every
+  window in front; popovers stay flat.  Geometry damage expands by the
+  spread, and a focused drag copies the window block but repaints the old
+  and new ring strips with `draw_rect()` because the ring's background is
+  stationary and must not be block-copied.  A resize
   band (`WM_RESIZE_IN` 1 px inside,
   `WM_RESIZE_OUT` 4 px outside every outer edge) is the edge/corner resize
   grab area; corner squares reach `WM_CORNER_IN` (12 px) along both edges.

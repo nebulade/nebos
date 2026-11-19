@@ -161,7 +161,16 @@
 			inset 8 px from the left; the close control is the Adwaita
 			<code>window-close</code> symbol at the right edge with no red
 			button fill, dimmed while idle and brightened on hover, and it
-			shows the hand cursor. The desktop starts as a flat colour;
+			shows the hand cursor. Every normal window also casts a 10 px
+			soft drop shadow: <code>usurf_window_shadow()</code> darkens
+			the ring outside the window edge with a rounded distance
+			falloff, so the corners fade in a curve.
+			Shadows are painted after the windows, back to front, so a
+			front window's shadow falls on the windows behind it and is
+			clipped by every window in front; popovers stay flat. Geometry
+			damage grows by the shadow spread, while a title-bar drag
+			repaints only the old and new ring strips around the copied
+			window block. The desktop starts as a flat colour;
 			<code>view</code>'s
 			<em>Background</em> button stores a pre-scaled RGB565 file
 			(<code>/data/WALLPAPR.BIN</code> on an installed board, else
