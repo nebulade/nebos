@@ -1819,7 +1819,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   grids and `repeat(N, 1fr)`/`repeat(N, minmax(0,1fr))` equal-column grids
   (Tailwind `grid-cols-N`; `grid_auto` = `BR_GRID_FIXED` + N), `aspect-ratio`
   as the preferred height of an auto-height box (`aspect-video`/
-  `aspect-square` frames), table colspan and percentage columns, and basic
+  `aspect-square` frames), table colspan and percentage columns (columns
+  whose one-line widths do not fit get their min-content width plus a share
+  of the rest in proportion to max - min, as in CSS auto table layout, and a
+  one-column fallback row is scaled down to the table as well as up: a
+  Hacker News comment page used to lay out 5000 px wide; fallback rows
+  cache the table's column widths per pass, which removed an O(rows^2)
+  text measurement), a `<br>` on an empty line is one empty line, and basic
   `float: left/right` columns.  Inline and inline-block `<svg>` icons are
   line runs like `<img>` (`RUN_SVG`), and an inline-block holding only
   inline text with no box of its own stays in the text line instead of
