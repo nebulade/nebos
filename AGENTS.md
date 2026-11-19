@@ -16,8 +16,8 @@ Targets i586 (first-gen Pentium); runs under QEMU or on real hardware.
 | `user/` | `ucmd_lib.h` (the ring-3 syscall wrappers), `service_proto.h` (the init/service protocol and unit table) and `ucmd.ld` |
 | `user/apps/<name>/` | One ring-3 program per directory: entry file `ucmd_<name>.c` plus private modules (`browser/` holds `browser.c`, `browser_html.c`, `js_*.c`, `svg_raster.c`; `chat/` holds `chat_login.c`; `gallery/` holds the real `gallery.c` behind the `ucmd_gallery.c` launcher; `init/` is the PID-1 service manager; `service/` holds the CLI/GUI client and its shared `service_defs.c`/`service_proto.c`; `hello/` has its own `hello.ld`) |
 | `user/lib/<lib>/` | Ring-3 libraries: `libc`, `ngui`, `ufont`, `img`, `tls` (crypto incl. `wpa_crypto.c`), `uhttp`, `ujson`, `uwm` (`uwm_lib.c`), `wifi` (`wifi_store.c`, `wpa.c`); host tests live next to their library |
-| `tools/` | Host tools (`mkpack.c`, `mkrootfs.c`, `mkrtwtbl.c`, `mkcursors.c`, `mkicons.c`, `jsstrip.c`, `mkwoff.py`, `kexec_send.c`, `netkexec_send.c`, `netmonitor.c`, `flash.sh`, `xcursor_trim.py`), the QMP test scripts and `cursor_test.c` |
-| `assets/` | Imported assets: `assets/cursors/adwaita/` (the Adwaita 24 px Xcursor files) and `assets/icons/adwaita/` (the Adwaita symbolic SVGs used as UI icons), both LGPL-3 / CC-BY-SA-3.0, with README and licences |
+| `tools/` | Host tools (`mkpack.c`, `mkrootfs.c`, `mkrtwtbl.c`, `mkcursors.c`, `mkicons.c`, `mkappicons.c`, `jsstrip.c`, `mkwoff.py`, `kexec_send.c`, `netkexec_send.c`, `netmonitor.c`, `flash.sh`, `xcursor_trim.py`), the QMP test scripts and `cursor_test.c` |
+| `assets/` | Imported assets: `assets/cursors/adwaita/` (the Adwaita 24 px Xcursor files), `assets/icons/adwaita/` (the Adwaita symbolic SVGs used as UI icons) and `assets/icons/apps/` (the full-colour GNOME app SVG icons and their 96 px PNG renders), with README, source commits and licences |
 | `host/` | Linux SDL3 browser harness |
 
 The top-level `Makefile` builds everything.  Objects go to `build/`
@@ -155,8 +155,8 @@ make clean
   `install/kernel.bin` and `bin/browser.app`), because the ~1 MB WiFi
   firmware and the ~500 KB gzip browser do not fit a 1.44 MB floppy; a
   floppy boot runs the browser from `BROWSER` on `root.img`.  `bin/init` and
-  `bin/service` are in **both** packs; the current lite gzip pack is ~682 KB
-  and the floppy image still has ~390 KB of internal padding.  The kernel
+  `bin/service` are in **both** packs; the current lite gzip pack is ~714 KB
+  and the floppy image still has ~350 KB of internal padding.  The kernel
   itself no longer carries the pack; the boot path loads it into RAM and
   `ramfs_init` takes a private copy (`bin/<name>` mounted at `/ramfs`).
 - The WiFi firmware `firmware/iwlwifi-7265D-29.ucode` (Chromebook) and
@@ -299,7 +299,7 @@ a Pentium 1 (and a Pentium II board without ACPI) on the UP path.
 | `0x60000` | No longer a rootfs staging area: the legacy stage copies each 16 KB chunk straight to `0x900000`.  The kernel BSS/boot stack may use this range |
 | `_end`    | Kernel end (linker symbol; `kernel.ld` keeps `_end <= 0x90000` so the top of the low-memory gap and the EBDA stay untouched).  BSS and the boot stack may extend past `0x60000` |
 | (in-image) | Bootstrap/protected-mode stack: 8 KB `.stack` NOLOAD section, `__boot_stack_top`/`__boot_stack_bottom` (travels with the kernel) |
-| `0x900000`| Legacy boot-time rootfs pack written directly by `vesa_stage.S` (reserved by `mm_init` until `ramfs_init` takes its copy, then freed); `mm_init` places the frame bitmap in the first RAM after it (`0xB08000` with today's ~2.13 MB pack, at most `0xD00000`; the `mm: bitmap ...` boot line reports the actual address); process stacks and kexec staging also start here |
+| `0x900000`| Legacy boot-time rootfs pack written directly by `vesa_stage.S` (reserved by `mm_init` until `ramfs_init` takes its copy, then freed); `mm_init` places the frame bitmap in the first RAM after it (the `mm: bitmap ...` boot line reports the actual address, at most `0xD00000`); process stacks and kexec staging also start here |
 | `0x100000`| VGA shadow buffer (`VGA_SHADOW_BASE`, `vga.h`) |
 
 The legacy stage uses `0x3000..0x6FFF` as a 16 KB-chunk rootfs staging
@@ -607,14 +607,39 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   first row is the dim `Applications` caption, `theme.panel_alt` hover rows
   and a rounded Power tile.  It lists every self-contained GUI app in the
   pack -- Terminal, Files, Web, Gallery, Chat, Clock, Text editor, Colors,
-  Mines, Cards, Disks, Tasks, Services, Settings and Date & Time -- with a
-  coloured letter tile and a hover highlight, shrinks its row height to fit
-  short panels, and closes on an outside press.  The last row, Power, opens a
-  submenu with Reboot and Power off; both spawn the privileged kernel
-  command through `SYS_SPAWN_KCMD` with no tty.  The menu floats above every
-  window and is redrawn with the brightness OSD overlay.  The bar notice and
-  the right-aligned status never draw left of `WM_BAR_LEFT_END`
+  Mines, Cards, Disks, Tasks, Services, Settings and Date & Time -- with its
+  full-colour GNOME app icon and a hover highlight (the coloured letter tile
+  is only the fallback when the icon bundle is absent), shrinks its row
+  height to fit short panels, and closes on an outside press.  The last row,
+  Power, opens a submenu with Reboot and Power off; both spawn the privileged
+  kernel command through `SYS_SPAWN_KCMD` with no tty.  The menu floats above
+  every window and is redrawn with the brightness OSD overlay.  The bar
+  notice and the right-aligned status never draw left of `WM_BAR_LEFT_END`
   (`wm_abi.h`).
+  A macOS-like dock is always visible at the bottom centre, drawn by the WM
+  as an overlay (not a work-area reservation).  Its 13 pinned slots are
+  Terminal, Files, Web, Chat, Text editor, Gallery, Clock, Colors, Mines,
+  Cards, Disks, Tasks and Settings, with a thin separator before Settings;
+  Services and Date & Time stay in the start menu.  Icons use a 48 px base
+  (24 px on very narrow screens) on a translucent rounded panel.  The
+  pointer's distance to each fixed base slot drives a squared 1.0..1.75x
+  scale (8.8 fixed point) over about 2.5 slots; the scaled icons are laid out
+  with their real widths, the row is recentred, and per-frame easing makes
+  the magnification wave follow the pointer.  The hovered icon gets a name
+  pill; a dot under an icon marks a running app.  Clicking a running app
+  focuses its window (matched by canvas title: `term`, `Files`, `Browser`,
+  ...), otherwise it goes through the same launcher path as the start menu;
+  Settings focuses the control panel.  While the pointer is over an icon,
+  the panel or its label, the WM takes `SYS_WM_MOUSE_CAPTURE` so clicks and
+  wheel events cannot leak to the window underneath; the capture is released
+  on leave (or after the button is released).  The dock joins
+  `wm_overlays()`, and window damage intersecting it repaints it.  A
+  focused-window drag that starts with the shadow partly covered by the dock
+  (or the brightness OSD) takes the full-repaint path instead of the block
+  copy, so overlay pixels cannot be dragged along as window content.  It is
+  not auto-hidden and does not support reordering or badges; because it
+  overlays the screen bottom, a window's bottom resize band is unreachable
+  until the window is moved up.
   The right status cluster is a single button, not one per label.
   `draw_bar()` records the rectangle from the leftmost temperature/clock item
   through the rightmost AC/battery icon, paints one rounded hover pill behind
@@ -1355,6 +1380,25 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   of code per app and the floppy has a few hundred bytes to spare).
   `browser-host` symlinks the repository's `icons/` into its `/ramfs` like
   `fonts/`.
+- **App icons**: the start menu and the dock use full-colour GNOME app
+  icons rather than symbolic masks.  `assets/icons/apps/` holds the upstream
+  SVGs unchanged (Console, Nautilus, Epiphany, Fractal, Text Editor, Adwaita
+  Demo, Clocks, Palette, Mines, Aisleriot, Disk Utility, System Monitor,
+  Tweaks, Settings and Calendar), the per-file upstream commit and licence
+  in its README, and a committed 96x96 PNG render of each; the PNGs are the
+  build input and `assets/icons/apps/render_appicons.sh` (rsvg-convert) is
+  the maintainer-only regeneration step.  This avoids both the in-tree
+  SVG rasterizer's gradient/transform limits and a build-time rsvg
+  dependency.  `include/app_icon_abi.h` defines the append-only
+  `APP_ICON_LIST` and the `NBAPP1` bundle: 16-byte header plus one
+  premultiplied RGB565+alpha image (3 bytes/pixel) per icon.
+  `tools/mkappicons.c` decodes the PNGs with the in-tree image library and
+  writes `icons/apps96.icn` (~415 KB raw, ~29 KB gzip), packed in **both**
+  packs.  `uwm_lib.c` loads it once into BSS and `usurf_app_icon()` scales
+  it (box filter for the 48 px dock and 18 px menu icons, bilinear for the
+  magnified sizes) with correct premultiplied source-over for 16/24/32 bpp.
+  The WM still has no image decoder.  Without the bundle the start menu and
+  dock fall back to the coloured letter tiles.
 - **Mouse**: `mouse.c/h` — cursor move/draw shared by the PS/2 path
   (IntelliMouse including the 4th-byte wheel, Cirrus/Radeon/Intel hardware
   cursor) and the USB backend.  `cur_x/cur_y` are the hotspot; the image is
@@ -2554,7 +2598,8 @@ reloads stage kernel + gzip pack, or a raw runtime pack (`cmds-dev`/
 (8 MB, `kexec.h`; `PAYLOAD_MAX` in `payload.c` and `netkexec_send.c` match).  The UI
 font subsets live in the pack under `fonts/`, the WiFi firmware under
 `firmware/`, the mouse cursors at `cursors/adwaita24.cur` (full pack only),
-the UI icons at `icons/adwaita16.icn` (both packs) and the flat kernel at `install/kernel.bin` (full pack only;
+the UI icons at `icons/adwaita16.icn` and the full-colour app icons at
+`icons/apps96.icn` (both packs), and the flat kernel at `install/kernel.bin` (full pack only;
 `install self` reads it).  The floppy images use `cmds-lite.pack` (no
 firmware, cursor bundle, `install/kernel.bin` or `bin/browser.app`, to stay
 inside 1.44 MB; the browser launcher falls back to `BROWSER` on `root.img`).
@@ -3076,12 +3121,13 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    with `--gc-sections`; the current full pack with the UI fonts, both
    WiFi firmwares (7265D 1,036,312 bytes, ~442 KiB gzip; 6000 454,608 bytes,
    ~204 KiB gzip), the RTL8821A firmware and tables (31,898 + 11,668
-   bytes) and `install/kernel.bin` is ~2.13 MiB gzip (~2 MB under the
-   cap), inflating to ~4.4 MB, which adds about
-   half a second to the boot; the floppy lite pack is ~682 KiB gzip and
-   deliberately omits the firmware, `install/kernel.bin` and the browser
-   (`BROWSER` on `root.img` is the floppy copy).  `libdeflate-gzip -12` is still preferred.  Over
-   115200 serial a raw `cmds-dev` pack (4.3 MiB) now takes about four
+   bytes), the 15 full-colour app icons and `install/kernel.bin` is
+   ~2.16 MB gzip (~2 MB under the cap), inflating to ~4.8 MB, which adds
+   about half a second to the boot; the floppy lite pack is ~714 KB gzip
+   and deliberately omits the firmware, the cursor bundle,
+   `install/kernel.bin` and the browser (`BROWSER` on `root.img` is the
+   floppy copy).  `libdeflate-gzip -12` is still preferred.  Over
+   115200 serial a raw `cmds-dev` pack (4.8 MB) now takes about four
    minutes; use `net-cmds` (~45 s in QEMU).
 9. SMP is **ACPI/MADT only**: no Intel MP-table fallback, so a Pentium II SMP
     board that exposes only MP tables stays UP (deliberate; there is no test
@@ -3640,3 +3686,17 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     kernel (window/canvas bookkeeping, input routing and shadow); a full
     userland display service would need a generic framebuffer/shared-memory
     and input API and is not part of this change.
+
+42. Dock limits: the 13 slots are a fixed pinned list, with no drag-reorder,
+    auto-hide, badges or dynamic recent apps.  Running state and
+    click-to-focus match the canvas title (`term`, `Files`, `Browser`, ...)
+    rather than an executable id, so an app whose title changes would lose
+    its dot; multiple windows of one app count as one entry.  The dock is an
+    overlay and is always visible, so a window that reaches the screen
+    bottom loses its bottom resize band and the pixels under the dock until
+    it is moved up.  Click/scroll suppression uses
+    `SYS_WM_MOUSE_CAPTURE`, which is entered on the frame after the pointer
+    arrives; a move-and-press inside the same 10 ms WM tick can still reach
+    the window below.  The WM keeps the whole `NBAPP1` bundle (415 KB) plus
+    the 2.4 MB wallpaper and 256 KB RGB565 table in its BSS, inside the 4 MB
+    user image window.

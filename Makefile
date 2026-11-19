@@ -71,7 +71,7 @@ EFI_LDFLAGS = -nostdlib -Wl,--subsystem,10 -Wl,-e,efi_main \
               -Wl,--image-base,0x0 -Wl,--dynamicbase \
               -Wl,--enable-reloc-section -Wl,--no-insert-timestamp
 
-.PHONY: all clean run run-smp run-floppy run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-ahci run-amd test-amd test-usb test-install run-serial floppy usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-chat test-chat-e2e test-wifi-store test-cursors fonts kernel-dev kernel-net-dev rootfs nowm
+.PHONY: all clean run run-smp run-floppy run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-ahci run-amd test-amd test-usb test-install run-serial floppy usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-chat test-chat-e2e test-wifi-store test-cursors fonts appicons kernel-dev kernel-net-dev rootfs nowm
 
 all: floppy.img usb.img final.bin root.img image.bin
 
@@ -701,14 +701,20 @@ test-ccmp: ccmp_test
 
 # Host image-library tests.  The corpus and expected hashes are committed;
 # tools/gen_img_tests.py regenerates them.
-IMGTEST_SRCS = $(addprefix user/lib/img/,img_test.c img.c img_mem.c img_blit.c \
+IMGLIB_SRCS = $(addprefix user/lib/img/,img.c img_mem.c img_blit.c \
                img_png.c img_bmp.c img_gif.c img_gif_anim.c img_jpeg.c img_tga.c \
                img_pnm.c img_ico.c img_pam.c) common/inflate.c
+IMGTEST_SRCS = user/lib/img/img_test.c $(IMGLIB_SRCS)
 IMGTEST_DEPS = $(wildcard user/lib/img/*.h) common/inflate.h testdata/images/expected.h
 IMGTEST_INC = -I. -Icommon -Iinclude -Iuser
 
 img_test: $(IMGTEST_SRCS) $(IMGTEST_DEPS)
 	gcc -O2 -fwrapv -Wall -Wextra $(IMGTEST_INC) -o $@ $(IMGTEST_SRCS)
+
+# mkappicons decodes the committed 96 px app icon PNGs with the same image
+# library and writes the NBAPP1 bundle (include/app_icon_abi.h).
+mkappicons: tools/mkappicons.c include/app_icon_abi.h $(IMGLIB_SRCS) $(IMGTEST_DEPS)
+	gcc -O2 -fwrapv -Wall -Wextra $(IMGTEST_INC) -o $@ tools/mkappicons.c $(IMGLIB_SRCS)
 
 test-images: img_test
 	./img_test
@@ -856,14 +862,28 @@ $(ICON_FILE): mkicons $(wildcard $(ICON_THEME)/*.svg)
 	@mkdir -p icons
 	./mkicons $(ICON_THEME) 16 $@
 
+# Full-colour app icons: upstream GNOME app SVGs and their committed 96 px
+# PNG renders (assets/icons/apps/) converted by mkappicons into one NBAPP1
+# bundle (include/app_icon_abi.h).  The WM loads it from
+# /ramfs/icons/apps96.icn; both the full and the floppy lite pack carry it.
+# ~415 KB inflated, ~30 KB in the gzip pack.  render_appicons.sh is the
+# maintainer-only SVG -> PNG step and is not part of the build.
+APPICON_THEME = assets/icons/apps
+APPICON_FILE = icons/apps96.icn
+appicons: $(APPICON_FILE)
+$(APPICON_FILE): mkappicons $(filter-out %/README %/COPYING%,$(wildcard $(APPICON_THEME)/*.png)) include/app_icon_abi.h
+	@mkdir -p icons
+	./mkappicons $(APPICON_THEME) 96 $@
+
 HELLO_ELF = $(U)/apps/hello/hello.elf
 PACK_FILES = $(foreach a,$(UCMDS),bin/$(a)=$(call app,$(a)).elf) \
              bin/hello=$(HELLO_ELF) \
              bin/gallery.app=gallery.elf \
              $(foreach f,$(FONT_FILES),$(f)=$(f)) \
-             $(ICON_FILE)=$(ICON_FILE)
+             $(ICON_FILE)=$(ICON_FILE) \
+             $(APPICON_FILE)=$(APPICON_FILE)
 PACK_DEPS = $(UCMD_ELFS) $(HELLO_ELF) browser.elf gallery.elf $(FONT_FILES) \
-            $(ICON_FILE) mkpack
+            $(ICON_FILE) $(APPICON_FILE) mkpack
 PACK_CURSOR_FILES = $(CURSOR_FILE)=$(CURSOR_FILE)
 # The browser (~500 KB gzip) is in the full pack only: a floppy boot runs it
 # from BROWSER on root.img, which the bin/browser launcher already tries.
@@ -1290,7 +1310,7 @@ clean:
 	      cmds.pack cmds-lite.pack cmds_pack_gz.bin cmds_lite_gz.bin \
 	      rootfs.bin rootfs-full.bin cmds.img \
 	      firmware/*.ucode firmware/*.tbl firmware/*.bin cursors/*.cur icons/*.icn \
-	      mkpack mkrootfs mkrtwtbl mkcursors mkicons jsstrip cursor_test kexec_send netkexec_send netmonitor \
+	      mkpack mkrootfs mkrtwtbl mkcursors mkicons mkappicons jsstrip cursor_test kexec_send netkexec_send netmonitor \
 	      browser-host host-curl \
 	      ufont_test ufont_test_asan svg_test touchpad_gesture_test \
 	      ujson_test uhttp_cookie_test chat_login_test tls_test wpa_test \

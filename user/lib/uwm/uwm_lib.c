@@ -142,6 +142,304 @@ int usurf_icon(struct usurf *s, int x, int y, enum uwm_icon icon,
 	return 1;
 }
 
+/* ---- Full-colour app icons -------------------------------------------- */
+#define UWM_APP_BYTES (APP_ICON_PX * APP_ICON_PX * 3u)
+
+static unsigned char app_icon_data[sizeof(struct app_icon_file_hdr) +
+				   APP_ICON_COUNT * UWM_APP_BYTES + 512];
+static int app_icon_state;      /* 0 untried, 1 loaded, -1 unavailable */
+static unsigned int app_icon_count;
+
+static void app_icon_load(void)
+{
+	const struct app_icon_file_hdr *h =
+		(const struct app_icon_file_hdr *)app_icon_data;
+	unsigned int max = sizeof(app_icon_data) - 512, have;
+	int n, i;
+
+	app_icon_state = -1;
+	/* The FAT path may write a final partial sector past `max`; the
+	 * buffer keeps 512 bytes of slack for it. */
+	n = u_syscall3(SYS_READ_FILE, (int)APP_ICON_BUNDLE_PATH,
+		       (int)app_icon_data, (int)max);
+	if (n < (int)sizeof(*h))
+		return;
+	for (i = 0; i < 8; i++)
+		if (h->magic[i] != APP_ICON_FILE_MAGIC[i])
+			return;
+	if (h->size != APP_ICON_PX)
+		return;
+	have = ((unsigned int)n - sizeof(*h)) / UWM_APP_BYTES;
+	if (have > h->count)
+		have = h->count;
+	if (have > APP_ICON_COUNT)
+		have = APP_ICON_COUNT;
+	app_icon_count = have;
+	app_icon_state = 1;
+}
+
+static const unsigned char *app_icon_src(unsigned int icon)
+{
+	if (app_icon_state == 0)
+		app_icon_load();
+	if (app_icon_state != 1 || icon >= app_icon_count)
+		return 0;
+	return app_icon_data + sizeof(struct app_icon_file_hdr) +
+		icon * UWM_APP_BYTES;
+}
+
+/* Premultiplied source-over: dst = src + dst * (255 - a) / 255. */
+static void blend_premul_px(struct usurf *s, int x, int y,
+			    unsigned int r, unsigned int g, unsigned int b,
+			    unsigned int a)
+{
+	unsigned char *row;
+	unsigned int dr, dg, db;
+
+	if (!a || x < 0 || y < 0 || (unsigned int)x >= s->w ||
+	    (unsigned int)y >= s->h)
+		return;
+	usurf_pixels++;
+	row = s->px + (unsigned long)(unsigned int)y * s->pitch;
+	if (s->bpp == 16) {
+		unsigned short *d = (unsigned short *)row + (unsigned int)x;
+		unsigned int v = *d;
+
+		dr = ((v >> 11) & 0x1F) << 3;
+		dg = ((v >> 5) & 0x3F) << 2;
+		db = (v & 0x1F) << 3;
+		if (a == 255) {
+			dr = r; dg = g; db = b;
+		} else {
+			dr = r + (dr * (255 - a) + 127) / 255;
+			dg = g + (dg * (255 - a) + 127) / 255;
+			db = b + (db * (255 - a) + 127) / 255;
+		}
+		if (dr > 255) dr = 255;
+		if (dg > 255) dg = 255;
+		if (db > 255) db = 255;
+		*d = (unsigned short)(((dr >> 3) << 11) |
+				      ((dg >> 2) << 5) | (db >> 3));
+	} else {
+		unsigned char *p = row + (unsigned int)x * (s->bpp / 8);
+
+		/* BGR(A) byte order, like put_px(). */
+		if (a == 255) {
+			dr = r; dg = g; db = b;
+		} else {
+			dr = r + (p[2] * (255 - a) + 127) / 255;
+			dg = g + (p[1] * (255 - a) + 127) / 255;
+			db = b + (p[0] * (255 - a) + 127) / 255;
+		}
+		if (dr > 255) dr = 255;
+		if (dg > 255) dg = 255;
+		if (db > 255) db = 255;
+		p[0] = (unsigned char)db;
+		p[1] = (unsigned char)dg;
+		p[2] = (unsigned char)dr;
+		if (s->bpp == 32)
+			p[3] = 0xFF;
+	}
+}
+
+static void app_px(const unsigned char *src, int idx,
+		   unsigned int *r, unsigned int *g, unsigned int *b,
+		   unsigned int *a)
+{
+	const unsigned char *p = src + (unsigned long)idx * 3;
+	unsigned int v = (unsigned int)p[0] | ((unsigned int)p[1] << 8);
+	unsigned int r5 = (v >> 11) & 0x1F;
+	unsigned int g6 = (v >> 5) & 0x3F;
+	unsigned int b5 = v & 0x1F;
+
+	*r = (r5 << 3) | (r5 >> 2);
+	*g = (g6 << 2) | (g6 >> 4);
+	*b = (b5 << 3) | (b5 >> 2);
+	*a = p[2];
+}
+
+int usurf_app_icon(struct usurf *s, int x, int y, int size,
+		   enum app_icon icon)
+{
+	const unsigned char *src;
+	int dx, dy;
+
+	if (!s || !s->px || size <= 0 || icon < 0 ||
+	    (unsigned int)icon >= APP_ICON_COUNT)
+		return 0;
+	src = app_icon_src((unsigned int)icon);
+	if (!src)
+		return 0;
+
+	for (dy = 0; dy < size; dy++) {
+		int py = y + dy;
+
+		if (py < 0 || py >= (int)s->h)
+			continue;
+		for (dx = 0; dx < size; dx++) {
+			int px = x + dx;
+			unsigned int r, g, b, a;
+
+			if (px < 0 || px >= (int)s->w)
+				continue;
+
+			if (size == APP_ICON_PX) {
+				app_px(src, dy * APP_ICON_PX + dx,
+				       &r, &g, &b, &a);
+			} else if (size * 2 <= APP_ICON_PX) {
+				/* Downscale: average a 2x2 or 4x4 grid over the
+				 * destination pixel's source box.  This keeps the
+				 * 48 px dock and 18 px menu icons clean. */
+				int taps = APP_ICON_PX >= size * 4 ? 4 : 2;
+				int sx0 = dx * APP_ICON_PX / size;
+				int sy0 = dy * APP_ICON_PX / size;
+				int sx1 = ((dx + 1) * APP_ICON_PX + size - 1) /
+					  size;
+				int sy1 = ((dy + 1) * APP_ICON_PX + size - 1) /
+					  size;
+				unsigned int sr = 0, sg = 0, sb = 0, sa = 0;
+				int tx, ty, n = 0, den = taps * 2;
+
+				for (ty = 0; ty < taps; ty++) {
+					int sy = (sy0 * den +
+						  (sy1 - sy0) *
+						  (2 * ty + 1)) / den;
+
+					if (sy >= APP_ICON_PX)
+						sy = APP_ICON_PX - 1;
+					for (tx = 0; tx < taps; tx++) {
+						int sx = (sx0 * den +
+							  (sx1 - sx0) *
+							  (2 * tx + 1)) / den;
+
+						if (sx >= APP_ICON_PX)
+							sx = APP_ICON_PX - 1;
+						app_px(src,
+						       sy * APP_ICON_PX + sx,
+						       &r, &g, &b, &a);
+						sr += r; sg += g;
+						sb += b; sa += a;
+						n++;
+					}
+				}
+				r = (sr + (unsigned int)n / 2) /
+				    (unsigned int)n;
+				g = (sg + (unsigned int)n / 2) /
+				    (unsigned int)n;
+				b = (sb + (unsigned int)n / 2) /
+				    (unsigned int)n;
+				a = (sa + (unsigned int)n / 2) /
+				    (unsigned int)n;
+			} else {
+				/* Upscale (or a small downscale): bilinear
+				 * sampling around the destination centre. */
+				int sx25 = ((2 * dx + 1) * APP_ICON_PX * 256) /
+					   (2 * size) - 128;
+				int sy25 = ((2 * dy + 1) * APP_ICON_PX * 256) /
+					   (2 * size) - 128;
+				int x0, y0, fx, fy;
+				unsigned int r00, g00, b00, a00;
+				unsigned int r10, g10, b10, a10;
+				unsigned int r01, g01, b01, a01;
+				unsigned int r11, g11, b11, a11;
+
+				if (sx25 < 0) sx25 = 0;
+				if (sy25 < 0) sy25 = 0;
+				x0 = sx25 >> 8;
+				y0 = sy25 >> 8;
+				fx = sx25 & 255;
+				fy = sy25 & 255;
+				if (x0 >= APP_ICON_PX - 1) {
+					x0 = APP_ICON_PX - 2;
+					fx = 255;
+				}
+				if (y0 >= APP_ICON_PX - 1) {
+					y0 = APP_ICON_PX - 2;
+					fy = 255;
+				}
+				app_px(src, y0 * APP_ICON_PX + x0,
+				       &r00, &g00, &b00, &a00);
+				app_px(src, y0 * APP_ICON_PX + x0 + 1,
+				       &r10, &g10, &b10, &a10);
+				app_px(src, (y0 + 1) * APP_ICON_PX + x0,
+				       &r01, &g01, &b01, &a01);
+				app_px(src, (y0 + 1) * APP_ICON_PX + x0 + 1,
+				       &r11, &g11, &b11, &a11);
+				r = (r00 * (256 - fx) * (256 - fy) +
+				     r10 * fx * (256 - fy) +
+				     r01 * (256 - fx) * fy +
+				     r11 * fx * fy) >> 16;
+				g = (g00 * (256 - fx) * (256 - fy) +
+				     g10 * fx * (256 - fy) +
+				     g01 * (256 - fx) * fy +
+				     g11 * fx * fy) >> 16;
+				b = (b00 * (256 - fx) * (256 - fy) +
+				     b10 * fx * (256 - fy) +
+				     b01 * (256 - fx) * fy +
+				     b11 * fx * fy) >> 16;
+				a = (a00 * (256 - fx) * (256 - fy) +
+				     a10 * fx * (256 - fy) +
+				     a01 * (256 - fx) * fy +
+				     a11 * fx * fy) >> 16;
+			}
+			blend_premul_px(s, px, py, r, g, b, a);
+		}
+	}
+	return 1;
+}
+
+void usurf_fill_round_alpha(struct usurf *s, int x, int y, int w, int h,
+			    int radius, unsigned int rgb,
+			    unsigned int alpha)
+{
+	unsigned int sr = (rgb >> 16) & 0xFF;
+	unsigned int sg = (rgb >> 8) & 0xFF;
+	unsigned int sb = rgb & 0xFF;
+	unsigned int pr, pg, pb;
+	int x0 = x, y0 = y, x1 = x + w, y1 = y + h;
+	int i, j;
+
+	if (!s || !s->px || alpha == 0 || w <= 0 || h <= 0)
+		return;
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 > (int)s->w) x1 = (int)s->w;
+	if (y1 > (int)s->h) y1 = (int)s->h;
+	if (x1 <= x0 || y1 <= y0)
+		return;
+	if (radius < 0)
+		radius = 0;
+	if (radius > w / 2)
+		radius = w / 2;
+	if (radius > h / 2)
+		radius = h / 2;
+	pr = (sr * alpha + 127) / 255;
+	pg = (sg * alpha + 127) / 255;
+	pb = (sb * alpha + 127) / 255;
+
+	for (j = y0; j < y1; j++) {
+		int cy = y + radius;
+
+		if (j >= y + h - radius)
+			cy = y + h - radius - 1;
+		for (i = x0; i < x1; i++) {
+			int cx = x + radius;
+
+			if (i >= x + w - radius)
+				cx = x + w - radius - 1;
+			if (radius && (i < x + radius ||
+				       i >= x + w - radius) &&
+			    (j < y + radius || j >= y + h - radius)) {
+				int ddx = i - cx, ddy = j - cy;
+
+				if (ddx * ddx + ddy * ddy > radius * radius)
+					continue;
+			}
+			blend_premul_px(s, i, j, pr, pg, pb, alpha);
+		}
+	}
+}
+
 void usurf_font_attach(struct usurf *s, const char *path, int px)
 {
 	if (!s)

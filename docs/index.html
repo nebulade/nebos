@@ -136,7 +136,7 @@
 			</div>
 			<div class="card">
 				<h3>8 windows</h3>
-				<p>Terminal and canvas windows are composited by the window manager, with per-window RGB565 canvases mapped into the owning process.</p>
+				<p>Terminal and canvas windows are composited by the window manager, with per-window RGB565 canvases mapped into the owning process. A 13-icon GNOME-app dock magnifies under the pointer at the bottom of the screen.</p>
 			</div>
 			<div class="card">
 				<h3>8 MB rootfs</h3>
@@ -293,11 +293,11 @@
 					</tr>
 					<tr>
 						<td>Userland</td>
-						<td><span class="file">user/apps/&lt;name&gt;/ucmd_&lt;name&gt;.c</span> <span class="file">user/ucmd_lib.h</span> <span class="file">user/lib/libc/</span> <span class="file">user/lib/ngui/</span> <span class="file">user/lib/ufont/</span> <span class="file">user/lib/img/</span> <span class="file">user/lib/tls/</span> <span class="file">user/lib/uhttp/</span> <span class="file">user/lib/ujson/</span> <span class="file">user/apps/browser/</span> <span class="file">user/apps/chat/</span> <span class="file">third_party/quickjs/</span> <span class="file">fonts/</span></td>
+						<td><span class="file">user/apps/&lt;name&gt;/ucmd_&lt;name&gt;.c</span> <span class="file">user/ucmd_lib.h</span> <span class="file">user/lib/libc/</span> <span class="file">user/lib/ngui/</span> <span class="file">user/lib/ufont/</span> <span class="file">user/lib/img/</span> <span class="file">user/lib/uwm/</span> <span class="file">user/lib/tls/</span> <span class="file">user/lib/uhttp/</span> <span class="file">user/lib/ujson/</span> <span class="file">user/apps/browser/</span> <span class="file">user/apps/chat/</span> <span class="file">third_party/quickjs/</span> <span class="file">fonts/</span> <span class="file">assets/icons/apps/</span></td>
 					</tr>
 					<tr>
 						<td>Build &amp; pack</td>
-						<td><span class="file">Makefile</span> <span class="file">tools/mkpack.c</span> <span class="file">tools/mkrootfs.c</span> <span class="file">kernel/kernel.ld</span> <span class="file">user/ucmd.ld</span></td>
+						<td><span class="file">Makefile</span> <span class="file">tools/mkpack.c</span> <span class="file">tools/mkrootfs.c</span> <span class="file">tools/mkappicons.c</span> <span class="file">include/app_icon_abi.h</span> <span class="file">kernel/kernel.ld</span> <span class="file">user/ucmd.ld</span></td>
 					</tr>
 					<tr>
 						<td>Documentation</td>

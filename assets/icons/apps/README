@@ -1,0 +1,42 @@
+Full-colour application icons (96 px)
+
+Source:  the GNOME project's application repositories on
+         https://gitlab.gnome.org, at the commit named per file below.
+         The SVGs are the upstream app icons, copied unchanged.  The PNGs
+         next to them are 96x96 rasterizations made with rsvg-convert
+         (render_appicons.sh); tools/mkappicons.c converts those into the
+         NBAPP1 bundle (include/app_icon_abi.h), premultiplied RGB565+alpha,
+         packed as /ramfs/icons/apps96.icn.
+
+Licence: per file, from the icon's embedded metadata or, when the icon has
+         no metadata, the application's licence.  The full texts are in the
+         COPYING.* files.  Attribution: "GNOME Project" and the respective
+         application authors, https://www.gnome.org.
+
+Modifications: format conversion only (SVG -> 96 px PNG -> premultiplied
+         RGB565+alpha).  No artwork is edited.
+
+App          Upstream project              Path                                                    Commit                                    Licence
+-----------  ----------------------------  ------------------------------------------------------  ----------------------------------------  -------------------------
+Terminal     GNOME/console                 data/org.gnome.Console.svg                              e32a3ab05e4e                               GPL-3.0-only
+Files        GNOME/nautilus                data/icons/hicolor/scalable/apps/org.gnome.Nautilus.svg 1bf45f7da7b6                               CC-BY-SA-4.0
+Web          GNOME/epiphany                data/icons/hicolor/scalable/apps/org.gnome.Epiphany.svg a308ad5a61b6                               GPL-3.0-only
+Chat         World/fractal                 data/icons/org.gnome.Fractal.svg                        9e964c0ca299                               GPL-3.0-only
+Text editor  GNOME/gnome-text-editor       data/icons/org.gnome.TextEditor.svg                     735c1f20e7dc                               GPL-3.0-only
+Gallery      GNOME/libadwaita              demo/data/org.gnome.Adwaita1.Demo.svg                   b6a1f4552ea0                               LGPL-2.1-only
+Clock        GNOME/gnome-clocks            data/icons/hicolor/scalable/apps/org.gnome.clocks.svg   0a9692f22291                               CC-BY-SA-4.0
+Colors       World/design/palette          data/org.gnome.design.Palette.svg                       fa0b2a68ba6e                               CC-BY-SA-4.0
+Mines        GNOME/gnome-mines             data/icons/hicolor/scalable/org.gnome.Mines.svg         c0b36708c740                               GPL-3.0-only
+Cards        GNOME/aisleriot               data/icons/gnome-aisleriot.svg                          a5b5cd6f016d                               GPL-3.0-only
+Disks        GNOME/gnome-disk-utility      data/icons/hicolor/scalable/apps/org.gnome.DiskUtility.svg 524bd8e1891a                            CC-BY-SA-4.0
+Tasks        GNOME/gnome-system-monitor    data/icons/public/hicolor/scalable/apps/org.gnome.SystemMonitor.svg 27b881fcc26c                 CC-BY-SA-4.0
+Services     GNOME/gnome-tweaks            data/org.gnome.tweaks.svg                               8df1036baeaa                               CC-BY-SA-4.0
+Settings     GNOME/gnome-control-center   data/icons/hicolor/scalable/apps/org.gnome.Settings.svg c6cc59b9736c                               GPL-2.0-or-later
+Date & Time  GNOME/gnome-calendar          data/icons/hicolor/scalable/apps/org.gnome.Calendar.svg 59a4f4c6b5f7                               GPL-3.0-only
+
+The icon NAMES in APP_ICON_LIST (include/app_icon_abi.h) are these file
+basenames without .svg.  APP_ICON_LIST is append-only: the order is both
+the icon id and the order of the images in the NBAPP1 bundle.
+
+The GNOME services icon (GNOME Tweaks) is used for NebOS's start/stop
+Services app; the GNOME Calendar icon is used for Date & Time.

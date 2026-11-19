@@ -6,6 +6,7 @@
 #define UWM_LIB_H
 
 #include "icon_abi.h"
+#include "app_icon_abi.h"
 
 struct ufont_face;
 
@@ -60,5 +61,17 @@ void usurf_canvas(struct usurf *s, const struct uwm_canvas *c,
  * surface.  Returns 0 when the bundle (or that id) is not available. */
 int usurf_icon(struct usurf *s, int x, int y, enum uwm_icon icon,
 	       unsigned int rgb);
+
+/* Draw one full-colour app icon from /ramfs/icons/apps96.icn, scaled to
+ * size x size and centred at (x, y).  Returns 0 when the bundle (or that
+ * id) is not available, so the caller can fall back to a letter tile. */
+int usurf_app_icon(struct usurf *s, int x, int y, int size,
+		   enum app_icon icon);
+
+/* A rounded rectangle blended over the surface at `alpha` (0..255).  The
+ * dock uses it for its translucent panel and the hover label. */
+void usurf_fill_round_alpha(struct usurf *s, int x, int y, int w, int h,
+			    int radius, unsigned int rgb,
+			    unsigned int alpha);
 
 #endif

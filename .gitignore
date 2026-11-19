@@ -40,5 +40,6 @@ firmware/
 /mkcursors
 /cursors/
 /mkicons
+/mkappicons
 /icons/
 /cursor_test

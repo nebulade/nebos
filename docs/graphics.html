@@ -61,6 +61,7 @@
 			<li><a href="#apps">Applications</a></li>
 			<li><a href="#images">Image library</a></li>
 			<li><a href="#icons">UI icons</a></li>
+			<li><a href="#appicons">App icons &amp; dock</a></li>
 			<li><a href="#cursors">Mouse cursors</a></li>
 			<li><a href="#gpu">GPU quirks</a></li>
 			<li><a href="#backlight">Panel backlight</a></li>
@@ -194,7 +195,8 @@
 			<code>theme.bg</code> surface with no rim, a dim
 			<code>Applications</code> caption as its first row, rounded hover
 			rows and a rounded Power tile. Every self-contained GUI
-			application in the pack gets a row with a coloured letter tile —
+			application in the pack gets a row with its full-colour GNOME app
+			icon (the coloured letter tile remains only as a fallback) —
 			Terminal, Files, Web, Gallery, Chat, Clock, Text editor, Colors,
 			Mines, Cards, Disks, Tasks, Services, Settings and Date &amp; Time — the
 			pointer highlights the hovered row, and an outside press dismisses
@@ -204,6 +206,49 @@
 			through <code>SYS_SPAWN_KCMD</code>. The bar notice and the
 			right-aligned status never draw left of
 			<code>WM_BAR_LEFT_END</code>.
+		</p>
+		<p>
+			A macOS-like dock floats at the bottom centre.  It is a WM-drawn
+			overlay, not a work-area reservation, so maximized windows keep
+			their full height and simply pass underneath it.  The pinned row
+			is Terminal, Files, Web, Chat, Text editor, Gallery, Clock,
+			Colors, Mines, Cards, Disks, Tasks and Settings (after a thin
+			separator); Services and Date &amp; Time stay in the start menu.
+			Icons use a 48&nbsp;px base, shrinking to 24&nbsp;px on narrow
+			screens, and the panel is a translucent rounded surface with a
+			1&nbsp;px rim.  The pointer's horizontal distance to each base
+			slot (fixed slots, so the target does not chase the moving
+			layout) drives a squared falloff over about 2.5 slots and a
+			1.0&ndash;1.75&times; scale in 8.8 fixed point.  The scaled icons
+			are laid out again with their real widths and the row is
+			recentred, so magnified icons push their neighbours aside as the
+			pointer moves; per-frame easing makes the wave follow smoothly.
+			A name pill appears above the hovered icon.
+		</p>
+		<p>
+			Running apps get a small dot under their icon: the WM matches the
+			canvas title (<code>term</code>, <code>Files</code>,
+			<code>Browser</code>, ...), since the canvas ABI carries no
+			executable id.  Clicking a running app focuses its window;
+			otherwise the click goes through the same launcher path as the
+			start menu.  Settings focuses the control panel rather than
+			toggling it.  While the pointer is over an icon, the panel or its
+			label, the WM takes <code>SYS_WM_MOUSE_CAPTURE</code>, so a click
+			or wheel event cannot leak to the window underneath; it releases
+			the capture on leave (or after the button is released).  The dock
+			joins <code>wm_overlays()</code>, and any window damage that
+			intersects its rectangle repaints it, so a window drag or a
+			canvas update cannot leave a hole in it.  When a window is
+			dragged out from under the dock (or the brightness OSD), the WM
+			repaints it from its canvas instead of block-copying the old
+			shadow rectangle, because those pixels belong to the overlay and
+			would otherwise travel with the window.
+		</p>
+		<p>
+			The dock is not auto-hidden and does not support reordering or
+			badges; because it overlays the bottom of the screen, the bottom
+			resize band of a window that reaches the screen edge is not
+			reachable until the window is moved up.
 		</p>
 		<p>
 			A popover is a chromeless canvas window created with
@@ -538,6 +583,30 @@
 		</ul>
 	</section>
 
+	<section id="appicons">
+		<h2>App icons &amp; dock</h2>
+		<p>
+			The dock and the start menu use full-colour GNOME application
+			icons instead of the symbolic masks.  The 15 icons are the
+			upstream app SVGs from GNOME GitLab (Console, Nautilus, Epiphany,
+			Fractal, Text Editor, Adwaita Demo, Clocks, Palette, Mines,
+			Aisleriot, Disks, System Monitor, Tweaks, Settings and Calendar),
+			copied unchanged into
+			<span class="file">assets/icons/apps/</span> and rendered once to
+			96&times;96 PNGs.  The SVGs are the licence/source form; the build
+			never parses them, because these icons use gradients, strokes and
+			transforms that the in-tree SVG rasterizer intentionally does not
+			support.  <span class="file">assets/icons/apps/render_appicons.sh</span>
+			is the maintainer-only rsvg-convert step; the committed PNGs are
+			what every normal build consumes.
+		</p>
+		<ul>
+			<li><strong>Bundle.</strong> <span class="file">tools/mkappicons.c</span> decodes the PNGs with the in-tree image library, premultiplies them and writes one <code>NBAPP1</code> bundle, <code>/ramfs/icons/apps96.icn</code> (layout in <span class="file">include/app_icon_abi.h</span>): a 16-byte header then 15 images of 96&times;96 premultiplied RGB565+alpha, ~415&nbsp;KB raw and ~29&nbsp;KB in the gzip pack.  Both the USB and the floppy lite pack carry it.  <code>APP_ICON_LIST</code> is the append-only id and bundle order; its names are the upstream file basenames.</li>
+			<li><strong>Loading and scaling.</strong> <code>uwm_lib.c</code> reads the bundle once into BSS (the WM has no image decoder).  <code>usurf_app_icon()</code> blits one image at any size: exact copy at 96&nbsp;px, 2&times;2/4&times;4 box sampling for the 48&nbsp;px dock and 18&nbsp;px menu icons, bilinear for the magnified in-between sizes.  Premultiplied source-over avoids dark fringes on the transparent edges.  The same function serves the start-menu rows and the dock; without the bundle both fall back to the coloured letter tiles.</li>
+			<li><strong>Sources and licences.</strong> <span class="file">assets/icons/apps/README</span> records the upstream project, path, pinned commit and licence per icon; the GPL, LGPL and CC-BY-SA texts are next to it.  The artwork is unchanged apart from the documented raster/format conversion.</li>
+		</ul>
+	</section>
+
 	<section id="cursors">
 		<h2>Mouse cursors</h2>
 		<p>
@@ -619,6 +688,7 @@
 			<li><code>kernel/backlight.c</code>, <code>kernel/backlight.h</code> — Cherryview/VLV panel PWM</li>
 			<li><code>kernel/cursor.c</code>, <code>kernel/cursor.h</code>, <code>kernel/mouse.c</code>, <code>kernel/cursor_shape.h</code> — cursor bundle loader, drawing and the built-in fallback arrow; <code>kernel/cirrus.c</code>, <code>kernel/radeon.c</code> — hardware cursors</li>
 			<li><code>include/icon_abi.h</code>, <code>tools/mkicons.c</code>, <code>assets/icons/adwaita/</code> — UI icon list, the NBICO1 bundle and the Adwaita symbolic SVGs</li>
+			<li><code>include/app_icon_abi.h</code>, <code>tools/mkappicons.c</code>, <code>assets/icons/apps/</code> — full-colour app icon list, the NBAPP1 bundle, the upstream GNOME app SVGs and their 96 px renders</li>
 			<li><code>include/cursor_abi.h</code>, <code>tools/mkcursors.c</code>, <code>tools/xcursor_trim.py</code>, <code>tools/cursor_test.c</code>, <code>assets/cursors/adwaita/</code> — cursor shapes, the NBCUR1 bundle and the Adwaita source images</li>
 		</ul>
 	</section>
