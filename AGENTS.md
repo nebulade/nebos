@@ -1798,7 +1798,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `background-image` with
   `repeat`/`position`/`size` (`auto` keeps the legacy stretch, `cover` and
   `contain` scale the image), plus the `background` shorthand URL,
-  font size (`px`/`%`/`em`/`rem`, resolved against the parent for `em`/`%`),
+  font size (`px`/`pt` (4/3 px)/`%`/`em`/`rem`, resolved against the parent
+  for `em`/`%`), a definite-width table centred by a `<center>` parent or
+  `align=center` (not by CSS `text-align`; Hacker News),
   the `font` shorthand, numeric weights, `!important`, line-height,
   alignment, margins, padding, per-side borders, `list-style: none`,
   `text-transform: uppercase`, `display`, explicit/percentage block
@@ -3376,8 +3378,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     playing, `pause`/`load` do nothing, `paused` is true).  Bare `&` characters are
     consumed by the entity decoder instead of looping forever.  A page with
     no `html`/`body` background gets the dark default canvas unless its
-    computed text colour is dark, in which case the canvas is white like a
-    normal browser's.  `@layer` ranks nested layers flat by first
+    computed text colour is dark or mid-grey (luminance below ~150 of 255,
+    so Hacker News' #828282 counts), in which case the canvas is white like
+    a normal browser's.  `@layer` ranks nested layers flat by first
     appearance (a parent layer's own rules lose to its sublayers, the spec
     says the reverse).
     Downloads are capped at the helper's 4 MB, run one at a time, cannot be

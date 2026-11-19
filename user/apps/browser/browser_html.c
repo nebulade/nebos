@@ -3255,6 +3255,11 @@ static int parse_font_size(const char *s, unsigned int len,
 	} else if (i + 2 <= len && ci_eq_n(s + i, "em", 2)) {
 		*raw = (unsigned short)v100;
 		*unit = 2;
+	} else if (i + 2 <= len && ci_eq_n(s + i, "pt", 2)) {
+		/* 1pt = 4/3 px: Hacker News sets 10pt/7pt, which used to be
+		 * read as 10/7 px. */
+		*raw = (unsigned short)((v100 * 4 / 3 + 50) / 100);
+		*unit = 1;
 	} else if (i < len && s[i] == '%') {
 		/* Keep hundredths: 62.5% is a common root size and truncating
 		 * it to 62% makes every rem 1px too small. */
