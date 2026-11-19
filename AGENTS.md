@@ -1793,12 +1793,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   calls `SYS_KILL`, which also kills the process's descendants.  Kernel
   threads and the monitor itself are protected (`sys_procinfo.kernel_thread`,
   `SYS_GETPID`); init is protected in the kernel.  Esc closes the window.
-- **Solitaire**: `ucmd_solitaire.c` — a Windows 95 style Klondike game on the
-  canvas service: green felt, a Game/Help menu (ngui buttons and menu items:
-  new game, draw one/three, blue or red deck), four foundations, seven tableau
-  piles, stock/waste, drag-and-drop (or click a card and then its destination),
+- **Solitaire**: `ucmd_solitaire.c` — a Klondike game on the canvas service:
+  green felt and the classic cards, with ngui chrome (a dark toolbar with
+  Game/Help buttons and their menu items: new game, draw one/three, blue or
+  red deck), four foundations, seven tableau piles, stock/waste,
+  drag-and-drop (or click a card and then its destination),
   double-click to send a card home, auto-flip, standard scoring, a score/time
-  status bar and the bouncing-card win animation.  The cards use pip layouts
+  status bar in the ngui panel style, a help/About panel with wrapped text
+  and the bouncing-card win animation.  The cards use pip layouts
   with mirrored corner indices, notched corners and pixel-art J/Q/K portraits;
   the back is the castle.  The bar's "Cards" button launches
   `/ramfs/bin/solitaire`.
