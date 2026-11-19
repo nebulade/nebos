@@ -124,9 +124,13 @@ kobj = $(if $(filter vesa_stage,$(1)),$(B)/boot/$(1).o,$(if $(filter \
        font_8x16 inflate,$(1)),$(B)/common/$(1).o,$(B)/kernel/$(1).o))
 KERNEL_OBJS = $(foreach n,$(KERNEL_LINK_ORDER),$(call kobj,$(n)))
 
+# Size-sensitive kernel objects build -Os.  wm/sys_wm carry the settings
+# ABI; at -O2 their extra .text/.data pushed the .data end across a page
+# boundary and moved the 4 KB-aligned BSS by a whole page.
 KERNEL_OS = terminal disk fat nvidia nv50 uhci ohci ehci xhci asix rndis \
 	iwl_trans iwl_mvm iwl_dvm wifi_fw rtl8821au wifi ccmp usb lsusb lspci \
-	peek ne2000 r8168 blkdev fatdetect fatformat format install usbmsc dbg vfs
+	peek ne2000 r8168 blkdev fatdetect fatformat format install usbmsc dbg vfs \
+	wm sys_wm
 $(addprefix $(B)/kernel/,$(addsuffix .o,$(KERNEL_OS))): OPT = -Os
 $(B)/kernel/e1000e.o: OPT = -Oz
 # The ACPI table/S5 parser and the poweroff path are cold boot/shutdown code
@@ -399,7 +403,7 @@ UCMDS = cpuinfo ls cat save rm mkdir rmdir \
         netconsole netregs netloop netreset net100 netmac curl \
         files view sensors powerinfo mines solitaire \
         settime date gallery websrv browser chat \
-        wifi netmenu disks membench init service
+        wifi netmenu settings disks membench init service
 
 app = $(U)/apps/$(1)/ucmd_$(1)
 UCMD_ELFS = $(foreach a,$(UCMDS),$(call app,$(a)).elf)
@@ -481,8 +485,15 @@ $(call app,curl).elf: $(call app,curl).o $(UHTTP_OBJS) $(IMG_DECODE_OBJS) $(INFL
 $(call app,wifi).elf: $(call app,wifi).o $(WIFI_STORE) $(WPA_OBJS) $(UL)/tls/tls_rng.o $(UL)/tls/tls_sha256.o $(UCMD_LD) $(LIBC_A)
 	$(ULINK)
 
-# Control panel: NIC list, WiFi scan, saved networks, power and date/time.
-$(call app,netmenu).elf: $(call app,netmenu).o $(WIFI_STORE) $(NGUI_APP) $(UCMD_LD) $(LIBC_A)
+# Control panel: battery/clock summary, brightness and the Settings pills.
+$(call app,netmenu).elf: $(call app,netmenu).o $(NGUI_APP) $(UCMD_LD) $(LIBC_A)
+	$(ULINK)
+
+# Settings: sidebar sections, network/WiFi management, clock, power,
+# appearance (wallpaper picker) and window-manager preferences.
+$(call app,settings).o: OPT = -Os
+$(call app,settings).o: XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
+$(call app,settings).elf: $(call app,settings).o $(WIFI_STORE) $(IMG_DECODE_OBJS) $(UL)/img/img_file.o $(INFLATE) $(NGUI_APP) $(UCMD_LD) $(LIBC_A)
 	$(ULINK)
 
 # Storage manager: devices, partitions, mount policies, format/install.

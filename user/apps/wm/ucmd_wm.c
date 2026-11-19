@@ -85,6 +85,24 @@ static unsigned short wall_ymap[WALL_MAP_MAX];
 /* RGB565 -> 0xFFRRGGBB, built when the wallpaper loads so the 32 bpp
  * desktop path is a table lookup instead of per-pixel shifts. */
 static unsigned int wall_rgb32[65536];
+/* Settings pushed by the Settings app through SYS_WM_PREFS.  The kernel
+ * keeps them across a WM restart; the app loads the file at boot and pushes
+ * it here. */
+static struct wm_prefs prefs = { 1, 1, 1, WM_DEFAULT_BG_RGB, { 0, 0, 0, 0 } };
+static unsigned int prefs_seq_seen;
+static int prefs_seen_valid;
+static int shadow_px = WM_SHADOW_SPREAD;
+static unsigned int desktop_rgb = WM_DEFAULT_BG_RGB;
+/* Settings app launcher: SYS_WM_OPEN_SETTINGS bumps a request counter in
+ * wm_status.  One window is reused, and a section request for a running app
+ * goes through /share/settings.req so it switches panes. */
+static int settings_pid;
+static unsigned int settings_req_seen;
+static int settings_req_seen_valid;
+static int prefs_boot_seen;
+static int prefs_retries;
+static unsigned int prefs_retry_ms;
+static int prefs_loaded;
 static int drag_id = -1;
 static int drag_dx, drag_dy;
 static int drag_mx, drag_my;       /* press position, for restore-on-drag */
@@ -208,7 +226,7 @@ struct sm_app {
 };
 
 /* Every self-contained GUI application in the pack.  Terminal and Settings
- * are WM actions (a new terminal canvas and the control panel); edit gets a
+ * are WM actions (a new terminal canvas and the Settings window); edit gets a
  * scratch file so it can start without a file argument. */
 static const struct sm_app sm_apps[] = {
 	{ "Terminal",    "",                    "",                     0x3C8CD2u, 'T', SM_ACT_TERM,     APP_ICON_TERMINAL, "term" },
@@ -224,7 +242,7 @@ static const struct sm_app sm_apps[] = {
 	{ "Disks",       "/ramfs/bin/disks",    "",                     0x5A8CC8u, 'D', SM_ACT_SPAWN,    APP_ICON_DISKS,    "Disks" },
 	{ "Tasks",       "/ramfs/bin/process",  "",                     0xE0B040u, 'P', SM_ACT_SPAWN,    APP_ICON_TASKS,    "Processes" },
 	{ "Services",    "/ramfs/bin/service",  "--gui",                0x9A6AC8u, 'V', SM_ACT_SPAWN,    APP_ICON_SERVICES, "Services" },
-	{ "Settings",    "",                    "",                     0x7A7A9Au, 'S', SM_ACT_SETTINGS, APP_ICON_SETTINGS, "Control Center" },
+	{ "Settings",    "",                    "",                     0x7A7A9Au, 'S', SM_ACT_SETTINGS, APP_ICON_SETTINGS, "Settings" },
 	{ "Date & Time", "/ramfs/bin/settime",  "",                     0x5AA0A0u, 'D', SM_ACT_SPAWN,    APP_ICON_DATETIME, "Date & Time" },
 };
 #define SM_NAPP ((int)(sizeof(sm_apps) / sizeof(sm_apps[0])))
@@ -996,6 +1014,8 @@ static void draw_shadows(const struct orect *dmg)
 	int order[WM_MAX_WINDOWS];
 	unsigned int n = build_order(order), i, j, ncur;
 
+	if (shadow_px <= 0)
+		return;
 	for (i = n; i-- > 0;) {
 		struct uwin *u = &wins[order[i]];
 		struct orect own, fr;
@@ -1003,10 +1023,10 @@ static void draw_shadows(const struct orect *dmg)
 
 		if (!u->info.used || u->info.popover)
 			continue;
-		x0 = u->info.x - WM_SHADOW_SPREAD;
-		y0 = u->info.y - WM_SHADOW_SPREAD;
-		x1 = u->info.x + (int)u->info.w + WM_SHADOW_SPREAD;
-		y1 = u->info.y + (int)u->info.h + WM_SHADOW_SPREAD;
+		x0 = u->info.x - shadow_px;
+		y0 = u->info.y - shadow_px;
+		x1 = u->info.x + (int)u->info.w + shadow_px;
+		y1 = u->info.y + (int)u->info.h + shadow_px;
 		if (x0 < dmg->x) x0 = dmg->x;
 		if (y0 < dmg->y) y0 = dmg->y;
 		if (x1 > dmg->x + (int)dmg->w) x1 = dmg->x + (int)dmg->w;
@@ -1040,7 +1060,7 @@ static void draw_shadows(const struct orect *dmg)
 		for (j = 0; j < ncur; j++)
 			usurf_window_shadow(&screen, u->info.x, u->info.y,
 					    (int)u->info.w, (int)u->info.h,
-					    WM_SHADOW_SPREAD,
+					    shadow_px,
 					    cur[j].x, cur[j].y,
 					    cur[j].w, cur[j].h);
 	}
@@ -1121,6 +1141,46 @@ static void wall_load(void)
 	}
 }
 
+static void apply_prefs(void)
+{
+	shadow_px = prefs.shadow ? WM_SHADOW_SPREAD : 0;
+	desktop_rgb = prefs.bg_rgb & 0x00FFFFFFu;
+}
+
+static int prefs_file_magic_ok(const struct wm_prefs_file *f)
+{
+	unsigned int i;
+
+	for (i = 0; i < sizeof(f->magic); i++)
+		if (f->magic[i] != WM_PREFS_MAGIC[i])
+			return 0;
+	return 1;
+}
+
+/* Read one preference file and push it through the kernel, which also
+ * updates this WM on the next poll.  Returns 0 when a file was accepted. */
+static int prefs_read_file(const char *path)
+{
+	/* Leave a sector of slack: the FAT driver may write the final partial
+	 * sector past the requested length. */
+	unsigned char buf[sizeof(struct wm_prefs_file) + 512];
+	struct wm_prefs_file *f = (struct wm_prefs_file *)buf;
+	int n;
+
+	n = u_syscall3(SYS_READ_FILE, (int)path, (int)buf, (int)sizeof(*f));
+	if (n < (int)sizeof(*f) || !prefs_file_magic_ok(f) ||
+	    f->version != WM_PREFS_VERSION)
+		return -1;
+	return u_wm_set_prefs(&f->prefs);
+}
+
+static int prefs_load(void)
+{
+	if (prefs_read_file(WM_PREFS_DATA) == 0)
+		return 0;
+	return prefs_read_file(WM_PREFS_SHARE);
+}
+
 /* Paint the desktop part of one damage rectangle. */
 static void wall_draw(int x, int y, unsigned int w, unsigned int h)
 {
@@ -1130,7 +1190,7 @@ static void wall_draw(int x, int y, unsigned int w, unsigned int h)
 	unsigned int yy, xx;
 
 	if (!wall_ready) {
-		usurf_fill(&screen, x, y, w, h, COL_BG);
+		usurf_fill(&screen, x, y, w, h, desktop_rgb);
 		return;
 	}
 	if (x0 < 0) x0 = 0;
@@ -1474,10 +1534,10 @@ static void add_rect(struct wm_present_info *p, int x, int y,
 static void window_shadow_rect(struct orect *r, int x, int y,
 			       unsigned int w, unsigned int h)
 {
-	r->x = x - WM_SHADOW_SPREAD;
-	r->y = y - WM_SHADOW_SPREAD;
-	r->w = w + 2 * WM_SHADOW_SPREAD;
-	r->h = h + 2 * WM_SHADOW_SPREAD;
+	r->x = x - shadow_px;
+	r->y = y - shadow_px;
+	r->w = w + 2 * (unsigned int)shadow_px;
+	r->h = h + 2 * (unsigned int)shadow_px;
 	if (r->y < WM_BAR_H) {
 		unsigned int cut = (unsigned int)(WM_BAR_H - r->y);
 
@@ -2558,6 +2618,83 @@ static void spawn_app_arg_checked(const char *path, const char *arg)
 	}
 }
 
+static const char *settings_section_name(unsigned int section)
+{
+	switch (section) {
+	case WM_SETTINGS_NETWORK:    return "network";
+	case WM_SETTINGS_POWER:      return "power";
+	case WM_SETTINGS_DATETIME:   return "time";
+	case WM_SETTINGS_APPEARANCE: return "appearance";
+	case WM_SETTINGS_WINDOWS:    return "windows";
+	case WM_SETTINGS_ABOUT:      return "about";
+	default:                     return "network";
+	}
+}
+
+/* The running Settings window polls this file; a focus request for another
+ * section therefore switches the pane without a restart. */
+static void settings_write_request(unsigned int section)
+{
+	const char *name = settings_section_name(section);
+	char buf[20];
+	unsigned int n = 0;
+
+	while (name[n] && n + 2 < sizeof(buf)) {
+		buf[n] = name[n];
+		n++;
+	}
+	buf[n++] = '\n';
+	buf[n] = '\0';
+	u_syscall3(SYS_WRITE_FILE, (int)WM_SETTINGS_REQUEST, (int)buf, (int)n);
+}
+
+static int window_title_is(const struct wm_window_info *w, const char *title)
+{
+	unsigned int i = 0;
+
+	while (w->title[i] && title[i] && w->title[i] == title[i])
+		i++;
+	return w->title[i] == title[i];
+}
+
+/* Open the Settings app at one section.  The WM is the only process that
+ * may focus another window, so every launcher (popover pills, start menu
+ * and dock) goes through SYS_WM_OPEN_SETTINGS and lands here. */
+static void open_settings(unsigned int section)
+{
+	unsigned int i;
+
+	if (section >= WM_SETTINGS_COUNT)
+		section = WM_SETTINGS_NETWORK;
+	settings_write_request(section);
+	for (i = 0; i < WM_MAX_WINDOWS; i++) {
+		if (!wins[i].info.used || !window_title_is(&wins[i].info,
+							   "Settings"))
+			continue;
+		if (u_wm_focus(i) == 0) {
+			full_redraw = 1;
+			return;
+		}
+	}
+	if (settings_pid > 0 && u_alive((unsigned int)settings_pid))
+		return;                 /* window is still being created */
+	settings_pid = 0;
+	if (!free_window_slot()) {
+		bar_notice("window limit");
+		full_redraw = 1;
+		return;
+	}
+	settings_pid = u_spawn("/ramfs/bin/settings",
+			       settings_section_name(section), 0, "/");
+	if (settings_pid < 0) {
+		settings_pid = 0;
+		bar_notice("cannot start settings");
+		full_redraw = 1;
+	} else {
+		full_redraw = 1;
+	}
+}
+
 /* Any status target opens one control panel; a second click closes it. */
 static void open_control_panel(void)
 {
@@ -2617,7 +2754,7 @@ static void sm_launch(int idx)
 			full_redraw = 1;
 		}
 	} else if (a->action == SM_ACT_SETTINGS) {
-		open_control_panel();
+		open_settings(WM_SETTINGS_NETWORK);
 	} else {
 		spawn_app_arg_checked(a->path, a->arg);
 	}
@@ -3038,7 +3175,7 @@ static void dock_activate(int idx)
 		return;
 	}
 	if (a->action == SM_ACT_SETTINGS) {
-		open_control_panel();
+		open_settings(WM_SETTINGS_NETWORK);
 		return;
 	}
 	sm_launch(dock_apps[idx]);
@@ -3372,7 +3509,8 @@ static void handle_mouse(struct wm_status *st)
 				nx = (int)mx - drag_dx;
 				ny = (int)my - drag_dy;
 
-				resist_geom(u, drag_id, &nx, &ny);
+				if (prefs.resist)
+					resist_geom(u, drag_id, &nx, &ny);
 				clamp_geom(u, &nx, &ny);
 				if (nx != ox || ny != oy) {
 					struct wm_present_info present;
@@ -3431,8 +3569,11 @@ static void handle_mouse(struct wm_status *st)
 			resize_window_drag(&wins[resize_id],
 					   (unsigned int)resize_id, mx, my, 1);
 		/* Dropping a window with the pointer on the left/right screen
-		 * edge snaps it to that half; on the top edge it maximizes. */
-		if (drag_id >= 0 && drag_moved && wins[drag_id].info.used &&
+		 * edge snaps it to that half; on the top edge it maximizes.
+		 * The Settings app can turn edge snapping off, leaving the
+		 * double-click maximize gesture alone. */
+		if (prefs.snap && drag_id >= 0 && drag_moved &&
+		    wins[drag_id].info.used &&
 		    wins[drag_id].state == WIN_NORMAL) {
 			struct uwin *u = &wins[drag_id];
 			int st = WIN_NORMAL;
@@ -3525,6 +3666,25 @@ void _start(const char *arg)
 
 		if (u_wm_poll(&st) != 0)
 			u_exit(1);
+		if (!prefs_seen_valid || st.prefs_seq != prefs_seq_seen) {
+			unsigned int old_shadow = (unsigned int)shadow_px;
+			unsigned int old_bg = desktop_rgb;
+
+			prefs = st.prefs;
+			prefs_seq_seen = st.prefs_seq;
+			prefs_seen_valid = 1;
+			apply_prefs();
+			if (old_shadow != (unsigned int)shadow_px ||
+			    old_bg != desktop_rgb)
+				full_redraw = 1;
+		}
+		if (!settings_req_seen_valid) {
+			settings_req_seen = st.settings_req_seq;
+			settings_req_seen_valid = 1;
+		} else if (st.settings_req_seq != settings_req_seen) {
+			settings_req_seen = st.settings_req_seq;
+			open_settings(st.settings_req_section);
+		}
 		/* A poweroff that could not cut the power returns instead of
 		 * halting; tell the user rather than leaving a dead menu. */
 		if (poweroff_pid > 0 &&
@@ -3553,6 +3713,23 @@ void _start(const char *arg)
 			wall_load();
 			if (wall_ready)
 				full_redraw = 1;
+		}
+		/* Preferences live on /data like the wallpaper, so the same
+		 * boot-order retry applies.  A missing file keeps the kernel's
+		 * defaults (and any values a previous WM set). */
+		if (st.boot_ready && !prefs_boot_seen) {
+			prefs_boot_seen = 1;
+			prefs_retries = 0;
+			prefs_retry_ms = u_ticks_ms() + 1000;
+			if (prefs_load() == 0)
+				prefs_loaded = 1;
+		} else if (prefs_boot_seen && !prefs_loaded &&
+			   prefs_retries < 10 &&
+			   (int)(u_ticks_ms() - prefs_retry_ms) >= 0) {
+			prefs_retries++;
+			prefs_retry_ms += 1000;
+			if (prefs_load() == 0)
+				prefs_loaded = 1;
 		}
 		if (st.full_redraw)
 			full_redraw = 1;

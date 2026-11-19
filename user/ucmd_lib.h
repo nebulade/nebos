@@ -384,6 +384,23 @@ static inline int u_wm_mouse_capture(int on)
 	return u_syscall1(SYS_WM_MOUSE_CAPTURE, on);
 }
 
+/* Window-manager preferences (struct wm_prefs in wm_abi.h) and the request
+ * that focuses/starts the Settings app at a section. */
+static inline int u_wm_get_prefs(struct wm_prefs *out)
+{
+	return u_syscall2(SYS_WM_PREFS, SYS_WM_PREFS_GET, (int)out);
+}
+
+static inline int u_wm_set_prefs(const struct wm_prefs *in)
+{
+	return u_syscall2(SYS_WM_PREFS, SYS_WM_PREFS_SET, (int)in);
+}
+
+static inline int u_open_settings(int section)
+{
+	return u_syscall1(SYS_WM_OPEN_SETTINGS, section);
+}
+
 static inline int u_screen_size(unsigned int *w, unsigned int *h)
 {
 	struct sys_screen s;

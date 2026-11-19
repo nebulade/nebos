@@ -681,8 +681,8 @@
 			the full <code>struct sys_datetime</code>; the older
 			<code>SYS_RTC_HMS</code>/<code>SYS_RTC_DATETIME</code> calls remain
 			the small read-only views. The WM’s top-bar date/time opens the
-			control panel, whose Date &amp; Time tile reveals an inline
-			editor; its <em>Sync NTP</em> button fetches UTC through
+			quick-settings popover; its Date &amp; Time pill opens the
+			Settings page, whose <em>Sync NTP</em> button fetches UTC through
 			<code>SYS_NTP_SYNC</code> (106), backed
 			by the SNTP client in <span class="file">ntp.c</span>, and writes
 			it with <code>SYS_RTC_SET</code>. The <code>date</code> command

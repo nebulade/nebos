@@ -290,6 +290,13 @@ struct sys_spawn {
 #define SYS_TTY_CLOSE     126 /* (id) -> 0/-1; owner only */
 #define SYS_IS_INIT       127 /* () -> 1 when the caller is the kernel's init */
 
+/* Window-manager preferences (SYS_WM_PREFS: op 0 = struct wm_prefs *out,
+ * op 1 = const struct wm_prefs *in) and the Settings launcher request. */
+#define SYS_WM_PREFS       128
+#define SYS_WM_PREFS_GET   0
+#define SYS_WM_PREFS_SET   1
+#define SYS_WM_OPEN_SETTINGS 129 /* (int WM_SETTINGS_* section) -> 0/-1 */
+
 struct sys_netinfo {
 	unsigned int present;
 	unsigned char mac[6];

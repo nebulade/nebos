@@ -52,6 +52,15 @@ static int wm_frame_active;
 static int wm_first_frame;
 static int wm_boot_ready;
 static unsigned int wm_wallpaper_seq;
+/* Settings live here so they survive a WM restart; the Settings app and the
+ * WM exchange them through SYS_WM_PREFS.  Defaults match the old hardcoded
+ * ring-3 WM behaviour. */
+static struct wm_prefs wm_prefs = {
+	1, 1, 1, WM_DEFAULT_BG_RGB, { 0, 0, 0, 0 }
+};
+static unsigned int wm_prefs_seq;
+static unsigned int wm_settings_req_seq;
+static unsigned int wm_settings_req_section;
 static unsigned int wm_last_seen;
 
 static inline unsigned int irq_save_disable(void)
@@ -1172,6 +1181,10 @@ int wm_server_poll(struct wm_status *out)
 		out->backlight_seq = backlight_seq();
 	}
 	out->wallpaper_seq = wm_wallpaper_seq;
+	out->prefs_seq = wm_prefs_seq;
+	out->prefs = wm_prefs;
+	out->settings_req_seq = wm_settings_req_seq;
+	out->settings_req_section = wm_settings_req_section;
 	wm_full_redraw = 0;
 	return 0;
 }
@@ -1186,6 +1199,48 @@ void wm_server_boot_ready(void)
 void wm_server_wallpaper_changed(void)
 {
 	wm_wallpaper_seq++;
+}
+
+static void wm_prefs_sanitize(struct wm_prefs *p)
+{
+	unsigned int i;
+
+	p->shadow = p->shadow ? 1u : 0u;
+	p->snap = p->snap ? 1u : 0u;
+	p->resist = p->resist ? 1u : 0u;
+	p->bg_rgb &= 0x00FFFFFFu;
+	for (i = 0; i < sizeof(p->reserved) / sizeof(p->reserved[0]); i++)
+		p->reserved[i] = 0;
+}
+
+int wm_server_prefs_get(struct wm_prefs *out)
+{
+	if (!out)
+		return -1;
+	*out = wm_prefs;
+	return 0;
+}
+
+int wm_server_prefs_set(const struct wm_prefs *in)
+{
+	struct wm_prefs p;
+
+	if (!in)
+		return -1;
+	p = *in;
+	wm_prefs_sanitize(&p);
+	wm_prefs = p;
+	wm_prefs_seq++;
+	return 0;
+}
+
+int wm_server_open_settings(unsigned int section)
+{
+	if (section >= WM_SETTINGS_COUNT)
+		return -1;
+	wm_settings_req_section = section;
+	wm_settings_req_seq++;
+	return 0;
 }
 
 int wm_server_begin(void)

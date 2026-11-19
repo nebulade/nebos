@@ -33,6 +33,8 @@ int sys_win_set_cursor(int shape);
 int sys_wm_set_cursor(int shape);
 int sys_wm_mouse_capture(int on);
 int sys_wm_wallpaper(int op);
+int sys_wm_prefs(int op, void *arg);
+int sys_wm_open_settings(int section);
 
 /* Set once the first application window (the boot terminal) has presented
  * a frame; kernel_main waits for it before the USB bring-up. */

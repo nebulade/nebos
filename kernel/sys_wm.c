@@ -3,6 +3,7 @@
  * a buggy WM returns -1 instead of faulting in ring 0. */
 
 #include "sys_wm.h"
+#include "syscall.h"
 #include "paging.h"
 #include "process.h"
 #include "wm.h"
@@ -316,4 +317,32 @@ int sys_wm_wallpaper(int op)
 		return -1;
 	wm_server_wallpaper_changed();
 	return 0;
+}
+
+int sys_wm_prefs(int op, void *arg)
+{
+	struct wm_prefs p;
+
+	if (op == SYS_WM_PREFS_GET) {
+		if (!user_ok(arg, sizeof(p), 1))
+			return -1;
+		if (wm_server_prefs_get(&p) != 0)
+			return -1;
+		copy_to_user(arg, &p, sizeof(p));
+		return 0;
+	}
+	if (op == SYS_WM_PREFS_SET) {
+		if (!user_ok(arg, sizeof(p), 0))
+			return -1;
+		copy_from_user(&p, arg, sizeof(p));
+		return wm_server_prefs_set(&p);
+	}
+	return -1;
+}
+
+int sys_wm_open_settings(int section)
+{
+	if (section < 0 || section >= WM_SETTINGS_COUNT)
+		return -1;
+	return wm_server_open_settings((unsigned int)section);
 }

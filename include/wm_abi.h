@@ -40,6 +40,45 @@
 #define WM_KIND_NONE 0
 #define WM_KIND_GFX  1
 
+/* Settings sections.  The control-center popover's pills ask the WM to open
+ * one of these in the Settings app, and the app's sidebar uses the same
+ * order. */
+#define WM_SETTINGS_NETWORK    0
+#define WM_SETTINGS_POWER      1
+#define WM_SETTINGS_DATETIME   2
+#define WM_SETTINGS_APPEARANCE 3
+#define WM_SETTINGS_WINDOWS    4
+#define WM_SETTINGS_ABOUT      5
+#define WM_SETTINGS_COUNT      6
+
+/* Persistent window-manager preferences.  The Settings app writes this
+ * structure to a small file on /data (or /share before the data volume is
+ * mounted) and pushes it through SYS_WM_PREFS, so a running WM applies the
+ * change immediately and a restarted WM can restore it. */
+#define WM_DEFAULT_BG_RGB 0x202030u
+
+struct wm_prefs {
+	unsigned int shadow;       /* 1 = soft window shadows */
+	unsigned int snap;         /* 1 = snap to screen edges on drop */
+	unsigned int resist;       /* 1 = edge resistance while dragging */
+	unsigned int bg_rgb;       /* desktop colour without a wallpaper */
+	unsigned int reserved[4];
+};
+
+#define WM_PREFS_MAGIC   "NBSET1\0\0"
+#define WM_PREFS_VERSION 1u
+#define WM_PREFS_DATA    "/data/SETTINGS.CFG"
+#define WM_PREFS_SHARE   "/share/settings.cfg"
+/* The WM writes the requested section here before focusing an already
+ * running Settings window; the app polls it and switches panes. */
+#define WM_SETTINGS_REQUEST "/share/settings.req"
+
+struct wm_prefs_file {
+	char magic[8];
+	unsigned int version;
+	struct wm_prefs prefs;
+};
+
 /* Canvas-window flags (struct win_create.flags).  A popover is chromeless,
  * always on top and anchored by the WM under the top-bar network icon; its
  * canvas fills the whole window rectangle. */
@@ -75,6 +114,13 @@ struct wm_status {
 	/* Bumped when a client installs a new wallpaper (SYS_WM_WALLPAPER);
 	 * the WM reloads its copy when this changes. */
 	unsigned int wallpaper_seq;
+	/* Current preferences and a change counter (SYS_WM_PREFS). */
+	unsigned int prefs_seq;
+	struct wm_prefs prefs;
+	/* A client asked the WM to open Settings at a section
+	 * (SYS_WM_OPEN_SETTINGS); the sequence makes every request visible. */
+	unsigned int settings_req_seq;
+	unsigned int settings_req_section;
 };
 
 /* Wallpaper file: one header followed by tightly packed RGB565 pixels,

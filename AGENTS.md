@@ -155,8 +155,8 @@ make clean
   `install/kernel.bin` and `bin/browser.app`), because the ~1 MB WiFi
   firmware and the ~500 KB gzip browser do not fit a 1.44 MB floppy; a
   floppy boot runs the browser from `BROWSER` on `root.img`.  `bin/init` and
-  `bin/service` are in **both** packs; the current lite gzip pack is ~714 KB
-  and the floppy image still has ~350 KB of internal padding.  The kernel
+  `bin/service` are in **both** packs; the current lite gzip pack is ~744 KB
+  and the floppy image still has ~312 KB of internal padding.  The kernel
   itself no longer carries the pack; the boot path loads it into RAM and
   `ramfs_init` takes a private copy (`bin/<name>` mounted at `/ramfs`).
 - The WiFi firmware `firmware/iwlwifi-7265D-29.ucode` (Chromebook) and
@@ -557,7 +557,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   distance falloff, so its corners fade in a curve.  Shadows are painted
   after the windows, back to front, so a front
   window's shadow falls on the windows behind it and is clipped by every
-  window in front; popovers stay flat.  Geometry damage expands by the
+  window in front; popovers stay flat.  The shadow can be turned off in the
+  Settings app; the WM then uses a zero spread (`shadow_px`), so the damage
+  paths still work without a ring.  Geometry damage expands by the
   spread, and a focused drag copies the window block but repaints the old
   and new ring strips with `draw_rect()` because the ring's background is
   stationary and must not be block-copied.  A resize
@@ -590,7 +592,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   keeping the grab point at the same fraction of the title bar.  While
   dragging, screen edges and the facing edges of windows that overlap on the
   other axis resist the window: it stays flush until the pointer overshoots
-  by `WM_RESIST` (24 px) (`resist_geom()` in `ucmd_wm.c`).  A press in the
+  by `WM_RESIST` (24 px) (`resist_geom()` in `ucmd_wm.c`).  The Settings
+  *Windows* page can turn edge snapping (`wm_prefs.snap`) and that resistance
+  (`wm_prefs.resist`) off independently; double-click maximize stays
+  available.  The WM exchanges the prefs with the kernel through
+  `SYS_WM_PREFS` (128), reads the current copy from `wm_status` on every
+  `SYS_WM_POLL`, and replays the saved file at boot.  A press in the
   resize band (1 px inside, 4 px outside, with 12 px corner squares) along
   any edge or corner starts a resize: the grabbed edges follow the pointer
   while the opposite edges stay
@@ -602,12 +609,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   moved `WM_RESIZE_MIN_STEP` (8 px), and the release forces the final
   geometry; the kernel carries the previous front canvas over so the content
   does not blink black while the client reflows (see the canvas API bullet).
-  The desktop background is `COL_BG` until a wallpaper is installed.  The
-  image viewer pre-renders the current image to a screen-aspect RGB565
-  buffer (at most 1440x810, cropped to cover) and writes one
+  The desktop background is `wm_prefs.bg_rgb` (default `#202030`), unless a
+  wallpaper image is installed.  The image viewer and the Settings app's
+  *Appearance* page pre-render an image to a screen-aspect RGB565
+  buffer (at most 1440x810, cropped to cover) and write one
   `struct wm_wallpaper_hdr` (magic `NBWAL1`, width, height) plus the pixels to
   `/data/WALLPAPR.BIN` when the data volume is mounted, else the RAM-only
-  `/share/wallpaper`.  It then calls `SYS_WM_WALLPAPER` (123, op 1), which
+  `/share/wallpaper`.  They then call `SYS_WM_WALLPAPER` (123, op 1), which
   bumps `wm_status.wallpaper_seq`; the WM's loop sees the new sequence,
   reloads the file (`/data` first, then `/share`), rebuilds its x/y
   nearest-neighbour maps and repaints.  The WM has no image decoder: it
@@ -617,9 +625,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   at the row and is indexed with absolute screen x, so a partial damage rect
   paints exactly the same pixels as a full redraw; adding x0 to both shifted
   the wallpaper inside the rect and left the previous window pixels behind
-  while dragging.  A missing or invalid file falls back to `COL_BG`.  The
-  file survives a reboot on an installed board because it lives on the
-  `NEBOSDATA` volume.
+  while dragging.  A missing or invalid file falls back to the configured
+  colour.  The file survives a reboot on an installed board because it lives
+  on the `NEBOSDATA` volume; Settings can remove it, which unlinks both
+  copies and signals the WM.
   The NebOS banner in the top-left corner is the start button.  Clicking it
   opens the WM's Windows-like start menu, a flat overlay panel drawn by the
   WM (not a window, so it does not consume a `WM_MAX_WINDOWS` slot).  It is
@@ -649,10 +658,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   pill; a dot under an icon marks a running app.  Clicking a running app
   focuses its window (matched by canvas title: `term`, `Files`, `Browser`,
   ...), otherwise it goes through the same launcher path as the start menu;
-  Settings focuses the control panel.  While the pointer is over an icon,
-  the panel or its label, the WM takes `SYS_WM_MOUSE_CAPTURE` so clicks and
-  wheel events cannot leak to the window underneath; the capture is released
-  on leave (or after the button is released).  The dock joins
+  Settings opens or focuses the Settings window.  While the pointer is over
+  an icon, the panel or its label, the WM takes `SYS_WM_MOUSE_CAPTURE` so
+  clicks and wheel events cannot leak to the window underneath; the capture
+  is released on leave (or after the button is released).  The dock joins
   `wm_overlays()`, and window damage intersecting it repaints it.  A
   focused-window drag that starts with the shadow partly covered by the dock
   (or the brightness OSD) takes the full-repaint path instead of the block
@@ -668,8 +677,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   share the same `BAR_BTN_Y`/`BAR_BTN_H` geometry and rounded style, so their
   pills stop one pixel above the rainbow separator; both turn selection-blue
   while their panel is open.  A click anywhere in the cluster opens the
-  control panel (whose Date & Time section has the editor; the start menu's
-  Clock entry opens the analog clock).
+  control-center popover (the start menu's Clock entry opens the analog
+  clock).
   The rightmost bar item is the AC/battery status icon: the Adwaita
   `ac-adapter` symbol while the adapter is online and the `battery` outline
   with our own level fill inside on battery.  To its left is the network
@@ -680,14 +689,15 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   when a WiFi card is present but not associated).  The WM polls
   `SYS_NET_INFO` (and
   `SYS_WIFI_STATUS` only while WiFi is active) at 1 Hz.  The whole right
-  status cluster toggles one `/ramfs/bin/netmenu` control popover, anchored
-  flush against the bottom of the top bar and the right screen edge
-  (`u_wm_set_geom`).  It opens
-  collapsed: the battery/clock summary and
-  the Quick settings pills are visible, while the network, power-mode and
-  date/time settings are hidden until their pill is clicked.  A pill toggles
-  its section in place; the panel resizes itself to the content height (up to
-  the screen) and scrolls when a section is taller.  A popover is a chromeless
+  status cluster toggles one `/ramfs/bin/netmenu` quick-settings popover,
+  anchored flush against the bottom of the top bar and the right screen edge
+  (`u_wm_set_geom`).  It shows the battery/clock summary, a brightness slider
+  when a panel PWM exists, and six pills: Network, Power, Date & Time,
+  Appearance, Windows and About.  A pill is a launcher, not an inline editor:
+  it calls `SYS_WM_OPEN_SETTINGS` (129), the WM opens or focuses
+  `/ramfs/bin/settings` at that section and writes the request to
+  `/share/settings.req`, and the popover closes.  A running Settings window
+  consumes that file and switches panes.  A popover is a chromeless
   `WIN_F_POPOVER`
   canvas window (`u_win_create_popover`): the WM skips the title bar/close/
   resize chrome and treats it as always topmost in painting and hit-testing.
@@ -697,7 +707,25 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   window starts its content one title bar below the origin; a popover uses
   the origin directly).  An outside press dismisses the
   popover and then continues with the normal click handling; a second click
-  on the status cluster toggles it.
+  on the status cluster toggles it.  The titled Settings window itself is a
+  normal canvas window: a left sidebar with the six sections and a scrollable
+  right pane.  Network keeps the NIC selection, DHCP, Wi-Fi scan/join/saved
+  list and connection details; Power has the three P-state modes, brightness
+  and AC/battery state; Date & Time edits the RTC and runs SNTP; Appearance
+  selects a desktop colour and can browse the VFS mounts for a wallpaper
+  image (decoded with the image library and written in the same pre-scaled
+  RGB565 format the viewer uses); Windows toggles shadows, edge snapping and
+  drag resistance; About shows version, display, uptime, memory and CPU
+  temperature.  The WM is the only process that may focus another window, so
+  start menu, dock and popover launchers all go through `SYS_WM_OPEN_SETTINGS`
+  and the WM's `open_settings()`: it reuses the window titled `Settings`,
+  writes the section request, or spawns the app and keeps its pid.  Window
+  preferences are the `struct wm_prefs` in `wm_abi.h`: the kernel keeps the
+  authoritative copy, `SYS_WM_PREFS` (128) gets/sets it, the WM reads it from
+  `wm_status` at every poll and replays the saved file at boot after
+  `boot_ready` (with the same retry window as the wallpaper) from
+  `/data/SETTINGS.CFG`, else `/share/settings.cfg`.  The Settings app saves
+  the same `struct wm_prefs_file` after every change.
   The start menu entries spawn the same pack binaries (`Chat` ->
   `/ramfs/bin/chat`, `Tasks` -> `/ramfs/bin/process`, `Services` ->
   `/ramfs/bin/service --gui`, `Disks` -> `/ramfs/bin/disks`, ...).  When the full date/time would cross
@@ -730,8 +758,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   (121) takes/releases the pointer for a WM drag or resize (see the Mouse
   cursors bullet).
   `SYS_WIN_RESIZE_SELF` (115) lets a canvas window grow or shrink itself and
-  `SYS_SCREEN_INFO` (116) returns the framebuffer dimensions; the panel uses
-  them to collapse to the pills or grow over an expanded section.  The kernel
+  `SYS_SCREEN_INFO` (116) returns the framebuffer dimensions; apps size their
+  popovers and panels from them.  The kernel
   refuses a self-resize while the WM owns a frame, and the caller retries.  The WM
   composites the front canvas; presented frames carry monotonic seq
   counters, so the WM can never lose one.  `SYS_WM_RESIZE` carries the
@@ -876,11 +904,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   sees the right century.  `SYS_RTC_GET`/`SYS_RTC_SET` (104/105)
   expose the full `struct sys_datetime`; `SYS_RTC_HMS`/`SYS_RTC_DATETIME`
   (56/69) stay the small read-only views.  The WM top-bar date/time is a
-  click target that opens the control panel's inline Date & Time editor; the
-  start menu's Date & Time entry spawns `/ramfs/bin/settime`, whose "Sync
-  NTP" button fetches UTC through `SYS_NTP_SYNC` and writes it with
-  `SYS_RTC_SET`; the `date` command prints the classic `date` line and a
-  small `+FORMAT` subset.
+  click target for the quick-settings popover; the Settings app's Date &
+  Time page has the editor (the start menu's Date & Time entry still
+  spawns `/ramfs/bin/settime`, whose "Sync NTP" button fetches UTC through
+  `SYS_NTP_SYNC` and writes it with `SYS_RTC_SET`; the `date` command prints
+  the classic `date` line and a small `+FORMAT` subset).
 - **Fonts**: `ufont.c/h`, `ufont_ttf.c`, `ufont_draw.c`, `ufont_file.c`,
   `ufont_woff.c` — a
   fixed-point (26.6, no FPU) TrueType parser and antialiased rasterizer for
@@ -1103,20 +1131,24 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   failure.  Every receive/send goes through `netdev_rx_frame()`/
   `netdev_tx_frame()`, which keep the 32-bit frame byte counters behind
   `SYS_NET_INFO.rx_bytes/tx_bytes` (the `process` monitor's network graph).
-  The top-bar status cluster opens `ucmd_netmenu.c`, the control
-  panel.  It lists every present driver through `SYS_NET_DEVLIST` (111),
-  selects one
-  through `SYS_NET_SELECT` (112) and runs DHCP; the same popover lists scanned
+  The top-bar status cluster opens `ucmd_netmenu.c`, the quick-settings
+  popover.  Its Network pill asks the WM to open or focus
+  `ucmd_settings.c` at the Network page.  That page lists every present
+  driver through `SYS_NET_DEVLIST` (111), selects one
+  through `SYS_NET_SELECT` (112) and runs DHCP; the same page lists scanned
   WiFi networks, marks the ones in `/data/WIFI.CFG` as saved, joins them with
   the stored passphrase, and has a Saved view that forgets individual networks.
-  The panel is an ngui popover: a battery/AC and clock summary, a brightness
-  slider (when a panel PWM exists), and a Quick settings grid of
-  `ngui_tile`s for Network, the P-state power mode (`SYS_CPUFREQ`) and
-  Date & Time.  Clicking a tile expands that section in place: the network
-  devices/Wi-Fi/connection area (built with `ngui_section` and
-  `ngui_list_row`), three power-mode rows, or an inline date/time editor
-  (fields, Set, Now, Sync NTP — no separate `settime` window).  It opens as a
-  `WIN_F_POPOVER` canvas window, not as a titled window.
+  The settings window is a normal titled canvas window with a left sidebar and
+  a scrollable right pane.  The popover itself is only a launcher: a
+  battery/AC and clock summary, a brightness slider (when a panel PWM exists),
+  and a 2-column `ngui_tile` grid for Network, Power, Date & Time, Appearance,
+  Windows and About.  Clicking a tile calls `SYS_WM_OPEN_SETTINGS`, closes the
+  popover, and the WM opens or focuses the Settings window at that section.
+  The Settings pages are the network devices/Wi-Fi/connection area (built with
+  `ngui_section` and `ngui_list_row`), three power-mode rows plus brightness
+  and AC/battery state, an inline date/time editor (fields, Set, Now, Sync
+  NTP), an appearance page with desktop colours and an image file picker, the
+  WM shadow/snapping/resistance toggles, and an About page.
   Hidden SSIDs are omitted, and
   BSSIDs that share an SSID/security collapse to the strongest entry (the
   active BSSID wins while connected).  `wifi.c` (the Intel
@@ -1211,9 +1243,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `netdev_shutdown()` always calls `wifi_shutdown()` before a kexec (the RX
   ring would keep writing into reused pages).  The ring-3 side is
   `ucmd_wifi.c` (`wifi`, `wifi up|scan|connect <ssid> [pass]|disconnect`,
-  `wifi connectfile <path>` for the control panel's staged SSID/pass/BSSID
-  record, `wifi saved` to list the saved networks, `wifi autoconnect` for the
-  boot helper and `wifi forget [ssid]`),
+  `wifi connectfile <path>` for the Settings Network page's staged
+  SSID/pass/BSSID record, `wifi saved` to list the saved networks, `wifi
+  autoconnect` for the boot helper and `wifi forget [ssid]`),
   `wpa.c/h` (4-way + group handshake, key descriptor v2) and
   `wpa_crypto.c/h` (SHA-1, HMAC, PBKDF2, PRF, AES-128, RFC 3394 unwrap; host
   test `make test-wpa`).  After the handshake `wifi connect` installs the
@@ -1310,8 +1342,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `2357:011f`)**: `rtl8821au.c/h` ports the Linux rtw88 8821A/USB bring-up
   (`rtw88xxa_power_on()`, `__rtw_download_firmware_legacy()`,
   `rtw_parse_tbl_phy_cond()`, `rtw88xxa_set_channel()`) behind the same
-  entry points as `iwl_mvm.c`, so `wifi.c`, `wifi`, the netmenu and
-  autoconnect work unchanged.  The USB device probe (registered before
+  entry points as `iwl_mvm.c`, so `wifi.c`, `wifi`, the Settings network page
+  and autoconnect work unchanged.  The USB device probe (registered before
   RNDIS; `USB_MAX_DEVICE_PROBES` is 6) matches the Linux `rtw88_8821au` ID
   list, takes the bulk-IN and up to four bulk-OUT endpoints and sets the
   configuration; nothing is powered on until the first `wifi` command.
@@ -1342,7 +1374,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   USB errors, a disconnected port or a re-enumeration set `fatal`, and
   `wifi.c` reloads on the next use.  Tested by QEMU `usb-host` passthrough
   on xHCI (C-cut chip, firmware 42.4): 2.4 + 5 GHz scan, WPA2-PSK connect
-  and DHCP through the control panel.
+  and DHCP through the Settings Network page.
 - **Mouse cursors**: the set is GNOME's Adwaita theme (adwaita-cursors 51,
   LGPL-3 or CC-BY-SA-3.0).  `assets/cursors/adwaita/` holds its Xcursor
   files trimmed to the 24 px images (`tools/xcursor_trim.py`; the X11 alias
@@ -1567,7 +1599,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   and on Nehalem the C3/C6 and package residency; the Airmont line adds the
   FSB, nominal MHz, turbo pstate/VID, VID range and the live `PERF_CTL`.
   `cpufreq [auto|min|max|off|<pstate>]` overrides the governor on both;
-  `SYS_CPUFREQ` exposes the same mode set/get to the control panel.
+  `SYS_CPUFREQ` exposes the same mode set/get to the Settings Power page.
 - **CPU temperature**: `thermal.c/h` — Intel DTS through `IA32_THERM_STATUS`
   (MSR `0x19C`).  Each CPU samples itself once a second from its scheduler
   tick (`struct cpu.temp_c`), and `SYS_CPU_TEMP` (`sys_info.c`) exposes the
@@ -2566,7 +2598,7 @@ filesystem commands operate inside a mount, e.g. `cat /floppy1/HELLO.TXT`).
 `cpuinfo`, `ls`, `cat`, `save`, `rm`, `mkdir`, `rmdir`, `meminfo`, `top`, `process`, `spin`,
 `clock`, `colors`, `settime`, `date`, `files`, `disks`, `gallery`, `chat`, `view`, `sensors`, `powerinfo`, `mouseinfo`, `storage`, `netinfo`, `netip`, `netdns`, `host`, `dhcp`, `ping`,
 `pong`, `netsend`, `netrecv`, `netlog`, `netconsole`, `netregs`, `netloop`,
-`netreset`, `websrv`, `curl`, `wifi`, `netmenu`, `solitaire` and `hello` are files in `/ramfs/bin`
+`netreset`, `websrv`, `curl`, `wifi`, `netmenu`, `settings`, `solitaire` and `hello` are files in `/ramfs/bin`
 (packed by the Makefile), found through the shell's PATH; the rest are kernel
 commands spawned as processes, or builtins (`cd`, `path`, `help`, `clear`).
 
@@ -3157,12 +3189,12 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    WiFi firmwares (7265D 1,036,312 bytes, ~442 KiB gzip; 6000 454,608 bytes,
    ~204 KiB gzip), the RTL8821A firmware and tables (31,898 + 11,668
    bytes), the 15 full-colour app icons and `install/kernel.bin` is
-   ~2.16 MB gzip (~2 MB under the cap), inflating to ~4.8 MB, which adds
-   about half a second to the boot; the floppy lite pack is ~714 KB gzip
+   ~2.21 MB gzip (~2 MB under the cap), inflating to ~4.7 MB, which adds
+   about half a second to the boot; the floppy lite pack is ~744 KB gzip
    and deliberately omits the firmware, the cursor bundle,
    `install/kernel.bin` and the browser (`BROWSER` on `root.img` is the
    floppy copy).  `libdeflate-gzip -12` is still preferred.  Over
-   115200 serial a raw `cmds-dev` pack (4.8 MB) now takes about four
+   115200 serial a raw `cmds-dev` pack (4.7 MB) now takes about four
    minutes; use `net-cmds` (~45 s in QEMU).
 9. SMP is **ACPI/MADT only**: no Intel MP-table fallback, so a Pentium II SMP
     board that exposes only MP tables stays UP (deliberate; there is no test
@@ -3227,7 +3259,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
 
 21. The TCP backlog's early-request buffers cost 8 KB of kernel BSS
     (8 slots x 1 KB), and the FAT listing cache another 5 KB.  The command
-    pack is out of the kernel now; after the WiFi/netmenu/install code and the
+    pack is out of the kernel now; after the WiFi/install code and the
     per-connection TCP queues moved to the frame allocator, `_end` is
     ~0x8ef20 before (with the 6200/6300 DVM layer, the RTL8821AU driver, the
     8×16 boot-console font, the IOAPIC/AMD-thermal additions and the safe
@@ -3235,7 +3267,10 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     ~0x8bf20 once the frame bitmap moved out of BSS; with the ioremap
     window, the EHCI handoff fix, the boot-scan log ring, the init bootstrap,
     parent-pid tree kill, the tty control syscalls and `TTY_MAX` 16 it is
-    ~0x8f260, ~3.4 KB below the `0x90000` wall, and the
+    ~0x8e260, ~7.5 KB below the `0x90000` wall.  The WM and `sys_wm.o`
+    build with `-Os` because their extra settings code otherwise pushed the
+    `.data` end across a page boundary and moved the 4 KB-aligned BSS by a
+    whole page; the
     remaining limit
     is kernel code/buffers only.
 
@@ -3610,34 +3645,48 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     window yet and uses a byte-oriented AES-CCM per frame, so high RX
     throughput is CPU-bound.  The driver was written against the Linux iwlwifi
     sources without hardware in the loop; expect bring-up debugging on the
-    Chromebook.  The kernel budget is tight: WiFi added ~28 KB with both
-    firmware layers, `_end` is ~0x85ca0 with the RTL8821AU driver (~41 KB
-    below the `0x90000` wall).
+    Chromebook.  The kernel budget stays tight (see item 21 for the current
+    `_end`); the settings syscalls are small and `wm.o`/`sys_wm.o` build
+    with `-Os`.
 
-36. Control panel limits (`ucmd_netmenu.c`): building the device list probes
-    every driver, so opening the menu on a machine with an unconfigured USB
+36. Settings and control-center limits (`ucmd_settings.c`, `ucmd_netmenu.c`):
+    the Settings window is the only editor; the top-bar popover holds a
+    summary, brightness and six launcher pills.  The WM opens or focuses one
+    window titled `Settings`, and section requests are a small
+    `/share/settings.req` file the app polls (250 ms) and consumes; spawning
+    `settings` manually from a terminal can still create a second window, so
+    two instances can race the same request file and the fixed
+    `/share/netmenu.wifi` record.  Building the device list probes every
+    driver, so opening the Network page on a machine with an unconfigured USB
     NIC can take a moment (USB control transfers) and may initialize a device
-    that was not the boot-time winner.  The panel shows at most four device
-    rows plus a "+N more devices" line, one menu instance is kept open by the
-    WM, and WiFi scanning is refused while associated (use Disconnect first).
-    The panel opens at a compact height (the summary plus the Quick settings
-    pills) and calls `SYS_WIN_RESIZE_SELF` to grow over an expanded section;
-    it is clamped to the screen and the section scrolls when it is taller.
-    The brightness card and the Power mode pill are hidden when the machine
-    has no panel PWM / P-state control.  The inline Date & Time editor writes
-    the RTC and can block for a 5 s NTP sync.  Closing the panel with an
-    outside click kills the netmenu process without cancelling an already
-    started `wifi` helper.  The staged
-    `/share/netmenu.wifi` record contains the WPA2 passphrase until the
-    `wifi` helper reads and unlinks it; the path is fixed, so two concurrent
-    netmenu instances (e.g. one launched from a terminal) would overwrite
-    each other.  The `wifi` helper is asynchronous: closing the menu does not
-    cancel a connection attempt.  Saved credentials live in plaintext
-    `/data/WIFI.CFG` (8.3), hold up to 16 networks, and are retried at boot;
-    `wifi saved` lists them, `wifi forget [ssid]` removes one and the menu's
-    Saved view has a Forget button per network.  A network saved with a wrong
-    passphrase is tried again at every boot until it is forgotten (Saved view
-    or `wifi forget <ssid>`) and joined again with the correct passphrase.
+    that was not the boot-time winner.  The page shows at most four non-WiFi
+    device rows plus a "+N more devices" line, and WiFi scanning is refused
+    while associated (use Disconnect first).  Brightness and the P-state rows
+    are hidden when the machine has no panel PWM / frequency control.  The
+    Date & Time page writes the RTC and its Sync NTP can block the app for a
+    5 s NTP timeout.  Closing Settings does not cancel an already started
+    `wifi` helper.  The staged `/share/netmenu.wifi` record contains the WPA2
+    passphrase until the `wifi` helper reads and unlinks it.  The `wifi`
+    helper is asynchronous: closing the window does not cancel a connection
+    attempt.  Saved credentials live in plaintext `/data/WIFI.CFG` (8.3),
+    hold up to 16 networks, and are retried at boot; `wifi saved` lists them,
+    `wifi forget [ssid]` removes one and the Settings Saved view has a Forget
+    button per network.  A network saved with a wrong passphrase is tried
+    again at every boot until it is forgotten (Saved view or
+    `wifi forget <ssid>`) and joined again with the correct passphrase.
+    The Appearance page's file picker stops at 96 entries per directory,
+    starts at `/data` (else `/share`, else the VFS root), lists the mount
+    table for `/`, and decodes a chosen image in the app (4 MB file, 24 MB
+    decode arena); the window blocks while that decode runs.  The desktop
+    colour is only visible while no wallpaper image is installed, and
+    removing the image unlinks both `/data/WALLPAPR.BIN` and
+    `/share/wallpaper`.  Window preferences are saved in
+    `/data/SETTINGS.CFG` (8.3) when the data volume is mounted, otherwise
+    only the RAM copy `/share/settings.cfg` survives until reboot; the WM
+    retries the file for ten seconds after `boot_ready`, matching the
+    wallpaper retry window.  The prefs structure is not versioned beyond
+    `WM_PREFS_VERSION`, so an old `/data` file is ignored rather than
+    migrated.
 
 37. `/data` limits: the data partition is a plain FAT volume, so file names
     are 8.3 until `fat.c` gains LFN write support; there is no fsck, resize or
@@ -3691,14 +3740,17 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `_end` (see item 21).
 
 40. Wallpaper limits: one screen-aspect image pre-scaled to at most
-    1440x810 (cropped to cover, no crop/position choice), no slideshow and
-    no Clear action in the viewer.  The WM reads the whole file when
+    1440x810 (cropped to cover, no crop/position choice), no slideshow.  The
+    image viewer and the Settings Appearance page can set or remove it; the
+    Settings picker lists at most 96 entries per directory and decodes a file
+    up to 4 MB.  The WM reads the whole file when
     `SYS_WM_WALLPAPER` bumps the sequence, so installing/switching a
     wallpaper blocks the WM for the FAT read; the storage is
     `/data/WALLPAPR.BIN` on installed boards and the RAM-only
     `/share/wallpaper` otherwise.  The WM keeps a 2.4 MB static copy plus a
     256 KB RGB565->BGRA table (16/24 bpp convert per pixel), all inside the
-    4 MB user image window, and has no image decoder of its own.
+    4 MB user image window, and has no image decoder of its own.  A desktop
+    colour (`wm_prefs.bg_rgb`) is available only while no image is installed.
 
 41. Init/service limits: the service table is static (`service_defs.c`), with
     no enable/disable persistence, dependencies, targets, one-shot services,
