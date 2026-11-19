@@ -82,7 +82,8 @@ int  wm_server_win_present(const struct wm_win_present *in);
 int  wm_server_win_close(void);
 int  wm_server_win_info(struct win_info *out);
 int  wm_server_win_ack_resize(void);
-int  wm_server_resize(unsigned int index, unsigned int cw, unsigned int ch);
+int  wm_server_resize(unsigned int index, unsigned int cw, unsigned int ch,
+		      int dx, int dy);
 int  wm_server_key_poll(void);
 int  wm_server_key_wait(unsigned int timeout_ms);
 int  wm_server_win_pointer(struct win_pointer *out);

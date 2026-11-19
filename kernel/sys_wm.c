@@ -282,7 +282,7 @@ int sys_wm_resize(unsigned int index, const struct wm_size *in)
 	if (!user_ok(in, sizeof(s), 0))
 		return -1;
 	copy_from_user(&s, in, sizeof(s));
-	return wm_server_resize(index, s.w, s.h);
+	return wm_server_resize(index, s.w, s.h, s.dx, s.dy);
 }
 
 int sys_win_key_wait(unsigned int timeout_ms)

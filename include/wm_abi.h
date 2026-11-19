@@ -138,6 +138,11 @@ struct wm_geom {
 
 struct wm_size {
 	unsigned int w, h;
+	/* New window origin minus the old one, in screen pixels.  The kernel
+	 * carries the previous front canvas over anchored by this delta, so a
+	 * left/top edge drag keeps the content in place instead of sliding it
+	 * or blanking it until the client repaints. */
+	int dx, dy;
 };
 
 /* Generic canvas-window client API (gfx commands own their own window). */

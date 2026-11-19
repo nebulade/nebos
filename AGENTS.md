@@ -581,7 +581,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   put, clamped to the work area.  The topmost window's band wins over a
   window behind it.  While dragged or resized the WM owns the pointer
   (`SYS_WM_MOUSE_CAPTURE`), so canvas clients see no held button and cannot
-  start a scrollbar drag.  The kernel hit-test uses the same order.
+  start a scrollbar drag.  The kernel hit-test uses the same order.  A live
+  resize commits at most every `WM_RESIZE_COMMIT_MS` (30 ms) or once the edge
+  moved `WM_RESIZE_MIN_STEP` (8 px), and the release forces the final
+  geometry; the kernel carries the previous front canvas over so the content
+  does not blink black while the client reflows (see the canvas API bullet).
   The desktop background is `COL_BG` until a wallpaper is installed.  The
   image viewer pre-renders the current image to a screen-aspect RGB565
   buffer (at most 1440x810, cropped to cover) and writes one
@@ -714,7 +718,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   them to collapse to the pills or grow over an expanded section.  The kernel
   refuses a self-resize while the WM owns a frame, and the caller retries.  The WM
   composites the front canvas; presented frames carry monotonic seq
-  counters, so the WM can never lose one.  `content_gen` comes from a global
+  counters, so the WM can never lose one.  `SYS_WM_RESIZE` carries the
+  window-origin delta (new minus old) in `struct wm_size.dx/dy`;
+  `wm_resize_window()` copies the old front canvas into the new one anchored
+  by that delta before freeing it, so a left/top edge drag keeps the content
+  in place and the newly exposed strip is the only black area until the owner
+  acknowledges (`SYS_WIN_ACK_RESIZE`) and presents its reflowed frame.  The
+  client's back buffer stays zeroed on purpose: it paints and presents a full
+  frame after the ack.  `content_gen` comes from a global
   counter and is unique per window creation, so a close followed by a new
   window in the same slot forces a remap instead of reusing a stale front
   canvas mapping.  The ring-3 WM refreshes `SYS_WM_INFO`/`SYS_WM_WIN_MAP`

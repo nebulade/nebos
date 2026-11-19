@@ -535,7 +535,49 @@ int wm_server_win_scroll(struct win_scroll *out)
 	return (out->dx || out->dy) ? 1 : 0;
 }
 
-static int wm_resize_window(unsigned int index, unsigned int cw, unsigned int ch)
+/* Keep the previous frame visible across a resize: copy the overlap of the old
+ * front canvas into the new one, shifted by the window's origin delta
+ * (dx,dy = new origin - old origin), so the pixels stay put on screen.  The
+ * newly exposed area starts black, and the client's back buffer stays blank on
+ * purpose: it presents a full frame right after SYS_WIN_ACK_RESIZE.  Without
+ * this the WM composited a zeroed canvas and the content blinked black on
+ * every resize step until the owner repainted. */
+static void wm_carry_canvas(const struct gfx_canvas *old,
+			    const struct gfx_canvas *fresh, int dx, int dy)
+{
+	int x0 = 0, y0 = 0, x1, y1, y;
+
+	if (!old->px || !fresh->px)
+		return;
+	/* New pixel (x,y) shows old pixel (x+dx, y+dy). */
+	x1 = (int)fresh->w;
+	if (x0 < -dx)
+		x0 = -dx;
+	if (x1 > (int)old->w - dx)
+		x1 = (int)old->w - dx;
+	y1 = (int)fresh->h;
+	if (y0 < -dy)
+		y0 = -dy;
+	if (y1 > (int)old->h - dy)
+		y1 = (int)old->h - dy;
+	if (x0 >= x1 || y0 >= y1)
+		return;
+	for (y = y0; y < y1; y++) {
+		const unsigned short *s = old->px +
+			(unsigned long)(y + dy) * old->w + (x0 + dx);
+		unsigned short *d = fresh->px +
+			(unsigned long)y * fresh->w + x0;
+		unsigned int n = (unsigned int)(x1 - x0);
+
+		__asm__ volatile ("cld; rep movsw"
+				  : "+D"(d), "+c"(n), "+S"(s)
+				  :
+				  : "memory");
+	}
+}
+
+static int wm_resize_window(unsigned int index, unsigned int cw,
+			    unsigned int ch, int dx, int dy)
 {
 	struct window *w;
 	struct gfx_canvas nf;
@@ -566,6 +608,7 @@ static int wm_resize_window(unsigned int index, unsigned int cw, unsigned int ch
 	for (i = 0; i < cw * ch; i++)
 		nb[i] = 0;
 
+	wm_carry_canvas(&w->canvas, &nf, dx, dy);
 	wm_server_unmap_index(index);
 	gfx_free(&w->canvas);
 	if (w->pending_back) {
@@ -589,11 +632,12 @@ static int wm_resize_window(unsigned int index, unsigned int cw, unsigned int ch
 	return 0;
 }
 
-int wm_server_resize(unsigned int index, unsigned int cw, unsigned int ch)
+int wm_server_resize(unsigned int index, unsigned int cw, unsigned int ch,
+		     int dx, int dy)
 {
 	if (!wm_server_is_wm())
 		return -1;
-	return wm_resize_window(index, cw, ch);
+	return wm_resize_window(index, cw, ch, dx, dy);
 }
 
 /* A canvas app resizes its own popover when it expands or collapses a
@@ -605,7 +649,7 @@ int wm_server_win_resize_self(unsigned int cw, unsigned int ch)
 
 	if (idx < 0 || wm_frame_active)
 		return -1;
-	return wm_resize_window((unsigned int)idx, cw, ch);
+	return wm_resize_window((unsigned int)idx, cw, ch, 0, 0);
 }
 
 int wm_server_win_set_cursor(int shape)

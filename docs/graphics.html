@@ -402,7 +402,16 @@
 			<code>SYS_WM_RESIZE</code> (WM side) and
 			<code>SYS_WIN_ACK_RESIZE</code> (client side) swap in a resized
 			canvas; the content size is bounded by the framebuffer, so a
-			window can grow to the edge of the screen.
+			window can grow to the edge of the screen. <code>struct
+			wm_size</code> carries the window-origin delta (new minus old) in
+			<code>dx</code>/<code>dy</code>: the kernel copies the old front
+			canvas into the new one anchored by that delta before freeing it,
+			so a left/top edge drag keeps the content in place and only the
+			newly exposed strip starts black until the owner acknowledges and
+			repaints. A live resize commits at most every 30 ms
+			(<code>WM_RESIZE_COMMIT_MS</code>) or after the edge moved 8 px
+			(<code>WM_RESIZE_MIN_STEP</code>), and the button release forces
+			the final geometry.
 		</p>
 		<p>
 			Double-clicking a title bar maximizes the window to the work area

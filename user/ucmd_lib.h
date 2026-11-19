@@ -411,12 +411,14 @@ static inline int u_win_scroll(struct win_scroll *out)
 }
 
 static inline int u_wm_resize(unsigned int index, unsigned int cw,
-			      unsigned int ch)
+			      unsigned int ch, int dx, int dy)
 {
 	struct wm_size s;
 
 	s.w = cw;
 	s.h = ch;
+	s.dx = dx;
+	s.dy = dy;
 	return u_syscall2(SYS_WM_RESIZE, (int)index, (int)&s);
 }
 
