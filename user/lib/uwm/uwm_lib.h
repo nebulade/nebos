@@ -61,6 +61,10 @@ void usurf_canvas(struct usurf *s, const struct uwm_canvas *c,
  * surface.  Returns 0 when the bundle (or that id) is not available. */
 int usurf_icon(struct usurf *s, int x, int y, enum uwm_icon icon,
 	       unsigned int rgb);
+/* Icon blit clipped to (cx,cy,cw,ch), in screen coordinates. */
+int usurf_icon_clip(struct usurf *s, int x, int y, enum uwm_icon icon,
+		    unsigned int rgb, int cx, int cy,
+		    unsigned int cw, unsigned int ch);
 
 /* Draw one full-colour app icon from /ramfs/icons/apps96.icn, scaled to
  * size x size and centred at (x, y).  Returns 0 when the bundle (or that

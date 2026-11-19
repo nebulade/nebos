@@ -153,12 +153,16 @@
 			<code>ac-adapter</code> symbol on AC, and the <code>battery</code>
 			outline with our own level fill inside on battery), plus
 			draggable
-			terminal and canvas windows with a title bar and close button.
-			A normal window has no visible frame; an invisible resize band
-			(1 px inside, 4 px outside its outer edge, with 12 px corner
-			squares) is the resize grab
-			area, and the active title bar uses the toolkit's highlight
-			colour. The desktop starts as a flat colour; <code>view</code>'s
+			terminal and canvas windows with a title bar and a close
+			icon. A normal window has no visible frame; an invisible
+			resize band (1 px inside, 4 px outside its outer edge, with
+			12 px corner squares) is the resize grab area, and the active
+			title bar uses the toolkit's highlight colour. The title is
+			inset 8 px from the left; the close control is the Adwaita
+			<code>window-close</code> symbol at the right edge with no red
+			button fill, dimmed while idle and brightened on hover, and it
+			shows the hand cursor. The desktop starts as a flat colour;
+			<code>view</code>'s
 			<em>Background</em> button stores a pre-scaled RGB565 file
 			(<code>/data/WALLPAPR.BIN</code> on an installed board, else
 			<code>/share/wallpaper</code>) and signals the WM through

@@ -82,14 +82,17 @@ static const unsigned char *icon_mask(unsigned int icon)
 		icon * UWM_ICON_BYTES;
 }
 
-/* Tint a coverage mask with `rgb` and blend it over the canvas. */
-int usurf_icon(struct usurf *s, int x, int y, enum uwm_icon icon,
-	       unsigned int rgb)
+/* Tint a coverage mask with `rgb` and blend it over the canvas, clipped to
+ * the rectangle (cx,cy,cw,ch). */
+int usurf_icon_clip(struct usurf *s, int x, int y, enum uwm_icon icon,
+		    unsigned int rgb, int cx, int cy,
+		    unsigned int cw, unsigned int ch)
 {
 	const unsigned char *m = icon_mask((unsigned int)icon);
 	unsigned int sr = (rgb >> 16) & 0xFF;
 	unsigned int sg = (rgb >> 8) & 0xFF;
 	unsigned int sb = rgb & 0xFF;
+	int x1 = cx + (int)cw, y1 = cy + (int)ch;
 	int i, j;
 
 	if (!s || !s->px || !m)
@@ -98,14 +101,15 @@ int usurf_icon(struct usurf *s, int x, int y, enum uwm_icon icon,
 		int py = y + j;
 		unsigned char *row;
 
-		if (py < 0 || py >= (int)s->h)
+		if (py < cy || py >= y1 || py < 0 || py >= (int)s->h)
 			continue;
 		row = s->px + (unsigned long)py * s->pitch;
 		for (i = 0; i < UWM_ICON_PX; i++) {
 			int px = x + i, a = m[j * UWM_ICON_PX + i];
 			unsigned int dr, dg, db;
 
-			if (!a || px < 0 || px >= (int)s->w)
+			if (!a || px < cx || px >= x1 ||
+			    px < 0 || px >= (int)s->w)
 				continue;
 			usurf_pixels++;
 			if (s->bpp == 16) {
@@ -140,6 +144,15 @@ int usurf_icon(struct usurf *s, int x, int y, enum uwm_icon icon,
 		}
 	}
 	return 1;
+}
+
+/* The same without clipping, i.e. clipped to the whole canvas. */
+int usurf_icon(struct usurf *s, int x, int y, enum uwm_icon icon,
+	       unsigned int rgb)
+{
+	if (!s)
+		return 0;
+	return usurf_icon_clip(s, x, y, icon, rgb, 0, 0, s->w, s->h);
 }
 
 /* ---- Full-colour app icons -------------------------------------------- */

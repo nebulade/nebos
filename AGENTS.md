@@ -547,7 +547,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   newest window and keeps the keyboard focus on startup, and composites the
   canvases into the shadow.  A normal
   window has no visible frame: its `WM_TITLE_H` title bar starts at the
-  window origin and a resize band (`WM_RESIZE_IN` 1 px inside,
+  window origin, the title text is inset `WM_TITLE_PAD` (8 px) from the left
+  edge, and the close control is the Adwaita `window-close` icon in the top
+  right (3 px from the edge, no red button fill); it is dimmed while idle,
+  turns white while the pointer is over it and shows the hand cursor.  A
+  hover change repaints only the two affected button rectangles.  A resize
+  band (`WM_RESIZE_IN` 1 px inside,
   `WM_RESIZE_OUT` 4 px outside every outer edge) is the edge/corner resize
   grab area; corner squares reach `WM_CORNER_IN` (12 px) along both edges.
   The focused title bar uses
@@ -1352,8 +1357,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `CURSOR_DEFAULT`; a WM restart clears the override.  The ring-3 WM
   overrides with resize arrows on the resize band and while
   resizing, the move cross during a title-bar drag
-  (once it moved), and a hand over the start button, the start menu and the
-  status cluster.  ngui
+  (once it moved), and a hand over the start button, the start menu, the
+  status cluster, the dock and a window's close icon.  ngui
   resets `ui->cursor` to the arrow for every redrawn frame (begin returned
   1), `ngui_text_input` asks for the I-beam (not-allowed when disabled),
   apps use `ngui_cursor_rect()`/`ngui_set_cursor()`, and `ngui_end_ex()`
