@@ -8,7 +8,7 @@
  *   Power       P-state mode, panel brightness and AC/battery state
  *   Date & Time CMOS clock editor and SNTP sync
  *   Appearance  desktop colour and a wallpaper image picker
- *   Windows     window shadows, edge snapping and drag resistance
+ *   Windows     edge snapping and drag resistance
  *   About       version, screen, memory and temperature
  *
  * The top-bar control-center popover's pills call SYS_WM_OPEN_SETTINGS, but
@@ -81,7 +81,6 @@
 #define ID_PICK_UP      550
 #define ID_PICK_CANCEL  551
 #define ID_PICK_ROW_BASE 600
-#define ID_WIN_SHADOW   750
 #define ID_WIN_SNAP     751
 #define ID_WIN_RESIST   752
 
@@ -126,7 +125,6 @@ enum {
 	A_PICK_UP,
 	A_PICK_CANCEL,
 	A_PICK_ROW,
-	A_WIN_SHADOW,
 	A_WIN_SNAP,
 	A_WIN_RESIST
 };
@@ -142,7 +140,7 @@ static const struct section_info sections[SEC_COUNT] = {
 	{ "Power",       "Mode and brightness",    "power" },
 	{ "Date & Time", "Clock and time sync",    "time" },
 	{ "Appearance",  "Desktop background",     "appearance" },
-	{ "Windows",     "Shadows and snapping",   "windows" },
+	{ "Windows",     "Snapping and dragging",  "windows" },
 	{ "About",       "System information",     "about" }
 };
 
@@ -340,7 +338,6 @@ static int section_from_name(const char *name)
 static void prefs_defaults(void)
 {
 	memset(&prefs, 0, sizeof(prefs));
-	prefs.shadow = 1;
 	prefs.snap = 1;
 	prefs.resist = 1;
 	prefs.bg_rgb = WM_DEFAULT_BG_RGB;
@@ -373,7 +370,6 @@ static int prefs_file_load(void)
 		    f->version != WM_PREFS_VERSION)
 			continue;
 		prefs = f->prefs;
-		prefs.shadow = prefs.shadow ? 1u : 0u;
 		prefs.snap = prefs.snap ? 1u : 0u;
 		prefs.resist = prefs.resist ? 1u : 0u;
 		prefs.bg_rgb &= 0x00FFFFFFu;
@@ -2355,12 +2351,6 @@ static void draw_windows(struct ngui_rect area, int *yy)
 	y += 26;
 
 	r = (struct ngui_rect){ area.x, y, area.w, 44 };
-	if (settings_row(ID_WIN_SHADOW, r, "Window shadows",
-			 "Soft drop shadow around normal windows",
-			 prefs.shadow ? "On" : "Off", prefs.shadow ? 1 : 0, -1))
-		request_action(A_WIN_SHADOW, 0);
-	y += 46;
-	r = (struct ngui_rect){ area.x, y, area.w, 44 };
 	if (settings_row(ID_WIN_SNAP, r, "Snap windows",
 			 "Drag a title bar to a screen edge to snap it",
 			 prefs.snap ? "On" : "Off", prefs.snap ? 1 : 0, -1))
@@ -2765,11 +2755,6 @@ static void handle_action(void)
 		break;
 	case A_PICK_ROW:
 		picker_activate(arg);
-		break;
-	case A_WIN_SHADOW:
-		prefs.shadow = prefs.shadow ? 0 : 1;
-		commit_prefs(prefs.shadow ? "Window shadows enabled" :
-					    "Window shadows disabled");
 		break;
 	case A_WIN_SNAP:
 		prefs.snap = prefs.snap ? 0 : 1;

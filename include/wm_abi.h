@@ -58,7 +58,6 @@
 #define WM_DEFAULT_BG_RGB 0x202030u
 
 struct wm_prefs {
-	unsigned int shadow;       /* 1 = soft window shadows */
 	unsigned int snap;         /* 1 = snap to screen edges on drop */
 	unsigned int resist;       /* 1 = edge resistance while dragging */
 	unsigned int bg_rgb;       /* desktop colour without a wallpaper */
@@ -66,7 +65,7 @@ struct wm_prefs {
 };
 
 #define WM_PREFS_MAGIC   "NBSET1\0\0"
-#define WM_PREFS_VERSION 1u
+#define WM_PREFS_VERSION 2u
 #define WM_PREFS_DATA    "/data/SETTINGS.CFG"
 #define WM_PREFS_SHARE   "/share/settings.cfg"
 /* The WM writes the requested section here before focusing an already

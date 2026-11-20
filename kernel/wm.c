@@ -56,7 +56,7 @@ static unsigned int wm_wallpaper_seq;
  * WM exchange them through SYS_WM_PREFS.  Defaults match the old hardcoded
  * ring-3 WM behaviour. */
 static struct wm_prefs wm_prefs = {
-	1, 1, 1, WM_DEFAULT_BG_RGB, { 0, 0, 0, 0 }
+	1, 1, WM_DEFAULT_BG_RGB, { 0, 0, 0, 0 }
 };
 static unsigned int wm_prefs_seq;
 static unsigned int wm_settings_req_seq;
@@ -1205,7 +1205,6 @@ static void wm_prefs_sanitize(struct wm_prefs *p)
 {
 	unsigned int i;
 
-	p->shadow = p->shadow ? 1u : 0u;
 	p->snap = p->snap ? 1u : 0u;
 	p->resist = p->resist ? 1u : 0u;
 	p->bg_rgb &= 0x00FFFFFFu;

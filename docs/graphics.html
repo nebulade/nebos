@@ -161,22 +161,13 @@
 			inset 8 px from the left; the close control is the Adwaita
 			<code>window-close</code> symbol at the right edge with no red
 			button fill, dimmed while idle and brightened on hover, and it
-			shows the hand cursor. Every normal window also casts a 10 px
-			soft drop shadow: <code>usurf_window_shadow()</code> darkens
-			the ring outside the window edge with a rounded distance
-			falloff, so the corners fade in a curve. The shadow, the edge
-			snapping and the drag resistance can be changed in
-			<code>bin/settings</code> (<em>Windows</em>): the WM keeps a
-			<code>struct wm_prefs</code> in <code>wm_status</code>, applied
-			through <code>SYS_WM_PREFS</code> and persisted in
-			<code>/data/SETTINGS.CFG</code> (or the RAM copy
+			shows the hand cursor. The edge snapping and the drag resistance
+			can be changed in <code>bin/settings</code> (<em>Windows</em>):
+			the WM keeps a <code>struct wm_prefs</code> in
+			<code>wm_status</code>, applied through <code>SYS_WM_PREFS</code>
+			and persisted in <code>/data/SETTINGS.CFG</code> (or the RAM copy
 			<code>/share/settings.cfg</code>).
-			Shadows are painted after the windows, back to front, so a
-			front window's shadow falls on the windows behind it and is
-			clipped by every window in front; popovers stay flat. Geometry
-			damage grows by the shadow spread, while a title-bar drag
-			repaints only the old and new ring strips around the copied
-			window block. The desktop is a configurable flat colour
+			The desktop is a configurable flat colour
 			(<code>wm_prefs.bg_rgb</code>, default <code>#202030</code>);
 			<code>view</code>'s <em>Background</em> button or the
 			Settings app's <em>Appearance</em> page stores a pre-scaled
@@ -568,7 +559,7 @@
 			</div>
 			<div class="card">
 				<h3>settings</h3>
-				<p>The real Settings window: a titled canvas window with a left section sidebar and a scrollable right pane. Network (NIC selection, DHCP, Wi-Fi scan/join/saved networks and details), Power (P-state modes, brightness, AC/battery), Date &amp; Time (RTC editor and SNTP), Appearance (desktop colour and an image picker for the wallpaper), Windows (soft shadows, edge snapping and drag resistance through <code>SYS_WM_PREFS</code>) and About (version, display, uptime, memory, CPU temperature). It is reused by the WM; a pill click focuses it and hands over the requested section.</p>
+				<p>The real Settings window: a titled canvas window with a left section sidebar and a scrollable right pane. Network (NIC selection, DHCP, Wi-Fi scan/join/saved networks and details), Power (P-state modes, brightness, AC/battery), Date &amp; Time (RTC editor and SNTP), Appearance (desktop colour and an image picker for the wallpaper), Windows (edge snapping and drag resistance through <code>SYS_WM_PREFS</code>) and About (version, display, uptime, memory, CPU temperature). It is reused by the WM; a pill click focuses it and hands over the requested section.</p>
 			</div>
 			<div class="card">
 				<h3>netmenu</h3>

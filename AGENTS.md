@@ -551,18 +551,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   edge, and the close control is the Adwaita `window-close` icon in the top
   right (3 px from the edge, no red button fill); it is dimmed while idle,
   turns white while the pointer is over it and shows the hand cursor.  A
-  hover change repaints only the two affected button rectangles.  Every
-  normal window casts a soft 10 px (`WM_SHADOW_SPREAD`) drop shadow through
-  `usurf_window_shadow()` (`uwm_lib.c`): the ring darkens with a rounded
-  distance falloff, so its corners fade in a curve.  Shadows are painted
-  after the windows, back to front, so a front
-  window's shadow falls on the windows behind it and is clipped by every
-  window in front; popovers stay flat.  The shadow can be turned off in the
-  Settings app; the WM then uses a zero spread (`shadow_px`), so the damage
-  paths still work without a ring.  Geometry damage expands by the
-  spread, and a focused drag copies the window block but repaints the old
-  and new ring strips with `draw_rect()` because the ring's background is
-  stationary and must not be block-copied.  A resize
+  hover change repaints only the two affected button rectangles.  A resize
   band (`WM_RESIZE_IN` 1 px inside,
   `WM_RESIZE_OUT` 4 px outside every outer edge) is the edge/corner resize
   grab area; corner squares reach `WM_CORNER_IN` (12 px) along both edges.
@@ -714,7 +703,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   and AC/battery state; Date & Time edits the RTC and runs SNTP; Appearance
   selects a desktop colour and can browse the VFS mounts for a wallpaper
   image (decoded with the image library and written in the same pre-scaled
-  RGB565 format the viewer uses); Windows toggles shadows, edge snapping and
+  RGB565 format the viewer uses); Windows toggles edge snapping and
   drag resistance; About shows version, display, uptime, memory and CPU
   temperature.  The WM is the only process that may focus another window, so
   start menu, dock and popover launchers all go through `SYS_WM_OPEN_SETTINGS`
@@ -1148,7 +1137,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `ngui_section` and `ngui_list_row`), three power-mode rows plus brightness
   and AC/battery state, an inline date/time editor (fields, Set, Now, Sync
   NTP), an appearance page with desktop colours and an image file picker, the
-  WM shadow/snapping/resistance toggles, and an About page.
+  WM snapping/resistance toggles, and an About page.
   Hidden SSIDs are omitted, and
   BSSIDs that share an SSID/security collapse to the strongest entry (the
   active BSSID wins while connected).  `wifi.c` (the Intel
