@@ -274,6 +274,12 @@
 			The serial receive drops the BKL while it waits for bytes, so the WM
 			and the other CPU's syscalls stay responsive during a reload.
 		</p>
+		<p>
+			A machine without a real 16550 at COM1 prints <code>com1: absent</code>
+			at boot and never polls the floating port; use the network reload
+			below for boards such as the Yoga 720-13IKB, whose firmware exposes
+			only an MMIO LPSS UART.
+		</p>
 	</section>
 
 	<section id="network">
@@ -331,7 +337,7 @@ make net-cmds                   # replace /ramfs only</code></pre>
 			<li><strong>Existing processes are unaffected.</strong> They already loaded their ELF.</li>
 			<li><strong>The next spawn sees the new files.</strong></li>
 			<li><strong>RAM only.</strong> A cold boot uses the flashed rootfs; reflash after changing the bundle.</li>
-			<li><strong>Size.</strong> The raw pack is about 4.3 MB with the WiFi firmware, so <code>cmds-dev</code> over 115200 serial takes roughly four minutes; prefer <code>net-cmds</code> (about 45 s in QEMU). Reloads carry up to <code>KEXEC_MAX</code> (8 MB).</li>
+			<li><strong>Size.</strong> The raw pack is about 7.3 MB with the WiFi firmware, so <code>cmds-dev</code> over 115200 serial takes roughly ten minutes; prefer <code>net-cmds</code> (about 1-2 minutes). Reloads carry up to <code>KEXEC_MAX</code> (8 MB).</li>
 		</ul>
 	</section>
 

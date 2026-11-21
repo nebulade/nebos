@@ -1,11 +1,9 @@
-/* Elan HID-over-I2C touchpad (HP Chromebook 11 G5 EE / setzer).
+/* Elan and Synaptics HID-over-I2C touchpads.
  *
- * The controller is a DesignWare I2C block in the Braswell LPSS; the
- * touchpad answers at slave address 0x15 with the HID-over-I2C register
- * protocol (16-bit little-endian register addresses).  The device reports
- * absolute finger positions in the Elan 0x5D vendor report; the driver turns
- * successive positions into pointer deltas.
- */
+ * Two backends share this file: the Elan on the Braswell LPSS I2C6 and the
+ * Synaptics 06CB:7F8F on the Sunrise Point-LP LPSS I2C0 (Yoga 720-13IKB).
+ * Both use 16-bit HID-over-I2C register addresses; the report decoders differ
+ * and feed the same touchpad_gesture engine. */
 #ifndef TOUCHPAD_H
 #define TOUCHPAD_H
 

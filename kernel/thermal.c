@@ -87,6 +87,7 @@ static int model_has_dts(unsigned int model)
 	case 0x2E:   /* Nehalem-EX */
 	case 0x2F:   /* Westmere-EX */
 	case 0x4C:   /* Airmont: Braswell / Cherry Trail */
+	case 0x8E:   /* Kaby Lake-U (Yoga 720) */
 		return 1;
 	default:
 		return 0;
@@ -108,6 +109,7 @@ static int model_has_msr_tjmax(unsigned int model)
 	case 0x2C:
 	case 0x2E:
 	case 0x2F:
+	case 0x8E:
 		return 1;
 	default:
 		return 0;

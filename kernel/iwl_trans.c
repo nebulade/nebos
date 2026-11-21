@@ -25,7 +25,7 @@
  * headers. */
 struct iwl_family {
 	const char *fw_path;
-	unsigned char dvm;            /* DVM firmware (6000) vs MVM (7000) */
+	unsigned char dvm;            /* DVM firmware (6000) vs MVM (7000/8000) */
 	unsigned char tlv;            /* TLV .ucode vs the v2 fixed header */
 	unsigned char cmd_q, cmd_fifo, nq;
 	unsigned char wide_hdr;       /* mvm: trans->wide_cmd_header */
@@ -34,20 +34,29 @@ struct iwl_family {
 	unsigned char chain_ext_wa;   /* base_params->scd_chain_ext_wa */
 	unsigned char shadow_reg;     /* base_params->shadow_reg_enable */
 	unsigned char wake_me;        /* tell ME we leave (7000 family) */
+	unsigned char secure8000;     /* 8000: multi-CPU secure section load */
+	unsigned char apmg;           /* APMG clock/power block present */
+	unsigned char nvm_ext;        /* 8000 ext NVM: MAC from MAO/WFMP */
 	unsigned char q[4], q_slots[4]; /* data/mgmt queues to allocate */
 };
 
 static const struct iwl_family fam_7000 = {
 	"firmware/iwlwifi-7265D-29.ucode", 0, 1, IWL_Q_CMD, 7, 31,
-	1, 1, 1, 0, 1, 1,
+	1, 1, 1, 0, 1, 1, 0, 1, 0,
 	{ IWL_Q_AUX, IWL_Q_BSS, 0xff, 0xff }, { 8, 32, 0, 0 },
 };
 
 static const struct iwl_family fam_6000 = {
 	"firmware/iwlwifi-6000-4.ucode", 1, 0, IWL_DVM_Q_CMD, 7, 20,
-	0, 0, 0, 1, 0, 0,
+	0, 0, 0, 1, 0, 0, 0, 1, 0,
 	{ IWL_DVM_Q_VO, IWL_DVM_Q_VI, IWL_DVM_Q_BE, IWL_DVM_Q_BK },
 	{ 16, 4, 32, 4 },
+};
+
+static const struct iwl_family fam_8000 = {
+	"firmware/iwlwifi-8265-36.ucode", 0, 1, IWL_Q_CMD, 7, 31,
+	1, 1, 1, 0, 1, 0, 1, 0, 1,
+	{ IWL_Q_AUX, IWL_Q_BSS, 0xff, 0xff }, { 8, 32, 0, 0 },
 };
 
 /* ---- CSR / HBUS / FH / PRPH registers (iwl-csr.h, iwl-fh.h, iwl-prph.h) */
@@ -133,6 +142,12 @@ static const struct iwl_family fam_6000 = {
 #define LMPM_EXTENDED_ADDR       0x1u
 #define FW_MEM_EXT_START         0x40000u
 #define FW_MEM_EXT_END           0x57fffu
+#define FH_UCODE_LOAD_STATUS     0x1af0u   /* direct CSR */
+#define RELEASE_CPU_RESET        0x300cu   /* PRPH */
+#define RELEASE_CPU_RESET_BIT    (1u << 24)
+#define WFPM_GP2                 0xa030b4u /* PRPH */
+#define SEC_CPU1_CPU2            0xffffccccu
+#define SEC_PAGING               0xaaaabbbbu
 
 #define SCD_BASE                 0xa02c00
 #define SCD_SRAM_BASE_ADDR       (SCD_BASE + 0x0)
@@ -362,6 +377,10 @@ static const char *chip_for(unsigned int devid,
 	switch (devid) {
 	case 0x095a: case 0x095b: return "Intel Wireless 7265";
 	case 0x3165: case 0x3166: return "Intel Wireless 3165";
+	case 0x24fd:
+		*fam = &fam_8000;
+		*sub = IWL_SUB_8265;
+		return "Intel Wireless 8265";
 	}
 	*fam = &fam_6000;
 	switch (devid) {
@@ -528,7 +547,7 @@ int iwl_probe(void)
 				}
 				/* 0x095a/b: only rev-D silicon runs the 7265D
 				 * firmware (Linux: CSR_HW_REV_TYPE_7265D). */
-				if (!fam->dvm &&
+				if (!fam->dvm && !fam->secure8000 &&
 				    S->devid != 0x3165 && S->devid != 0x3166 &&
 				    (S->hw_rev & 0xfff0u) != 0x210u)
 					iwl_log("warning: not a 7265D; the 7265D firmware may fail");
@@ -718,10 +737,12 @@ static int apm_init(void)
 	}
 	if (grab_nic() < 0)
 		return -1;
-	iwl_wr_prph(APMG_CLK_EN_REG, APMG_CLK_DMA_RQT);
-	iwl_udelay(20);
-	prph_set(APMG_PCIDEV_STT_REG, APMG_PCIDEV_L1_ACT_DIS);
-	iwl_wr_prph(APMG_RTC_INT_STT_REG, APMG_RTC_INT_RFKILL);
+	if (S->fam->apmg) {
+		iwl_wr_prph(APMG_CLK_EN_REG, APMG_CLK_DMA_RQT);
+		iwl_udelay(20);
+		prph_set(APMG_PCIDEV_STT_REG, APMG_PCIDEV_L1_ACT_DIS);
+		iwl_wr_prph(APMG_RTC_INT_STT_REG, APMG_RTC_INT_RFKILL);
+	}
 	return 0;
 }
 
@@ -770,11 +791,14 @@ void iwl_stop_device(void)
 		for (c = 0; c < 8; c++)
 			iwl_wr(FH_TCSR_CONFIG(c), 0);
 		rx_stop();
-		iwl_wr_prph(APMG_CLK_EN_REG, APMG_CLK_DMA_RQT);
-		/* Inform ME that we are leaving (7000 family). */
-		if (S->fam->wake_me) {
-			prph_set(APMG_PCIDEV_STT_REG, APMG_PCIDEV_WAKE_ME);
-			iwl_udelay(5000);
+		if (S->fam->apmg) {
+			iwl_wr_prph(APMG_CLK_EN_REG, APMG_CLK_DMA_RQT);
+			/* Inform ME that we are leaving (7000 family). */
+			if (S->fam->wake_me) {
+				prph_set(APMG_PCIDEV_STT_REG,
+					 APMG_PCIDEV_WAKE_ME);
+				iwl_udelay(5000);
+			}
 		}
 	}
 	stop_master();
@@ -934,11 +958,80 @@ static int load_section(unsigned int dst, const unsigned char *p,
 	return 0;
 }
 
+/* 8000-family firmware: the TLV section list is split into CPU1 and CPU2
+ * lists by SEPARATOR_SECTION entries, each loaded section must be
+ * acknowledged in FH_UCODE_LOAD_STATUS, and the CPU reset is released
+ * through RELEASE_CPU_RESET (Linux iwl_pcie_load_given_ucode_8000()). */
+#define SEC_MAX 24
+
+struct fw_sec {
+	unsigned int off, len;
+	const unsigned char *data;
+};
+
+static int load_sections_8000(int img)
+{
+	unsigned int want = img == IWL_IMG_INIT ? TLV_SEC_INIT : TLV_SEC_RT;
+	const unsigned char *d = S->fw_data;
+	unsigned int off = 88, n = 0, i, val, sec_num;
+	struct fw_sec sec[SEC_MAX];
+
+	while (off + 8 <= S->fw_size && n < SEC_MAX) {
+		unsigned int t = le32(d + off), l = le32(d + off + 4);
+		const unsigned char *p = d + off + 8;
+
+		if (t == want && l > 4) {
+			sec[n].off = le32(p);
+			sec[n].len = l - 4;
+			sec[n].data = p + 4;
+			n++;
+		}
+		off += 8 + ((l + 3) & ~3u);
+	}
+	if (!n)
+		return -1;
+
+	iwl_wr_prph(WFPM_GP2, 0x01010101);
+	prph_set(RELEASE_CPU_RESET, RELEASE_CPU_RESET_BIT);
+
+	sec_num = 1;
+	for (i = 0; i < n; i++) {
+		if (sec[i].off == SEC_CPU1_CPU2 || sec[i].off == SEC_PAGING)
+			break;
+		if (load_section(sec[i].off, sec[i].data, sec[i].len) < 0)
+			return -1;
+		val = iwl_rd(FH_UCODE_LOAD_STATUS);
+		iwl_wr(FH_UCODE_LOAD_STATUS, val | sec_num);
+		sec_num = (sec_num << 1) | 1;
+	}
+	iwl_wr(FH_UCODE_LOAD_STATUS, 0xffffu);
+
+	if (i < n && sec[i].off == SEC_CPU1_CPU2) {
+		sec_num = 1;
+		for (i = i + 1; i < n; i++) {
+			if (sec[i].off == SEC_PAGING ||
+			    sec[i].off == SEC_CPU1_CPU2)
+				break;
+			if (load_section(sec[i].off, sec[i].data, sec[i].len) < 0)
+				return -1;
+			val = iwl_rd(FH_UCODE_LOAD_STATUS);
+			iwl_wr(FH_UCODE_LOAD_STATUS,
+			       val | (sec_num << 16));
+			sec_num = (sec_num << 1) | 1;
+		}
+	}
+	iwl_wr(FH_UCODE_LOAD_STATUS, 0xffffffffu);
+	return 0;
+}
+
 static int load_sections(int img)
 {
 	unsigned int want = img == IWL_IMG_INIT ? TLV_SEC_INIT : TLV_SEC_RT;
 	const unsigned char *d = S->fw_data;
 	unsigned int off = 88, nsec = 0;
+
+	if (S->fam->secure8000)
+		return load_sections_8000(img);
 
 	if (!S->fam->tlv) {
 		/* IWLAGN_RTC_INST_LOWER_BOUND / IWLAGN_RTC_DATA_LOWER_BOUND */
@@ -988,8 +1081,10 @@ int iwl_load_fw(int img)
 	/* iwl_pcie_nic_init(): APM, power source VMAIN, NIC config, rings. */
 	if (apm_init() < 0)
 		return -1;
-	iwl_wr_prph(APMG_PS_CTRL_REG,
-		    iwl_rd_prph(APMG_PS_CTRL_REG) & ~APMG_PS_PWR_SRC_MSK);
+	if (S->fam->apmg)
+		iwl_wr_prph(APMG_PS_CTRL_REG,
+			    iwl_rd_prph(APMG_PS_CTRL_REG) &
+			    ~APMG_PS_PWR_SRC_MSK);
 	if (alloc_rings() < 0) {
 		iwl_log("out of memory for rings");
 		return -1;
@@ -1010,7 +1105,8 @@ int iwl_load_fw(int img)
 		return -1;
 	}
 	iwl_wr(CSR_INT, 0xffffffffu);
-	iwl_wr(CSR_RESET, 0);           /* release the CPU */
+	if (!S->fam->secure8000)
+		iwl_wr(CSR_RESET, 0);   /* release the CPU */
 	return 0;
 }
 
@@ -1072,7 +1168,8 @@ void iwl_fw_alive(unsigned int scd_base)
 		iwl_wr(FH_TCSR_CONFIG(c),
 		       FH_TCSR_DMA_ENABLE | FH_TCSR_CREDIT_ENABLE);
 	iwl_wr(FH_TX_CHICKEN_BITS, iwl_rd(FH_TX_CHICKEN_BITS) | 0x2u);
-	prph_clr(APMG_PCIDEV_STT_REG, APMG_PCIDEV_L1_ACT_DIS);
+	if (S->fam->apmg)
+		prph_clr(APMG_PCIDEV_STT_REG, APMG_PCIDEV_L1_ACT_DIS);
 }
 
 /* DQA data/mgmt queue (iwl_trans_pcie_txq_enable() with cfg == NULL: the

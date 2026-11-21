@@ -5,6 +5,8 @@
 
 .include "irqret.inc"
 
+.extern lapic_eoi
+
 .globl kbd_irq_stub
 kbd_irq_stub:
 	pusha
@@ -17,6 +19,7 @@ kbd_irq_stub:
 	movw  $0x28, %ax
 	movw  %ax, %gs
 	call  kbd_irq
+	call  lapic_eoi
 	IRQ_RETURN_DS 36
 	popa
 	iret
@@ -31,6 +34,7 @@ mouse_irq_stub:
 	movw  $0x28, %ax
 	movw  %ax, %gs
 	call  mouse_irq
+	call  lapic_eoi
 	IRQ_RETURN_DS 36
 	popa
 	iret
@@ -45,18 +49,27 @@ fdc_irq_stub:
 	movw  $0x28, %ax
 	movw  %ax, %gs
 	call  fdc_irq
+	call  lapic_eoi
 	IRQ_RETURN_DS 36
 	popa
 	iret
 
-/* Default IRQ handler: send EOI and return.  Catches spurious and
+/* Default IRQ handler: send both EOIs and return.  Catches spurious and
    unexpected hardware interrupts that would otherwise triple-fault. */
 .globl default_irq_stub
 default_irq_stub:
-	pushl %eax
+	pusha
+	movw  $0x10, %ax
+	movw  %ax, %ds
+	movw  %ax, %es
+	movw  %ax, %fs
+	movw  $0x28, %ax
+	movw  %ax, %gs
+	call  lapic_eoi
 	movb  $0x20, %al
 	outb  %al, $0x20
-	popl  %eax
+	IRQ_RETURN_DS 36
+	popa
 	iret
 
 /* CPU exception stubs (vectors 0-31).  The handler never returns; it gets a

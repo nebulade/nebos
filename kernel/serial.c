@@ -8,10 +8,28 @@
 
 static int serial_dead;   /* COM1 stopped answering (no UART present) */
 
+/* An absent 16550 sits on a floating bus that returns 0xFF from every
+ * register.  A real one cannot: LSR bit 7 is reserved-zero and a 16550's IIR
+ * is 0x01/0xC1, never 0xFF.  Detect it before programming the port and before
+ * the PIT starts polling it. */
+static int serial_absent(unsigned int port)
+{
+	return port_inb(port + 5) == 0xFF && port_inb(port + 2) == 0xFF;
+}
+
 void serial_init(unsigned int port)
 {
-	if (port == SERIAL_COM1)
+	if (port == SERIAL_COM1) {
 		serial_dead = 0;
+		if (serial_absent(port)) {
+			/* Keep the boot console and netlog mirrors working (they
+			 * are fed by serial_putc before the dead check), but
+			 * never touch the floating port again. */
+			serial_dead = 1;
+			bootcon_puts("com1: absent\n");
+			return;
+		}
+	}
 	port_outb(port + 1, 0x00);
 	port_outb(port + 3, 0x80);
 	port_outb(port + 0, 0x01); /* divisor low = 1  -> 115200 baud */
@@ -94,13 +112,26 @@ int serial_has_data(unsigned int port)
 
 void serial_poll(void)
 {
-	unsigned char c;
+	unsigned char c, lsr;
 	unsigned int guard = 0;
 
-	/* Bounded drain: a floating LSR (0xFF) has DR set forever. */
-	while (((port_inb(SERIAL_COM1 + 5) & 0x01) != 0) && guard++ < 256) {
+	if (serial_dead)
+		return;
+
+	/* Read the status before the data.  On a serial-less machine (the
+	 * floating bus returns 0xFF) the old drain loop did 256 LSR + 256 data
+	 * reads on every PIT tick.  Over eSPI those cost more than the 1 ms
+	 * tick itself and starved the boot after [process]; mark the port dead
+	 * instead.  A real UART is only polled while DR is set. */
+	lsr = (unsigned char)port_inb(SERIAL_COM1 + 5);
+	if (lsr == 0xFF) {
+		serial_dead = 1;
+		return;
+	}
+	while ((lsr & 0x01) != 0 && guard++ < 256) {
 		c = (unsigned char)port_inb(SERIAL_COM1);
 		serial_ring_push(c);
+		lsr = (unsigned char)port_inb(SERIAL_COM1 + 5);
 	}
 }
 

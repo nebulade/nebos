@@ -1,9 +1,9 @@
 /* Shared AC/battery snapshot for the board embedded controllers.
  *
- * Two backends fill this: the ThinkPad H8 EC (tpec.c) and the Chrome OS EC
- * (cros_ec.c).  sys_info.c copies it into struct sys_powerinfo for
- * SYS_POWER_INFO, so the WM top bar and the powerinfo command do not need to
- * know which laptop they are running on.
+ * Three backends fill this: the ThinkPad H8 EC (tpec.c), the IdeaPad/Yoga
+ * ACPI EC (ideapad.c) and the Chrome OS EC (cros_ec.c).  sys_info.c copies
+ * it into struct sys_powerinfo for SYS_POWER_INFO, so the WM top bar and the
+ * powerinfo command do not need to know which laptop they are running on.
  */
 #ifndef POWER_SRC_H
 #define POWER_SRC_H
@@ -48,7 +48,8 @@ struct power_info {
 	struct power_battery battery[POWER_BATT_MAX];
 };
 
-/* Fill out from the first available backend (ThinkPad EC, then Chrome EC).
+/* Fill out from the first available backend (ThinkPad EC, IdeaPad EC, then
+ * Chrome EC).
  * detail also reads design data and the manufacturer/model/serial strings;
  * the periodic WM query passes 0. */
 void power_source_read(struct power_info *out, int detail);

@@ -111,7 +111,7 @@ $(B)/$(QJS_DIR)/%.o: $(QJS_DIR)/%.c
 KERNEL_LINK_ORDER = vesa_stage entry kernel timer switch sched process init mm \
 	kmalloc paging elf tss syscall sys_wm syscall_stub screen io tty rtc \
 	terminal wm reboot poweroff disk fat serial serial_ring_buf serial_loop \
-	vga blit cpu thermal it87 tpec ec cros_ec power_src power vga_copy \
+	vga blit cpu thermal it87 tpec ec cros_ec ideapad power_src power vga_copy \
 	gfxbench gpu backlight ati cirrus intel nvidia nv50 radeon mtrr \
 	font_8x8 font_8x16 fbtext gfx display cursor mouse i2c touchpad \
 	touchpad_gesture uhci ohci ehci xhci asix rndis iwl_trans iwl_mvm \
@@ -130,7 +130,7 @@ KERNEL_OBJS = $(foreach n,$(KERNEL_LINK_ORDER),$(call kobj,$(n)))
 KERNEL_OS = terminal disk fat nvidia nv50 uhci ohci ehci xhci asix rndis \
 	iwl_trans iwl_mvm iwl_dvm wifi_fw rtl8821au wifi ccmp usb lsusb lspci \
 	peek ne2000 r8168 blkdev fatdetect fatformat format install usbmsc dbg vfs \
-	wm sys_wm
+	wm sys_wm ideapad i2c touchpad
 $(addprefix $(B)/kernel/,$(addsuffix .o,$(KERNEL_OS))): OPT = -Os
 $(B)/kernel/e1000e.o: OPT = -Oz
 # The ACPI table/S5 parser and the poweroff path are cold boot/shutdown code
@@ -904,16 +904,18 @@ PACK_BROWSER_FILES = bin/browser.app=browser.elf
 # pack deliberately omits it (no room on a 1.44 MB disk).
 PACK_INSTALL_FILES = install/kernel.bin=kernel.bin
 
-# WiFi firmware (kernel/iwl_trans.c): the Intel 7265D/3165 (Chromebook, MVM)
-# and the 6200/6300 (ThinkPad X201, DVM).  Taken from the host's
-# linux-firmware (`.zst` or plain); WIFI_FW_7265D / WIFI_FW_6000 override the
-# search.  A machine without one still builds: the pack then has no
-# firmware/ entry for that card and `wifi` reports it missing.
+# WiFi firmware (kernel/iwl_trans.c): the Intel 7265D/3165 (Chromebook, MVM),
+# the 8265 (Yoga 720, 8000 MVM) and the 6200/6300 (ThinkPad X201, DVM).
+# Taken from the host's linux-firmware (`.zst` or plain); WIFI_FW_7265D /
+# WIFI_FW_8265 / WIFI_FW_6000 override the search.  A machine without one
+# still builds: the pack then has no firmware/ entry for that card and
+# `wifi` reports it missing.
 fw_search = $(firstword $(wildcard \
 	/usr/lib/firmware/intel/iwlwifi/$(1).zst /usr/lib/firmware/$(1).zst \
 	/usr/lib/firmware/intel/iwlwifi/$(1) /usr/lib/firmware/$(1) \
 	/lib/firmware/$(1)))
 WIFI_FW_7265D ?= $(call fw_search,iwlwifi-7265D-29.ucode)
+WIFI_FW_8265 ?= $(call fw_search,iwlwifi-8265-36.ucode)
 WIFI_FW_6000 ?= $(call fw_search,iwlwifi-6000-4.ucode)
 WIFI_FW_FILE =
 PACK_FW_FILES =
@@ -931,6 +933,7 @@ $$(info note: $(1) not found; building the pack without it)
 endif
 endef
 $(eval $(call wifi_fw_rule,iwlwifi-7265D-29.ucode,$(WIFI_FW_7265D)))
+$(eval $(call wifi_fw_rule,iwlwifi-8265-36.ucode,$(WIFI_FW_8265)))
 $(eval $(call wifi_fw_rule,iwlwifi-6000-4.ucode,$(WIFI_FW_6000)))
 
 # Realtek RTL8821AU USB sticks (kernel/rtl8821au.c): the rtw88 8051 firmware

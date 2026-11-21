@@ -433,11 +433,16 @@
 		<p>
 			The boot trace lines written along the way (<code>boot_trace</code>,
 			<code>boot_val</code>) go to the framebuffer console and COM1, so a
-			machine without serial still shows where a boot stopped. The
-			console uses the same 8×16 face and top-left origin as the loader
-			text and the ring-3 terminal, and scrolls the framebuffer when the
-			screen is full instead of wrapping. The WM disables it when it
-			attaches; <code>bootlog</code> prints the saved text.
+			machine without serial still shows where a boot stopped. The boot
+			console also prints <code>com1: absent</code> when
+			<code>serial_init()</code> finds no UART, brackets the timer bring-up
+			with <code>timer: pic|idt|lapic|pit|sti</code> and the first
+			<code>tick</code>, and labels each AP as <code>smp: ap N</code>. The
+			console uses the same
+			8×16 face and top-left origin as the loader text and the ring-3
+			terminal, and scrolls the framebuffer when the screen is full instead
+			of wrapping. The WM disables it when it attaches; <code>bootlog</code>
+			prints the saved text.
 		</p>
 	</section>
 
@@ -445,7 +450,7 @@
 		<h2>Failure modes to know</h2>
 		<ul>
 			<li><strong>No VBE mode.</strong> The legacy stage cannot produce a framebuffer; the kernel may start headless or the boot stops in the stage.</li>
-			<li><strong>Pack larger than the cap.</strong> The compressed pack is capped at 4 MB: <code>PACK_MAX</code> in <span class="file">vesa_stage.S</span>, <code>CMDS_GZ_MAX</code> in the Makefile and the embedded-pack check in <span class="file">boot/efi/main.c</span> must agree. Hot reloads stage kernel + pack, or a raw runtime pack, in at most <code>KEXEC_MAX</code> (8 MB, <span class="file">kexec.h</span>), matching the 8 MB ramfs cap. The full pack is about 2.0 MB today, and inflating it adds roughly half a second to the boot.</li>
+			<li><strong>Pack larger than the cap.</strong> The compressed pack is capped at 4 MB: <code>PACK_MAX</code> in <span class="file">vesa_stage.S</span>, <code>CMDS_GZ_MAX</code> in the Makefile and the embedded-pack check in <span class="file">boot/efi/main.c</span> must agree. Hot reloads stage kernel + pack, or a raw runtime pack, in at most <code>KEXEC_MAX</code> (8 MB, <span class="file">kexec.h</span>), matching the 8 MB ramfs cap. The full pack is about 3.2 MB today (7265D + 8265 firmware), inflating to about 7.3 MB and adding roughly a second to the boot.</li>
 			<li><strong>PIT not ticking.</strong> <code>kernel_main</code> prints <code>*** PIT NOT TICKING ***</code> and halts; no process scheduling is possible.</li>
 			<li><strong>UEFI Secure Boot.</strong> The unsigned <code>BOOTX64.EFI</code> is rejected before any NebOS code runs.</li>
 			<li><strong>Stale boot info.</strong> The checksum makes an invalid <code>0x500</code> block read as absent rather than as a bogus pack or RSDP.</li>

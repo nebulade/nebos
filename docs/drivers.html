@@ -55,7 +55,7 @@
 			<li><a href="#pci">PCI &amp; discovery</a></li>
 			<li><a href="#storage">Storage</a></li>
 			<li><a href="#usb">USB stack</a></li>
-			<li><a href="#wifi">WiFi (Intel 7265D/3165, 6200/6300, RTL8821AU)</a></li>
+			<li><a href="#wifi">WiFi (Intel 7265D/3165/8265, 6200/6300, RTL8821AU)</a></li>
 			<li><a href="#hid">Input</a></li>
 			<li><a href="#serial">Serial</a></li>
 			<li><a href="#sensors">Sensors &amp; power</a></li>
@@ -85,14 +85,14 @@
 					<tr><td>eMMC</td><td><span class="file">sdhci.c</span></td><td>Intel Braswell SDHCI, PCI <code>00:10.0</code> (<code>8086:2294</code>)</td><td>Polled PIO, 1-bit/25 MHz; no DMA/IRQ</td></tr>
 					<tr><td>USB</td><td><span class="file">usb.c</span> + <span class="file">uhci.c</span> <span class="file">ohci.c</span> <span class="file">ehci.c</span> <span class="file">xhci.c</span></td><td>PCI I/O ports or MMIO</td><td>Polled; hotplug watcher in the WM loop</td></tr>
 					<tr><td>Network</td><td><span class="file">e1000e.c</span> <span class="file">r8168.c</span> <span class="file">ne2000.c</span> <span class="file">asix.c</span> <span class="file">rndis.c</span></td><td>PCI or USB</td><td>Polled, one active receiver; <code>r8168</code> covers the RTL8111E/8168 family (970A-DS3P) as well as the AT3IONT-I's RTL8112L.</td></tr>
-					<tr><td>WiFi</td><td><span class="file">iwl_trans.c</span> <span class="file">iwl_mvm.c</span> <span class="file">iwl_dvm.c</span> <span class="file">wifi.c</span></td><td>PCIe, Intel 7265D/3165 (<code>8086:095a/095b/3165/3166</code>) and 6200/6300 (<code>8086:4239/422c</code>, <code>4238/422b</code>)</td><td>Polled RX ring; firmware from <code>/ramfs/firmware</code>, loaded on first use</td></tr>
+					<tr><td>WiFi</td><td><span class="file">iwl_trans.c</span> <span class="file">iwl_mvm.c</span> <span class="file">iwl_dvm.c</span> <span class="file">wifi.c</span></td><td>PCIe, Intel 7265D/3165 (<code>8086:095a/095b/3165/3166</code>), 8265 (<code>8086:24fd</code>) and 6200/6300 (<code>8086:4239/422c</code>, <code>4238/422b</code>)</td><td>Polled RX ring; firmware from <code>/ramfs/firmware</code>, loaded on first use</td></tr>
 					<tr><td>USB WiFi</td><td><span class="file">rtl8821au.c</span> <span class="file">wifi.c</span></td><td>USB 2.0 high speed, Realtek RTL8821AU/8811AU (TP-Link Archer T2U Nano <code>2357:011f</code> and the other Linux <code>rtw88_8821au</code> IDs)</td><td>Vendor control requests for registers, one bulk-IN/one bulk-OUT endpoint; firmware + register tables from <code>/ramfs/firmware</code></td></tr>
-					<tr><td>Panel backlight</td><td><span class="file">backlight.c</span></td><td>Intel Braswell/Cherryview graphics MMIO, PCI <code>00:02.0</code> (<code>8086:22b0/22b1</code>)</td><td>Polled register writes; F6/F7 and <code>E0 14</code>/<code>E0 15</code> step 10%; <code>SYS_BACKLIGHT</code> drives the control-panel slider</td></tr>
+					<tr><td>Panel backlight</td><td><span class="file">backlight.c</span></td><td>Intel graphics MMIO: Braswell/Cherryview display engine (<code>8086:22b0/22b1</code>, <code>0x1E1250</code>/<code>0x1E1254</code>) and Kaby Lake Sunrise Point-LP PCH PWM (<code>8086:5916/591e/5926</code>, <code>0xC8250</code>/<code>0xC8254</code>)</td><td>Polled register writes; F6/F7 and <code>E0 14</code>/<code>E0 15</code> step 10%; <code>SYS_BACKLIGHT</code> drives the control-panel slider</td></tr>
 					<tr><td>PS/2</td><td><span class="file">mouse.c</span>, <span class="file">io.c</span></td><td>i8042</td><td>IRQ 1 keyboard, IRQ 12 mouse; polling fallback</td></tr>
-					<tr><td>Touchpad</td><td><span class="file">i2c.c</span>, <span class="file">touchpad.c</span>, <span class="file">touchpad_gesture.c</span></td><td>LPSS DesignWare I2C, slave <code>0x15</code></td><td>Polled input register every 25 ms; software tap and two-finger scroll gestures; no GPIO interrupt driver</td></tr>
-					<tr><td>Serial</td><td><span class="file">serial.c</span></td><td>16550 UART, COM1</td><td>IRQ 4 ring buffer + polled transmitter</td></tr>
+					<tr><td>Touchpad</td><td><span class="file">i2c.c</span>, <span class="file">touchpad.c</span>, <span class="file">touchpad_gesture.c</span></td><td>LPSS DesignWare I2C; Elan <code>0x15</code>, Synaptics <code>0x2C</code></td><td>Polled input register every 25 ms; software tap and two-finger scroll gestures; no GPIO interrupt driver</td></tr>
+					<tr><td>Serial</td><td><span class="file">serial.c</span></td><td>16550 UART, COM1</td><td>COM1 presence probe; PIT-polled receive ring, polled transmitter</td></tr>
 					<tr><td>Thermal</td><td><span class="file">thermal.c</span></td><td>Intel DTS MSR</td><td>Sampled once a second from the scheduler tick</td></tr>
-					<tr><td>Board sensors / EC</td><td><span class="file">it87.c</span>, <span class="file">tpec.c</span>, <span class="file">ec.c</span>, <span class="file">cros_ec.c</span></td><td>Super I/O, ThinkPad H8 EC, Chrome OS EC (temps, fans, battery, AC, switches)</td><td>Polled; EC battery-index/FIFO/page-selector writes only</td></tr>
+					<tr><td>Board sensors / EC</td><td><span class="file">it87.c</span>, <span class="file">tpec.c</span>, <span class="file">ec.c</span>, <span class="file">cros_ec.c</span>, <span class="file">ideapad.c</span></td><td>Super I/O, ThinkPad H8 EC, Chrome OS EC, IdeaPad EC (temps, fans, battery, AC, switches)</td><td>Polled; EC battery-index/FIFO/page-selector writes only</td></tr>
 					<tr><td>Wall clock</td><td><span class="file">rtc.c</span></td><td>CMOS RTC ports <code>0x70/0x71</code></td><td>Read/write under the BKL; update-cycle retries and a 1970–2069 two-digit year window</td></tr>
 				</tbody>
 			</table>
@@ -405,10 +405,11 @@
 	</section>
 
 	<section id="wifi">
-		<h2>WiFi (Intel 7265D/3165, 6200/6300, RTL8821AU)</h2>
+		<h2>WiFi (Intel 7265D/3165/8265, 6200/6300, RTL8821AU)</h2>
 		<p>
-			Two Intel generations share one PCIe transport. The HP Chromebook's
-			Wireless-AC 7265 rev D or 3165 runs the newer <em>MVM</em> firmware
+			Three Intel generations share one PCIe transport. The HP
+			Chromebook's Wireless-AC 7265 rev D or 3165 and the Yoga 720's
+			8265 run the newer <em>MVM</em> firmware
 			(<span class="file">iwl_mvm.c</span>); the ThinkPad X201's Centrino
 			Advanced-N 6200 (or Ultimate-N 6300) runs the older <em>DVM</em>
 			firmware (<span class="file">iwl_dvm.c</span>).
@@ -439,7 +440,7 @@
 				<text class="svg-sub" x="60" y="152">auth/assoc · 802.11 ↔ Ethernet (LLC/SNAP, CCMP header) · EAPOL queue · SYS_WIFI</text>
 
 				<rect class="svg-box" x="40" y="182" width="840" height="44" rx="9"/>
-				<text class="svg-text" x="60" y="209">iwl_mvm.c (7265D) · iwl_dvm.c (6200/6300) · rtl8821au.c (USB) — via wifi_fw.c</text>
+				<text class="svg-text" x="60" y="209">iwl_mvm.c (7265D/8265) · iwl_dvm.c (6200/6300) · rtl8821au.c (USB) — via wifi_fw.c</text>
 
 				<rect class="svg-box green" x="40" y="246" width="840" height="44" rx="9"/>
 				<text class="svg-text" x="60" y="273">iwl_trans.c (PCIe rings, firmware DMA) · usb.c bulk + vendor control (RTL8821AU)</text>
@@ -465,6 +466,7 @@
 		<ul>
 			<li><strong>Transport.</strong> <span class="file">iwl_trans.c</span> follows Linux iwlwifi for the 7000 family: APM init, one legacy RX queue of 256 × 4 KB RBDs, gen1 128-byte TFDs, byte-count tables in dwords, and the FH service channel loading firmware sections through a 128 KB bounce buffer. The NIC is kept awake (MAC access request held) and interrupts stay masked; PCI INTx is disabled. Host commands use the wide 8-byte header (legacy commands go out as group 1).</li>
 			<li><strong>Firmware.</strong> <code>iwlwifi-7265D-29.ucode</code> ships in the command pack as <code>firmware/iwlwifi-7265D-29.ucode</code> (1,036,312 bytes). It is a single-CPU image with LMAC scan, DQA queues and the old station API. <span class="file">iwl_mvm.c</span> runs the INIT image (NVM read for the MAC address, calibration, PHY-DB collection), then the runtime image (PHY-DB replay, DQA, aux station, PHY context, CAM power, MCC <code>ZZ</code>, station MAC context).</li>
+			<li><strong>8000 firmware (8265).</strong> <code>iwlwifi-8265-36.ucode</code> (API 36, ~2.4 MB) is the Yoga's image. Its TLV section list is split into CPU1 and CPU2 lists by separator entries; every loaded section is acknowledged in <code>FH_UCODE_LOAD_STATUS</code> and the CPU reset is released through <code>RELEASE_CPU_RESET</code>/<code>WFPM_GP2</code> (<code>load_sections_8000</code> in <span class="file">iwl_trans.c</span>). The APMG clock block is skipped (<code>apmg_not_supported</code>), and the MAC comes from the extended NVM's <code>MAC_OVERRIDE</code> section 11 (word 1), falling back to the WFMP <code>0xA03080</code>/<code>0xA03084</code> registers. This path is not yet hardware-validated.</li>
 			<li><strong>Queues.</strong> Command queue 0 (FIFO 7), aux queue 1 (scan probes), BSS queue 4 for the AP station (management and data, BE FIFO).</li>
 			<li><strong>Station.</strong> <span class="file">wifi.c</span> builds open-system authentication and the association request itself, without WMM or HT IEs, so data frames are plain non-QoS 802.11 + LLC/SNAP. Management frames go at 1 Mb/s CCK (6 Mb/s on 5 GHz), data at a fixed 12 Mb/s OFDM (no rate scaling table yet).</li>
 			<li><strong>Security.</strong> WPA2-PSK with CCMP only. The 4-way and group handshakes run in ring 3 (<span class="file">wpa.c</span>); the kernel queues EAPOL frames and installs the TK/GTK with <code>ADD_STA_KEY</code>. TX uses the firmware's CCMP engine with the key embedded in <code>TX_CMD</code>; the host builds the 8-byte CCMP header and its packet number. On the tested 7265D-29 the firmware does not use the installed keys for RX and reports <code>SEC_ENC_ERR</code>, so RX CCMP is decrypted in software by <span class="file">ccmp.c</span> (AES-CCM, RFC 3610) with the same TK/GTK. There is no software replay window yet.</li>
@@ -474,8 +476,11 @@
 		<h3>6200/6300: the DVM firmware</h3>
 		<p>
 			The transport differences live in one per-family descriptor
-			(<code>fam_7000</code>/<code>fam_6000</code> in
-			<span class="file">iwl_trans.c</span>):
+			(<code>fam_7000</code>/<code>fam_8000</code>/<code>fam_6000</code> in
+			<span class="file">iwl_trans.c</span>). The 8265 reuses the 7000
+			layout (31 queues, wide headers, dword byte counts) with the 8000
+			section loader above; the MVM command flow is the same as the
+			7265D's.
 		</p>
 		<div class="table-wrap">
 			<table>
@@ -560,29 +565,47 @@
 
 		<h3>I2C touchpad</h3>
 		<p>
-			The HP Chromebook 11 G5 EE has no PS/2 port: its Elan touchpad is a
-			HID-over-I2C device on LPSS I2C6. The LPSS I2C functions are hidden
-			from PCI in ACPI mode, so <span class="file">touchpad.c</span> scans
-			the two firmware BAR windows for a DesignWare component (only on an
-			Airmont CPU, family 6 model <code>0x4C</code>: elsewhere the scan
-			would reset-cycle 32 fixed MMIO windows for ~64 ms of boot) and
-			<span class="file">i2c.c</span> drives that controller in fast mode,
-			polled and without interrupts.
+			Two HID-over-I2C touchpads are supported. The HP Chromebook
+			11 G5 EE has no PS/2 port: its Elan touchpad is on LPSS I2C6 at
+			slave <code>0x15</code>. The Lenovo Yoga 720-13IKB has a Synaptics
+			<code>06CB:7F8F</code> Windows-Precision touchpad on Sunrise
+			Point-LP LPSS I2C0, PCI <code>00:15.0</code>, at slave
+			<code>0x2C</code>. The Braswell LPSS I2C functions are hidden from
+			PCI in ACPI mode, so on Airmont <span class="file">touchpad.c</span>
+			scans the two firmware BAR windows for a DesignWare component;
+			on Skylake/Kaby Lake it finds the PCI <code>00:15.0/1/2</code>
+			functions, enables their memory decode and puts them in D0
+			first (the firmware leaves the command register at 0, which
+			Linux logs as <em>enabling device (0000 -&gt; 0002)</em>),
+			maps their BARs. <span class="file">i2c.c</span> drives either
+			controller in fast mode, polled and without interrupts.
 		</p>
 		<ul>
-			<li><strong>Probe.</strong> Slave address <code>0x15</code>: reset
+			<li><strong>Probe.</strong> Elan at <code>0x15</code>: reset
 			(<code>0x0100</code>), consume the 2-byte acknowledgement, read the
 			HID descriptor, select absolute mode (<code>0x0300 = 1</code>) and
-			wake the device (<code>0x0800</code>). Resetting last leaves it
-			silent until the next power cycle.</li>
+			wake the device (<code>0x0800</code>). Synaptics at <code>0x2C</code>:
+			check the address, read the HID descriptor, then power on
+			(<code>0x0800</code>), reset (<code>0x0100</code>) and wait for
+			the zero-length reset-complete input report, as Linux i2c-hid
+			does; then use the Windows-Precision report 3. The descriptor's
+			vendor/product (<code>0x06CB:0x7F8F</code>) filters out the Wacom
+			touchscreen on I2C1. The Elan native max-X/Y commands
+			(<code>0x0106</code>/<code>0x0107</code>) give the corner zone a
+			physical coordinate frame; the Synaptics frame is 1219 x 799.
+			<code>touchpad probe</code> reruns the probe and prints the LPSS
+			PCI id/BAR/command, component type and private registers when it
+			fails.</li>
 			<li><strong>Reports.</strong> The Elan vendor report <code>0x5D</code>
 			carries a finger bitmask and five packed bytes per active finger
-			(X/Y high bits, X low, Y low, size, pressure). The decoder feeds the
-			device-independent <span class="file">touchpad_gesture.c</span>
-			engine; a future PS/2 or USB touchpad backend only has to produce
-			the same two-contact frame. The native max-X/Y commands
-			(<code>0x0106</code>/<code>0x0107</code>) give the corner zone a
-			physical coordinate frame.</li>
+			(X/Y high bits, X low, Y low, size, pressure). Synaptics report 3
+			carries five 5-byte finger records (tip/confidence, contact id,
+			16-bit X/Y), then scan time, contact count and the clickpad bit.
+			Both decoders feed the device-independent
+			<span class="file">touchpad_gesture.c</span> engine; another
+			touchpad backend only has to produce the same two-contact frame.
+			The Synaptics Y axis is inverted by default to match the Elan's
+			upward frame; <code>touchpad invert on|off</code> selects it.</li>
 			<li><strong>Tap gestures.</strong> A short stationary contact is
 			turned into a synthetic button press: two fingers is a right click,
 			one finger starting in the bottom-right zone (right 25% x bottom
@@ -611,9 +634,11 @@
 			<li><strong>Discovery and tuning.</strong> <code>touchpad</code>
 			prints the probe result, max coordinates, last report and synthesized
 			click counters, and takes <code>rightclick off|tap|corner|both</code>,
-			<code>tapclick on|off</code> or
-			<code>scroll on|off|natural|traditional</code>; <code>mouseinfo</code>
-			lists the Elan vendor/product ID next to the PS/2 and USB backends.</li>
+			<code>tapclick on|off</code>,
+			<code>scroll on|off|natural|traditional</code> or
+			<code>invert on|off</code>; <code>mouseinfo</code>
+			lists the Elan/Synaptics vendor/product ID next to the PS/2 and USB
+			backends.</li>
 		</ul>
 	</section>
 
@@ -621,37 +646,47 @@
 		<h2>Serial</h2>
 		<p>
 			<span class="file">serial.c</span> drives the 16550 at COM1, 115200
-			8N1, with an IRQ-driven receive ring buffer. It is used for the boot
-			trace, the netlog mirror source, the <code>dbg</code> monitor and the
-			<code>KXE2</code> kexec receiver.
+			8N1, with a receive ring drained from the PIT stub. It is used for the
+			boot trace, the netlog mirror source, the <code>dbg</code> monitor and
+			the <code>KXE2</code> kexec receiver.
 		</p>
 		<p>
 			The transmitter is polled, so a machine without a serial port still
-			boots normally. <code>serial_puthex</code> and
-			<code>serial_putdec</code> are the structured dump helpers used by
-			drivers.
+			boots normally. <code>serial_init()</code> probes COM1 first: a missing
+			UART leaves LSR and IIR at <code>0xFF</code> (a real 16550 has LSR bit
+			7 zero and a <code>0x01</code>/<code>0xC1</code> IIR), so the port is
+			marked dead and printed as <code>com1: absent</code>. A floating LSR is
+			also refused by <code>serial_poll()</code>, which only drains while DR
+			is set. This matters on a serial-less eSPI laptop (the Yoga 720-13IKB
+			has only an MMIO LPSS UART): the old 256×2 I/O drain ran on every PIT
+			tick and froze the boot after <code>[process]</code>. The boot console
+			and netlog mirrors are still fed before the dead check.
+			<code>serial_puthex</code> and <code>serial_putdec</code> are the
+			structured dump helpers used by drivers.
 		</p>
 	</section>
 
 	<section id="sensors">
 		<h2>Sensors, power &amp; thermals</h2>
 		<ul>
-			<li><strong>DTS / AMD Tctl.</strong> <span class="file">thermal.c</span> reads <code>IA32_THERM_STATUS</code> on an allowlist of Core/Core 2, Nehalem/Westmere, Bonnell and Airmont/Braswell models. TjMax comes from <code>IA32_TEMPERATURE_TARGET</code> on Nehalem/Westmere; Airmont uses coretemp's 90 °C table (the kernel does not read the MSR before the IDT exists), and Bonnell uses the table. AMD family 15h models below <code>0x60</code> (Bulldozer/Piledriver) read <code>D18F3xA4</code> at PCI <code>0:18.3</code>; the package value is sampled from the kworker under the BKL and copied to every CPU.</li>
+			<li><strong>DTS / AMD Tctl.</strong> <span class="file">thermal.c</span> reads <code>IA32_THERM_STATUS</code> on an allowlist of Core/Core 2, Nehalem/Westmere, Bonnell, Airmont/Braswell and Kaby Lake-U (<code>0x8E</code>, the Yoga) models. TjMax comes from <code>IA32_TEMPERATURE_TARGET</code> on Nehalem/Westmere and Kaby Lake; Airmont uses coretemp's 90 °C table (the kernel does not read the MSR before the IDT exists), and Bonnell uses the table. The Yoga's Linux <code>x86_pkg_temp</code> reads 61-71 °C; the PCH <code>pch_skylake</code> (49-52 °C) and the INT3403 <code>SEN1</code>/<code>SEN2</code>/<code>B0D4</code> sensors are not read because the DPTF tables are not parsed. AMD family 15h models below <code>0x60</code> (Bulldozer/Piledriver) read <code>D18F3xA4</code> at PCI <code>0:18.3</code>; the package value is sampled from the kworker under the BKL and copied to every CPU.</li>
 			<li><strong>IT87xx.</strong> <span class="file">it87.c</span> reads the Super I/O temperatures and fan tachometers on the ASUS AT3IONT-I and the Gigabyte 970A-DS3P (IT8728F). Nothing is written to fan control.</li>
-			<li><strong>ThinkPad EC.</strong> <span class="file">tpec.c</span> is gated on an SMBIOS Lenovo/IBM match and reads temperatures and fan mode through the shared ACPI EC protocol in <span class="file">ec.c</span> (ports <code>0x62/0x66</code>, command <code>0x80</code> read / <code>0x81</code> write, OBF/IBF waits, stale-byte drain, bounded polls). Battery/AC state comes from <code>0x38/0x39</code> (present, charging, discharging), <code>0x46</code> bit 4 (AC online), and the page-selected 16-byte window at <code>0xA0..0xAF</code>; <code>0x81</code> selects the battery and page (0 dynamic, 1 mode, 2 design, 5 manufacturer, 6 model). That page selector is the only EC write, and it is restored when it changed.</li>
+			<li><strong>ThinkPad EC.</strong> <span class="file">tpec.c</span> is gated on an SMBIOS Lenovo/IBM vendor and a <code>ThinkPad</code> product or version string; IdeaPads/Yogas share the vendor but have a different ACPI EC register map, so the ThinkPad probe leaves them alone (the IdeaPad backend below handles theirs). It reads temperatures and fan mode through the shared ACPI EC protocol in <span class="file">ec.c</span> (ports <code>0x62/0x66</code>, command <code>0x80</code> read / <code>0x81</code> write, OBF/IBF waits, stale-byte drain, bounded polls). Battery/AC state comes from <code>0x38/0x39</code> (present, charging, discharging), <code>0x46</code> bit 4 (AC online), and the page-selected 16-byte window at <code>0xA0..0xAF</code>; <code>0x81</code> selects the battery and page (0 dynamic, 1 mode, 2 design, 5 manufacturer, 6 model). That page selector is the only EC write, and it is restored when it changed.</li>
 			<li><strong>Chrome EC.</strong> <span class="file">cros_ec.c</span> probes the Chrome OS EC, gated on the ACPI memory version, the <code>'E','C'</code> memmap id and the device feature bits; it skips the probe when the ThinkPad EC is present. Its ACPI window <code>0x20..0xFF</code> mirrors memmap <code>0x00..0xDF</code>: temperature sensors <code>0x00..0x0f</code>/<code>0x18..0x1f</code> (raw − 73 °C), fans <code>0x10..0x17</code> (<code>0xffff</code> absent), switches <code>0x30</code> (lid/power button), and the battery block <code>0x40..0x7f</code> (AC/present/charging flags at <code>0x4c</code>, voltage/rate/remaining/design/last-full/cycle count, and the 8-byte strings). <code>EC_ACPI_MEM_BATTERY_INDEX</code> <code>0x12</code> selects the battery and waits for <code>BATT_INDEX</code> <code>0x4e</code>; <code>EC_ACPI_MEM_STRINGS_FIFO</code> <code>0x16</code> returns longer strings when supported. The Cyan full-charge workaround is applied, and the units are mAh/mA. <span class="file">power_src.c</span> picks the ThinkPad backend first, then the Chrome EC; <code>SYS_CROS_EC_SENSORS</code> (107) exposes the EC temperature/fan/switch snapshot.</li>
+			<li><strong>IdeaPad/Yoga EC.</strong> <span class="file">ideapad.c</span> reads <code>BAT1</code> and <code>ACAD</code> without an ACPI interpreter. The DSDT's <code>BAT1</code> methods take their fields from the PCH EC memory window at <code>0xFF000800</code> (a <code>SystemMemory</code> OperationRegion, not the <code>0x62/0x66</code> EC): <code>BST0</code> <code>0xC1</code>, <code>BRC0</code> <code>0xC2</code>, <code>BPV0</code> <code>0xC6</code>, <code>BDV0</code> <code>0xC8</code>, <code>BDC0</code> <code>0xCA</code>, <code>BFC0</code> <code>0xCC</code>, <code>CYC0</code> <code>0xCF</code>, <code>BAC0</code> <code>0xD2</code>, <code>BFCB</code> <code>0xED</code>, <code>ORRF</code> <code>0xF1</code> bit 6 and <code>ADPT</code> <code>0xA3</code> bit 7. <code>BAM0</code> (0xC0 bit 1) selects the 1/10 capacity scale and the mA-to-mW rate conversion, and <code>BMF0</code> (bits 4..7, 6 = SIMPLO) the pack vendor. The probe validates capacity, voltage and the status/vendor bits and only reads the window. Linux's <code>BAT1</code> on the Yoga reports 29.78/29.9 Wh, 8.657 V, 3.2 W, model <code>PABAS0241231</code> (SIMPLO), <code>ACAD</code> online; <span class="file">power_src.c</span> selects the ThinkPad EC first, then the IdeaPad EC, then the Chrome EC.</li>
 			<li><strong>MTRRs.</strong> <span class="file">mtrr.c</span> manages write-combining ranges for the framebuffer and reports the effective mapping.</li>
 		</ul>
 		<p>
 			<code>sensors</code> prints supported CPU temperatures (and the
 			Intel 90/100/125 °C delta scales when there is no published TjMax),
-			board sensors and both EC types; <code>powerinfo</code> prints the
-			source (<code>thinkpad</code> or <code>chrome ec</code>), the AC
+			board sensors and all three EC types; <code>powerinfo</code> prints the
+			source (<code>thinkpad</code>, <code>ideapad</code> or
+			<code>chrome ec</code>), the AC
 			adapter, battery model/manufacturer/serial, capacities, voltage,
 			rate and cycle count through <code>SYS_POWER_INFO</code>;
 			<code>power</code> prints ratios, effective MHz and C-state hints.
-			The WM top bar shows the CPU temperature and, on both ThinkPads
-			and Chromebooks, a status icon at the far right for the first
+			The WM top bar shows the CPU temperature and, on ThinkPads,
+			IdeaPads/Yogas and Chromebooks, a status icon at the far right for the first
 			present battery: a plug while the AC adapter is online and a
 			level-filled battery on battery.  Machines without an EC show
 			neither.
@@ -718,8 +753,8 @@
 			<li><strong>AHCI.</strong> First controller only, no hotplug after boot, disks above 2 TB are clamped to 32-bit LBA.</li>
 			<li><strong>eMMC.</strong> Polled 1-bit/25 MHz PIO; no DMA, IRQ, CMD6 bus-width/high-speed/DDR switch or hotplug. Only the eMMC function is driven; the SDIO/SD functions and SD card reader are not.</li>
 			<li><strong>Storage serialization.</strong> A FAT/floppy operation sets <code>sys_fs_busy</code> and stalls process switching for its duration; the PIT keeps ticking.</li>
-			<li><strong>EC.</strong> The Chrome EC path uses the ACPI v2 memmap only: no MEC host-command interface, EC SCI events, charger current/voltage, charging limit or EC firmware version. The ThinkPad H8 path is limited to its page-selected battery window and has no SCI handler. Battery/AC is polled by the WM once a second.</li>
-			<li><strong>WiFi.</strong> Intel 7265 rev D/3165 (7265D firmware) and 6200/6300 (6000 firmware, written without hardware in the loop); WPA2-PSK/CCMP and open networks, no WPA3/SAE, 802.1X, TKIP or WEP. No roaming, power save, background scan, HT/VHT, aggregation or rate scaling. Group rekeys need the background <code>wifi __keep</code> helper running. RX CCMP falls back to the byte-oriented software AES-CCM path when the firmware rejects the installed keys, so it has no replay window and is CPU-bound at high RX rates.</li>
+			<li><strong>EC.</strong> The Chrome EC path uses the ACPI v2 memmap only: no MEC host-command interface, EC SCI events, charger current/voltage, charging limit or EC firmware version. The ThinkPad H8 path is limited to its page-selected battery window and has no SCI handler. The IdeaPad path maps the DSDT's EC memory window and only reads <code>BAT1</code>/<code>ACAD</code> (there is no ACPI interpreter, no EC SCI/notify handling, and the model/serial strings are the DSDT defaults). Battery/AC is polled by the WM once a second.</li>
+			<li><strong>WiFi.</strong> Intel 7265 rev D/3165 (7265D firmware), 8265 (8265-36 firmware, the 8000 loader is not yet hardware-validated) and 6200/6300 (6000 firmware, written without hardware in the loop); WPA2-PSK/CCMP and open networks, no WPA3/SAE, 802.1X, TKIP or WEP. No roaming, power save, background scan, HT/VHT, aggregation or rate scaling. Group rekeys need the background <code>wifi __keep</code> helper running. RX CCMP falls back to the byte-oriented software AES-CCM path when the firmware rejects the installed keys, so it has no replay window and is CPU-bound at high RX rates.</li>
 			<li><strong>RTL8821AU.</strong> High-speed EHCI/xHCI only (no UHCI/OHCI bulk). No IQ calibration, thermal power tracking, DIG, BT coexistence or by-rate/regulatory TX power tables (the eFuse base index is used for every rate); 20 MHz legacy rates only. Only one bulk device can stream on xHCI at a time (single bulk ring), so it does not mix with an ASIX dongle or a USB stick transfer.</li>
 			<li><strong>Suspend.</strong> There is no S0ix/suspend path; package C-states and the EC sleep handshake remain firmware-managed.</li>
 		</ul>
@@ -737,8 +772,8 @@
 			<li><code>kernel/uhci.c</code>, <code>kernel/ohci.c</code>, <code>kernel/ehci.c</code>, <code>kernel/xhci.c</code></li>
 			<li><code>kernel/usbmsc.c</code>, <code>kernel/usbmsc.h</code> — USB BOT/SCSI mass storage</li>
 			<li><code>kernel/rndis.c</code>, <code>kernel/rndis.h</code> — USB RNDIS tethering</li>
-			<li><code>kernel/iwl_trans.c</code>, <code>kernel/iwl_trans.h</code> — Intel WiFi PCIe transport (7000 and 6000 families)</li>
-			<li><code>kernel/iwl_mvm.c</code>, <code>kernel/iwl_mvm.h</code> — 7265D/3165 firmware commands (MVM)</li>
+			<li><code>kernel/iwl_trans.c</code>, <code>kernel/iwl_trans.h</code> — Intel WiFi PCIe transport (7000, 8000 and 6000 families)</li>
+			<li><code>kernel/iwl_mvm.c</code>, <code>kernel/iwl_mvm.h</code> — 7265D/3165/8265 firmware commands (MVM)</li>
 			<li><code>kernel/iwl_dvm.c</code>, <code>kernel/iwl_dvm.h</code> — 6200/6300 firmware commands (DVM)</li>
 			<li><code>kernel/wifi_fw.c</code>, <code>kernel/wifi_fw.h</code> — WiFi backend dispatch (Intel MVM/DVM, RTL8821AU)</li>
 			<li><code>kernel/rtl8821au.c</code>, <code>kernel/rtl8821au.h</code> — Realtek RTL8821AU USB WiFi</li>
@@ -749,11 +784,11 @@
 			<li><code>kernel/backlight.c</code>, <code>kernel/backlight.h</code> — Cherryview/Braswell panel PWM</li>
 			<li><code>kernel/usbhid.c</code>, <code>kernel/mouse.c</code>, <code>kernel/io.c</code> — input</li>
 			<li><code>kernel/i2c.c</code>, <code>kernel/i2c.h</code> — DesignWare/LPSS I2C master</li>
-			<li><code>kernel/touchpad.c</code>, <code>kernel/touchpad.h</code> — Elan HID-over-I2C touchpad</li>
+			<li><code>kernel/touchpad.c</code>, <code>kernel/touchpad.h</code> — Elan/Synaptics HID-over-I2C touchpads</li>
 			<li><code>kernel/touchpad_gesture.c</code>, <code>kernel/touchpad_gesture.h</code> — device-independent contact gestures (tap, right-click zones, scroll)</li>
 			<li><code>kernel/touchpad_gesture_test.c</code> — host test (<code>make test-touchpad</code>)</li>
 			<li><code>kernel/serial.c</code>, <code>kernel/serial_ring_buf.c</code></li>
-			<li><code>kernel/thermal.c</code>, <code>kernel/it87.c</code>, <code>kernel/tpec.c</code>, <code>kernel/ec.c</code>, <code>kernel/cros_ec.c</code>, <code>kernel/power_src.c</code>, <code>kernel/mtrr.c</code></li>
+			<li><code>kernel/thermal.c</code>, <code>kernel/it87.c</code>, <code>kernel/tpec.c</code>, <code>kernel/ec.c</code>, <code>kernel/cros_ec.c</code>, <code>kernel/ideapad.c</code>, <code>kernel/power_src.c</code>, <code>kernel/mtrr.c</code></li>
 			<li><code>kernel/rtc.c</code> — CMOS wall clock read/write</li>
 			<li><code>kernel/panic.c</code>, <code>kernel/timer.S</code> — fatal exceptions</li>
 		</ul>

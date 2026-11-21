@@ -169,11 +169,16 @@ def main():
 
         if mode == "hotplug":
             qmp_cmd(s, "device_add", {"driver": "usb-mouse", "id": "mouse"})
-            time.sleep(2)
+            time.sleep(4)
 
+        # Move to the empty desktop first: (100,100) sits over the terminal,
+        # whose I-beam/theme cursor is not the built-in arrow this test looks
+        # for.  The cursor movement itself is what is under test.
+        move(s, 1500, 500)
+        time.sleep(0.5)
         w, h, pix = screendump(s, ppm)
         start = find_cursor(w, h, pix)
-        move(s, 250, 150)
+        move(s, -250, -150)
         time.sleep(0.5)
         w, h, pix = screendump(s, ppm)
         end = find_cursor(w, h, pix)
@@ -182,18 +187,18 @@ def main():
             qmp_cmd(s, "device_del", {"id": "mouse"})
             time.sleep(1)
             qmp_cmd(s, "device_add", {"driver": "usb-mouse", "id": "mouse"})
-            time.sleep(2)
+            time.sleep(4)
             move(s, -100, -60)
             time.sleep(0.5)
             w, h, pix = screendump(s, ppm)
             end2 = find_cursor(w, h, pix)
-            ok = (start == (100, 100) and end == (350, 250) and
-                  end2 == (250, 190))
+            ok = (start == (1600, 600) and end == (1350, 450) and
+                  end2 == (1250, 390))
             print("mode=%s fb=%dx%d boot=%s plug=%s replug=%s -> %s"
                   % (mode, w, h, start, end, end2,
                      "ok" if ok else "MISMATCH"))
         else:
-            ok = start == (100, 100) and end == (350, 250)
+            ok = start == (1600, 600) and end == (1350, 450)
             print("mode=%s fb=%dx%d cursor %s -> %s : %s"
                   % (mode, w, h, start, end, "ok" if ok else "MISMATCH"))
 

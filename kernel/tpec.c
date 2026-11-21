@@ -230,6 +230,25 @@ static int str_eq(const char *a, const char *b)
 	return *a == *b;
 }
 
+static int str_has(const char *hay, const char *needle)
+{
+	const char *h, *n;
+
+	if (!*needle)
+		return 1;
+	for (; *hay; hay++) {
+		h = hay;
+		n = needle;
+		while (*h && *n && *h == *n) {
+			h++;
+			n++;
+		}
+		if (!*n)
+			return 1;
+	}
+	return 0;
+}
+
 static void log_info(void)
 {
 	serial_puts(SERIAL_COM1, "tpec: ");
@@ -268,6 +287,17 @@ void tpec_init(void)
 	if (!str_eq(vendor, "LENOVO") && !str_eq(vendor, "IBM")) {
 		log_info();
 		serial_puts(SERIAL_COM1, ": not a ThinkPad vendor, no EC probe\n");
+		return;
+	}
+
+	/* The H8 register map is ThinkPad-specific.  IdeaPads/Yogas are also
+	 * LENOVO but their ACPI EC answers different registers, so do not
+	 * write the ThinkPad battery page selector or report bogus sensors.
+	 * ThinkPads put the name in the product or version string depending on
+	 * the model (e.g. 20AX... / "ThinkPad X201"). */
+	if (!str_has(product, "ThinkPad") && !str_has(version, "ThinkPad")) {
+		log_info();
+		serial_puts(SERIAL_COM1, ": not a ThinkPad, no EC probe\n");
 		return;
 	}
 

@@ -1,22 +1,26 @@
-/* Elan HID-over-I2C touchpad on the Braswell LPSS I2C bus.
+/* Touchpads on the LPSS I2C buses.
  *
- * The HP Chromebook 11 G5 EE (setzer) wires its touchpad to LPSS I2C6 at
- * 0xD1327000, slave address 0x15.  The LPSS I2C functions are hidden from
- * PCI in ACPI mode, so the driver scans the two firmware BAR windows for
- * DesignWare component types instead of enumerating PCI.
+ * Two HID-over-I2C families are supported:
+ *  - Elan on the HP Chromebook 11 G5 EE (Braswell LPSS I2C6 at 0xD1327000,
+ *    slave 0x15, vendor report 0x5D);
+ *  - Synaptics 06CB:7F8F on the Lenovo Yoga 720-13IKB (Sunrise Point-LP
+ *    LPSS I2C0 at PCI 00:15.0, slave 0x2C, Windows-Precision report 3:
+ *    five 5-byte finger records, scan time, contact count and clickpad).
+ *
+ * The LPSS I2C functions are hidden from PCI in ACPI mode on Braswell, so
+ * that path scans the two firmware BAR windows for DesignWare component
+ * types; the Skylake/Kaby Lake path finds the PCI 00:15.0 function and uses
+ * its BAR.
  *
  * The report line is a GPIO we have no driver for, so the input register is
  * polled.  A read with no pending report returns a zero length immediately.
  * Reading the register back-to-back stalls the device: 25 ms (40 Hz) is the
  * rate it keeps up with, and the pointer still moves smoothly.
  *
- * Init follows Linux's elan_i2c: reset, consume the 2-byte reset
- * acknowledgement, read the HID descriptor and the max-X/Y commands, select
- * absolute mode (0x0300) and wake the device (0x0800).
- *
- * Report decoding is Elan-specific; the contact behaviour (pointer deltas,
+ * Init follows the HID-over-I2C descriptor and the vendor wake sequence.
+ * Report decoding is per-family; the contact behaviour (pointer deltas,
  * taps, the physical-button latch and two-finger scrolling) lives in
- * touchpad_gesture.c so another touchpad driver can reuse it.
+ * touchpad_gesture.c so the backends share it.
  */
 
 #include "cpu.h"
@@ -25,9 +29,11 @@
 #include "i2c.h"
 #include "io.h"
 #include "paging.h"
+#include "pci.h"
 #include "timer.h"
 
 #define TP_ADDR			0x15
+#define TP_SYN_ADDR		0x2c
 #define TP_CTRL_MAX		16
 #define TP_CTRL_STEP		0x1000u
 
@@ -42,6 +48,10 @@
 
 #define TP_DW_COMP_TYPE		0x44570140u
 #define TP_REPORT_ID		0x5d
+#define TP_SYN_REPORT_ID	3
+#define TP_SYN_REPORT_LEN	30
+#define TP_SYN_MAX_X		1219
+#define TP_SYN_MAX_Y		799
 
 #define TP_MAX_X_REG		0x0106
 #define TP_MAX_Y_REG		0x0107
@@ -50,9 +60,17 @@
 #define TP_MAX_INPUT		64
 #define TP_POLL_MS		25
 
+enum {
+	TP_KIND_NONE,
+	TP_KIND_ELAN,
+	TP_KIND_SYNAPTICS,
+};
+
 static unsigned int tp_base;
 static unsigned int tp_addr = TP_ADDR;
+static int tp_kind;
 static int tp_present;
+static int tp_invert_y;
 static unsigned int tp_in_reg = 0x0003;
 static unsigned int tp_max_in = 34;
 static unsigned int tp_cmd_reg = TP_CMD_REG;
@@ -62,6 +80,10 @@ static int tp_max_x = TP_ABS_MAX;
 static int tp_max_y = TP_ABS_MAX;
 static const char *tp_err;
 static unsigned int tp_err_val;
+
+/* Probe diagnostics for `touchpad` when the controller/device is absent. */
+static unsigned int tp_dbg_id, tp_dbg_bar, tp_dbg_cmd, tp_dbg_comp;
+static unsigned int tp_dbg_priv0, tp_dbg_priv4;
 
 static struct tpg_state tp_gesture;
 static int tp_last_buttons;
@@ -85,7 +107,8 @@ static void put_hex16(unsigned int v)
 
 static void print_summary(void)
 {
-	io_putstr("touchpad: elan ");
+	io_putstr("touchpad: ");
+	io_putstr(tp_kind == TP_KIND_SYNAPTICS ? "synaptics " : "elan ");
 	put_hex16(tp_vendor);
 	io_putchar(':');
 	put_hex16(tp_product);
@@ -116,6 +139,8 @@ static void print_status(void)
 		io_putstr((opts & TPG_SCROLL_INVERT) ?
 			  "traditional" : "natural");
 	}
+	io_putstr(" invert ");
+	io_putstr(tp_invert_y ? "on" : "off");
 	io_putstr(" corner x>=");
 	put_dec((unsigned int)(tp_max_x * TPG_CORNER_X_PCT / 100));
 	io_putstr(" y<=");
@@ -324,47 +349,214 @@ static int probe_controller(unsigned int base)
 	tpg_init(&tp_gesture, tp_max_x, tp_max_y, 2);
 
 	tp_present = 1;
+	tp_kind = TP_KIND_ELAN;
+	tp_addr = TP_ADDR;
+	tp_invert_y = 0;
 	tp_err = 0;
 	print_summary();
 	return 1;
 }
 
+/* Synaptics 06CB:7F8F Windows-Precision touchpad (Yoga 720-13IKB) on the
+ * Sunrise Point-LP LPSS I2C0.  The HID descriptor is the standard 30-byte
+ * HID-over-I2C block; report 3 is five 5-byte finger records (tip/confidence,
+ * contact id, 16-bit X, 16-bit Y), then scan time, contact count and the
+ * clickpad button. */
+static int probe_synaptics(unsigned int base)
+{
+	unsigned char desc[TP_HID_DESC_LEN + 2];
+	unsigned char ack[2];
+	unsigned int off, len, ver, i;
+	int tried_power = 0;
+
+	if (i2c_dw_init(base) != 0) {
+		tp_err = "i2c init failed";
+		return 0;
+	}
+	tp_base = base;
+	tp_addr = TP_SYN_ADDR;
+	tp_dbg_priv0 = *(volatile unsigned int *)(base + 0x200);
+	tp_dbg_priv4 = *(volatile unsigned int *)(base + 0x204);
+
+	/* Linux's i2c-hid first checks the address and reads the HID
+	 * descriptor; only the report-descriptor stage powers the device on
+	 * and resets it.  Do the same, with a power-on/retry fallback for a
+	 * device left asleep by a previous OS. */
+	if (i2c_dw_transfer(base, tp_addr, 0, 0, ack, 1) != 0) {
+		tp_err = "no device at 0x2c";
+		tp_err_val = i2c_last_abort;
+		return 0;
+	}
+	for (i = 0; i < 4; i++) {
+		if (hid_read_reg(tp_addr, TP_HID_DESC_REG, desc,
+				 sizeof(desc)) == 0)
+			break;
+		if (!tried_power) {
+			tried_power = 1;
+			hid_write_reg(tp_addr, TP_CMD_REG, TP_CMD_WAKE);
+			msleep(60);
+		} else {
+			hid_write_reg(tp_addr, TP_CMD_REG, TP_CMD_RESET);
+			msleep(200);
+		}
+	}
+	if (i == 4) {
+		tp_err = "descriptor read failed";
+		tp_err_val = i2c_last_abort;
+		return 0;
+	}
+
+	off = 0;
+	len = get16(desc + 0);
+	ver = get16(desc + 2);
+	if (len != TP_HID_DESC_LEN || ver != 0x0100) {
+		if (get16(desc + 2) == TP_HID_DESC_LEN &&
+		    get16(desc + 4) == 0x0100)
+			off = 2;
+		len = get16(desc + off);
+		ver = get16(desc + off + 2);
+	}
+	if (len != TP_HID_DESC_LEN || ver != 0x0100) {
+		tp_err = "bad hid descriptor";
+		return 0;
+	}
+
+	tp_in_reg = get16(desc + off + 8);
+	tp_max_in = get16(desc + off + 10);
+	tp_cmd_reg = get16(desc + off + 16);
+	tp_vendor = (unsigned short)get16(desc + off + 20);
+	tp_product = (unsigned short)get16(desc + off + 22);
+	if (tp_vendor != 0x06CB || tp_product != 0x7F8F) {
+		tp_err = "not a Synaptics 06CB:7F8F";
+		return 0;
+	}
+	if (tp_max_in < TP_SYN_REPORT_LEN + 2 || tp_max_in > TP_MAX_INPUT)
+		tp_max_in = TP_SYN_REPORT_LEN + 2;
+
+	/* i2c_hid_hwreset(): power on (60 ms), reset, then wait for the
+	 * zero-length reset-complete input report before using the device. */
+	hid_write_reg(tp_addr, tp_cmd_reg, TP_CMD_WAKE);
+	msleep(60);
+	hid_write_reg(tp_addr, tp_cmd_reg, TP_CMD_RESET);
+	for (i = 0; i < 40; i++) {
+		unsigned char z[TP_MAX_INPUT];
+
+		if (i2c_dw_transfer(base, tp_addr, 0, 0, z, tp_max_in) == 0 &&
+		    z[0] == 0 && z[1] == 0)
+			break;
+		msleep(25);
+	}
+	hid_write_reg(tp_addr, tp_cmd_reg, TP_CMD_WAKE);
+	msleep(60);
+
+	tp_kind = TP_KIND_SYNAPTICS;
+	/* The Windows-Precision report uses the logical frame from its
+	 * descriptor.  Default to Y-down (the usual HID digitizer frame);
+	 * `touchpad invert off` fixes a unit that reports Y-up. */
+	tp_invert_y = 1;
+	tp_max_x = TP_SYN_MAX_X;
+	tp_max_y = TP_SYN_MAX_Y;
+	tpg_init(&tp_gesture, tp_max_x, tp_max_y, 2);
+
+	tp_present = 1;
+	tp_err = 0;
+	print_summary();
+	return 1;
+}
+
+/* Sunrise Point-LP leaves the LPSS functions with memory decode off: Linux
+ * logs "intel-lpss 0000:00:15.0: enabling device (0000 -> 0002)" before it
+ * can even read the DesignWare component type.  A warm reboot from another
+ * OS can additionally leave the function in D3hot, so put it back in D0.
+ * Both steps are no-ops when firmware already did them. */
+static void lpss_pci_prepare(unsigned int dev, unsigned int func)
+{
+	unsigned int cmd, cap, pm;
+
+	cmd = pci_cfg_read32(0, dev, func, 0x04) & 0xFFFFu;
+	pci_cfg_write16(0, dev, func, 0x04,
+			(unsigned short)(cmd | 0x0006u));
+
+	cap = pci_cfg_read32(0, dev, func, 0x34) & 0xFFu;
+	if (cap >= 0x40 && (cap & 3) == 0) {
+		pm = (pci_cfg_read32(0, dev, func, cap) >> 16) & 0xFFFFu;
+		pci_cfg_write16(0, dev, func, cap + 4,
+				(unsigned short)(pm & ~3u));
+	}
+	msleep(10);
+}
+
 int touchpad_init(void)
 {
-	/* The ACPI _CRS address for the LPSS I2C blocks is 0x9132xxxx on
-	 * coreboot, but this firmware maps them at 0xD132xxxx.  Both
-	 * windows are scanned; page 7 (I2C6) is tried first. */
+	/* The ACPI _CRS address for the Braswell LPSS I2C blocks is
+	 * 0x9132xxxx on coreboot, but this firmware maps them at 0xD132xxxx.
+	 * Both windows are scanned; page 7 (I2C6) is tried first. */
 	static const unsigned int ranges[2] = { 0x91320000u, 0xd1320000u };
 	unsigned int r, k;
 
 	if (tp_present)
 		return 1;
-	/* The Elan touchpad sits behind the Braswell LPSS I2C blocks (the HP
-	 * Chromebook, Airmont family 6 model 0x4C).  Everywhere else the scan
-	 * below would only map and reset-cycle 32 fixed MMIO windows that
-	 * belong to nobody (2 ms each, ~64 ms of boot) or, worse, to some
-	 * other device, so skip it. */
-	if (cpu_family_model() != 0x64Cu) {
-		tp_err = "not an Airmont (Braswell) platform";
-		return 0;
-	}
+	tp_err = 0;
+	tp_err_val = 0;
 
-	for (r = 0; r < 2; r++) {
-		for (k = 0; k < TP_CTRL_MAX; k++) {
-			unsigned int i = (k + 7) % TP_CTRL_MAX;
-			unsigned int base = (unsigned int)ioremap(
-				ranges[r] + i * TP_CTRL_STEP, 0x1000,
-				IOREMAP_MMIO);
+	/* Braswell (HP Chromebook 11 G5 EE): LPSS I2C6 is hidden from PCI. */
+	if (cpu_family_model() == 0x64Cu) {
+		for (r = 0; r < 2; r++) {
+			for (k = 0; k < TP_CTRL_MAX; k++) {
+				unsigned int i = (k + 7) % TP_CTRL_MAX;
+				unsigned int base = (unsigned int)ioremap(
+					ranges[r] + i * TP_CTRL_STEP, 0x1000,
+					IOREMAP_MMIO);
 
-			if (!base)
-				continue;
-			/* A block left in functional reset keeps its
-			 * register file but never clocks the I2C FSM. */
-			i2c_dw_reset_release(base);
-			if (probe_controller(base))
-				return 1;
+				if (!base)
+					continue;
+				/* A block left in functional reset keeps its
+				 * register file but never clocks the I2C FSM. */
+				i2c_dw_reset_release(base);
+				if (probe_controller(base))
+					return 1;
+			}
 		}
 	}
+
+	/* Sunrise Point-LP LPSS I2C0/1/2 (Skylake/Kaby Lake): the functions
+	 * are visible at PCI 00:15.0/1/2.  The Yoga's Synaptics touchpad is
+	 * on I2C0 at 0x2C; the Wacom touchscreen on I2C1 is rejected by the
+	 * vendor/product check in probe_synaptics(). */
+	for (k = 0; k < 3; k++) {
+		unsigned int id = pci_cfg_read32(0, 0x15, k, 0x00);
+		unsigned int bar, base;
+
+		if (id != 0x9d608086u && id != 0x9d618086u &&
+		    id != 0x9d628086u)
+			continue;
+		lpss_pci_prepare(0x15, k);
+		bar = pci_cfg_read32(0, 0x15, k, 0x10) & ~0xFu;
+		if (!bar)
+			continue;
+		base = (unsigned int)ioremap(bar, 0x1000, IOREMAP_MMIO);
+		if (!base)
+			continue;
+		/* Release the LPSS function reset before reading the
+		 * DesignWare component type: the register file may answer
+		 * while the block is still in functional reset, and the
+		 * I2C FSM never clocks until 0x204 is released. */
+		i2c_dw_reset_release(base);
+		tp_dbg_id = id;
+		tp_dbg_bar = bar;
+		tp_dbg_cmd = pci_cfg_read32(0, 0x15, k, 0x04) & 0xFFFFu;
+		tp_dbg_comp = i2c_dw_comp_type(base);
+		if (!i2c_dw_present(base)) {
+			tp_err = "LPSS not a DesignWare I2C";
+			tp_err_val = tp_dbg_comp;
+			continue;
+		}
+		if (probe_synaptics(base))
+			return 1;
+	}
+
+	if (!tp_err)
+		tp_err = "no LPSS I2C touchpad";
 	return 0;
 }
 
@@ -388,10 +580,89 @@ unsigned short touchpad_product(void)
 	return tp_product;
 }
 
+static int elan_decode(const unsigned char *buf, struct tpg_frame *f,
+		       unsigned int now)
+{
+	unsigned int b, ti, off, i, n = 0;
+
+	for (b = 0; b < 6 && b + 6 < tp_max_in; b++)
+		if (buf[b] == TP_REPORT_ID)
+			break;
+	if (b >= 6 || b + 6 >= tp_max_in)
+		return 0;
+
+	ti = buf[b + 1];
+	off = b + 2;
+	f->count = 0;
+	f->mask = 0;
+	f->button = ti & 0x01;
+	f->now_ms = now;
+	for (i = 0; i < 5; i++) {
+		if (!(ti & (0x08u << i)))
+			continue;
+		f->count++;
+		if (n < TPG_CONTACTS && off + 4 < tp_max_in) {
+			unsigned int xh = buf[off];
+
+			f->contact[n].x = ((int)(xh & 0xf0) << 4) |
+					   buf[off + 1];
+			f->contact[n].y = ((int)(xh & 0x0f) << 8) |
+					   buf[off + 2];
+			if (tp_invert_y)
+				f->contact[n].y = tp_max_y - 1 -
+						  f->contact[n].y;
+			f->mask |= 1u << n;
+			n++;
+		}
+		off += 5;
+	}
+	return 1;
+}
+
+/* Windows-Precision report 3: five 5-byte finger records, then 2-byte scan
+ * time, contact count and the clickpad button bit. */
+static int synaptics_decode(const unsigned char *buf, struct tpg_frame *f,
+			    unsigned int now)
+{
+	unsigned int b, p, i, n = 0;
+
+	for (b = 0; b < 6 && b + TP_SYN_REPORT_LEN <= tp_max_in; b++)
+		if (buf[b] == TP_SYN_REPORT_ID)
+			break;
+	if (b >= 6 || b + TP_SYN_REPORT_LEN > tp_max_in)
+		return 0;
+
+	p = b + 1;
+	f->count = buf[b + 28];
+	f->mask = 0;
+	f->button = buf[b + 29] & 1;
+	f->now_ms = now;
+	for (i = 0; i < 5; i++, p += 5) {
+		unsigned int f0 = buf[p];
+		int x, y;
+
+		if (!(f0 & 0x01))
+			continue;
+		x = (int)get16(buf + p + 1);
+		y = (int)get16(buf + p + 3);
+		if (tp_invert_y)
+			y = tp_max_y - 1 - y;
+		if (n < TPG_CONTACTS) {
+			f->contact[n].x = x;
+			f->contact[n].y = y;
+			f->mask |= 1u << n;
+			n++;
+		}
+	}
+	if (f->count > 5)
+		f->count = 5;
+	return 1;
+}
+
 int touchpad_poll(int *buttons, int *dx, int *dy, int *scroll)
 {
 	unsigned char buf[TP_MAX_INPUT];
-	unsigned int now, b;
+	unsigned int now;
 	struct tpg_result res;
 
 	*buttons = 0;
@@ -419,44 +690,17 @@ int touchpad_poll(int *buttons, int *dx, int *dy, int *scroll)
 	if (hid_read_reg(tp_addr, tp_in_reg, buf, tp_max_in) != 0)
 		return 0;
 
-	/* The addressed read returns two status bytes, the 2-byte length
-	 * and then the report, so locate the 0x5D report ID instead of
-	 * trusting a fixed offset.  Layout after it (Linux hid-elan.c):
-	 * touch info (f5..f1 at bits 7..3, clickpad at bit 0), then 5
-	 * bytes per *active* finger (packed): x11:8/y11:9, x7:0, y7:0,
-	 * size, pressure. */
-	for (b = 0; b < 6 && b + 6 < tp_max_in; b++)
-		if (buf[b] == TP_REPORT_ID)
-			break;
-	if (b >= 6 || b + 6 >= tp_max_in)
-		return 0;
-
 	{
 		struct tpg_frame f;
-		unsigned int ti = buf[b + 1];
-		unsigned int off = b + 2;
-		unsigned int i, n = 0;
 
-		f.count = 0;
-		f.mask = 0;
-		f.button = ti & 0x01;
-		f.now_ms = now;
-		for (i = 0; i < 5; i++) {
-			if (!(ti & (0x08u << i)))
-				continue;
-			f.count++;
-			if (n < TPG_CONTACTS && off + 4 < tp_max_in) {
-				unsigned int xh = buf[off];
-
-				f.contact[n].x = ((int)(xh & 0xf0) << 4) |
-						 buf[off + 1];
-				f.contact[n].y = ((int)(xh & 0x0f) << 8) |
-						 buf[off + 2];
-				f.mask |= 1u << n;
-				n++;
-			}
-			off += 5;
+		if (tp_kind == TP_KIND_SYNAPTICS) {
+			if (!synaptics_decode(buf, &f, now))
+				return 0;
+		} else {
+			if (!elan_decode(buf, &f, now))
+				return 0;
 		}
+
 		tp_stat_fingers = (int)f.count;
 		tp_stat_f1 = (f.mask & 1u) != 0;
 		if (f.mask & 1u) {
@@ -477,16 +721,46 @@ int touchpad_poll(int *buttons, int *dx, int *dy, int *scroll)
 	return res.dx || res.dy || res.scroll;
 }
 
+static void print_absent(void)
+{
+	io_putstr("touchpad: absent (");
+	io_putstr(tp_err ? tp_err : "unknown");
+	if (tp_err_val) {
+		io_putstr(" val=");
+		io_puthex(tp_err_val);
+	}
+	io_putstr(")\n");
+	if (tp_dbg_id) {
+		io_putstr("touchpad: lpss id ");
+		io_puthex(tp_dbg_id);
+		io_putstr(" bar 0x");
+		io_puthex(tp_dbg_bar);
+		io_putstr(" cmd ");
+		io_puthex(tp_dbg_cmd);
+		io_putstr(" comp ");
+		io_puthex(tp_dbg_comp);
+		io_putstr(" priv ");
+		io_puthex(tp_dbg_priv0);
+		io_putchar('/');
+		io_puthex(tp_dbg_priv4);
+		io_putchar('\n');
+	}
+}
+
 void program_touchpad_main(const char *arg)
 {
+	arg = arg ? skip_spaces(arg) : 0;
+	if (arg && word_is(arg, "probe")) {
+		if (!tp_present)
+			touchpad_init();
+		if (tp_present)
+			print_status();
+		else
+			print_absent();
+		return;
+	}
 	if (!tp_present) {
-		io_putstr("touchpad: absent (");
-		io_putstr(tp_err ? tp_err : "unknown");
-		if (tp_err_val) {
-			io_putstr(" ab=");
-			io_puthex(tp_err_val);
-		}
-		io_putstr(")\n");
+		print_absent();
 		return;
 	}
 
@@ -586,8 +860,29 @@ void program_touchpad_main(const char *arg)
 			}
 			io_putchar('\n');
 			arg = skip_spaces(v + word_len(v));
+		} else if (word_is(arg, "invert")) {
+			const char *v = skip_spaces(arg + 6);
+
+			if (!*v) {
+				io_putstr("touchpad: invert ");
+				io_putstr(tp_invert_y ? "on" : "off");
+				io_putchar('\n');
+				return;
+			}
+			if (word_is(v, "on"))
+				tp_invert_y = 1;
+			else if (word_is(v, "off"))
+				tp_invert_y = 0;
+			else {
+				io_putstr("touchpad: invert on|off\n");
+				return;
+			}
+			io_putstr("touchpad: invert ");
+			io_putstr(tp_invert_y ? "on" : "off");
+			io_putchar('\n');
+			arg = skip_spaces(v + word_len(v));
 		} else {
-			io_putstr("touchpad: usage: touchpad [rightclick off|tap|corner|both | tapclick on|off | scroll on|off|natural|traditional]\n");
+			io_putstr("touchpad: usage: touchpad [probe | rightclick off|tap|corner|both | tapclick on|off | scroll on|off|natural|traditional | invert on|off]\n");
 			return;
 		}
 	}

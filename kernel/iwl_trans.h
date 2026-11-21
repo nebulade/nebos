@@ -1,5 +1,6 @@
-/* Intel iwlwifi PCIe transport: the 7000 family (7265D/3165, MVM firmware)
- * and the 6000 family (6200/6300, DVM firmware).
+/* Intel iwlwifi PCIe transport: the 7000 family (7265D/3165, MVM firmware),
+ * the 8000 family (8265, MVM firmware with the secure multi-CPU section
+ * loader) and the 6000 family (6200/6300, DVM firmware).
  *
  * Polled, single RX queue, gen1 TFD TX queues.  Every ring and buffer comes
  * from the page allocator (nothing big in BSS: the kernel image must stay
@@ -26,6 +27,7 @@
 #define IWL_SUB_7265   1   /* 7265D / 3165: MVM firmware */
 #define IWL_SUB_6000I  2   /* 6200 (6000i): DVM, antennas B+C */
 #define IWL_SUB_6000   3   /* 6300: DVM, antennas A+B+C */
+#define IWL_SUB_8265   4   /* 8265: 8000 MVM firmware */
 
 /* Firmware images in the .ucode file. */
 #define IWL_IMG_RT    0

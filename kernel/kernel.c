@@ -8,6 +8,7 @@
 #include "cros_ec.h"
 #include "idle.h"
 #include "init.h"
+#include "ideapad.h"
 #include "io.h"
 #include "ioapic.h"
 #include "lapic.h"
@@ -92,6 +93,8 @@ unsigned int timer_tick_ms(void)
 
 void timer_tick_advance(void)
 {
+	if (ticks == 0)
+		bootcon_puts("tick\n");
 	ticks += tick_ms;
 }
 
@@ -185,7 +188,9 @@ static void timer_init(void)
 {
 	int i;
 
-	/* Remap PICs: master at 0x20, slave at 0x28. */
+	/* Remap PICs: master at 0x20, slave at 0x28.  Keep IRQ1 masked until
+	 * the PIT has proved it ticks: the first interrupt after sti must be
+	 * IRQ0, not a pending keyboard/EC byte. */
 	outb(0x20, 0x11);
 	outb(0xA0, 0x11);
 	outb(0x21, 0x20);
@@ -194,8 +199,9 @@ static void timer_init(void)
 	outb(0xA1, 0x02);
 	outb(0x21, 0x01);
 	outb(0xA1, 0x01);
-	outb(0x21, 0xFC);
+	outb(0x21, 0xFE);
 	outb(0xA1, 0xFF);
+	bootcon_puts("timer: pic\n");
 
 	/* Default handler for all 256 vectors: absorbs any unexpected
 	   interrupt (including spurious IRQ 7) with an EOI + iret. */
@@ -227,11 +233,26 @@ static void timer_init(void)
 	idtr.limit = (unsigned short)(sizeof(idt) - 1);
 	idtr.base  = (unsigned int)idt;
 	__asm__ volatile ("lidt %0" : : "m"(idtr));
+	bootcon_puts("timer: idt\n");
+
+	/* Enable the local APIC before the first interrupt.  Firmware that
+	 * leaves the LAPIC enabled (UEFI laptops) delivers the 8259's ExtINT
+	 * through it, so the stubs must EOI the LAPIC; doing it here also
+	 * masks any firmware LAPIC timer that would otherwise fire before
+	 * smp_init().  Machines without a usable LAPIC keep the PIC-only path
+	 * (lapic_eoi() then returns immediately). */
+	if (acpi_lapic_base()) {
+		lapic_set_base(acpi_lapic_base());
+		if (lapic_init_bsp())
+			bootcon_puts("timer: lapic\n");
+	}
 
 	/* Start the PIT at 1 kHz; schedule() drops it to 100 Hz while the BSP
 	 * is idle (see timer_set_hz). */
 	timer_set_hz(1000);
+	bootcon_puts("timer: pit\n");
 
+	bootcon_puts("timer: sti\n");
 	__asm__ volatile ("sti");
 }
 
@@ -330,15 +351,16 @@ static void boot_val(const char *name, unsigned int v)
 	serial_puts(SERIAL_COM1, "\n");
 }
 
-/* Bounded PIT self-test.  If the 8259 does not deliver IRQ0, every later
- * delay/timeout would spin on a frozen tick counter; say so and stop. */
+/* Bounded PIT self-test.  Require three ticks, not one: a single tick can
+ * arrive and then stop (a blocked LAPIC/PIC route), and smp_init()'s
+ * get_ticks_ms() timeouts would then wait forever without any message. */
 static int pit_ticking(void)
 {
 	unsigned int t0 = get_ticks_ms();
 	unsigned int n;
 
 	for (n = 0; n < 5000000u; n++) {
-		if (get_ticks_ms() != t0)
+		if (get_ticks_ms() - t0 >= 3)
 			return 1;
 		__asm__ volatile ("pause");
 	}
@@ -501,6 +523,7 @@ void kernel_main(void)
 	 * probe is skipped when the ThinkPad EC was found. */
 	tpec_init();
 	cros_ec_init();
+	ideapad_init();
 	boot_trace("ec");
 
 	/* process_init must run before timer_init: once the PIT is started (sti
@@ -517,17 +540,23 @@ void kernel_main(void)
 		for (;;)
 			__asm__ volatile ("cli; hlt");
 	}
+	/* The PIT path is proven; let the keyboard IRQ in for the WM. */
+	outb(0x21, 0xFC);
 	boot_val("timer ticks", get_ticks_ms());
 	/* The PIT (and its sti) is live, so the AP bring-up can use it as a
 	 * timeout clock.  APs idle until smp_enable_sched() after boot. */
 	smp_init();
 	boot_trace("smp");
 	boot_val("smp cpus", cpu_count);
+	bootcon_puts("ps2: init\n");
 	mouse_init();
 	boot_trace("ps2");
+	bootcon_puts("vga: init\n");
 	vga_shadow_init();
 	vga_fb_flush();
 	boot_trace("vga");
+
+	bootcon_puts("ramfs: init\n");
 
 	/* The command pack: read-only, mounted at /ramfs (see ramfs.c).  The
 	 * boot path copied it into RAM (the legacy stage's low gap, the UEFI
@@ -591,8 +620,10 @@ void kernel_main(void)
 	/* Hand the userland over to PID 1 before touching disks.  Init starts
 	 * the WM and the services; if /ramfs/bin/init is absent there is no WM
 	 * and the boot console stays visible. */
+	bootcon_puts("wm: init\n");
 	wm_server_init();
 	boot_trace("wm init");
+	bootcon_puts("init: start\n");
 	init_server_start();
 	boot_trace("init");
 #else
@@ -611,6 +642,7 @@ void kernel_main(void)
 	vfs_scan_owner_pid = 0;
 	vfs_scan_busy = 1;
 #ifndef NOWM
+	bootcon_puts("terminal: ready\n");
 	wm_server_boot_ready();
 	boot_trace("terminal ready");
 #else

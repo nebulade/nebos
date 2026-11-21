@@ -1,4 +1,4 @@
-/* Intel 7265D/3165 firmware command layer ("mvm"): see iwl_mvm.c.
+/* Intel 7265D/3165/8265 firmware command layer ("mvm"): see iwl_mvm.c.
  *
  * One station interface: MAC context 0, PHY context 0 (= binding 0), the aux
  * station 1 for scan probes and the AP station 0 on TX queue 4. */

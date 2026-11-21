@@ -48,6 +48,8 @@ pit_irq_stub:
 	call  timer_tick_advance
 	movb  $0x20, %al
 	outb  %al, $0x20
+	/* ExtINT delivered through the LAPIC needs a LAPIC EOI as well. */
+	call  lapic_eoi
 
 	/* Poll UART for received serial data (prevents FIFO overflow). */
 	call  serial_poll

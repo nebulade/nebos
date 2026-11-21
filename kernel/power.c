@@ -45,12 +45,16 @@
 #define MSR_ATOM_CORE_VIDS     0x66B
 #define MSR_ATOM_CORE_TURBO_RATIOS 0x66C
 #define MSR_ATOM_CORE_TURBO_VIDS   0x66D
+#define MSR_PM_ENABLE              0x770
+#define MSR_IA32_HWP_CAPABILITIES  0x771
+#define MSR_IA32_HWP_REQUEST       0x774
 
 /* P-state ratios are the bus-ratio multipliers (133.33 MHz on Arrandale). */
 #define BCLK_MHZ 133u
 
 #define PLAT_NEHALEM 1
 #define PLAT_AIRMONT 2
+#define PLAT_KABYLAKE 3
 
 /* Airmont MWAIT C6N hint from Linux's intel_idle cht_cstates table. */
 #define MWAIT_C6N 0x58
@@ -105,6 +109,8 @@ static int atom_vid_valid;
 static unsigned int c6n_ok;
 static int c6n_enabled;
 static unsigned int plat_info_lo, plat_info_hi;
+static int hwp;			/* IA32_PM_ENABLE bit 0 */
+static unsigned int hwp_epp = 128;	/* balance_performance */
 
 static void cpuid_leaf(unsigned int leaf, unsigned int *a, unsigned int *b,
 		       unsigned int *c, unsigned int *d)
@@ -148,6 +154,10 @@ static int power_platform(unsigned int model)
 		return PLAT_NEHALEM;
 	case 0x4C:   /* Airmont: Braswell / Cherry Trail */
 		return PLAT_AIRMONT;
+	case 0x5E:   /* Skylake-U */
+	case 0x8E:   /* Kaby Lake-U (Yoga 720) */
+	case 0x9E:   /* Coffee Lake */
+		return PLAT_KABYLAKE;
 	default:
 		return 0;
 	}
@@ -185,6 +195,21 @@ static void power_write_ratio(unsigned int ratio)
 		ratio = min_ratio;
 	if (ratio > max_ratio)
 		ratio = max_ratio;
+	if (platform == PLAT_KABYLAKE) {
+		if (hwp) {
+			unsigned int req = (min_ratio & 0xFFu) |
+					   ((ratio & 0xFFu) << 8) |
+					   ((ratio & 0xFFu) << 16) |
+					   ((hwp_epp & 0xFFu) << 24);
+
+			wrmsr(MSR_IA32_HWP_REQUEST, req, 0);
+			return;
+		}
+		rdmsr(MSR_IA32_PERF_CTL, &lo, &hi);
+		lo = (lo & 0xFFFF0000u) | (ratio << 8);
+		wrmsr(MSR_IA32_PERF_CTL, lo, hi);
+		return;
+	}
 	rdmsr(MSR_IA32_PERF_CTL, &lo, &hi);
 	if (platform == PLAT_AIRMONT) {
 		lo = (lo & 0xFFFF0000u) | ((ratio & 0xFF) << 8) |
@@ -380,6 +405,90 @@ static void power_init_airmont(unsigned int max_leaf)
 	serial_puts(SERIAL_COM1, "\n");
 }
 
+static void power_init_kabylake(unsigned int max_leaf)
+{
+	unsigned int lo, hi, a, b, c, d;
+	unsigned int caps, req, misc_lo, misc_hi;
+	unsigned int highest, guaranteed, lowest;
+
+	bootcon_puts("power: kaby lake init\n");
+	rdmsr(MSR_PLATFORM_INFO, &plat_info_lo, &plat_info_hi);
+	max_ratio = (plat_info_lo >> 8) & 0xFFu;
+	min_ratio = (plat_info_hi >> 8) & 0xFFu;
+	if (max_ratio < 5 || max_ratio > 60 || min_ratio < 3 ||
+	    min_ratio > max_ratio) {
+		serial_puts(SERIAL_COM1,
+			    "power: implausible platform info, disabled\n");
+		return;
+	}
+	nominal_mhz = max_ratio * 100u;
+	ratio_shift = 8;
+	turbo_ratio = max_ratio;
+	hwp = 0;
+	hwp_epp = 128;
+
+	/* HWP/Speed Shift: IA32_HWP_CAPABILITIES reports highest (turbo),
+	 * guaranteed (max non-turbo), most efficient and lowest ratios.  The
+	 * governor uses the guaranteed..lowest range and leaves turbo
+	 * unrequested, like the other platforms. */
+	rdmsr(MSR_PM_ENABLE, &lo, &hi);
+	if (lo & 1u) {
+		hwp = 1;
+		rdmsr(MSR_IA32_HWP_CAPABILITIES, &caps, &hi);
+		highest = caps & 0xFFu;
+		guaranteed = (caps >> 8) & 0xFFu;
+		lowest = (caps >> 24) & 0xFFu;
+		if (highest >= max_ratio && highest <= 60)
+			turbo_ratio = highest;
+		if (guaranteed >= 5 && guaranteed <= 60)
+			max_ratio = guaranteed;
+		if (lowest >= 3 && lowest <= max_ratio)
+			min_ratio = lowest;
+		rdmsr(MSR_IA32_HWP_REQUEST, &req, &hi);
+		hwp_epp = (req >> 24) & 0xFFu;
+	}
+
+	rdmsr(MSR_MISC_ENABLE, &misc_lo, &misc_hi);
+	eist_on = (misc_lo >> 16) & 1;
+	turbo_disabled = (misc_hi >> 6) & 1;
+	if (max_leaf >= 6) {
+		cpuid_leaf(6, &a, &b, &c, &d);
+		has_arat = (a & 4u) ? 1 : 0;
+	}
+	supported = 1;
+	pstate_writes = 1;
+	has_aperf = 1;
+	pcs[0].req = max_ratio;
+	power_write_ratio(max_ratio);
+	pcs[0].aperf = rdmsr64(MSR_APERF);
+	pcs[0].mperf = rdmsr64(MSR_MPERF);
+	pcs[0].have_last = 1;
+	rdmsr(MSR_IA32_PERF_STATUS, &lo, &hi);
+	bootcon_puts("power: kaby lake ready\n");
+
+	serial_puts(SERIAL_COM1, "power: Kaby Lake, pstates ");
+	serial_putdec(SERIAL_COM1, min_ratio);
+	serial_puts(SERIAL_COM1, "..");
+	serial_putdec(SERIAL_COM1, max_ratio);
+	serial_puts(SERIAL_COM1, " (");
+	serial_putdec(SERIAL_COM1, nominal_mhz);
+	serial_puts(SERIAL_COM1, " MHz), turbo p");
+	serial_putdec(SERIAL_COM1, turbo_ratio);
+	serial_puts(SERIAL_COM1, ", hwp ");
+	serial_puts(SERIAL_COM1, hwp ? "on" : "off");
+	serial_puts(SERIAL_COM1, ", epp ");
+	serial_putdec(SERIAL_COM1, hwp_epp);
+	serial_puts(SERIAL_COM1, ", eist ");
+	serial_puts(SERIAL_COM1, eist_on ? "on" : "off");
+	serial_puts(SERIAL_COM1, ", turbo ");
+	serial_puts(SERIAL_COM1, turbo_disabled ? "disabled" : "enabled");
+	serial_puts(SERIAL_COM1, ", arat ");
+	serial_puts(SERIAL_COM1, has_arat ? "yes" : "no");
+	serial_puts(SERIAL_COM1, ", perf status ");
+	serial_puthex(SERIAL_COM1, lo);
+	serial_puts(SERIAL_COM1, "\n");
+}
+
 void power_init(void)
 {
 	unsigned int max_leaf, a, b, c, d;
@@ -445,6 +554,10 @@ void power_init(void)
 
 	if (platform == PLAT_AIRMONT) {
 		power_init_airmont(max_leaf);
+		return;
+	}
+	if (platform == PLAT_KABYLAKE) {
+		power_init_kabylake(max_leaf);
 		return;
 	}
 
@@ -701,7 +814,9 @@ void power_tick(int idle, unsigned int ms)
 		 * unlike PERF_CTL, which takes the target in bits 15:8. */
 		rdmsr(MSR_IA32_PERF_STATUS, &da, &dm);
 		p->status = da & 0xFFFFu;
-		p->ratio = p->status & 0xFFu;
+		p->ratio = (platform == PLAT_KABYLAKE) ?
+			   (p->status >> 8) & 0xFFu :
+			   p->status & 0xFFu;
 
 		if (c->id == 0) {
 			unsigned long long pc3 = rdmsr64(MSR_PKG_C3_RESIDENCY);
@@ -796,7 +911,8 @@ void power_print(void)
 	}
 	io_putstr("power: ");
 	io_putstr(platform == PLAT_AIRMONT ? "airmont/braswell" :
-					    "nehalem/westmere");
+		  platform == PLAT_KABYLAKE ? "kaby lake/hwp" :
+					      "nehalem/westmere");
 	if (!pstate_writes)
 		io_putstr(" (probe only)");
 	io_putstr(", idle ");
@@ -875,6 +991,18 @@ void power_print(void)
 		return;
 	}
 
+	if (platform == PLAT_KABYLAKE) {
+		io_putstr("hwp ");
+		io_putstr(hwp ? "on" : "off");
+		io_putstr(", epp ");
+		put_dec(hwp_epp);
+		io_putstr(", turbo p");
+		put_dec(turbo_ratio);
+		io_putstr(", eist ");
+		io_putstr(eist_on ? "on" : "off");
+		io_putstr(", arat ");
+		io_putstr(has_arat ? "yes\n" : "no\n");
+	}
 	io_putstr("cst ");
 	put_dec(cst_limit);
 	io_putstr(cst_locked ? " locked" : " unlocked");

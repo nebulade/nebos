@@ -1,8 +1,10 @@
-/* Intel 7265D/3165 firmware command layer: see iwl_mvm.h.
+/* Intel 7265D/3165/8265 firmware command layer: see iwl_mvm.h.
  *
  * Follows Linux iwlmvm for the 7265D-29 API (no unified image, LMAC scan,
  * DQA queues, old station API, ADD_STA v7, ADD_STA_KEY v1, PHY context v1,
- * MAC context v1, TX_CMD v6, legacy RX_PHY + RX_MPDU):
+ * MAC context v1, TX_CMD v6, legacy RX_PHY + RX_MPDU).  The 8265 uses the
+ * same command layer with its 8000-family firmware; the transport handles
+ * the secure section loader and the MAC comes from the extended NVM.
  *
  *   INIT image: ALIVE -> BT config -> NVM (HW + SW sections) -> TX antennas
  *     -> PHY_CONFIGURATION -> CALIB_RES_NOTIF_PHY_DB ... INIT_COMPLETE
@@ -560,19 +562,49 @@ static int read_nvm(void)
 {
 	unsigned char *buf = M.scratch + 4096;   /* 4 KB is plenty for HW */
 	const unsigned char *a;
-	int n;
+	int n, i, valid = 0;
 
-	/* NVM HW section (nvm_hw_section_num = 0 on the 7000 family): the MAC
-	 * address is at word 0x15, stored as little-endian 16-bit words. */
-	n = nvm_read(0, buf, 4096 - 2048);
-	if (n < (0x15 + 3) * 2) {
-		logs("NVM HW section read failed");
-		return -1;
+	if (iwl_subfamily() == IWL_SUB_8265) {
+		/* 8000 extended NVM: the MAC address lives in the
+		 * MAC_OVERRIDE (MAO, section 11) at word 1; when that
+		 * section is absent, the firmware leaves it in the WFMP
+		 * registers instead (Linux iwl_set_hw_address_family_8000). */
+		n = nvm_read(11, buf, 2048);
+		if (n >= 8) {
+			a = buf + 2;
+			for (i = 0; i < 6; i++)
+				M.mac[i] = a[i];
+			valid = !(M.mac[0] & 1) &&
+				(M.mac[0] | M.mac[1] | M.mac[2] |
+				 M.mac[3] | M.mac[4] | M.mac[5]);
+		}
+		if (!valid) {
+			unsigned int m0 = iwl_rd_prph(0xa03080u);
+			unsigned int m1 = iwl_rd_prph(0xa03084u);
+
+			M.mac[0] = (m0 >> 24) & 0xff;
+			M.mac[1] = (m0 >> 16) & 0xff;
+			M.mac[2] = (m0 >> 8) & 0xff;
+			M.mac[3] = m0 & 0xff;
+			M.mac[4] = (m1 >> 8) & 0xff;
+			M.mac[5] = m1 & 0xff;
+		}
+		logs(valid ? "NVM MAC from MAO section" :
+		     "NVM MAC from WFMP registers");
+	} else {
+		/* NVM HW section (nvm_hw_section_num = 0 on the 7000
+		 * family): the MAC address is at word 0x15, stored as
+		 * little-endian 16-bit words. */
+		n = nvm_read(0, buf, 4096 - 2048);
+		if (n < (0x15 + 3) * 2) {
+			logs("NVM HW section read failed");
+			return -1;
+		}
+		a = buf + 0x15 * 2;
+		M.mac[0] = a[1]; M.mac[1] = a[0];
+		M.mac[2] = a[3]; M.mac[3] = a[2];
+		M.mac[4] = a[5]; M.mac[5] = a[4];
 	}
-	a = buf + 0x15 * 2;
-	M.mac[0] = a[1]; M.mac[1] = a[0];
-	M.mac[2] = a[3]; M.mac[3] = a[2];
-	M.mac[4] = a[5]; M.mac[5] = a[4];
 	if ((M.mac[0] & 1) || !(M.mac[0] | M.mac[1] | M.mac[2] | M.mac[3] |
 				 M.mac[4] | M.mac[5])) {
 		logs("NVM MAC address invalid");

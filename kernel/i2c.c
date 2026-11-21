@@ -7,7 +7,7 @@
  *
  * Register offsets follow the DesignWare databook; the component type at
  * 0xFC is the usual "DW" signature (0x44570140).  The Intel LPSS private
- * block at 0x800 holds the reset release register; firmware has already
+ * block is at 0x200 with its reset register at 0x204; firmware has already
  * released the controller, but the I2C FSM only drains its FIFOs after an
  * explicit assert/release cycle, so i2c_dw_init() always does one. */
 
@@ -116,17 +116,16 @@ unsigned int i2c_dw_comp_type(unsigned int base)
 
 void i2c_dw_reset_release(unsigned int base)
 {
-	/* Bay Trail/Braswell put the LPSS private block at 0x800 (reset at
-	 * 0x804); newer LPSS layouts put it at 0x200 (reset at 0x204).  The
-	 * Linux intel-lpss driver asserts the reset first and then releases
-	 * it, so do both here: a block left in functional reset keeps the
+	/* The LPSS private block is at 0x200 and its reset register at 0x204
+	 * (Linux intel-lpss LPSS_PRIV_RESETS).  0x800 is the iDMA64 block,
+	 * not a second private block, so it is left alone.  The Linux
+	 * intel-lpss driver asserts the reset first and then releases it
+	 * (FUNC | IDMA bits); a block left in functional reset keeps the
 	 * register file alive but never clocks the I2C master FSM, which
 	 * looks exactly like "commands sit in the TX FIFO forever". */
-	dw_wr(base, 0x804, 0);
 	dw_wr(base, 0x204, 0);
 	dw_delay_ms(1);
-	dw_wr(base, 0x804, 3);
-	dw_wr(base, 0x204, 3);
+	dw_wr(base, 0x204, 7);
 	dw_delay_ms(1);
 }
 

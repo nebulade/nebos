@@ -24,12 +24,23 @@
 
 #define INTEL_CHV_GFX_B0	0x22b0
 #define INTEL_CHV_GFX_C0	0x22b1
+#define INTEL_KBL_GFX_GT2	0x5916	/* Yoga 720-13IKB HD 620 */
+#define INTEL_KBL_GFX_GT2_2	0x591e
+#define INTEL_KBL_GFX_GT2_3	0x5926
 
 #define VLV_DISPLAY_BASE	0x180000u
 #define VLV_BLC_PWM_CTL2(pipe)	(VLV_DISPLAY_BASE + 0x61250u + \
 				 ((pipe) ? 0x100u : 0u))
 #define VLV_BLC_PWM_CTL(pipe)	(VLV_DISPLAY_BASE + 0x61254u + \
 				 ((pipe) ? 0x100u : 0u))
+/* Sunrise Point-LP PCH display PWM, same register layout at 0xC825x. */
+#define PCH_BLC_PWM_CTL2(pipe)	(0xc8250u + ((pipe) ? 0x100u : 0u))
+#define PCH_BLC_PWM_CTL(pipe)	(0xc8254u + ((pipe) ? 0x100u : 0u))
+
+enum {
+	BLC_KIND_VLV,
+	BLC_KIND_PCH,
+};
 
 #define BLM_PWM_ENABLE		(1u << 31)
 #define BLC_DUTY_MASK		0xFFFFu
@@ -39,6 +50,7 @@
 
 static unsigned int blc_bar;      /* physical BAR (reported) */
 static unsigned int blc_regs;     /* its kernel mapping */
+static int blc_kind = BLC_KIND_VLV;
 static unsigned int blc_pipe;
 static unsigned int blc_period;
 static unsigned int blc_duty;
@@ -46,6 +58,25 @@ static int blc_level;
 static int blc_present;
 static int blc_enabled;
 static unsigned int blc_seq;	/* bumped on every user-visible change */
+
+static unsigned int blc_ctl2_reg(unsigned int pipe)
+{
+	return blc_kind == BLC_KIND_PCH ? PCH_BLC_PWM_CTL2(pipe) :
+					  VLV_BLC_PWM_CTL2(pipe);
+}
+
+static unsigned int blc_ctl_reg(unsigned int pipe)
+{
+	return blc_kind == BLC_KIND_PCH ? PCH_BLC_PWM_CTL(pipe) :
+					  VLV_BLC_PWM_CTL(pipe);
+}
+
+static unsigned int blc_dsp_reg(unsigned int pipe)
+{
+	unsigned int off = 0x70180u + (pipe ? 0x1000u : 0u);
+
+	return blc_kind == BLC_KIND_PCH ? off : VLV_DISPLAY_BASE + off;
+}
 
 static unsigned int blc_read(unsigned int reg)
 {
@@ -70,8 +101,15 @@ void backlight_init(unsigned int bus, unsigned int dev, unsigned int device_id)
 	blc_present = 0;
 	blc_enabled = 0;
 
-	if (device_id != INTEL_CHV_GFX_B0 && device_id != INTEL_CHV_GFX_C0)
+	if (device_id == INTEL_CHV_GFX_B0 || device_id == INTEL_CHV_GFX_C0) {
+		blc_kind = BLC_KIND_VLV;
+	} else if (device_id == INTEL_KBL_GFX_GT2 ||
+		   device_id == INTEL_KBL_GFX_GT2_2 ||
+		   device_id == INTEL_KBL_GFX_GT2_3) {
+		blc_kind = BLC_KIND_PCH;
+	} else {
 		return;
+	}
 
 	bar0 = pci_cfg_read32(bus, dev, 0, 0x10);
 	if (bar0 & 1)
@@ -91,8 +129,8 @@ void backlight_init(unsigned int bus, unsigned int dev, unsigned int device_id)
 	}
 
 	for (i = 0; i < 2; i++) {
-		ctl2[i] = blc_read(VLV_BLC_PWM_CTL2(i));
-		ctl[i] = blc_read(VLV_BLC_PWM_CTL(i));
+		ctl2[i] = blc_read(blc_ctl2_reg(i));
+		ctl[i] = blc_read(blc_ctl_reg(i));
 	}
 
 	a_ok = !(ctl2[0] == 0xFFFFFFFFu && ctl[0] == 0xFFFFFFFFu);
@@ -110,8 +148,8 @@ void backlight_init(unsigned int bus, unsigned int dev, unsigned int device_id)
 		pipe = 1;
 	} else if (b_ok &&
 		   (ctl2[0] & BLM_PWM_ENABLE) == (ctl2[1] & BLM_PWM_ENABLE)) {
-		unsigned int dspa = blc_read(VLV_DISPLAY_BASE + 0x70180);
-		unsigned int dspb = blc_read(VLV_DISPLAY_BASE + 0x71180);
+		unsigned int dspa = blc_read(blc_dsp_reg(0));
+		unsigned int dspb = blc_read(blc_dsp_reg(1));
 
 		if (!(dspa & (1u << 31)) && (dspb & (1u << 31)))
 			pipe = 1;
@@ -137,7 +175,8 @@ void backlight_init(unsigned int bus, unsigned int dev, unsigned int device_id)
 	blc_enabled = (ctl2[pipe] & BLM_PWM_ENABLE) != 0;
 	blc_present = 1;
 
-	serial_puts(SERIAL_COM1, "backlight: CHV PWM pipe ");
+	serial_puts(SERIAL_COM1, blc_kind == BLC_KIND_PCH ?
+		    "backlight: PCH PWM pipe " : "backlight: CHV PWM pipe ");
 	serial_puts(SERIAL_COM1, pipe ? "B" : "A");
 	serial_puts(SERIAL_COM1, ", period ");
 	serial_putdec(SERIAL_COM1, period);
@@ -190,19 +229,19 @@ void backlight_set_percent(int percent)
 		duty = 1;
 
 	if (!blc_enabled) {
-		ctl2 = blc_read(VLV_BLC_PWM_CTL2(blc_pipe));
-		blc_write(VLV_BLC_PWM_CTL2(blc_pipe), ctl2 & ~BLM_PWM_ENABLE);
-		blc_write(VLV_BLC_PWM_CTL(blc_pipe),
+		ctl2 = blc_read(blc_ctl2_reg(blc_pipe));
+		blc_write(blc_ctl2_reg(blc_pipe), ctl2 & ~BLM_PWM_ENABLE);
+		blc_write(blc_ctl_reg(blc_pipe),
 			  (blc_period << 16) | duty);
-		(void)blc_read(VLV_BLC_PWM_CTL(blc_pipe));
-		blc_write(VLV_BLC_PWM_CTL2(blc_pipe),
+		(void)blc_read(blc_ctl_reg(blc_pipe));
+		blc_write(blc_ctl2_reg(blc_pipe),
 			  (ctl2 & ~BLM_PWM_ENABLE) | BLM_PWM_ENABLE);
-		(void)blc_read(VLV_BLC_PWM_CTL2(blc_pipe));
+		(void)blc_read(blc_ctl2_reg(blc_pipe));
 		blc_enabled = 1;
 	} else {
-		blc_write(VLV_BLC_PWM_CTL(blc_pipe),
+		blc_write(blc_ctl_reg(blc_pipe),
 			  (blc_period << 16) | duty);
-		(void)blc_read(VLV_BLC_PWM_CTL(blc_pipe));
+		(void)blc_read(blc_ctl_reg(blc_pipe));
 	}
 
 	blc_duty = duty;
@@ -238,9 +277,9 @@ int backlight_status(struct backlight_status *out)
 	out->duty = blc_duty;
 	out->bar = blc_bar;
 	/* Keep the two pipe snapshots live for the `backlight probe` dump. */
-	out->ctl2[0] = blc_read(VLV_BLC_PWM_CTL2(0));
-	out->ctl2[1] = blc_read(VLV_BLC_PWM_CTL2(1));
-	out->ctl[0] = blc_read(VLV_BLC_PWM_CTL(0));
-	out->ctl[1] = blc_read(VLV_BLC_PWM_CTL(1));
+	out->ctl2[0] = blc_read(blc_ctl2_reg(0));
+	out->ctl2[1] = blc_read(blc_ctl2_reg(1));
+	out->ctl[0] = blc_read(blc_ctl_reg(0));
+	out->ctl[1] = blc_read(blc_ctl_reg(1));
 	return 0;
 }

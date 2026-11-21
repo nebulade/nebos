@@ -2,8 +2,8 @@
  *
  * The EC access lives in the kernel (SYS_POWER_INFO); this command only
  * formats the snapshot.  The same syscall feeds the WM's top-bar AC and
- * battery indicators.  Both the ThinkPad H8 EC and the Chrome OS EC fill
- * the same snapshot.
+ * battery indicators.  The ThinkPad H8 EC, the IdeaPad ACPI EC and the
+ * Chrome OS EC all fill the same snapshot.
  */
 #include "ucmd_lib.h"
 
@@ -143,6 +143,8 @@ void _start(void)
 		u_puts("chrome ec");
 	else if (p.source == SYS_POWER_SRC_TPEC)
 		u_puts("thinkpad");
+	else if (p.source == SYS_POWER_SRC_IDEAPAD)
+		u_puts("ideapad");
 	else
 		u_puts("embedded controller");
 	if (p.vendor[0]) {
@@ -157,8 +159,10 @@ void _start(void)
 		u_putc(' ');
 		u_puts(p.version);
 	}
-	u_puts(", EC rev ");
-	u_putdec(p.ec_rev);
+	if (p.ec_rev) {
+		u_puts(", EC rev ");
+		u_putdec(p.ec_rev);
+	}
 	u_putc('\n');
 
 	u_puts("ac adapter: ");

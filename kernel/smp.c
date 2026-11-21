@@ -7,6 +7,7 @@
 
 #include "smp.h"
 #include "acpi.h"
+#include "bootcon.h"
 #include "cpu.h"
 #include "idle.h"
 #include "lapic.h"
@@ -122,6 +123,9 @@ void smp_init(void)
 			serial_puts(SERIAL_COM1, "smp: no stack for AP\n");
 			break;
 		}
+		bootcon_puts("smp: ap ");
+		bootcon_dec(i);
+		bootcon_puts("\n");
 		start_one_ap(i, top);
 		if (!ap_started[i]) {
 			serial_puts(SERIAL_COM1, "smp: AP ");
@@ -131,6 +135,7 @@ void smp_init(void)
 		}
 		online_aps++;
 		cpu_count = online_aps + 1;
+		bootcon_puts("smp: ap ok\n");
 		/* CR0 as the AP woke up (its CD/NW are cleared by the
 		 * trampoline): 0x60000011 means it would have run uncached. */
 		serial_puts(SERIAL_COM1, "smp: AP ");

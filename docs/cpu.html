@@ -85,8 +85,14 @@
 			driver. After ACPI init the kernel masks every normal IOAPIC
 			redirection entry (leaving ExtINT entries alone, in case the 8259
 			is routed through an IOAPIC pin), so firmware-left vectors cannot
-			collide with the PIC vectors or the LAPIC timer. APs mask their
-			LINT0/LINT1 inputs and use only their local APIC timer and IPIs.
+			collide with the PIC vectors or the LAPIC timer. The BSP LAPIC is
+			initialized in <code>timer_init()</code> before <code>sti</code>
+			(SVR, LINT0 ExtINT, the firmware LAPIC timer stopped), and the PIC
+			IRQ stubs send the LAPIC EOI as well as the PIC EOI; a firmware
+			that leaves the LAPIC enabled therefore cannot block the second
+			ExtINT tick. <code>smp_init()</code> re-runs
+			<code>lapic_init_bsp()</code>. APs mask their LINT0/LINT1 inputs and
+			use only their local APIC timer and IPIs.
 		</p>
 		<div class="table-wrap">
 			<table>
@@ -94,7 +100,7 @@
 					<tr><th>Source</th><th>Vector</th><th>Role</th></tr>
 				</thead>
 				<tbody>
-					<tr><td>8259 PIC + PIT</td><td>IRQ0, etc.</td><td>BSP global clock and device interrupts; PIT tick advances the millisecond clock.</td></tr>
+					<tr><td>8259 PIC + PIT</td><td>IRQ0, etc.</td><td>BSP global clock and device interrupts on LAPIC LINT0 ExtINT; the stubs send both EOIs; the PIT tick advances the millisecond clock.</td></tr>
 					<tr><td>LAPIC timer</td><td><code>0x30</code></td><td>Per-AP scheduling tick; 1 ms busy, 10 ms idle.</td></tr>
 					<tr><td>LAPIC IPI</td><td><code>0x31</code></td><td>Reschedule request; must be EOIed on the target LAPIC.</td></tr>
 					<tr><td><code>int 0x80</code></td><td>syscall gate</td><td>Ring-3 service entry.</td></tr>
@@ -216,7 +222,8 @@
 			IOAPIC's normal redirection entries after ACPI init
 			(<span class="file">ioapic.c</span>) and keeps the 8259 path on
 			LAPIC LINT0; ExtINT entries survive so firmware that routes the
-			8259 through an IOAPIC pin still works.</p>
+			8259 through an IOAPIC pin still works. The BSP LAPIC is brought up
+			before the first interrupt and every PIC stub also EOIs it.</p>
 		</div>
 	</section>
 
@@ -399,10 +406,11 @@
 		<ul>
 			<li><strong>Nehalem/Westmere P-states.</strong> <code>power_init</code> enables SpeedStep, raises the package C-state limit to C6 when unlocked, reads min/max ratios from <code>PLATFORM_INFO</code> and starts at the maximum non-turbo ratio. The target ratio goes in bits 15:8 of <code>IA32_PERF_CTL</code> with the low byte zero.</li>
 			<li><strong>Airmont/Braswell P-states.</strong> Family 6 model <code>0x4C</code> reads the Atom ratio/VID MSRs (<code>0x66A..0x66D</code>), <code>MSR_FSB_FREQ</code> and the FSB table. The N3060 reports pstates 6..20, BCLK 80 MHz (1600 MHz nominal), turbo pstate 31 (2480 MHz) and VID 0x2D..0x3C. <code>power_init</code> enters at max non-turbo and the governor drops to pstate 6 (480 MHz); <code>IA32_PERF_CTL</code> carries the pstate in 15:8 and the Linux-interpolated VID in 7:0. Turbo is detected but not requested. The probe deliberately avoids package/power-SKU MSRs; an unsupported <code>rdmsr</code> before the IDT triple-faults.</li>
-			<li><strong>Governor.</strong> A 100 ms window picks min/max/linear target pstates; short busy streaks jump to max immediately. Each CPU writes its own <code>IA32_PERF_CTL</code>; <code>cpufreq [auto|min|max|off|&lt;pstate&gt;]</code> overrides it, and <code>SYS_CPUFREQ</code> exposes the same auto/min/max/off mode to the Settings Power page.</li>
-			<li><strong>Telemetry.</strong> <code>power</code> prints effective MHz from APERF/MPERF, the current/requested pstate and, on Airmont, the FSB, nominal MHz, turbo pstate/VID, VID range and live <code>PERF_CTL</code>; <code>sensors</code> prints the CPU temperature, board sensors and both EC types; <code>powerinfo</code> prints the AC adapter and battery state, and the WM top bar shows the temperature plus a far-right AC plug or level-filled battery icon on ThinkPads and Chromebooks.</li>
-			<li><strong>Thermal.</strong> On Intel, each CPU samples its DTS once a second from its scheduler tick; the hottest core is exposed to ring 3. TjMax comes from <code>IA32_TEMPERATURE_TARGET</code> on Nehalem/Westmere, the coretemp 90 °C table on Airmont, and the Bonnell table on older Atoms. On AMD family 15h models below <code>0x60</code> (Bulldozer/Piledriver/Steamroller), <span class="file">thermal.c</span> reads the package Tctl from <code>D18F3xA4</code> at PCI <code>0:18.3</code> (k10temp's <code>(raw × 125) m°C</code>, with the 49 °C range offset when bits 17:16 are both set) and publishes it to every CPU from the kworker under the BKL; PCI config space is deliberately not touched from the per-CPU timer interrupt.</li>
-			<li><strong>Limits.</strong> Package C-states/S0ix remain firmware-managed; Airmont reports no C3/C6 residency and does not request the turbo pstate. The explicit <code>idle c6</code> override is the Nehalem <code>0x20</code> hint; use <code>idle auto</code> for the Airmont C6N (<code>0x58</code>) path.</li>
+			<li><strong>Kaby Lake HWP P-states.</strong> Family 6 model <code>0x8E</code> (the Yoga 720's i7-7500U) uses Speed Shift. <code>IA32_HWP_CAPABILITIES</code> (<code>0x771</code>) gives the highest, guaranteed, most-efficient and lowest ratios; the governor uses guaranteed..lowest (max non-turbo..minimum) and leaves turbo unrequested. <code>IA32_HWP_REQUEST</code> (<code>0x774</code>) carries min/max/desired plus the EPP (<code>balance_performance</code> = 128); <code>IA32_PM_ENABLE</code> bit 0 selects HWP, with legacy <code>IA32_PERF_CTL</code> as the fallback. Linux reports <code>intel_pstate</code> active, 400-3500 MHz, 32 pstates, 25% turbo and <code>balance_performance</code>; the same <code>power</code>/<code>cpufreq</code>/Settings path drives it.</li>
+			<li><strong>Governor.</strong> A 100 ms window picks min/max/linear target pstates; short busy streaks jump to max immediately. Each CPU writes its own <code>IA32_PERF_CTL</code> (or <code>IA32_HWP_REQUEST</code> on Kaby Lake); <code>cpufreq [auto|min|max|off|&lt;pstate&gt;]</code> overrides it, and <code>SYS_CPUFREQ</code> exposes the same auto/min/max/off mode to the Settings Power page.</li>
+			<li><strong>Telemetry.</strong> <code>power</code> prints effective MHz from APERF/MPERF, the current/requested pstate and, on Airmont, the FSB, nominal MHz, turbo pstate/VID, VID range and live <code>PERF_CTL</code>; <code>sensors</code> prints the CPU temperature, board sensors and all three EC types; <code>powerinfo</code> prints the AC adapter and battery state, and the WM top bar shows the temperature plus a far-right AC plug or level-filled battery icon on ThinkPads, IdeaPads/Yogas and Chromebooks.</li>
+			<li><strong>Thermal.</strong> On Intel, each CPU samples its DTS once a second from its scheduler tick; the hottest core is exposed to ring 3. TjMax comes from <code>IA32_TEMPERATURE_TARGET</code> on Nehalem/Westmere and Kaby Lake, the coretemp 90 °C table on Airmont, and the Bonnell table on older Atoms. Kaby Lake-U (<code>0x8E</code>) reports the package DTS (Linux <code>x86_pkg_temp</code> 61-71 °C on the Yoga; the PCH <code>pch_skylake</code> 49-52 °C is not read because the DPTF/INT3403 tables are not parsed). On AMD family 15h models below <code>0x60</code> (Bulldozer/Piledriver/Steamroller), <span class="file">thermal.c</span> reads the package Tctl from <code>D18F3xA4</code> at PCI <code>0:18.3</code> (k10temp's <code>(raw × 125) m°C</code>, with the 49 °C range offset when bits 17:16 are both set) and publishes it to every CPU from the kworker under the BKL; PCI config space is deliberately not touched from the per-CPU timer interrupt.</li>
+			<li><strong>Limits.</strong> Package C-states/S0ix remain firmware-managed; Airmont reports no C3/C6 residency and does not request the turbo pstate, and Kaby Lake HWP leaves turbo unrequested too. The explicit <code>idle c6</code> override is the Nehalem <code>0x20</code> hint; use <code>idle auto</code> for the Airmont C6N (<code>0x58</code>) path.</li>
 		</ul>
 	</section>
 
