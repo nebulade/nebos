@@ -38,6 +38,7 @@ void io_drain_keyboard(void);
 #define IO_KEY_CTRL_BACKSPACE 0x10C
 #define IO_KEY_ALT_TAB       0x10D  /* Alt+Tab (Shift+Alt+Tab is separate) */
 #define IO_KEY_ALT_SHIFT_TAB 0x10E
+#define IO_KEY_META          0x10F  /* Win/Super key press (no repeat) */
 int io_poll_key(void);
 /* 1 while either Alt key is held.  The WM uses it to end an Alt+Tab
    switcher session when Alt is released. */

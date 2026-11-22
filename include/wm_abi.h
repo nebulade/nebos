@@ -98,10 +98,24 @@ struct wm_mouse_info {
 	unsigned int buttons;      /* bit0 left, bit1 right, bit2 middle */
 };
 
-/* Alt+Tab chord events queued in struct wm_status. */
-#define WM_CHORD_QUEUE 8
+/* WM input events queued in struct wm_status.  Alt+Tab/Shift+Alt+Tab are
+ * small event codes; a runner key is WM_CHORD_KEY | <key code>. */
+#define WM_CHORD_QUEUE 16
 #define WM_CHORD_NEXT 1   /* Alt+Tab: next window in MRU order */
 #define WM_CHORD_PREV 2   /* Shift+Alt+Tab: previous window */
+#define WM_CHORD_KEY  0x80000000u
+
+/* Raw key codes forwarded to the app runner.  The values match the kernel's
+ * IO_KEY_* codes (static assertions in kernel/wm.c keep them in sync). */
+#define WM_RUNNER_KEY_LEFT      0x100
+#define WM_RUNNER_KEY_RIGHT     0x101
+#define WM_RUNNER_KEY_UP        0x102
+#define WM_RUNNER_KEY_DOWN      0x103
+#define WM_RUNNER_KEY_PAGE_UP   0x104
+#define WM_RUNNER_KEY_PAGE_DOWN 0x105
+#define WM_RUNNER_KEY_HOME      0x106
+#define WM_RUNNER_KEY_END       0x107
+#define WM_RUNNER_KEY_DELETE    0x108
 
 struct wm_status {
 	struct wm_mouse_info mouse;
@@ -125,14 +139,19 @@ struct wm_status {
 	 * (SYS_WM_OPEN_SETTINGS); the sequence makes every request visible. */
 	unsigned int settings_req_seq;
 	unsigned int settings_req_section;
-	/* Alt+Tab chords for the WM.  The WM has no window key queue of its
-	 * own, so the kernel consumes the chord and publishes the events
-	 * here.  chord_head is a monotonic write counter: the event at
-	 * position n lives in chord_keys[n % WM_CHORD_QUEUE].  alt_down lets
-	 * the WM commit the selection when Alt is released. */
+	/* WM input events (Alt+Tab chords and app-runner keys).  The WM has no
+	 * window key queue of its own, so the kernel consumes them and
+	 * publishes the events here.  chord_head is a monotonic write
+	 * counter: the event at position n lives in
+	 * chord_keys[n % WM_CHORD_QUEUE].  alt_down lets the WM commit the
+	 * Alt+Tab selection when Alt is released. */
 	unsigned int alt_down;
 	unsigned int chord_head;
 	unsigned int chord_keys[WM_CHORD_QUEUE];
+	/* 1 while the kernel is grabbing keys for the WM's app runner.  The
+	 * Win/Super key toggles it; the WM mirrors this flag and draws the
+	 * centered input panel.  Enter/Esc also release the grab. */
+	unsigned int runner_active;
 };
 
 /* Wallpaper file: one header followed by tightly packed RGB565 pixels,

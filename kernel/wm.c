@@ -63,11 +63,30 @@ static unsigned int wm_settings_req_seq;
 static unsigned int wm_settings_req_section;
 static unsigned int wm_last_seen;
 
-/* Alt+Tab chords are routed to the WM through struct wm_status: the WM is
- * not a window, so it has no key queue of its own.  This ring decouples the
- * 2 ms keyboard pump from the WM's 10 ms poll. */
+/* Alt+Tab chords and app-runner keys are routed to the WM through struct
+ * wm_status: the WM is not a window, so it has no key queue of its own.
+ * This ring decouples the 2 ms keyboard pump from the WM's 10 ms poll. */
 static unsigned int wm_chord_head;
 static unsigned int wm_chord_keys[WM_CHORD_QUEUE];
+/* 1 while the Win/Super runner has grabbed the keyboard.  The WM mirrors
+ * this through wm_status.runner_active. */
+static int wm_runner_active;
+
+_Static_assert(IO_KEY_LEFT == WM_RUNNER_KEY_LEFT, "runner key ABI");
+_Static_assert(IO_KEY_RIGHT == WM_RUNNER_KEY_RIGHT, "runner key ABI");
+_Static_assert(IO_KEY_UP == WM_RUNNER_KEY_UP, "runner key ABI");
+_Static_assert(IO_KEY_DOWN == WM_RUNNER_KEY_DOWN, "runner key ABI");
+_Static_assert(IO_KEY_PAGE_UP == WM_RUNNER_KEY_PAGE_UP, "runner key ABI");
+_Static_assert(IO_KEY_PAGE_DOWN == WM_RUNNER_KEY_PAGE_DOWN, "runner key ABI");
+_Static_assert(IO_KEY_HOME == WM_RUNNER_KEY_HOME, "runner key ABI");
+_Static_assert(IO_KEY_END == WM_RUNNER_KEY_END, "runner key ABI");
+_Static_assert(IO_KEY_DELETE == WM_RUNNER_KEY_DELETE, "runner key ABI");
+
+static void wm_chord_push(unsigned int event)
+{
+	wm_chord_keys[wm_chord_head % WM_CHORD_QUEUE] = event;
+	wm_chord_head++;
+}
 
 static inline unsigned int irq_save_disable(void)
 {
@@ -1197,6 +1216,7 @@ int wm_server_poll(struct wm_status *out)
 	out->chord_head = wm_chord_head;
 	for (i = 0; i < WM_CHORD_QUEUE; i++)
 		out->chord_keys[i] = wm_chord_keys[i];
+	out->runner_active = wm_runner_active ? 1 : 0;
 	wm_full_redraw = 0;
 	return 0;
 }
@@ -1327,6 +1347,7 @@ static void wm_server_wm_died(void)
 	wm_ptr_capture = -1;
 	wm_cursor_override = CURSOR_NO_OVERRIDE;
 	wm_pointer_owned = 0;
+	wm_runner_active = 0;
 	mouse_set_shape(CURSOR_DEFAULT);
 	for (i = 0; i < MAX_WINDOWS; i++) {
 		windows[i].mapped_kind = WM_KIND_NONE;
@@ -1390,6 +1411,7 @@ void wm_server_init(void)
 	wm_attached = 0;
 	wm_frame_active = 0;
 	wm_first_frame = 0;
+	wm_runner_active = 0;
 	/* The ring-3 WM spawns the first terminal once wm_server_boot_ready()
 	 * says the storage scan is done. */
 }
@@ -1626,7 +1648,7 @@ void wm_pump_keyboard(void)
 
 	if (io_keyboard_raw())
 		return;   /* an inline command is polling for keys itself */
-	if (!fw)
+	if (!fw && !wm_runner_active)
 		return;
 
 	for (n = 0; n < 8; n++) {
@@ -1640,22 +1662,32 @@ void wm_pump_keyboard(void)
 		}
 		if (!k)
 			break;
+		/* Win/Super toggles the WM's app runner.  Only claim it while
+		 * a WM is attached; otherwise it is not ours to consume. */
+		if (k == IO_KEY_META) {
+			if (wm_attached)
+				wm_runner_active = !wm_runner_active;
+			continue;
+		}
+		/* While the runner owns the keyboard, keys go to its input
+		 * ring instead of the focused window.  Enter and Esc also
+		 * release the grab so a lost WM cannot leave it stuck. */
+		if (wm_runner_active) {
+			wm_chord_push(WM_CHORD_KEY | (unsigned int)k);
+			if (k == 0x1B || k == '\n')
+				wm_runner_active = 0;
+			continue;
+		}
 		/* Alt+Tab and Shift+Alt+Tab are global window-switcher chords:
 		 * they must not reach the focused window (or a popover).  A
 		 * typematic repeat after Alt was released is ignored. */
 		if (k == IO_KEY_ALT_TAB || k == IO_KEY_ALT_SHIFT_TAB) {
-			if (io_alt_down()) {
-				unsigned int slot = wm_chord_head %
-						    WM_CHORD_QUEUE;
-
-				wm_chord_keys[slot] =
-					k == IO_KEY_ALT_TAB ? WM_CHORD_NEXT :
-							      WM_CHORD_PREV;
-				wm_chord_head++;
-			}
+			if (io_alt_down())
+				wm_chord_push(k == IO_KEY_ALT_TAB ?
+					      WM_CHORD_NEXT : WM_CHORD_PREV);
 			continue;
 		}
-		if (fw->canvas_window) {
+		if (fw && fw->canvas_window) {
 			unsigned int next = (fw->key_head + 1) % 16;
 
 			if (next != fw->key_tail) {

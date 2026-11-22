@@ -610,13 +610,26 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `IO_KEY_ALT_TAB`/`IO_KEY_ALT_SHIFT_TAB` (with typematic repeat);
   `wm_pump_keyboard()` consumes the chord so the focused client never sees a
   Tab and queues `WM_CHORD_NEXT`/`WM_CHORD_PREV` in `struct wm_status`'s
-  eight-entry chord ring, because the WM itself is not a window with a key
+  16-entry input ring, because the WM itself is not a window with a key
   queue.  The WM keeps the MRU list from the `focused` flags it already
   refreshes (`sw_track_focus()`), draws a centred icon strip with the
   selected app's name while `alt_down` is set, and focuses the selection
   with `SYS_WM_FOCUS` when Alt is released (a quick tap switches without a
   visible overlay).  Popovers are filtered out of the list; Shift+Alt+Tab
   walks backwards.
+  **Win/Super** opens the app runner.  `io.c` reports only the press as
+  `IO_KEY_META` (the keyboard's typematic make codes cannot toggle it again),
+  and `wm_pump_keyboard()` toggles a kernel grab (`wm_status.runner_active`)
+  that routes every following key into the same input ring as
+  `WM_CHORD_KEY | key` instead of to the focused client.  Enter and Esc also
+  release the grab in the kernel, so a crashed or wedged WM cannot leave the
+  keyboard captured.  The WM mirrors the flag, draws a centred query field and
+  a ranked list from `sm_apps` (case-insensitive matches on label, command
+  basename and window title, with inline label completion), and launches the
+  selection through the normal `sm_launch()` path on Enter.  Up/Down/
+  PageUp/PageDown select, Tab completes the label, Left/Right/Home/End edit
+  the query, the panel is modal for the pointer, and a second Win toggles it
+  closed.  It is a WM-drawn overlay, not a window.
   The desktop background is `wm_prefs.bg_rgb` (default `#202030`), unless a
   wallpaper image is installed.  The image viewer and the Settings app's
   *Appearance* page pre-render an image to a screen-aspect RGB565

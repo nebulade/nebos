@@ -52,6 +52,7 @@ static const unsigned char scancode_to_ascii[256] __attribute__((section(".rodat
 static int shift_pressed;
 static int ctrl_pressed;
 static int alt_pressed;
+static int meta_down;
 static int kbd_extended;  /* 1 after 0xE0, next byte is extended scancode */
 
 /* Software typematic repeat.  PS/2 keyboards repeat in hardware; the USB HID
@@ -306,6 +307,7 @@ void io_drain_keyboard(void)
 	kbd_head = kbd_tail = 0;
 	kbd_extended = 0;
 	alt_pressed = 0;
+	meta_down = 0;
 	repeat_active = 0;
 }
 
@@ -357,6 +359,8 @@ static int kbd_process_byte_inner(unsigned char sc)
 				ctrl_pressed = 0;
 			if (sc == 0xB8)   /* right Alt release */
 				alt_pressed = 0;
+			if (sc == 0xDB || sc == 0xDC)  /* Win/Super release */
+				meta_down = 0;
 			return 0;  /* key release */
 		}
 		if (sc == 0x1D) {         /* right Ctrl */
@@ -366,6 +370,15 @@ static int kbd_process_byte_inner(unsigned char sc)
 		if (sc == 0x38) {         /* right Alt (AltGr) */
 			alt_pressed = 1;
 			return 0;
+		}
+		if (sc == 0x5B || sc == 0x5C) {
+			/* Left/right Win/Super.  Only the press matters (it
+			 * toggles the app runner), and the keyboard's own
+			 * typematic make codes must not toggle it again. */
+			if (meta_down)
+				return 0;
+			meta_down = 1;
+			return IO_KEY_META;
 		}
 		if (sc == 0x14 || sc == 0x15) {
 			/* Standard AT brightness down/up (E0 14 / E0 15);
