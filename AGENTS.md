@@ -1539,12 +1539,21 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   Cirrus thresholds alpha
   at 50% into its AND/XOR planes (white/black by luminance) and clamps the
   position at 0.  An image upload never runs from IRQ12, which only moves.
-  Animated shapes advance from `mouse_poll_update()`.  Scroll from every backend accumulates in
-  `mouse_scroll_y` and `mouse_scroll_take()` hands it to the WM in pixels;
-  one PS/2 wheel notch is 48 px.  `usbhid.c/h` — USB HID boot devices: find
+  Animated shapes advance from `mouse_poll_update()`.  Scroll from every
+  backend accumulates in `mouse_scroll_y` and `mouse_scroll_take()` hands it
+  to the WM in pixels; one wheel notch is 48 px.  The IntelliMouse 4th byte
+  and the USB HID Wheel usage have opposite raw signs; both map wheel-up to
+  earlier content.  The software cursor's 32x32 background save is one
+  frame-allocated page (hardware cursor backends never allocate it), so it
+  does not move the kernel's BSS wall.  `usbhid.c/h` — USB HID devices: find
   + configure a mouse and/or keyboard, arm their interrupt endpoints, decode
-  mouse reports and inject keyboard scancodes, watch for plug/unplug (boot
-  protocol has no wheel field, so the USB wheel output stays 0 for now).
+  mouse reports and inject keyboard scancodes, watch for plug/unplug.
+  `hid_report.c/h` parses a mouse's report descriptor: a report with X/Y and
+  a wheel (Generic Desktop usage 0x38) runs in report protocol — boot
+  protocol has no wheel field — with the descriptor's report ID, button bit
+  offsets and X/Y/wheel field offsets/sizes; a wheel-less mouse, a descriptor
+  it cannot use, or a refused protocol switch keeps the fixed 3-byte boot
+  decode.
 - **I2C touchpad**: `i2c.c/h` — polled Synopsys DesignWare APB I2C master
   for the LPSS blocks (fast mode, component-type probe, explicit LPSS
   reset-release so the FIFO drains); `touchpad.c/h` — Elan HID-over-I2C
@@ -3163,8 +3172,9 @@ briefly reporting disconnected.
   these devices.
 - **Debug**: `ohci:` / `uhci:` / `ehci:` / `usbhid:` lines go to COM1 (and
   through the netlog mirror on serial-less boards); `mouseinfo` shows the
-  active mouse backend, the Elan/Synaptics VID/PID when the I2C touchpad is present,
-  and whether a USB keyboard is attached; `usb.c`'s
+  active mouse backend, the Elan/Synaptics VID/PID when the I2C touchpad is
+  present, whether a USB keyboard is attached, and the USB mouse's protocol
+  (boot/report/DJ) and wheel support; `usb.c`'s
   `USB_DEBUG` and `usbhid.c`'s `USBHID_DEBUG` (both default 0) add
   scan/report tracing.  Headless tests: `make test-usb` runs
   `tools/qmp_cursor_test.py` (injects mouse motion with QMP
@@ -3172,16 +3182,22 @@ briefly reporting disconnected.
   `tools/qmp_keyboard_test.py` (types with QMP `send-key`, verifies the
   screen output); the cursor test takes `--uhci`, `--uhci72`, `--multi` and
   `--hub` (a USB2 hub with the mouse on its downstream port) and both take
-  `--hotplug`, `--xhci` and `--ehci`.
+  `--hotplug`, `--xhci` and `--ehci`.  `make test-hid` feeds synthetic
+  report descriptors (padded 8-bit, 12-bit and 16-bit axes, report IDs,
+  buttons, wheel) to `hid_report.c` and checks the decoded frames.
 - **Limits**: EHCI drives high-speed root-port devices only (no TT/split
   transactions for low/full-speed devices behind a high-speed hub), hotplug
   watches root ports only (a device behind a hub is only enumerated when a
-  scan runs), generic HID report IDs are not handled (a device that
-  prepends report IDs decodes as garbage; the Logitech Unifying DJ receiver
-  is decoded explicitly), absolute pointers/tablets are ignored, boot mice
-  have no wheel (the DJ path maps it), and no USB keyboard means no
-  keyboard at all if the BIOS legacy emulation was the only other source
-  (`make net-dev` still reloads the kernel).
+  scan runs).  A report-protocol mouse with a wheel is decoded from its
+  descriptor (report IDs, button bits, X/Y and wheel), but a wheel-less
+  report-protocol mouse and a report-protocol keyboard still use the fixed
+  boot layout, so a device with an unusual report ID there decodes as
+  garbage; a mouse whose descriptor is longer than the 240-byte read window
+  and has its wheel beyond it falls back to the boot layout (no wheel).  The
+  Logitech Unifying DJ receiver is decoded explicitly, absolute
+  pointers/tablets are ignored, and no USB keyboard means no keyboard at all
+  if the BIOS legacy emulation was the only other source (`make net-dev`
+  still reloads the kernel).
 
 ## Serial debug monitor (`dbg`)
 
@@ -3491,14 +3507,14 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     ~0x8bf20 once the frame bitmap moved out of BSS; with the ioremap
     window, the EHCI handoff fix, the boot-scan log ring, the init bootstrap,
     parent-pid tree kill, the tty control syscalls and `TTY_MAX` 16, the
-    early BSP LAPIC/EOI, the boot-stage markers, the Synaptics touchpad and
-    the three-source boot log (Boot/Serial/Scan) it is ~0x8fd60, ~0.7 KB
-    below the `0x90000` wall.  The WM and `sys_wm.o` build with `-Os` because
-    their extra settings code otherwise pushed the `.data` end across a page
-    boundary and moved the 4 KB-aligned BSS by a whole page; `bootcon.o`
-    builds with `-Os` for the same reason (its unified log reader at `-O2`
-    crossed that boundary).  The remaining limit is kernel code/buffers
-    only.
+    early BSP LAPIC/EOI, the boot-stage markers, the Synaptics touchpad, the
+    HID report-descriptor mouse layout and the three-source boot log
+    (Boot/Serial/Scan) it is ~0x8fda0, ~0.6 KB below the `0x90000` wall.
+    The WM and `sys_wm.o` build with `-Os` because their extra settings code
+    otherwise pushed the `.data` end across a page boundary and moved the
+    4 KB-aligned BSS by a whole page; `bootcon.o` builds with `-Os` for the
+    same reason (its unified log reader at `-O2` crossed that boundary).  The
+    remaining limit is kernel code/buffers only.
 
 22. Browser limits: JavaScript runs inline and external classic scripts on
     QuickJS (ES2025) with the DOM surface described above (creation/mutation/selectors/

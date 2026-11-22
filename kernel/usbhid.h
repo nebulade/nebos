@@ -18,16 +18,19 @@ void usbhid_init(void);
 /* Service all endpoints (called once per WM loop iteration from
    mouse_poll_update()).  Returns 1 when a mouse report is available and
    fills buttons/dx/dy (PS/2 sign convention: dy > 0 = up) plus scroll in
-   pixels (boot-protocol mice have no wheel field; the Logitech DJ path
-   maps one wheel notch to 48 px). */
+   pixels.  A mouse whose report descriptor has a wheel runs in report
+   protocol and maps one wheel notch to 48 px; Logitech DJ reports use the
+   same scale. */
 int usbhid_poll(unsigned int *buttons, int *dx, int *dy, int *scroll);
 
 int usbhid_mouse_attached(void);
 int usbhid_keyboard_attached(void);
 
 /* For `mouseinfo`: controller instance, device address, endpoint number,
-   endpoint max packet size and the low-speed flag. */
+   endpoint max packet size, the low-speed flag, the report-protocol mode and
+   whether that layout has a wheel. */
 void usbhid_get_info(unsigned int *ctrl, unsigned int *addr,
-		     unsigned int *ep, unsigned int *mps, int *low);
+		     unsigned int *ep, unsigned int *mps, int *low,
+		     int *report_mode, int *wheel);
 
 #endif

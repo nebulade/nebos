@@ -85,12 +85,15 @@ int sys_mouseinfo(struct sys_mouseinfo *out)
 	out->usb = usbhid_mouse_attached() ? 1 : 0;
 	if (out->usb) {
 		unsigned int ep, mps;
-		int low;
+		int low, report, wheel;
 
-		usbhid_get_info(&out->usb_ctrl, &out->usb_addr, &ep, &mps, &low);
+		usbhid_get_info(&out->usb_ctrl, &out->usb_addr, &ep, &mps, &low,
+				&report, &wheel);
 		out->usb_ep = ep;
 		out->usb_mps = mps;
 		out->usb_low = (unsigned int)low;
+		out->usb_report = (unsigned int)report;
+		out->usb_wheel = wheel ? 1u : 0u;
 		copy_str(out->hcd, usb_hcd_name_ctrl(out->usb_ctrl),
 			 sizeof(out->hcd));
 	}

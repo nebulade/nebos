@@ -71,7 +71,7 @@ EFI_LDFLAGS = -nostdlib -Wl,--subsystem,10 -Wl,-e,efi_main \
               -Wl,--image-base,0x0 -Wl,--dynamicbase \
               -Wl,--enable-reloc-section -Wl,--no-insert-timestamp
 
-.PHONY: all clean run run-smp run-floppy run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-ahci run-amd test-amd test-usb test-install run-serial floppy usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-chat test-chat-e2e test-wifi-store test-cursors fonts appicons kernel-dev kernel-net-dev rootfs nowm
+.PHONY: all clean run run-smp run-floppy run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-ahci run-amd test-amd test-usb test-install run-serial floppy usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-hid test-chat test-chat-e2e test-wifi-store test-cursors fonts appicons kernel-dev kernel-net-dev rootfs nowm
 
 all: floppy.img usb.img final.bin root.img image.bin
 
@@ -115,7 +115,7 @@ KERNEL_LINK_ORDER = vesa_stage entry kernel timer switch sched process init mm \
 	gfxbench gpu backlight ati cirrus intel nvidia nv50 radeon mtrr \
 	font_8x8 font_8x16 fbtext gfx display cursor mouse i2c touchpad \
 	touchpad_gesture uhci ohci ehci xhci asix rndis iwl_trans iwl_mvm \
-	iwl_dvm wifi_fw rtl8821au wifi ccmp usb usbmsc usbhid lsusb panic \
+	iwl_dvm wifi_fw rtl8821au wifi ccmp usb usbmsc hid_report usbhid lsusb panic \
 	bootcon blkdev sdhci ata ahci fatdetect fatformat format install vfs \
 	sys_fs sys_info sys_mem sys_net idle kexec kexec_tramp dbg lspci peek \
 	ne2000 r8168 e1000e netdev net netcore netkexec netlog dhcp dns ntp tcp \
@@ -130,7 +130,7 @@ KERNEL_OBJS = $(foreach n,$(KERNEL_LINK_ORDER),$(call kobj,$(n)))
 KERNEL_OS = terminal disk fat nvidia nv50 uhci ohci ehci xhci asix rndis \
 	iwl_trans iwl_mvm iwl_dvm wifi_fw rtl8821au wifi ccmp usb lsusb lspci \
 	peek ne2000 r8168 blkdev fatdetect fatformat format install usbmsc dbg vfs \
-	wm sys_wm ideapad i2c touchpad usbhid
+	wm sys_wm ideapad i2c touchpad hid_report usbhid
 $(addprefix $(B)/kernel/,$(addsuffix .o,$(KERNEL_OS))): OPT = -Os
 # bootcon.c carries the unified boot/serial/scan log reader; at -O2 its extra
 # text moved the .data end across a page boundary and shifted the 4 KB-aligned
@@ -671,6 +671,14 @@ touchpad_gesture_test: kernel/touchpad_gesture_test.c kernel/touchpad_gesture.c 
 
 test-touchpad: touchpad_gesture_test
 	./touchpad_gesture_test
+
+# Host tests for the HID report-descriptor parser: field bit offsets for
+# padded/12-bit/16-bit mice, report IDs, buttons, the wheel and decoding.
+hid_report_test: kernel/hid_report_test.c kernel/hid_report.c kernel/hid_report.h
+	gcc -O2 -Wall -Wextra -o $@ kernel/hid_report_test.c kernel/hid_report.c
+
+test-hid: hid_report_test
+	./hid_report_test
 
 # Host tests for the chat client's pure modules: JSON, cookie jar and the
 # login page/reply/config parsers.
@@ -1341,7 +1349,7 @@ clean:
 	      firmware/*.ucode firmware/*.tbl firmware/*.bin cursors/*.cur icons/*.icn \
 	      mkpack mkrootfs mkrtwtbl mkcursors mkicons mkappicons jsstrip cursor_test kexec_send netkexec_send netmonitor \
 	      browser-host host-curl \
-	      ufont_test ufont_test_asan svg_test touchpad_gesture_test \
+	      ufont_test ufont_test_asan svg_test touchpad_gesture_test hid_report_test \
 	      ujson_test uhttp_cookie_test chat_login_test tls_test wpa_test \
 	      wifi_store_test ccmp_test img_test img_test_asan malloc_test \
 	      format_test math_test div64_test setjmp_test js_test

@@ -3,6 +3,7 @@
 #include "cirrus.h"
 #include "cursor.h"
 #include "intel.h"
+#include "mm.h"
 #include "radeon.h"
 #include "timer.h"
 #include "touchpad.h"
@@ -40,7 +41,13 @@ static unsigned int fbw, fbh;
 static unsigned int cur_x, cur_y;
 static unsigned int saved_x, saved_y, saved_w, saved_h;
 static int saved_ox, saved_oy;       /* unclipped image origin of the save */
-static unsigned char cur_saved[CURSOR_MAX_DIM * CURSOR_MAX_DIM * 4];
+/* The software cursor's background save is exactly one frame (4 KB at
+ * CURSOR_MAX_DIM 32) and is only needed when no hardware cursor exists, so
+ * it lives in a page instead of moving the kernel's BSS wall. */
+static unsigned char *cur_saved;
+#if CURSOR_MAX_DIM * CURSOR_MAX_DIM * 4 > 4096
+#error "software cursor save buffer exceeds one page"
+#endif
 static struct cursor_image cur_img;  /* the frame on screen */
 static int cur_shape = CURSOR_DEFAULT;
 static unsigned int cur_frame, cur_frame_ms;
@@ -209,13 +216,13 @@ static void cursor_save_under(void)
 	cursor_calc_rect(&saved_x, &saved_y, &saved_w, &saved_h);
 	saved_ox = (int)cur_x - (int)cur_img.hot_x;
 	saved_oy = (int)cur_y - (int)cur_img.hot_y;
-	if (saved_w && saved_h)
+	if (saved_w && saved_h && cur_saved)
 		vga_fb_read_rect(saved_x, saved_y, saved_w, saved_h, cur_saved);
 }
 
 static void cursor_restore_under(void)
 {
-	if (saved_w && saved_h)
+	if (saved_w && saved_h && cur_saved)
 		vga_fb_write_rect(saved_x, saved_y, saved_w, saved_h, cur_saved);
 }
 
@@ -235,7 +242,7 @@ static void mouse_draw_cursor(void)
 	unsigned int pb = vga_fb_bpp() == 16 ? 2u : vga_fb_bpp() == 24 ? 3u : 4u;
 	unsigned int r, c;
 
-	if (!cur_img.px)
+	if (!cur_img.px || !cur_saved)
 		return;
 	for (r = 0; r < saved_h; r++) {
 		unsigned int iy = saved_y + r - (unsigned int)saved_oy;
@@ -473,6 +480,10 @@ static void mouse_cursor_setup(void)
 	   the display engine (see nv50.c); the software cursor is used. */
 
 	mouse_hw_cursor = 0;
+	if (!cur_saved)
+		cur_saved = (unsigned char *)mm_alloc_page();
+	if (!cur_saved)
+		return;
 	cur_x = 100;
 	cur_y = 100;
 	{
@@ -620,7 +631,8 @@ static void mouse_handle_packet(void)
 		return;
 	mouse_move(dx, dy);
 	if (mouse_pkt_size >= 4) {
-		/* IntelliMouse wheel: +1 is toward the user (later content). */
+		/* IntelliMouse wheel: +1 is toward the user (later content),
+		 * the opposite raw sign of the HID report's Wheel usage. */
 		int wheel = (int)(signed char)pkt[3];
 
 		if (wheel)

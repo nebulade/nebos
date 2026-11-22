@@ -546,22 +546,27 @@
 		<p>
 			<span class="file">usbhid.c</span> gives every HID class-3 interface
 			with an interrupt-IN endpoint one of the six USB interrupt slots. Boot
-			interfaces (subclass 1, protocol 1/2) are used as-is; other class-3
-			interfaces are classified by reading their HID report descriptor.
-			Composite receivers and several devices can coexist; mouse reports
-			from all slots are merged.
+			interfaces (subclass 1, protocol 1/2) are used as-is, except a
+			wheel-capable mouse: its report descriptor is parsed and the mouse is
+			switched to report protocol, because the fixed boot report has no wheel
+			field. Other class-3 interfaces are classified by reading their HID
+			report descriptor. Composite receivers and several devices can
+			coexist; mouse reports from all slots are merged.
 		</p>
 		<ul>
-			<li><strong>Mouse.</strong> Three-byte boot reports: buttons in <code>b0 &amp; 7</code>, signed <code>dx/dy</code>. HID's +y is flipped to the PS/2 convention.</li>
+			<li><strong>Mouse.</strong> A mouse whose report descriptor has X/Y and a wheel runs in report protocol and is decoded from the descriptor's exact field layout (report ID, button bits, 8/12/16-bit X/Y and the wheel), so the wheel reaches the shared scroll accumulator; a wheel-less mouse, an unusable descriptor or a refused protocol switch keeps the fixed three-byte boot report (buttons in <code>b0 &amp; 7</code>, signed <code>dx/dy</code>). HID's +y is flipped to the PS/2 convention.</li>
 			<li><strong>Logitech Unifying receiver.</strong> The <code>046d:c52b</code> receiver's interface 2 is a vendor HID++/DJ channel. <span class="file">usbhid.c</span> claims it and decodes the paired device's DJ reports: report type 2 carries a 16-button, 12-bit X/Y, wheel and pan mouse report. Unlike Linux's <code>hid-logitech-dj</code> it does not send the HID++ switch command: a receiver in boot mode carries reports on the boot mouse interface (1), while one already in DJ mode (the warm-reboot case after Linux used it) sends DJ reports directly. The receiver's USB path is the second xHCI (the Lenovo USB-C hub), so both the controller and the DJ decode are needed for the M705.</li>
 			<li><strong>Keyboard.</strong> Eight-byte boot reports (modifier + six keycodes). Reports are diffed and decoded through a HID-usage → scancode-set-1 table, then injected with <code>io_inject_scancode()</code>.</li>
 			<li><strong>Repeat.</strong> A boot keyboard only reports changes, so <code>io.c</code> adds software typematic repeat (500 ms delay, 33 ms rate).</li>
-			<li><strong>PS/2.</strong> The i8042 path shares the cursor and keyboard code; the BIOS legacy USB emulation is disabled because the kernel owns the devices.</li>
+			<li><strong>PS/2.</strong> The i8042 path shares the cursor and keyboard code; an IntelliMouse ID 3/4 switches the packet to four bytes and its Z byte feeds the same 48 px/notch scroll accumulator. The BIOS legacy USB emulation is disabled because the kernel owns the devices.</li>
 		</ul>
 		<p>
-			<code>mouseinfo</code> shows the active backend and whether a USB
-			keyboard is attached. Headless regression tests inject mouse motion
-			and keys through QMP and verify the result with screen dumps.
+			<code>mouseinfo</code> shows the active backend, whether a USB
+			keyboard is attached, and the USB mouse's protocol and wheel
+			support. <code>make test-hid</code> checks the HID
+			report-descriptor parser on the host; headless regression tests inject
+			mouse motion, wheel and keys through QMP and verify the result with
+			screen dumps.
 		</p>
 
 		<h3>I2C touchpad</h3>
@@ -778,7 +783,7 @@
 			<li><strong>Polling.</strong> USB, storage and network drivers consume CPU time while waiting; there is no IRQ-driven data path outside PS/2, serial and the PIT.</li>
 			<li><strong>EHCI.</strong> High-speed root ports only; no split transactions for low/full-speed devices behind a high-speed hub.</li>
 			<li><strong>xHCI.</strong> USB2 and USB3 root ports; USB2 hubs behind xHCI work through the route string (a QEMU hub+mouse cursor test covers it), but USB3 hub port-status decoding is not implemented.</li>
-			<li><strong>HID.</strong> Generic report IDs are not handled (a device that prepends report IDs decodes as garbage; the Logitech Unifying DJ receiver is decoded explicitly), absolute pointers/tablets are ignored, and boot mice have no wheel (the DJ path maps it).</li>
+			<li><strong>HID.</strong> A report-protocol mouse with a wheel is decoded from its descriptor, including report IDs; a report-protocol keyboard or a wheel-less report-protocol mouse still assumes the fixed boot layout, so an unusual report ID there decodes as garbage. A descriptor longer than the 240-byte read window with its wheel beyond it keeps the boot layout (no wheel). The Logitech Unifying DJ receiver is decoded explicitly, and absolute pointers/tablets are ignored.</li>
 			<li><strong>AHCI.</strong> First controller only, no hotplug after boot, disks above 2 TB are clamped to 32-bit LBA.</li>
 			<li><strong>eMMC.</strong> Polled 1-bit/25 MHz PIO; no DMA, IRQ, CMD6 bus-width/high-speed/DDR switch or hotplug. Only the eMMC function is driven; the SDIO/SD functions and SD card reader are not.</li>
 			<li><strong>Storage serialization.</strong> A FAT/floppy operation sets <code>sys_fs_busy</code> and stalls process switching for its duration; the PIT keeps ticking.</li>
@@ -812,6 +817,8 @@
 			<li><code>kernel/install.c</code> — live-image clone installer</li>
 			<li><code>kernel/backlight.c</code>, <code>kernel/backlight.h</code> — Cherryview/Braswell panel PWM</li>
 			<li><code>kernel/usbhid.c</code>, <code>kernel/mouse.c</code>, <code>kernel/io.c</code> — input</li>
+			<li><code>kernel/hid_report.c</code>, <code>kernel/hid_report.h</code> — HID mouse report-descriptor parser (report protocol wheel)</li>
+			<li><code>kernel/hid_report_test.c</code> — host test (<code>make test-hid</code>)</li>
 			<li><code>kernel/i2c.c</code>, <code>kernel/i2c.h</code> — DesignWare/LPSS I2C master</li>
 			<li><code>kernel/touchpad.c</code>, <code>kernel/touchpad.h</code> — Elan/Synaptics HID-over-I2C touchpads</li>
 			<li><code>kernel/touchpad_gesture.c</code>, <code>kernel/touchpad_gesture.h</code> — device-independent contact gestures (tap, right-click zones, scroll)</li>

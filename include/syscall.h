@@ -568,6 +568,8 @@ struct sys_mouseinfo {
 	unsigned int usb_mps;
 	unsigned int usb_low;
 	unsigned int usb_keyboard;
+	unsigned int usb_report;   /* 0 boot, 1 report, 2 Logitech DJ */
+	unsigned int usb_wheel;    /* the active USB mouse has a wheel */
 	unsigned int cursor_visible;
 	char hcd[8];
 	char backend[16];

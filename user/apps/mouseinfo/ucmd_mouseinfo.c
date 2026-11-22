@@ -42,7 +42,8 @@ void _start(const char *arg)
 	if (m.usb) {
 		u_puts("mouse usb ");
 		u_puts(m.hcd);
-		u_puts(" hid boot\n");
+		u_puts(m.usb_report == 2 ? " hid dj\n" :
+		       m.usb_report ? " hid report\n" : " hid boot\n");
 		u_puts("mouse usb ctrl ");
 		u_putdec(m.usb_ctrl);
 		u_puts(" addr ");
@@ -53,6 +54,8 @@ void _start(const char *arg)
 		u_puts("mouse usb mps ");
 		u_putdec(m.usb_mps);
 		u_puts(m.usb_low ? " (low speed)\n" : " (full speed)\n");
+		u_puts("mouse usb wheel ");
+		u_puts(m.usb_wheel ? "yes\n" : "no\n");
 	}
 
 	if (m.touchpad) {
