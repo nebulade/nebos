@@ -55,6 +55,7 @@ typedef void (*iwl_rx_handler)(const struct iwl_pkt *pkt);
 struct iwl_fw_info {
 	unsigned int api[4], capa[4];
 	unsigned int phy_sku;
+	unsigned int n_scan_ch;      /* IWL_UCODE_TLV_N_SCAN_CHANNELS */
 	unsigned int flow_trigger[2], event_trigger[2];   /* [IWL_IMG_*] */
 	unsigned int ver;           /* ucode API version from the header */
 	char human[24];
@@ -111,6 +112,9 @@ unsigned int iwl_txq_wptr(int q);
 
 /* Firmware section data (for the NVM/PHY-DB helpers): returns the image. */
 const unsigned char *iwl_fw_data(unsigned int *size);
+/* 8000 family: the CPU2 paging CSS + image of `img`; -1 = no paging. */
+int iwl_fw_paging(int img, const unsigned char **css, unsigned int *css_len,
+		  const unsigned char **pg, unsigned int *pg_len);
 
 /* Byte helpers (`rep movsb/stosb`; the kernel has no libc). */
 void iwl_memcpy(void *dst, const void *src, unsigned int n);

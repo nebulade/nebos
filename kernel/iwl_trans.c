@@ -670,6 +670,8 @@ int iwl_fw_parse(void)
 			S->fw.capa[le32(p)] = le32(p + 4);
 		else if (t == TLV_PHY_SKU && l >= 4)
 			S->fw.phy_sku = le32(p);
+		else if (t == 31 && l >= 4)        /* N_SCAN_CHANNELS */
+			S->fw.n_scan_ch = le32(p);
 		else if (t == TLV_DEF_CALIB && l >= 12) {
 			unsigned int type = le32(p);
 			/* enum iwl_ucode_type: 0 REGULAR, 1 INIT */
@@ -683,6 +685,37 @@ int iwl_fw_parse(void)
 	S->fw.present = 1;
 	iwl_log(S->fw.human);
 	return 0;
+}
+
+/* 8000 paging (Linux iwl_fill_paging_mem()): in the image's section list
+ * the PAGING separator is followed by the CPU2 paging CSS block and then
+ * the paging image.  Returns 0 and both sections when the image has them. */
+int iwl_fw_paging(int img, const unsigned char **css, unsigned int *css_len,
+		  const unsigned char **pg, unsigned int *pg_len)
+{
+	unsigned int want = img == IWL_IMG_INIT ? TLV_SEC_INIT : TLV_SEC_RT;
+	const unsigned char *d = S->fw_data;
+	unsigned int off = 88, seen = 0;
+
+	while (S->fam->secure8000 && off + 8 <= S->fw_size) {
+		unsigned int t = le32(d + off), l = le32(d + off + 4);
+		const unsigned char *p = d + off + 8;
+
+		if (t == want && l > 4) {
+			if (seen == 1) {
+				*css = p + 4;
+				*css_len = l - 4;
+			} else if (seen == 2) {
+				*pg = p + 4;
+				*pg_len = l - 4;
+				return 0;
+			}
+			if (seen || le32(p) == SEC_PAGING)
+				seen++;
+		}
+		off += 8 + ((l + 3) & ~3u);
+	}
+	return -1;
 }
 
 /* ---- hardware bring-up ------------------------------------------------- */
@@ -723,7 +756,10 @@ static int prepare_card(void)
 
 static int apm_init(void)
 {
-	iwl_set(CSR_GIO_CHICKEN_BITS, GIO_CHICKEN_DIS_L0S_TIMER);
+	/* Linux sets the L0S-exit-timer workaround only for families below
+	 * 8000; the 8265's CSR does not use it. */
+	if (!S->fam->secure8000)
+		iwl_set(CSR_GIO_CHICKEN_BITS, GIO_CHICKEN_DIS_L0S_TIMER);
 	iwl_set(CSR_GIO_CHICKEN_BITS, GIO_CHICKEN_L1A_NO_L0S_RX);
 	iwl_set(CSR_DBG_HPET_MEM_REG, 0xffff0000u);
 	iwl_set(CSR_HW_IF_CONFIG_REG, HW_IF_HAP_WAKE_L1A);
@@ -1094,6 +1130,17 @@ int iwl_load_fw(int img)
 	/* iwl_op_mode_nic_config(): radio SKU bits (DVM) before the rings. */
 	if (S->nic_config)
 		S->nic_config();
+	if (S->fam->secure8000) {
+		/* iwl_mvm_nic_config(): MAC step (the 8000 CSR_HW_REV keeps the
+		 * step in bits 0-1, no dash) and the radio type/step/dash from
+		 * the PHY SKU; RADIO_SI/MAC_SI stay clear on 8000. */
+		unsigned int k = S->fw.phy_sku;
+
+		iwl_wr(CSR_HW_IF_CONFIG_REG,
+		       (iwl_rd(CSR_HW_IF_CONFIG_REG) & ~0xff2fu) |
+		       (S->hw_rev & 3) << 2 | (k & 3) << 10 |
+		       ((k >> 2) & 3) << 14 | ((k >> 4) & 3) << 12);
+	}
 	rx_init();
 	tx_init();
 	if (S->fam->shadow_reg)

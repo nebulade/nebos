@@ -1302,7 +1302,24 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   (`apmg_not_supported`).  Its MAC address comes from the extended-NVM
   `MAC_OVERRIDE` section (11, offset 2), with the WFMP `0xA03080/0xA03084`
   registers as the fallback; the 7000 HW-section 0/word 0x15 path is
-  unchanged.  This backend is not yet hardware-validated.
+  unchanged.  Before the rings the transport writes the 8000 NIC config
+  (`iwl_mvm_nic_config()`: MAC step from `CSR_HW_REV` bits 0-1, radio
+  type/step/dash from the PHY SKU, `RADIO_SI` clear).  The runtime image
+  pages part of the UMAC code from host DRAM: `send_paging()` copies the
+  CSS block and the 39-page paging image that follow the `0xaaaabbbb`
+  separator (`iwl_fw_paging()`) into a page plus 32 KB-aligned blocks and
+  sends `FW_PAGING_BLOCK_CMD` (0x4f) right after the runtime ALIVE (Linux
+  does this only for the regular image).  The firmware's API/capability
+  flags select the 8265 command variants: `ADD_STA` v10 (48 bytes,
+  `station_type`, api 30), `TIME_QUOTA_CMD` v2 (16-byte entries, api 38)
+  and the UMAC scan (capa 2): `SCAN_CFG_CMD` (0x0c, `iwl_scan_config_v1`)
+  once in the runtime bring-up and `SCAN_REQ_UMAC` (0x0d) v7 (adaptive
+  dwell) per scan, completed by `SCAN_COMPLETE_UMAC` (0x0f); the channel
+  configs are sized by `N_SCAN_CHANNELS` (TLV 31: 52 here, 40 on the
+  7265D, which keeps the LMAC scan).  A command that ends in a firmware
+  assert dumps the LMAC (24 dwords, `[23]` = last host command) and UMAC
+  error tables once.  On the Yoga the firmware boots and scans; the
+  connect path is not yet hardware-validated.
   The firmware is loaded on first use (`wifi` or the boot autoconnect
   helper), not during kernel init.
   `netdev_shutdown()` always calls `wifi_shutdown()` before a kexec (the RX
@@ -3872,9 +3889,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     chat thread at 32x32.
 
 35. WiFi limits (`iwl_trans.c`, `iwl_mvm.c`, `iwl_dvm.c`, `wifi.c`): Intel
-    7265 rev D/3165 (`iwlwifi-7265D-29`), 8265 (`iwlwifi-8265-36`, whose
-    new 8000 secure-section loader and MAC path are not yet
-    hardware-validated) and 6200/6300 (`iwlwifi-6000-4`)
+    7265 rev D/3165 (`iwlwifi-7265D-29`), 8265 (`iwlwifi-8265-36`: boots and scans
+    on the Yoga, connect not yet hardware-validated) and 6200/6300 (`iwlwifi-6000-4`)
     only; a non-D 7265 is logged and will likely fail, and other 6000-family
     parts (6005/6030/6050/6150, which use different firmware files) are not
     probed.  The 6200/6300 DVM path was written against Linux iwldvm without
