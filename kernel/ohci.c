@@ -143,8 +143,9 @@ struct ohci_ctrl {
 	struct ohci_ed int_ed[USB_HCD_INT_SLOTS];
 	struct ohci_td int_td[USB_HCD_INT_SLOTS];
 	struct ohci_td int_dummy[USB_HCD_INT_SLOTS];
-	unsigned char int_buf[USB_HCD_INT_SLOTS][8] __attribute__((aligned(16)));
+	unsigned char int_buf[USB_HCD_INT_SLOTS][USB_INT_MAX] __attribute__((aligned(16)));
 	unsigned int int_mps[USB_HCD_INT_SLOTS];
+	unsigned int int_len[USB_HCD_INT_SLOTS];
 	unsigned int int_toggle[USB_HCD_INT_SLOTS];
 	int int_armed[USB_HCD_INT_SLOTS];
 };
@@ -752,7 +753,7 @@ static void ohci_int_arm(struct ohci_ctrl *c, unsigned int slot)
 	c->int_td[slot].cbp = (unsigned int)c->int_buf[slot];
 	c->int_td[slot].next = (unsigned int)&c->int_dummy[slot];
 	c->int_td[slot].be = (unsigned int)c->int_buf[slot] +
-			     c->int_mps[slot] - 1;
+			     c->int_len[slot] - 1;
 
 	/* Publish the TD before the ED points at it, and the new head before
 	 * the controller's next pass. */
@@ -768,7 +769,7 @@ static void ohci_int_arm(struct ohci_ctrl *c, unsigned int slot)
 
 static int ohci_int_in_start(unsigned int ctrl, unsigned int slot,
 			     unsigned int addr, unsigned int ep,
-			     unsigned int mps, int low_speed)
+			     unsigned int mps, unsigned int len, int low_speed)
 {
 	struct ohci_ctrl *c;
 
@@ -779,6 +780,11 @@ static int ohci_int_in_start(unsigned int ctrl, unsigned int slot,
 	ohci_int_in_stop(slot);
 
 	c->int_mps[slot] = mps ? mps : 8;
+	if (!len)
+		len = c->int_mps[slot];
+	if (len > USB_INT_MAX)
+		len = USB_INT_MAX;
+	c->int_len[slot] = len;
 	c->int_ed[slot].flags = ED_FA(addr) | ED_EN(ep) |
 				ED_MPS(c->int_mps[slot]) |
 				(low_speed ? ED_S : 0);
@@ -834,7 +840,7 @@ static int ohci_int_in_poll(unsigned int slot, unsigned char *buf,
 
 	n = c->int_td[slot].cbp
 		? (c->int_td[slot].cbp - (unsigned int)c->int_buf[slot])
-		: c->int_mps[slot];
+		: c->int_len[slot];
 	if (n > len)
 		n = len;
 	for (i = 0; i < n; i++)
@@ -877,6 +883,7 @@ const struct usb_hcd_ops usb_ohci_ops = {
 	ohci_int_in_start,
 	ohci_int_in_poll,
 	ohci_int_in_stop,
+	0,
 	0,
 	0,
 	0,

@@ -1,11 +1,12 @@
-/* USB HID boot devices: mice + keyboards.
+/* USB HID devices: mice, keyboards and the Logitech Unifying receiver.
  *
  * The probe claims every HID interface it understands: boot mouse/keyboard
- * (class 3 / subclass 1 / protocol 2 or 1) or report-protocol HID
- * interfaces whose report descriptor says "mouse"/"pointer" or "keyboard"
- * (class 3, other subclasses — many modern and composite devices).  Each
- * claimed interface gets its own interrupt slot, so a composite device
- * (keyboard + mouse in one) and several devices can coexist.
+ * (class 3 / subclass 1 / protocol 2 or 1), report-protocol HID interfaces
+ * whose report descriptor says "mouse"/"pointer" or "keyboard" (class 3,
+ * other subclasses — many modern and composite devices), and the vendor
+ * DJ interface of a Logitech Unifying receiver.  Each claimed interface
+ * gets its own interrupt slot, so a composite device (keyboard + mouse in
+ * one) and several devices can coexist.
  *
  * Mouse reports are handed back to mouse.c; keyboard reports are decoded
  * into PS/2 set-1 scancodes and injected into the regular input queue
@@ -35,13 +36,14 @@
 /* How much of a report descriptor to read for classification. */
 #define REPORT_MAX 64
 
-enum { KIND_FREE = 0, KIND_MOUSE, KIND_KBD };
+enum { KIND_FREE = 0, KIND_MOUSE, KIND_KBD, KIND_DJ };
 
 struct hid_dev {
 	unsigned int kind;        /* KIND_*, KIND_FREE = slot unused */
 	int present;              /* endpoint armed */
 	int claimed;              /* claimed by the scan in progress */
 	unsigned int ctrl, addr, ep, mps, port;
+	unsigned int xfer;        /* report buffer size for int_in_start */
 	int low;
 	unsigned int err;         /* consecutive transfer errors */
 	unsigned int disc;        /* consecutive "port disconnected" reads */
@@ -222,7 +224,13 @@ static int hid_probe(const struct usb_iface_info *in)
 	if (in->cls != 0x03u || !in->ep_addr || !(in->ep_addr & 0x80u))
 		return 0;
 
-	if (in->subcls == 0x01u && in->proto == 0x02u)
+	/* Logitech Unifying receiver: interface 2 is the HID++/DJ channel
+	 * that carries the paired device's reports.  Its vendor report
+	 * descriptor is not a mouse collection, so claim it explicitly. */
+	if (in->vendor == 0x046du && in->product == 0xc52bu &&
+	    in->iface_num == 2 && in->subcls == 0x00u && in->proto == 0x00u)
+		kind = KIND_DJ;
+	else if (in->subcls == 0x01u && in->proto == 0x02u)
 		kind = KIND_MOUSE;
 	else if (in->subcls == 0x01u && in->proto == 0x01u)
 		kind = KIND_KBD;
@@ -255,6 +263,8 @@ static int hid_probe(const struct usb_iface_info *in)
 	d->addr = in->addr;
 	d->ep = in->ep_addr & 0x0Fu;
 	d->mps = in->ep_mps ? in->ep_mps : 8;
+	d->xfer = kind == KIND_DJ ? USB_INT_MAX :
+		  (in->ep_mps ? in->ep_mps : 8);
 	d->port = in->port;
 	d->low = in->low_speed;
 	d->claimed = 1;
@@ -265,7 +275,8 @@ static void dev_attach(struct hid_dev *d, unsigned int slot)
 {
 	unsigned int i;
 
-	if (usb_int_in_start(d->ctrl, slot, d->addr, d->ep, d->mps, d->low) != 0)
+	if (usb_int_in_start(d->ctrl, slot, d->addr, d->ep, d->mps,
+			     d->xfer, d->low) != 0)
 		return;
 	d->err = 0;
 	d->disc = 0;
@@ -274,10 +285,15 @@ static void dev_attach(struct hid_dev *d, unsigned int slot)
 	for (i = 0; i < 6; i++)
 		d->prev[i] = 0;
 
-	serial_puts(SERIAL_COM1, d->kind == KIND_MOUSE
-				   ? "usbhid: mouse attached ("
-				   : "usbhid: keyboard attached (");
+	if (d->kind == KIND_DJ)
+		serial_puts(SERIAL_COM1, "usbhid: Logitech DJ receiver attached (");
+	else if (d->kind == KIND_MOUSE)
+		serial_puts(SERIAL_COM1, "usbhid: mouse attached (");
+	else
+		serial_puts(SERIAL_COM1, "usbhid: keyboard attached (");
 	serial_puts(SERIAL_COM1, usb_hcd_name_ctrl(d->ctrl));
+	serial_puts(SERIAL_COM1, " ctrl ");
+	serial_putdec(SERIAL_COM1, d->ctrl);
 	serial_puts(SERIAL_COM1, ", addr ");
 	serial_putdec(SERIAL_COM1, d->addr);
 	serial_puts(SERIAL_COM1, " ep ");
@@ -295,7 +311,9 @@ static void dev_detach(struct hid_dev *d, unsigned int slot)
 	 * everything, and is the only reliable recovery on this SB950. */
 	need_rescan = 1;
 	last_watch = get_ticks_ms() - WATCH_MS;   /* watch again soon */
-	serial_puts(SERIAL_COM1, d->kind == KIND_MOUSE
+	serial_puts(SERIAL_COM1, d->kind == KIND_DJ
+				   ? "usbhid: Logitech DJ receiver detached (addr "
+				   : d->kind == KIND_MOUSE
 				   ? "usbhid: mouse detached (addr "
 				   : "usbhid: keyboard detached (addr ");
 	serial_putdec(SERIAL_COM1, d->addr);
@@ -391,9 +409,47 @@ static int dev_poll(struct hid_dev *d, unsigned int slot, unsigned char *buf,
 	return n;
 }
 
+static int dj_seen;
+static int mouse_seen;
+
+static void dj_decode(const unsigned char *r, unsigned int n,
+		      unsigned int *buttons, int *dx, int *dy,
+		      int *scroll, int *got)
+{
+	const unsigned char *p;
+	unsigned int btn;
+	int x, y;
+
+	if (n < 10 || (r[0] != 0x20u && r[0] != 0x21u))
+		return;
+	/* Device index 1..7, standard mouse report type.  The receiver's
+	 * connection/notification reports (0x40/0x41/0x42) and other device
+	 * types are ignored. */
+	if (r[1] < 1 || r[1] > 7 || r[2] != 0x02u)
+		return;
+	p = r + 3;
+	btn = p[0] | ((unsigned int)p[1] << 8);
+	x = p[2] | ((p[3] & 0x0Fu) << 8);
+	y = (p[3] >> 4) | (p[4] << 4);
+	if (x & 0x800)
+		x -= 0x1000;       /* 12-bit signed relative X */
+	if (y & 0x800)
+		y -= 0x1000;
+	*buttons |= btn & 0x07u;
+	*dx += x;
+	*dy -= y;                  /* HID +y down; mouse.c expects +y up */
+	if (scroll)
+		*scroll -= (int)(signed char)p[5] * 48;
+	*got = 1;
+	if (!dj_seen) {
+		dj_seen = 1;
+		serial_puts(SERIAL_COM1, "usbhid: first DJ mouse report\n");
+	}
+}
+
 int usbhid_poll(unsigned int *buttons, int *dx, int *dy, int *scroll)
 {
-	unsigned char buf[8];
+	unsigned char buf[USB_INT_MAX];
 	unsigned int now, i, all_busy = 1;
 	unsigned int b = 0;
 	int n, x = 0, y = 0, got = 0;
@@ -446,6 +502,14 @@ int usbhid_poll(unsigned int *buttons, int *dx, int *dy, int *scroll)
 			/* HID: +y is down; mouse.c expects +y = up. */
 			y -= (int)(signed char)buf[2];
 			got = 1;
+			if (!mouse_seen) {
+				mouse_seen = 1;
+				serial_puts(SERIAL_COM1,
+					    "usbhid: first boot mouse report\n");
+			}
+		} else if (d->kind == KIND_DJ && n >= 10) {
+			dj_decode(buf, (unsigned int)n, &b, &x, &y,
+				  scroll, &got);
 		} else if (n >= 8 && d->kind == KIND_KBD) {
 			kbd_decode(d, buf);
 		}
@@ -464,7 +528,8 @@ int usbhid_mouse_attached(void)
 	unsigned int i;
 
 	for (i = 0; i < USB_HCD_INT_SLOTS; i++) {
-		if (devs[i].kind == KIND_MOUSE && devs[i].present)
+		if ((devs[i].kind == KIND_MOUSE || devs[i].kind == KIND_DJ) &&
+		    devs[i].present)
 			return 1;
 	}
 	return 0;
@@ -489,7 +554,9 @@ void usbhid_get_info(unsigned int *ctrl, unsigned int *addr,
 	for (i = 0; i < USB_HCD_INT_SLOTS; i++) {
 		struct hid_dev *d = &devs[i];
 
-		if (d->kind == KIND_MOUSE && d->present) {
+		if (d->kind == KIND_MOUSE || d->kind == KIND_DJ) {
+			if (!d->present)
+				continue;
 			*ctrl = d->ctrl;
 			*addr = d->addr;
 			*ep = d->ep;

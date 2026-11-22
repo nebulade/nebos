@@ -53,6 +53,7 @@ struct usb_ctrl_ref {
 #define PSTAT_CONNECT   0x0001u
 #define PSTAT_ENABLE    0x0002u
 #define PSTAT_LOW_SPEED 0x0200u
+#define PSTAT_HIGH_SPEED 0x0400u
 
 /* How much of a configuration descriptor we read/parse. */
 #define USB_CONFIG_MAX 128
@@ -358,8 +359,8 @@ static void usb_fail(const char *what, unsigned int ctrl, unsigned int port,
    interrupt-IN endpoint to the active probe.  Returns 1 when the device
    answered and its configuration was parsed. */
 static int probe_config(unsigned int ctrl, unsigned int addr, unsigned int mps,
-			int low, unsigned int port, unsigned int vendor,
-			unsigned int product)
+			int low, unsigned int port, unsigned int route,
+			unsigned int vendor, unsigned int product)
 {
 	struct usb_iface_info info;
 	unsigned int total, i;
@@ -391,6 +392,7 @@ static int probe_config(unsigned int ctrl, unsigned int addr, unsigned int mps,
 	info.mps = mps;
 	info.low_speed = low;
 	info.port = port;
+	info.route = route;
 	info.vendor = vendor;
 	info.product = product;
 	info.config_value = conf_buf[5];
@@ -467,16 +469,19 @@ static int probe_config(unsigned int ctrl, unsigned int addr, unsigned int mps,
 }
 
 static void enumerate_hub(unsigned int ctrl, unsigned int addr, unsigned int mps,
-			  int low, unsigned int port, unsigned int depth);
+			  int low, unsigned int port, unsigned int route,
+			  unsigned int depth);
 static int enumerate_device(unsigned int ctrl, unsigned int addr,
 			    unsigned int mps, int low, unsigned int port,
-			    unsigned int depth);
-static int enumerate_new_device(unsigned int ctrl, unsigned int port, int low,
+			    unsigned int route, unsigned int depth);
+static int enumerate_new_device(unsigned int ctrl, unsigned int port,
+				unsigned int route, unsigned int parent_addr,
+				unsigned int speed_hint, int low,
 				unsigned int depth);
 
 static int enumerate_device(unsigned int ctrl, unsigned int addr,
 			    unsigned int mps, int low, unsigned int port,
-			    unsigned int depth)
+			    unsigned int route, unsigned int depth)
 {
 	unsigned int vendor, product, cls, subcls, proto;
 
@@ -529,21 +534,23 @@ static int enumerate_device(unsigned int ctrl, unsigned int addr,
 	}
 
 	if (cls == 0x09) {
-		enumerate_hub(ctrl, addr, mps, low, port, depth + 1);
+		enumerate_hub(ctrl, addr, mps, low, port, route, depth + 1);
 		return 1;
 	}
 
 	if (current_probe || print_devices)
-		return probe_config(ctrl, addr, mps, low, port, vendor, product);
+		return probe_config(ctrl, addr, mps, low, port, route, vendor,
+				    product);
 
 	return 1;
 }
 
 static void enumerate_hub(unsigned int ctrl, unsigned int addr, unsigned int mps,
-			  int low, unsigned int port, unsigned int depth)
+			  int low, unsigned int port, unsigned int route,
+			  unsigned int depth)
 {
 	unsigned char cfg[9];
-	unsigned int nports, p, i, power_good;
+	unsigned int nports, p, i, power_good, spd2;
 
 	/* Put the hub in its configured state before issuing hub-class
 	   requests.  The core does not configure non-HID devices itself, and
@@ -642,6 +649,9 @@ static void enumerate_hub(unsigned int ctrl, unsigned int addr, unsigned int mps
 		}
 		if (!(st & PSTAT_ENABLE))
 			continue;
+		/* xHCI speed IDs: 1 full, 2 low, 3 high. */
+		spd2 = (st & PSTAT_LOW_SPEED) ? 2 :
+		       ((st & PSTAT_HIGH_SPEED) ? 3 : 1);
 
 		if (print_devices) {
 			unsigned int chg = (unsigned int)port_st[2] |
@@ -656,11 +666,25 @@ static void enumerate_hub(unsigned int ctrl, unsigned int addr, unsigned int mps
 			io_putchar('\n');
 		}
 
-		enumerate_new_device(ctrl, port, low2, depth);
+		enumerate_new_device(ctrl, port,
+				     route | (p << (4u * (depth - 2u))),
+				     addr, spd2, low2, depth);
 	}
 }
 
-static int enumerate_new_device(unsigned int ctrl, unsigned int port, int low,
+static void usb_hcd_set_route(unsigned int ctrl, unsigned int port,
+			      unsigned int route, unsigned int parent_addr,
+			      unsigned int speed_hint)
+{
+	if (ctrl < n_usb_ctrls && usb_ctrls[ctrl].ops->set_route)
+		usb_ctrls[ctrl].ops->set_route(usb_ctrls[ctrl].local, port,
+					       route, parent_addr,
+					       speed_hint);
+}
+
+static int enumerate_new_device(unsigned int ctrl, unsigned int port,
+				unsigned int route, unsigned int parent_addr,
+				unsigned int speed_hint, int low,
 				unsigned int depth)
 {
 	unsigned int mps;
@@ -690,6 +714,7 @@ static int enumerate_new_device(unsigned int ctrl, unsigned int port, int low,
 	 * high-speed device accepts the short transfer and reports its real
 	 * bMaxPacketSize0 in the descriptor. */
 	mps = 8;
+	usb_hcd_set_route(ctrl, port, route, parent_addr, speed_hint);
 	if (usb_control_out(ctrl, 0, mps, low, RT_HOST2DEV_STD,
 			    REQ_SET_ADDRESS, (unsigned short)addr, 0) < 0) {
 		usb_fail("SET_ADDRESS failed", ctrl, port, 0);
@@ -720,7 +745,7 @@ static int enumerate_new_device(unsigned int ctrl, unsigned int port, int low,
 		mps = 8;
 
 	dbg_dec("usb:   enumerated device, addr ", addr);
-	return enumerate_device(ctrl, addr, mps, low, port, depth);
+	return enumerate_device(ctrl, addr, mps, low, port, route, depth);
 }
 
 /* A port reset hands the device to its companion controller, and the first
@@ -735,7 +760,7 @@ static int enum_port_retry(unsigned int ctrl, unsigned int port,
 	unsigned int try;
 
 	for (try = 0;; try++) {
-		if (enumerate_new_device(ctrl, port,
+		if (enumerate_new_device(ctrl, port, 0, 0, 0,
 					 ops->port_low_speed(local, port), 1))
 			return 1;
 		if (try >= 2)
@@ -813,7 +838,8 @@ int usb_port_connected(unsigned int ctrl, unsigned int port)
 }
 
 int usb_int_in_start(unsigned int ctrl, unsigned int slot, unsigned int addr,
-		     unsigned int ep, unsigned int mps, int low_speed)
+		     unsigned int ep, unsigned int mps, unsigned int len,
+		     int low_speed)
 {
 	const struct usb_hcd_ops *ops;
 	int r;
@@ -827,7 +853,7 @@ int usb_int_in_start(unsigned int ctrl, unsigned int slot, unsigned int addr,
 		slot_ops[slot] = 0;
 	}
 	r = ops->int_in_start(usb_ctrls[ctrl].local, slot, addr, ep, mps,
-			      low_speed);
+			      len, low_speed);
 	slot_ops[slot] = r == 0 ? ops : 0;
 	return r;
 }

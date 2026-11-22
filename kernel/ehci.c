@@ -749,7 +749,7 @@ static void ehci_int_in_stop(unsigned int slot)
 
 static int ehci_int_in_start(unsigned int ctrl, unsigned int slot,
 			     unsigned int addr, unsigned int ep,
-			     unsigned int mps, int low_speed)
+			     unsigned int mps, unsigned int len, int low_speed)
 {
 	struct ehci_ctrl *c;
 	struct ehci_int *in;
@@ -766,7 +766,11 @@ static int ehci_int_in_start(unsigned int ctrl, unsigned int slot,
 	in->mps = mps ? mps : 8;
 	if (in->mps > 1024)
 		in->mps = 1024;
-	in->buf_len = in->mps > 64 ? 64 : in->mps;
+	if (!len)
+		len = in->mps;
+	if (len > USB_INT_MAX)
+		len = USB_INT_MAX;
+	in->buf_len = len;
 
 	qh_init(in->qh);
 	in->qh->info1 = QH_DEVADDR(addr) | QH_ENDPT(ep) | QH_EPS_HIGH |
@@ -1556,4 +1560,5 @@ const struct usb_hcd_ops usb_ehci_ops = {
 	ehci_bulk_in,
 	ehci_bulk_reset,
 	ehci_print_ports,
+	0,
 };

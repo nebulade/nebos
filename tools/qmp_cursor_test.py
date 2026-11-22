@@ -120,7 +120,8 @@ def move(s, dx, dy):
 
 def main():
     mode = "ohci"
-    for m in ("uhci", "uhci72", "multi", "hotplug", "xhci", "ehci"):
+    for m in ("uhci", "uhci72", "multi", "hotplug", "xhci", "xhci2",
+              "xhci2hub", "ehci", "hub"):
         if "--" + m in sys.argv:
             mode = m
 
@@ -145,6 +146,18 @@ def main():
         qemu += ["-device", "pci-ohci"]
     elif mode == "xhci":
         qemu += ["-device", "qemu-xhci", "-device", "usb-mouse"]
+    elif mode == "xhci2":
+        qemu += ["-device", "qemu-xhci,id=xhci0",
+                 "-device", "qemu-xhci,id=xhci1",
+                 "-device", "usb-mouse,bus=xhci1.0"]
+    elif mode == "xhci2hub":
+        qemu += ["-device", "qemu-xhci,id=xhci0",
+                 "-device", "qemu-xhci,id=xhci1",
+                 "-device", "usb-hub,bus=xhci1.0,port=1,id=hub1",
+                 "-device", "usb-mouse,bus=xhci1.0,port=1.2"]
+    elif mode == "hub":
+        qemu += ["-device", "qemu-xhci", "-device", "usb-hub,id=hub0",
+                 "-device", "usb-mouse,bus=usb-bus.0,port=1.2"]
     elif mode == "ehci":
         qemu += ["-device", "usb-ehci,id=ehci0",
                  "-device", "piix3-usb-uhci,id=uhci0",

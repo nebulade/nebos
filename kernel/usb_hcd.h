@@ -23,6 +23,7 @@ struct usb_iface_info {
 	unsigned int mps;         /* device EP0 max packet size */
 	int low_speed;
 	unsigned int port;        /* root port the device hangs off (0xFF: behind a hub) */
+	unsigned int route;       /* xHCI route string (0 = directly on the root port) */
 	unsigned int vendor, product;
 	unsigned int cls, subcls, proto;   /* interface class/subclass/protocol */
 	unsigned int iface_num;
@@ -70,10 +71,13 @@ struct usb_hcd_ops {
 	 * USB_HCD_INT_SLOTS).  The transfer stays armed in the schedule;
 	 * the controller retries NAKs itself.  poll: > 0 report bytes
 	 * (auto re-armed), 0 nothing yet, -1 error (still armed, toggle
-	 * preserved; the caller may count errors and re-init). */
+	 * preserved; the caller may count errors and re-init).  mps is the
+	 * endpoint's wMaxPacketSize; len is the report buffer size (up to
+	 * USB_INT_MAX, so multi-packet HID reports fit). */
+#define USB_INT_MAX 32
 	int (*int_in_start)(unsigned int ctrl, unsigned int slot,
 			    unsigned int addr, unsigned int ep,
-			    unsigned int mps, int low_speed);
+			    unsigned int mps, unsigned int len, int low_speed);
 	int (*int_in_poll)(unsigned int slot, unsigned char *buf,
 			   unsigned int len);
 	void (*int_in_stop)(unsigned int slot);
@@ -103,6 +107,18 @@ struct usb_hcd_ops {
 	/* Optional: print raw root-port status during `lsusb` (print mode
 	 * only).  Used by EHCI to show PORTSC while debugging routing. */
 	void (*print_ports)(unsigned int ctrl);
+
+	/* Optional: record the root port, route string, parent hub address
+	 * and device speed for the next address assignment.  xHCI needs the
+	 * route string to reach a device behind a hub, the parent hub's slot
+	 * id as the TT hub for a low/full-speed device, and the device's own
+	 * speed (the root port runs at the hub's upstream speed).  speed_hint
+	 * is 0 for a root-port device (use the port speed), 1 low, 2 full,
+	 * 3 high; USB2 HCDs ignore it.  parent_addr is 0 for a root-port
+	 * device. */
+	void (*set_route)(unsigned int ctrl, unsigned int port,
+			  unsigned int route, unsigned int parent_addr,
+			  unsigned int speed_hint);
 };
 
 extern const struct usb_hcd_ops usb_uhci_ops;

@@ -42,6 +42,12 @@ static unsigned int log_cap;
 static unsigned int log_len;
 static int log_truncated;
 
+/* Always-on COM1 log (the `seriallog save` source). */
+static char *serlog_buf;
+static unsigned int serlog_cap;
+static unsigned int serlog_len;
+static int serlog_truncated;
+
 /* Serial output of the bootscan kernel thread (bootcon_scan_begin). */
 static char *scan_buf;
 static unsigned int scan_cap;
@@ -210,6 +216,17 @@ void bootcon_log_init(void)
 {
 	unsigned int mem;
 
+	if (!serlog_buf) {
+		mem = mm_alloc_pages(BOOTCON_SERLOG_PAGES);
+		if (mem) {
+			serlog_buf = (char *)mem;
+			serlog_cap = BOOTCON_SERLOG_PAGES * PAGE_SIZE;
+			serlog_len = 0;
+			serlog_truncated = 0;
+			serlog_buf[0] = '\0';
+		}
+	}
+
 	if (log_buf)
 		return;
 	mem = mm_alloc_pages(BOOTCON_LOG_PAGES);
@@ -265,6 +282,32 @@ const char *bootcon_log(unsigned int *len)
 int bootcon_log_truncated(void)
 {
 	return log_truncated;
+}
+
+/* Every COM1 character, independent of the bootscan thread and of whether
+ * the UART itself answered.  `seriallog save` writes this to a file on the
+ * USB ESP so a serial-less board can be debugged from Linux. */
+void bootcon_serlog_char(char c)
+{
+	if (!serlog_buf)
+		return;
+	if (serlog_len + 1 < serlog_cap) {
+		serlog_buf[serlog_len++] = c;
+		serlog_buf[serlog_len] = '\0';
+	} else {
+		serlog_truncated = 1;
+	}
+}
+
+const char *bootcon_serlog(unsigned int *len)
+{
+	*len = serlog_len;
+	return serlog_buf ? serlog_buf : "";
+}
+
+int bootcon_serlog_truncated(void)
+{
+	return serlog_truncated;
 }
 
 /* ---- bootscan thread serial capture ---------------------------------- */

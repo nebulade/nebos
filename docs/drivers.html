@@ -291,7 +291,7 @@
 					<tr><td>UHCI</td><td>PCI I/O ports</td><td>1</td><td>Frame list at <code>0x3000</code>; control QH plus one QH per interrupt slot.</td></tr>
 					<tr><td>OHCI</td><td>PCI MMIO</td><td>up to 4</td><td>HCCA from the page allocator, static ED/TD sets in the uncacheable <code>ohci_dma_page</code>, TDs start at <code>CC = NotAccessed</code>. Before reset it requests SMM ownership (<code>HcCommandStatus.OCR</code>, clear <code>HcControl.IR</code>) and disables the AMD southbridge USB SMI on <code>1002:4385</code>.</td></tr>
 					<tr><td>EHCI</td><td>PCI MMIO</td><td>up to 4</td><td>Async QH/qTD schedule, page-allocated descriptors, polling only, no periodic list. The async-advance doorbell (<code>IAAD</code>) is rung after an idle gap and before cancelling a stuck transfer; the MCP79 can otherwise keep a halted QH's old qTD cached and never fetch a USB disk's first read after enumeration. A bulk-IN qTD is armed with exactly the starting call's length and is not pre-armed for a later chunk, so a device that ends a 512-byte sector transfer without a zero-length packet still completes.</td></tr>
-					<tr><td>xHCI</td><td>PCI MMIO</td><td>—</td><td>USB2 and USB3 root ports; direct SuperSpeed devices use a 512-byte EP0 and the port speed in the slot context (USB3 hubs are not decoded). Halts and waits for <code>HCH</code> around <code>HCRST</code>; EP0 max packet is the speed's fixed value (8/64/512), and a full-speed EP0 is corrected with Evaluate Context after the first descriptor read (the VIA VL805 on the 970A-DS3P babbled on a high-speed stick otherwise); a SuperSpeed port is not PED-disabled before its reset; failed control transfers are always logged with their completion code; EP0 stages are encoded as one TD per stage (EDK2 style) because chained control TDs stall on Braswell.</td></tr>
+					<tr><td>xHCI</td><td>PCI MMIO</td><td>up to 2</td><td>USB2 and USB3 root ports, and USB2 hubs via the xHCI route string; the slot context also carries the parent hub's TT slot/port for a low/full-speed device behind a high-speed hub (the <code>tt_info</code> dword) and the device's own speed (the root port runs at the hub's upstream speed). A hub slot is moved to Configured with a slot-only Configure Endpoint after Address Device; <code>SET_CONFIGURATION</code> alone leaves the xHC slot Addressed and a downstream TT Address Device fails with Parameter Error. The Yoga's Lenovo hub is on the Alpine Ridge USB-C/Thunderbolt controller (PCI <code>3e:00.0</code>), which is the second instance. Direct SuperSpeed devices use a 512-byte EP0 and the port speed in the slot context (USB3 hub port-status decoding is not implemented). Each instance has its own page-allocated state; halts and waits for <code>HCH</code> around <code>HCRST</code>; EP0 max packet is the speed's fixed value (8/64/512), and a full-speed EP0 is corrected with Evaluate Context after the first descriptor read (the VIA VL805 on the 970A-DS3P babbled on a high-speed stick otherwise); a SuperSpeed port is not PED-disabled before its reset; failed control transfers are always logged with their completion code; EP0 stages are encoded as one TD per stage (EDK2 style) because chained control TDs stall on Braswell.</td></tr>
 				</tbody>
 			</table>
 		</div>
@@ -553,6 +553,7 @@
 		</p>
 		<ul>
 			<li><strong>Mouse.</strong> Three-byte boot reports: buttons in <code>b0 &amp; 7</code>, signed <code>dx/dy</code>. HID's +y is flipped to the PS/2 convention.</li>
+			<li><strong>Logitech Unifying receiver.</strong> The <code>046d:c52b</code> receiver's interface 2 is a vendor HID++/DJ channel. <span class="file">usbhid.c</span> claims it and decodes the paired device's DJ reports: report type 2 carries a 16-button, 12-bit X/Y, wheel and pan mouse report. Unlike Linux's <code>hid-logitech-dj</code> it does not send the HID++ switch command: a receiver in boot mode carries reports on the boot mouse interface (1), while one already in DJ mode (the warm-reboot case after Linux used it) sends DJ reports directly. The receiver's USB path is the second xHCI (the Lenovo USB-C hub), so both the controller and the DJ decode are needed for the M705.</li>
 			<li><strong>Keyboard.</strong> Eight-byte boot reports (modifier + six keycodes). Reports are diffed and decoded through a HID-usage → scancode-set-1 table, then injected with <code>io_inject_scancode()</code>.</li>
 			<li><strong>Repeat.</strong> A boot keyboard only reports changes, so <code>io.c</code> adds software typematic repeat (500 ms delay, 33 ms rate).</li>
 			<li><strong>PS/2.</strong> The i8042 path shares the cursor and keyboard code; the BIOS legacy USB emulation is disabled because the kernel owns the devices.</li>
@@ -577,7 +578,18 @@
 			functions, enables their memory decode and puts them in D0
 			first (the firmware leaves the command register at 0, which
 			Linux logs as <em>enabling device (0000 -&gt; 0002)</em>),
-			maps their BARs. <span class="file">i2c.c</span> drives either
+			clears the LPSS <code>PMECTRLSTATUS</code> at PCI config
+			<code>0x84</code> (the DSDT <code>LPD0(SB10)</code> target;
+			the PMC <code>PWRMBASE + 0x84</code> address is a different
+			register and leaves the I2C FSM power-gated), enables the
+			LPSS functional clock at private <code>0x200</code>
+			(gate + M=6/N=5 for the 120 MHz I2C clock; the BIOS leaves
+			unused LPSS blocks gated and the register file still answers
+			while the FSM does not drive the bus), maps their BARs.
+			The BIOS already leaves GPP_C16/C17 in native function 1
+			(Linux's <code>pins</code> output shows
+			<code>mode 1 0x84000702 0x58</code>), so the kernel does not
+			rewrite the pads. <span class="file">i2c.c</span> drives either
 			controller in fast mode, polled and without interrupts.
 		</p>
 		<ul>
@@ -594,7 +606,9 @@
 			(<code>0x0106</code>/<code>0x0107</code>) give the corner zone a
 			physical coordinate frame; the Synaptics frame is 1219 x 799.
 			<code>touchpad probe</code> reruns the probe and prints the LPSS
-			PCI id/BAR/command, component type and private registers when it
+			PCI id/BAR/command, component type, the <code>0x200</code>
+			clock and <code>0x204</code> reset registers, and
+			<code>PMECTRLSTATUS</code> before/after the clear when it
 			fails.</li>
 			<li><strong>Reports.</strong> The Elan vendor report <code>0x5D</code>
 			carries a finger bitmask and five packed bytes per active finger
@@ -662,7 +676,11 @@
 			tick and froze the boot after <code>[process]</code>. The boot console
 			and netlog mirrors are still fed before the dead check.
 			<code>serial_puthex</code> and <code>serial_putdec</code> are the
-			structured dump helpers used by drivers.
+			structured dump helpers used by drivers.  Every COM1 character is
+			also appended to an always-on 64 KB ring (even when the UART is
+			absent); <code>seriallog save &lt;path&gt;</code> writes it to a
+			file.  On the Yoga, save it on the USB ESP and read the xHCI/USB
+			trace from Linux.
 		</p>
 	</section>
 
@@ -748,8 +766,8 @@
 		<ul>
 			<li><strong>Polling.</strong> USB, storage and network drivers consume CPU time while waiting; there is no IRQ-driven data path outside PS/2, serial and the PIT.</li>
 			<li><strong>EHCI.</strong> High-speed root ports only; no split transactions for low/full-speed devices behind a high-speed hub.</li>
-			<li><strong>xHCI.</strong> USB2 and USB3 root ports; direct SuperSpeed devices work, but USB3 hub port-status decoding is not implemented.</li>
-			<li><strong>HID.</strong> Report IDs are not handled, absolute pointers/tablets are ignored, and there is no wheel support.</li>
+			<li><strong>xHCI.</strong> USB2 and USB3 root ports; USB2 hubs behind xHCI work through the route string (a QEMU hub+mouse cursor test covers it), but USB3 hub port-status decoding is not implemented.</li>
+			<li><strong>HID.</strong> Generic report IDs are not handled (a device that prepends report IDs decodes as garbage; the Logitech Unifying DJ receiver is decoded explicitly), absolute pointers/tablets are ignored, and boot mice have no wheel (the DJ path maps it).</li>
 			<li><strong>AHCI.</strong> First controller only, no hotplug after boot, disks above 2 TB are clamped to 32-bit LBA.</li>
 			<li><strong>eMMC.</strong> Polled 1-bit/25 MHz PIO; no DMA, IRQ, CMD6 bus-width/high-speed/DDR switch or hotplug. Only the eMMC function is driven; the SDIO/SD functions and SD card reader are not.</li>
 			<li><strong>Storage serialization.</strong> A FAT/floppy operation sets <code>sys_fs_busy</code> and stalls process switching for its duration; the PIT keeps ticking.</li>

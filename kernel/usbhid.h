@@ -1,11 +1,12 @@
-/* USB HID boot devices: mouse + keyboard.
+/* USB HID devices: mouse + keyboard (boot protocol, report protocol and
+ * the Logitech Unifying receiver's DJ channel).
  *
- * A single manager owns the scan/hotplug state for both interrupt-IN
- * endpoints (slot 0 = mouse, slot 1 = keyboard): find, configure, put into
- * boot protocol and keep each endpoint armed.  The mouse reports are handed
- * back to mouse.c; keyboard reports are decoded into PS/2 set-1 scancodes
- * and injected into the regular input queue (io_inject_scancode), so the
- * terminal/WM see them exactly like a PS/2 keyboard. */
+ * A single manager owns the scan/hotplug state for every interrupt-IN
+ * endpoint: find, configure, put boot devices into boot protocol, arm the
+ * endpoint and keep it armed.  The mouse reports are handed back to mouse.c;
+ * keyboard reports are decoded into PS/2 set-1 scancodes and injected into
+ * the regular input queue (io_inject_scancode), so the terminal/WM see them
+ * exactly like a PS/2 keyboard. */
 #ifndef USBHID_H
 #define USBHID_H
 
@@ -14,10 +15,11 @@
    running then. */
 void usbhid_init(void);
 
-/* Service both endpoints (called once per WM loop iteration from
+/* Service all endpoints (called once per WM loop iteration from
    mouse_poll_update()).  Returns 1 when a mouse report is available and
    fills buttons/dx/dy (PS/2 sign convention: dy > 0 = up) plus scroll in
-   pixels (currently always 0: boot-protocol mice have no wheel field). */
+   pixels (boot-protocol mice have no wheel field; the Logitech DJ path
+   maps one wheel notch to 48 px). */
 int usbhid_poll(unsigned int *buttons, int *dx, int *dy, int *scroll);
 
 int usbhid_mouse_attached(void);

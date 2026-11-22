@@ -30,6 +30,7 @@
 #include "io.h"
 #include "paging.h"
 #include "pci.h"
+#include "serial.h"
 #include "timer.h"
 
 #define TP_ADDR			0x15
@@ -53,6 +54,10 @@
 #define TP_SYN_MAX_X		1219
 #define TP_SYN_MAX_Y		799
 
+/* Sunrise Point-LP GPIO community 1 (GPP_C) and the I2C0 pads.  The
+ * DSDT builds the community windows as SBRG + 0xAE0000 (community 1),
+ * +0xAF0000 (0) and +0xAC0000 (2); P2SB's fixed 16 MB MMIO window on
+ * this PCH starts at 0xFD000000. */
 #define TP_MAX_X_REG		0x0106
 #define TP_MAX_Y_REG		0x0107
 #define TP_ABS_MAX		4095
@@ -84,6 +89,8 @@ static unsigned int tp_err_val;
 /* Probe diagnostics for `touchpad` when the controller/device is absent. */
 static unsigned int tp_dbg_id, tp_dbg_bar, tp_dbg_cmd, tp_dbg_comp;
 static unsigned int tp_dbg_priv0, tp_dbg_priv4;
+static unsigned int tp_dbg_pmec, tp_dbg_pmec_after;
+static int tp_dbg_seen;
 
 static struct tpg_state tp_gesture;
 static int tp_last_buttons;
@@ -373,10 +380,15 @@ static int probe_synaptics(unsigned int base)
 		tp_err = "i2c init failed";
 		return 0;
 	}
+	/* The LPSS reset release at 0x204 clears the 0x200 clock gate, so
+	 * enable the functional clock after it. */
+	i2c_dw_clock_spt(base);
 	tp_base = base;
 	tp_addr = TP_SYN_ADDR;
-	tp_dbg_priv0 = *(volatile unsigned int *)(base + 0x200);
-	tp_dbg_priv4 = *(volatile unsigned int *)(base + 0x204);
+	if (!tp_dbg_seen) {
+		tp_dbg_priv0 = *(volatile unsigned int *)(base + 0x200);
+		tp_dbg_priv4 = *(volatile unsigned int *)(base + 0x204);
+	}
 
 	/* Linux's i2c-hid first checks the address and reads the HID
 	 * descriptor; only the report-descriptor stage powers the device on
@@ -385,6 +397,7 @@ static int probe_synaptics(unsigned int base)
 	if (i2c_dw_transfer(base, tp_addr, 0, 0, ack, 1) != 0) {
 		tp_err = "no device at 0x2c";
 		tp_err_val = i2c_last_abort;
+		i2c_dw_dump(base);
 		return 0;
 	}
 	for (i = 0; i < 4; i++) {
@@ -471,17 +484,27 @@ static int probe_synaptics(unsigned int base)
  * Both steps are no-ops when firmware already did them. */
 static void lpss_pci_prepare(unsigned int dev, unsigned int func)
 {
-	unsigned int cmd, cap, pm;
+	unsigned int cmd, pmcsr;
 
 	cmd = pci_cfg_read32(0, dev, func, 0x04) & 0xFFFFu;
 	pci_cfg_write16(0, dev, func, 0x04,
 			(unsigned short)(cmd | 0x0006u));
 
-	cap = pci_cfg_read32(0, dev, func, 0x34) & 0xFFu;
-	if (cap >= 0x40 && (cap & 3) == 0) {
-		pm = (pci_cfg_read32(0, dev, func, cap) >> 16) & 0xFFFFu;
-		pci_cfg_write16(0, dev, func, cap + 4,
-				(unsigned short)(pm & ~3u));
+	/* The DSDT's I2C0._PS0() is LPD0(SB10), which clears bits 15 and 1
+	 * of the LPSS PMECTRLSTATUS at config offset 0x84 through the P2SB
+	 * alias.  The same register is directly reachable as PCI config
+	 * 0x84.  Writing the PMC's PWRMBASE + 0x84 instead (0xFE000084)
+	 * left the LPSS island power-gated: the DesignWare register file
+	 * answered, but the I2C FSM never drove the bus, so the touchpad
+	 * NAKed its address. */
+	pmcsr = pci_cfg_read32(0, dev, func, 0x84);
+	if (!tp_dbg_seen)
+		tp_dbg_pmec = pmcsr;
+	if (pmcsr != 0xFFFFFFFFu) {
+		pci_cfg_write32(0, dev, func, 0x84, pmcsr & 0xFFFF7FFCu);
+		if (!tp_dbg_seen)
+			tp_dbg_pmec_after = pci_cfg_read32(0, dev, func,
+							   0x84);
 	}
 	msleep(10);
 }
@@ -542,17 +565,22 @@ int touchpad_init(void)
 		 * while the block is still in functional reset, and the
 		 * I2C FSM never clocks until 0x204 is released. */
 		i2c_dw_reset_release(base);
-		tp_dbg_id = id;
-		tp_dbg_bar = bar;
-		tp_dbg_cmd = pci_cfg_read32(0, 0x15, k, 0x04) & 0xFFFFu;
-		tp_dbg_comp = i2c_dw_comp_type(base);
+		if (!tp_dbg_seen) {
+			tp_dbg_id = id;
+			tp_dbg_bar = bar;
+			tp_dbg_cmd = pci_cfg_read32(0, 0x15, k, 0x04) &
+				     0xFFFFu;
+			tp_dbg_comp = i2c_dw_comp_type(base);
+		}
 		if (!i2c_dw_present(base)) {
 			tp_err = "LPSS not a DesignWare I2C";
 			tp_err_val = tp_dbg_comp;
+			tp_dbg_seen = 1;
 			continue;
 		}
 		if (probe_synaptics(base))
 			return 1;
+		tp_dbg_seen = 1;
 	}
 
 	if (!tp_err)
@@ -743,8 +771,52 @@ static void print_absent(void)
 		io_puthex(tp_dbg_priv0);
 		io_putchar('/');
 		io_puthex(tp_dbg_priv4);
+		io_putstr(" pmec ");
+		io_puthex(tp_dbg_pmec);
+		io_putchar('/');
+		io_puthex(tp_dbg_pmec_after);
 		io_putchar('\n');
 	}
+}
+
+static void tp_serial_status(void)
+{
+	serial_puts(SERIAL_COM1, "touchpad: ");
+	if (tp_present) {
+		serial_puts(SERIAL_COM1, tp_kind == TP_KIND_SYNAPTICS ?
+				   "present synaptics " : "present elan ");
+		serial_puthex(SERIAL_COM1, tp_vendor);
+		serial_putc(SERIAL_COM1, ':');
+		serial_puthex(SERIAL_COM1, tp_product);
+		serial_puts(SERIAL_COM1, " i2c 0x");
+		serial_puthex(SERIAL_COM1, tp_base);
+		serial_puts(SERIAL_COM1, " addr 0x");
+		serial_puthex(SERIAL_COM1, tp_addr);
+	} else {
+		serial_puts(SERIAL_COM1, "absent ");
+		serial_puts(SERIAL_COM1, tp_err ? tp_err : "unknown");
+		serial_puts(SERIAL_COM1, " val=");
+		serial_puthex(SERIAL_COM1, tp_err_val);
+		if (tp_dbg_id) {
+			serial_puts(SERIAL_COM1, " id=");
+			serial_puthex(SERIAL_COM1, tp_dbg_id);
+			serial_puts(SERIAL_COM1, " bar=");
+			serial_puthex(SERIAL_COM1, tp_dbg_bar);
+			serial_puts(SERIAL_COM1, " cmd=");
+			serial_puthex(SERIAL_COM1, tp_dbg_cmd);
+			serial_puts(SERIAL_COM1, " comp=");
+			serial_puthex(SERIAL_COM1, tp_dbg_comp);
+			serial_puts(SERIAL_COM1, " priv=");
+			serial_puthex(SERIAL_COM1, tp_dbg_priv0);
+			serial_putc(SERIAL_COM1, '/');
+			serial_puthex(SERIAL_COM1, tp_dbg_priv4);
+			serial_puts(SERIAL_COM1, " pmec=");
+			serial_puthex(SERIAL_COM1, tp_dbg_pmec);
+			serial_putc(SERIAL_COM1, '/');
+			serial_puthex(SERIAL_COM1, tp_dbg_pmec_after);
+		}
+	}
+	serial_putc(SERIAL_COM1, '\n');
 }
 
 void program_touchpad_main(const char *arg)
@@ -757,10 +829,12 @@ void program_touchpad_main(const char *arg)
 			print_status();
 		else
 			print_absent();
+		tp_serial_status();
 		return;
 	}
 	if (!tp_present) {
 		print_absent();
+		tp_serial_status();
 		return;
 	}
 

@@ -49,6 +49,7 @@ void serial_putc(unsigned int port, char c)
 	 * the ones that use netlog. */
 	if (port == SERIAL_COM1) {
 		bootcon_scan_char(c);
+		bootcon_serlog_char(c);
 		netlog_char(c);
 	}
 

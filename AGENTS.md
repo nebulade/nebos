@@ -239,8 +239,8 @@ and `make net-dev`/`kernel-net-dev` reload over the network.  `bootlog save
    used); fixed disks use EDD LBA.
 3. `kernel.c` — `kernel_main` zeroes BSS then inits serial → memory/paging →
    ACPI/MADT → I/O → power → idle → processes → timer (PIT; 1 kHz busy,
-   100 Hz idle + IDT) → SMP AP bring-up → PS/2 mouse (the I2C touchpad
-   probe only on Airmont) → VGA shadow buffer → ramfs inflate →
+   100 Hz idle + IDT) → SMP AP bring-up → PS/2 mouse and I2C touchpad
+   (Elan on Airmont, Synaptics on Sunrise Point-LP) → VGA shadow buffer → ramfs inflate →
    `wm_server_init()` → start `/ramfs/bin/init` as PID 1 → init spawns the
    WM → publish `vfs_scan_busy` → `wm_server_boot_ready()` → wait (idle `hlt`,
    1 s cap) until the first terminal has presented → USB bring-up and scan
@@ -1522,9 +1522,17 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   max-X/Y (`0x0106`/`0x0107`).  On Skylake/Kaby Lake it finds the PCI
   00:15.0/1/2 LPSS functions, enables their memory decode and puts them in
   D0 first (the firmware leaves the command register at 0: Linux logs
-  `intel-lpss 0000:00:15.0: enabling device (0000 -> 0002)`), maps the BAR
-  and probes the Synaptics at `0x2c`; the HID descriptor vendor/product
-  `0x06CB/0x7F8F` filters out the Wacom touchscreen on I2C1.  The
+  `intel-lpss 0000:00:15.0: enabling device (0000 -> 0002)`), clears the
+  LPSS `PMECTRLSTATUS` at PCI config `0x84` (the DSDT `LPD0(SB10)` target;
+  the PMC `PWRMBASE + 0x84` address is a different register and leaves the
+  I2C FSM power-gated), enables the LPSS functional clock at private
+  `0x200` (gate + M=6/N=5 for the 120 MHz I2C clock; the BIOS leaves
+  unused LPSS blocks gated, and the register file still answers while the
+  I2C FSM does not drive the bus), maps the BAR and probes the Synaptics
+  at `0x2c`; the HID descriptor vendor/product
+  `0x06CB/0x7F8F` filters out the Wacom touchscreen on I2C1.  The BIOS
+  already leaves GPP_C16/C17 in native function 1 (Linux's `pins` shows
+  `mode 1 0x84000702 0x58`), so the kernel does not rewrite the pads.  The
   Synaptics probe follows Linux i2c-hid: address ACK, read the HID
   descriptor, then power-on (`0x0800`), reset (`0x0100`) and the
   zero-length reset-complete input report.  The report line is
@@ -1552,8 +1560,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `rightclick off|tap|corner|both`, `tapclick on|off`,
   `scroll on|off|natural|traditional` and `invert on|off`; `touchpad probe`
   reruns a failed boot probe and prints the LPSS PCI id/BAR/command, the
-  DesignWare component type and the 0x200/0x204 private registers on
-  failure.  `mouseinfo` lists the Elan/Synaptics VID/PID.
+  DesignWare component type, the 0x200 clock and 0x204 reset registers, and
+  the PMECTRLSTATUS before/after clear on failure.
+  `mouseinfo` lists the Elan/Synaptics VID/PID.
 - **USB**: `usb.c/h` — controller-agnostic core: device enumeration,
   descriptor parsing, hub recursion, bus scans, per-controller addresses, the
   hotplug watcher and the interrupt-IN consumers (mouse + keyboard).  It keeps
@@ -2633,7 +2642,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
 `cd [path]`, `ls [path]`, `cat <path>`, `save <path> <text>`, `rm <path>`,
 `mkdir <path>`, `rmdir <path>`, `hello`, `acpidump` (writes the mapped
 DSDT to `/share/DSDT.BIN`), `reboot`, `poweroff`,
-`display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb`, `touchpad [probe] [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional] [invert on|off]`, `lspci [id]`, `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `bootscan` (the live boot storage-scan window), `sched`, `format [-y] <device> [size]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
+`display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb`, `touchpad [probe] [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional] [invert on|off]`, `lspci [id]`, `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `bootscan` (the live boot storage-scan window), `seriallog save <path>|show` (write the always-on COM1 capture to a file, or print only its xhci/usb/touchpad lines on screen), `sched`, `format [-y] <device> [size]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
 `ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `spin [ms]`, `membench` (ring-3 speed check: TSC, ALU, heap/BSS memcpy, syscall rates), `backlight [0-100|up|down]` (also `probe`), `keytest` (raw scancode tap), `help`, `clear`, `serial test`, `kexec`, `dbg`, `service [list|status <name>|start|stop|restart|kill <name>|logs <name>|logtail <name>|--gui]` (init's client; `websrv` is the first service and holds the raw NIC receiver while running), `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), `browser [url|file]` (disk app launcher; waits for the app so a terminal launch is foreground), and `chat [config-path]` (Cloudron Chat client).
 
 Network: `netinfo`, `netrecv`, `netsend`, `netip [a.b.c.d]`, `dhcp` (re-run the
@@ -2934,11 +2943,29 @@ briefly reporting disconnected.
   running. The PCI scan checks **all functions** (real PIIX3/PIIX4/VIA
   layouts put the USB function at 0:07.2 / 0:01.2) and ignores controllers
   whose BARs the firmware left unassigned. One instance only.
-- **xHCI**: MMIO BAR0 (PCI class `0c03:30`), one controller, polled.  The
-  Supported Protocol extended capabilities include both USB2 and USB3
+- **xHCI**: MMIO BAR0 (PCI class `0c03:30`), up to two controllers
+  (`XHCI_MAX_HCD`), polled.  The Yoga 720 has the Sunrise Point-LP PCH
+  controller and, behind its Thunderbolt bridges, the Alpine Ridge
+  USB-C/Thunderbolt xHCI (PCI `3e:00.0`); the driver used to stop at the
+  first one, so the Lenovo hub and the Logitech receiver were invisible.
+  Each instance has its own state struct (page-allocated to keep the
+  kernel BSS below the `0x90000` wall) and the vtable's local index selects
+  it; the interrupt-slot table records which instance owns each slot
+  because `int_in_poll()` gets only the slot.
+  The Supported Protocol extended capabilities include both USB2 and USB3
   protocol entries; direct SuperSpeed root-port devices are enumerated with
-  a 512-byte EP0 and the port speed in the slot context.  USB3 hub
-  port-status decoding is not implemented.  `xhci_init()` waits for `CNR=0`,
+  a 512-byte EP0 and the port speed in the slot context.  The slot context
+  also carries the 20-bit route string for devices behind a USB2 hub (the
+  root port is in its own field) and the parent hub's slot id/port as the
+  TT fields for a low/full-speed device behind a high-speed hub, plus the
+  device's own speed (the root port runs at the hub's upstream speed), so
+  the Logitech receiver on the Yoga's Lenovo hub enumerates.  The TT fields
+  are the slot context's `tt_info` dword (`p[2]`), not `dev_info2`, and a
+  hub slot is moved to Configured with a slot-only Configure Endpoint after
+  Address Device: the xHC does not change the slot state from the USB
+  `SET_CONFIGURATION` request, and a high-speed hub must be Configured
+  before a downstream TT Address Device (otherwise the child gets
+  Parameter Error `cc=0x11`).  USB3 hub port-status decoding is not implemented.  `xhci_init()` waits for `CNR=0`,
   clears `RS` and waits for `USBSTS.HCH` **before** `HCRST` (the xHC may
   ignore the reset while running), waits 1-2 ms after the HCRST write before
   touching any other register (Intel CherryView/Braswell requires this, or
@@ -3028,6 +3055,16 @@ briefly reporting disconnected.
   keyboard only reports changes, `io.c` adds software typematic repeat
   (500 ms delay, 33 ms rate) for the last make code; real PS/2 hardware
   repeat keeps resetting the same timer.
+  A Logitech Unifying receiver (`046d:c52b`) is handled specially on its
+  DJ interface (2): the probe claims it and decodes the paired device's DJ
+  mouse reports (`report_type 2`, 12-bit X/Y, wheel) as a normal mouse.
+  Unlike Linux's `hid-logitech-dj`, it does not send the HID++ switch
+  command: a receiver left in boot mode uses the boot mouse interface (1),
+  while a receiver already in DJ mode (the usual warm-reboot case after
+  Linux has used it) sends DJ reports directly.  The interrupt slots take a
+  report length separate from the endpoint's max packet size (`USB_INT_MAX`
+  32), because the receiver's endpoint is 32 bytes; boot HID devices keep
+  8-byte reports.
   `usbhid_poll()` (from `mouse_poll_update()`) also runs the hotplug
   watcher: root-port connect changes are enumerated (throttled to 250 ms).
   A port read must report disconnected three times in a row before the
@@ -3049,16 +3086,18 @@ briefly reporting disconnected.
   `tools/qmp_cursor_test.py` (injects mouse motion with QMP
   `input-send-event`, verifies the cursor with `screendump`) and
   `tools/qmp_keyboard_test.py` (types with QMP `send-key`, verifies the
-  screen output); the cursor test takes `--uhci`, `--uhci72` and `--multi`,
-  and both take `--hotplug`, `--xhci` and `--ehci`.
+  screen output); the cursor test takes `--uhci`, `--uhci72`, `--multi` and
+  `--hub` (a USB2 hub with the mouse on its downstream port) and both take
+  `--hotplug`, `--xhci` and `--ehci`.
 - **Limits**: EHCI drives high-speed root-port devices only (no TT/split
   transactions for low/full-speed devices behind a high-speed hub), hotplug
   watches root ports only (a device behind a hub is only enumerated when a
-  scan runs), HID report IDs are not handled (a device that prepends report
-  IDs decodes as garbage), absolute pointers/tablets are ignored, no wheel
-  events, and no USB keyboard means no keyboard at all if the BIOS legacy
-  emulation was the only other source (`make net-dev` still reloads the
-  kernel).
+  scan runs), generic HID report IDs are not handled (a device that
+  prepends report IDs decodes as garbage; the Logitech Unifying DJ receiver
+  is decoded explicitly), absolute pointers/tablets are ignored, boot mice
+  have no wheel (the DJ path maps it), and no USB keyboard means no
+  keyboard at all if the BIOS legacy emulation was the only other source
+  (`make net-dev` still reloads the kernel).
 
 ## Serial debug monitor (`dbg`)
 
@@ -3130,6 +3169,30 @@ QEMU gotchas that bit once:
   guest boots (immediately after QEMU starts): QEMU discards guest output
   written while no client is attached, so a late-connecting reader misses the
   boot log (kexec tests that wait for it then mis-report a failed reload).
+
+### Serial-less boards: save the COM1 capture to a file
+
+`serial_putc()` feeds an always-on 64 KB COM1 ring (`bootcon_serlog_char()`,
+allocated from the frame allocator by `bootcon_log_init()`), independent of
+the `bootscan` thread.  `seriallog save <path>` writes it to a file; on a
+laptop with no legacy COM1 (the Yoga 720), write it to the USB ESP and read
+it from Linux after a reboot:
+
+```
+touchpad probe
+seriallog show
+```
+
+`seriallog show` prints only the xhci/usb/touchpad lines, so the filtered
+trace is readable on screen even when no USB volume is mounted; `seriallog
+save /usb0p3/USBLOG.TXT` writes the complete capture to the boot stick's FAT
+ESP instead.  The file contains the xHCI init lines for every controller,
+every `usbhid:` attach/detach/first-report line, USB port-reset/Address
+Device errors (with the completion code), and the touchpad probe's serial
+copy (`tp_serial_status()` includes the LPSS id/BAR, component type,
+private/reset registers, PMECTRL before/after and pad configs).  `/data` is
+the installed data volume and `/share` is RAM-only.  `bootlog save` remains
+the early boot-console log; `seriallog` is the COM1 driver log.
 
 ## Fatal exception screen (`panic`)
 
@@ -3528,11 +3591,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     fits at 8.29 MB) and the framebuffer below 4 GB; otherwise the kernel
     starts headless (serial only).  The same 2 M-pixel cap keeps a
     full-screen RGB565 canvas inside the 4 MB window slot.
-    xHCI drives USB2 and USB3 root ports (USB3 hubs are not decoded), and
-    EHCI only high-speed root ports (no transaction translator for
-    low/full-speed devices behind a high-speed hub), so a full-speed device
-    behind a USB2 hub can still leave the UI without input (PS/2 may still
-    work).
+    xHCI drives up to two controllers (the PCH and the Yoga's Alpine Ridge
+    USB-C/Thunderbolt function); USB2 hubs behind either work through the
+    route string, but USB3 hub downstream ports are not decoded.  EHCI
+    only drives high-speed root ports (no transaction translator for
+    low/full-speed devices behind a high-speed hub).
     OVMF delivers the ISA IRQs through the 8259 path; the kernel nevertheless
     masks the IOAPIC's normal redirection entries after ACPI init, so
     firmware-left vectors cannot collide with the PIC or LAPIC timer.

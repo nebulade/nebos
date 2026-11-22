@@ -99,7 +99,8 @@ void usb_register_device_probe(usb_device_probe_fn fn);
 /* Interrupt-IN endpoints (slots 0..USB_HCD_INT_SLOTS-1; usbhid assigns
    one per HID interface it claims). */
 int usb_int_in_start(unsigned int ctrl, unsigned int slot, unsigned int addr,
-		     unsigned int ep, unsigned int mps, int low_speed);
+		     unsigned int ep, unsigned int mps, unsigned int len,
+		     int low_speed);
 int usb_int_in_poll(unsigned int slot, unsigned char *buf, unsigned int len);
 void usb_int_in_stop(unsigned int slot);
 

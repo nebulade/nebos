@@ -16,6 +16,9 @@
 /* Ring for the storage scan thread's own serial output (see bootcon.c).  It
  * is allocated on demand from the frame allocator, not BSS. */
 #define BOOTCON_SCAN_PAGES 4
+/* Always-on COM1 capture used by `seriallog save` on serial-less boards.
+ * The xHCI/USB/touchpad debug lines go here even though the UART is absent. */
+#define BOOTCON_SERLOG_PAGES 16
 
 void bootcon_init(void);
 int  bootcon_ok(void);
@@ -54,5 +57,12 @@ int bootcon_scan_running(void);
 /* Copy up to max bytes from absolute offset off; off is clamped to the
  * oldest byte still in the ring.  Returns the byte count. */
 unsigned int bootcon_scan_read(unsigned int off, char *dst, unsigned int max);
+
+/* Always-on COM1 log (independent of the bootscan thread).  It starts at
+ * bootcon_log_init() and keeps the first BOOTCON_SERLOG_PAGES pages of
+ * serial output; later output is dropped after the buffer fills. */
+void bootcon_serlog_char(char c);
+const char *bootcon_serlog(unsigned int *len);
+int bootcon_serlog_truncated(void);
 
 #endif

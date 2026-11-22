@@ -61,6 +61,7 @@ struct kcmd {
 /* The terminal's spawn/path helpers are defined later in this file. */
 
 static int cmd_bootlog(struct term *t, const char *args);
+static int cmd_seriallog(struct term *t, const char *args);
 static int cmd_acpidump(struct term *t, const char *args);
 static int cmd_dbg(struct term *t, const char *args);
 static int cmd_format(struct term *t, const char *args);
@@ -84,6 +85,7 @@ static int cmd_serial(struct term *t, const char *args);
 static const struct kcmd cmds[] = {
 	{ "help",       "help",                          CK_CUSTOM, CMD_BUILTIN, 0, 0, 0, cmd_help },
 	{ "bootlog",    "bootlog",                       CK_CUSTOM, CMD_BUILTIN, 0, 0, 0, cmd_bootlog },
+	{ "seriallog",  "seriallog save <path>|show",    CK_CUSTOM, CMD_BUILTIN, 0, 0, 0, cmd_seriallog },
 	{ "acpidump",   "acpidump",                      CK_CUSTOM, 0, 0, 0, 0, cmd_acpidump },
 	{ "reboot",     "reboot",                        CK_CUSTOM, 0, 0, 0, 0, cmd_reboot },
 	{ "poweroff",   "poweroff",                      CK_SPAWN_ARG, 0, 0, program_poweroff_main, 0, 0 },
@@ -211,6 +213,88 @@ static int cmd_bootlog(struct term *t, const char *args)
 	}
 	if (bootcon_log_truncated())
 		io_putstr("\n[boot log truncated]\n");
+	return 0;
+}
+
+/* Save the always-on COM1 capture (xHCI, usbhid, USB errors and explicit
+ * touchpad diagnostics) to a file.  On a serial-less board, write it to the
+ * USB ESP and read it from Linux after a reboot. */
+static int cmd_seriallog(struct term *t, const char *args)
+{
+	const char *p;
+	unsigned int len;
+
+	(void)t;
+	p = bootcon_serlog(&len);
+	while (*args == ' ')
+		args++;
+	if (args[0] == 's' && args[1] == 'h' && args[2] == 'o' &&
+	    args[3] == 'w' && (args[4] == ' ' || args[4] == '\0')) {
+		unsigned int i = 0;
+
+		while (i < len) {
+			unsigned int j = i, k;
+			int show = 0;
+
+			while (j < len && p[j] != '\n')
+				j++;
+			{
+				static const char *const pat[3] = {
+					"xhci", "usbhid", "touchpad"
+				};
+
+				for (k = 0; k < 3; k++) {
+					const char *q = pat[k];
+					unsigned int a, b;
+
+					for (a = i; a < j && !show; a++) {
+						for (b = 0; q[b] &&
+						     a + b < j &&
+						     p[a + b] == q[b]; b++)
+							;
+						if (!q[b])
+							show = 1;
+					}
+				}
+			}
+			if (show) {
+				for (k = i; k < j; k++)
+					if (p[k] != '\r')
+						io_putchar(p[k]);
+				io_putchar('\n');
+			}
+			i = j < len ? j + 1 : j;
+		}
+		if (bootcon_serlog_truncated())
+			io_putstr("seriallog: [truncated]\n");
+		return 0;
+	}
+	if (!(args[0] == 's' && args[1] == 'a' && args[2] == 'v' &&
+	      args[3] == 'e' && (args[4] == ' ' || args[4] == '\0'))) {
+		io_putstr("seriallog: usage seriallog save <path>|show\n");
+		return 0;
+	}
+	{
+		const char *path = args + 4;
+		int r;
+
+		while (*path == ' ')
+			path++;
+		if (!*path) {
+			io_putstr("seriallog: usage seriallog save <path>\n");
+			return 0;
+		}
+		r = sys_write_file(path, p, len);
+		if (r == 0)
+			io_putstr("seriallog saved\n");
+		else {
+			io_putstr("seriallog: save failed (");
+			io_puthex((unsigned int)r);
+			io_putstr(")\n");
+		}
+	}
+	if (bootcon_serlog_truncated())
+		io_putstr("seriallog: [truncated]\n");
 	return 0;
 }
 
@@ -753,7 +837,8 @@ int term_kcmd_spawn(const char *name, const char *args, unsigned int tty)
 	int pid;
 
 	if (!c || ((c->flags & CMD_BUILTIN) && c->custom != cmd_help &&
-		   c->custom != cmd_bootlog))
+		   c->custom != cmd_bootlog &&
+		   c->custom != cmd_seriallog))
 		return -1;
 	ctx = (struct kcmd_ctx *)kmalloc(sizeof(*ctx));
 	if (!ctx)
