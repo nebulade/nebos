@@ -66,6 +66,7 @@ enum {
 	ID_IN_DISABLED,
 	ID_IN_TEXTAREA,
 	ID_BTN_RESET_FIELDS,
+	ID_BTN_FILE_DIALOG,
 
 	ID_NAV_BASE = 0x100,
 	ID_ICON_BASE = 0x200
@@ -87,7 +88,7 @@ static const char *const sec_descs[SEC_COUNT] = {
 	"the ngui_theme_dark palette",
 	"every Adwaita symbolic icon",
 	"buttons and icon buttons",
-	"single-line fields and the multi-line text area",
+	"single-line fields, the text area and file dialog",
 	"a nested draggable scroll pane",
 	"ngui_cut_* layout helpers",
 	"every mouse cursor shape"
@@ -117,6 +118,7 @@ static struct ngui_input events_in;
 static struct ngui_input disabled_in;
 static struct ngui_text_area area_in;
 static char area_text[512];
+static struct ngui_file_dialog file_dlg;
 
 static int sec_y[SEC_COUNT];
 static int sec_content_h;
@@ -914,9 +916,16 @@ static void draw_inputs(struct ngui *g, struct ngui_rect card)
 		feedback_error = 0;
 		event_set("input fields reset");
 	}
+	if (gallery_button(g, ID_BTN_FILE_DIALOG,
+			   rect_make(x + 114, top + 186, 124, 26),
+			   "Browse files...")) {
+		ngui_file_dialog_open(&file_dlg, NGUI_FILE_OPEN, "/", "",
+				      0x5000);
+		ngui_invalidate(g);
+	}
 	if (help_w >= 150)
-		ngui_text(g, x + 120, top + 192,
-			  "ngui_input_set() rewrites a field.",
+		ngui_text(g, x + 250, top + 192,
+			  "ngui_file_dialog() opens a modal browser.",
 			  g->theme.border);
 
 	{
@@ -1299,6 +1308,29 @@ static void draw(struct ngui *g)
 {
 	struct ngui_rect all = {0, 0, g->w, g->h};
 	struct ngui_rect header, nav, status, body;
+	int r;
+
+	if (file_dlg.active) {
+		r = ngui_file_dialog(g, &file_dlg);
+		if (r == NGUI_FILE_ACCEPTED) {
+			char b[160];
+			unsigned int n = 0;
+
+			s_append(b, &n, "file dialog: ", sizeof(b));
+			s_append(b, &n, ngui_file_dialog_result(&file_dlg),
+				 sizeof(b));
+			s_copy(input_feedback, b, sizeof(input_feedback));
+			feedback_error = 0;
+			event_set("file dialog accepted");
+			ngui_file_dialog_close(&file_dlg);
+		} else if (r == NGUI_FILE_CANCELLED) {
+			s_copy(input_feedback, "File dialog cancelled.",
+				sizeof(input_feedback));
+			feedback_error = 0;
+			event_set("file dialog cancelled");
+		}
+		return;
+	}
 
 	if (g->w < 420 || g->h < 300) {
 		ngui_fill_rect(g, all, g->theme.bg);
@@ -1324,6 +1356,11 @@ static void handle_keys(struct ngui *g)
 {
 	int k;
 
+	if (file_dlg.active) {
+		while (ngui_key(g) != 0)
+			;
+		return;
+	}
 	if (ngui_focus(g)) {
 		/* A focused field consumed its keys; Ctrl+C is never consumed. */
 		while ((k = ngui_key(g)) != 0)

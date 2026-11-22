@@ -3,8 +3,9 @@
  * The text area is ngui's multi-line editor widget (soft wrap, caret,
  * mouse/double-click/drag selection, Ctrl+A, word jumps, page keys and a
  * vertical scrollbar).  The toolbar offers New, Open, Save and Save As; Open
- * and Save As use a small in-window path dialog.  The status bar shows the
- * caret line/column and the file name with a modified marker.
+ * and Save As use ngui's modal file dialog (directory list, mounts root,
+ * Up/Home/Refresh and a file-name field).  The status bar shows the caret
+ * line/column and the file name with a modified marker.
  *
  * Keys: the printable set, Enter, Tab, Backspace/Delete and the arrows edit;
  * Ctrl+Left/Right and Ctrl+Backspace/Delete work by word, Ctrl+A selects all,
@@ -34,17 +35,12 @@ enum {
 	ID_SAVE,
 	ID_SAVEAS,
 
-	ID_DLG_PATH = 0x20,
-	ID_DLG_OK,
-	ID_DLG_CANCEL,
-	ID_CONFIRM_DISCARD,
+	ID_CONFIRM_DISCARD = 0x20,
 	ID_CONFIRM_CANCEL
 };
 
 enum {
 	MODAL_NONE,
-	MODAL_OPEN,
-	MODAL_SAVEAS,
 	MODAL_CONFIRM
 };
 
@@ -57,14 +53,13 @@ enum {
 
 static struct ngui ui;
 static struct ngui_text_area area;
-static struct ngui_input path_input;
+static struct ngui_file_dialog file_dlg;
 static char text[TE_BUF_SIZE];
 static char doc_path[TE_PATH_MAX];
 static int dirty;
 static int quit;
 static int modal;
 static int pending_action;
-static char modal_error[96];
 static char status_text[128];
 static unsigned int status_until;
 static int status_error;
@@ -281,30 +276,56 @@ static const char *save_file(const char *path)
 static void close_modal(void)
 {
 	modal = MODAL_NONE;
-	modal_error[0] = '\0';
 	ngui_set_focus(&ui, ID_AREA);
 	ngui_invalidate(&ui);
 }
 
-static void open_dialog(int which)
+/* Open the ngui file dialog.  With a current document, start in its folder
+ * with its name selected; a brand-new Save As starts in /share. */
+static void open_file_dialog(int mode)
 {
-	unsigned int n, a;
+	const char *start = "";
+	const char *suggested = "";
+	char base[TE_PATH_MAX];
 
-	modal = which;
-	modal_error[0] = '\0';
-	if (doc_path[0])
-		ngui_input_set(&path_input, doc_path);
+	if (doc_path[0]) {
+		start = doc_path;
+		s_copy(base, base_name(doc_path), sizeof(base));
+		suggested = base;
+	} else if (mode == NGUI_FILE_SAVE) {
+		start = "/share";
+		suggested = "UNTITLED.TXT";
+	}
+	ngui_file_dialog_open(&file_dlg, mode, start, suggested, 0x4000);
+	ngui_invalidate(&ui);
+}
+
+/* The dialog stays active until the app closes it, so a failed load/save can
+ * put its error back into the dialog and let the user adjust the name. */
+static void handle_file_dialog_result(int result)
+{
+	const char *path, *err;
+
+	if (result == NGUI_FILE_CANCELLED) {
+		ngui_file_dialog_close(&file_dlg);
+		ngui_set_focus(&ui, ID_AREA);
+		ngui_invalidate(&ui);
+		return;
+	}
+	if (result != NGUI_FILE_ACCEPTED)
+		return;
+	path = ngui_file_dialog_result(&file_dlg);
+	if (file_dlg.mode == NGUI_FILE_OPEN)
+		err = load_file(path, 0);
 	else
-		ngui_input_set(&path_input, "/share/UNTITLED.TXT");
-	/* Preselect the file name after the last slash, so typing a name
-	 * replaces it while the directory stays. */
-	n = s_len(path_input.text);
-	a = n;
-	while (a > 0 && path_input.text[a - 1] != '/')
-		a--;
-	path_input.anchor = a;
-	path_input.cursor = n;
-	ngui_set_focus(&ui, ID_DLG_PATH);
+		err = save_file(path);
+	if (err) {
+		ngui_file_dialog_error(&file_dlg, err);
+		ngui_invalidate(&ui);
+		return;
+	}
+	ngui_file_dialog_close(&file_dlg);
+	ngui_set_focus(&ui, ID_AREA);
 	ngui_invalidate(&ui);
 }
 
@@ -318,7 +339,7 @@ static void do_save(void)
 		ngui_set_focus(&ui, ID_AREA);
 		ngui_invalidate(&ui);
 	} else {
-		open_dialog(MODAL_SAVEAS);
+		open_file_dialog(NGUI_FILE_SAVE);
 	}
 }
 
@@ -329,7 +350,7 @@ static void run_action(int action)
 		new_document();
 		break;
 	case ACT_OPEN:
-		open_dialog(MODAL_OPEN);
+		open_file_dialog(NGUI_FILE_OPEN);
 		break;
 	case ACT_QUIT:
 		quit = 1;
@@ -347,37 +368,11 @@ static void request_action(int action)
 	if (dirty) {
 		modal = MODAL_CONFIRM;
 		pending_action = action;
-		modal_error[0] = '\0';
 		ngui_set_focus(&ui, 0);
 		ngui_invalidate(&ui);
 		return;
 	}
 	run_action(action);
-}
-
-static void modal_ok(void)
-{
-	const char *err;
-
-	if (modal == MODAL_OPEN) {
-		err = load_file(path_input.text, 0);
-		if (err) {
-			s_copy(modal_error, err, sizeof(modal_error));
-			ngui_set_focus(&ui, ID_DLG_PATH);
-			ngui_invalidate(&ui);
-			return;
-		}
-		close_modal();
-	} else if (modal == MODAL_SAVEAS) {
-		err = save_file(path_input.text);
-		if (err) {
-			s_copy(modal_error, err, sizeof(modal_error));
-			ngui_set_focus(&ui, ID_DLG_PATH);
-			ngui_invalidate(&ui);
-			return;
-		}
-		close_modal();
-	}
 }
 
 static void discard_and_run(void)
@@ -386,10 +381,11 @@ static void discard_and_run(void)
 
 	pending_action = ACT_NONE;
 	modal = MODAL_NONE;
-	modal_error[0] = '\0';
-	dirty = 0;
+	/* Do not clear `dirty` here: an Open dialog can still be cancelled,
+	 * and the existing buffer must keep its modified state until a file
+	 * is actually loaded.  New/load/quit update it themselves. */
 	run_action(action);
-	if (modal == MODAL_NONE && !quit)
+	if (!quit)
 		ngui_set_focus(&ui, ID_AREA);
 	ngui_invalidate(&ui);
 }
@@ -421,13 +417,13 @@ static void draw_toolbar(struct ngui_rect r)
 				request_action(ACT_NEW);
 				break;
 			case 1:
-				open_dialog(MODAL_OPEN);
+				open_file_dialog(NGUI_FILE_OPEN);
 				break;
 			case 2:
 				do_save();
 				break;
 			case 3:
-				open_dialog(MODAL_SAVEAS);
+				open_file_dialog(NGUI_FILE_SAVE);
 				break;
 			default:
 				break;
@@ -500,59 +496,20 @@ static void draw_status(struct ngui_rect r)
 			  ui.theme.text_dim);
 }
 
-static void draw_modal(void)
+static void draw_confirm_modal(void)
 {
 	int mw, mh, mx, my;
-	struct ngui_rect panel, input_r;
-	int ok;
+	struct ngui_rect panel;
 
 	ngui_set_cursor(&ui, CURSOR_DEFAULT);
-	if (modal == MODAL_CONFIRM) {
-		mw = ui.w - 40;
-		if (mw > 440)
-			mw = 440;
-		if (mw < 240)
-			mw = 240;
-		mh = 132;
-		mx = (ui.w - mw) / 2;
-		my = (ui.h - mh) / 2;
-		panel = (struct ngui_rect){ mx, my, mw, mh };
-		ngui_fill_rect(&ui, (struct ngui_rect){ 0, 0, ui.w, ui.h },
-			       NGUI_RGB(8, 10, 16));
-		ngui_fill_round_rect(&ui, panel, NGUI_RADIUS, NGUI_RADIUS,
-				     NGUI_RADIUS, NGUI_RADIUS, ui.theme.panel);
-		ngui_frame_round(&ui, panel, NGUI_RADIUS, NGUI_RADIUS,
-				 NGUI_RADIUS, NGUI_RADIUS, 1, ui.theme.border);
-		ngui_text(&ui, mx + 18, my + 18, "Discard unsaved changes?",
-			  ui.theme.text);
-		ngui_text_ellipsis(&ui,
-			(struct ngui_rect){ mx + 18, my + 42, mw - 36, 18 },
-			mx + 18, my + 42,
-			doc_path[0] ? base_name(doc_path) : "Untitled",
-			ui.theme.text_dim);
-		if (ngui_button(&ui, ID_CONFIRM_CANCEL,
-				(struct ngui_rect){ mx + mw - 188, my + mh - 44,
-						    84, 28 }, "Cancel"))
-			close_modal();
-		if (ngui_button(&ui, ID_CONFIRM_DISCARD,
-				(struct ngui_rect){ mx + mw - 96, my + mh - 44,
-						    78, 28 }, "Discard"))
-			discard_and_run();
-		return;
-	}
-
-	mw = ui.w - 60;
-	if (mw > 560)
-		mw = 560;
-	if (mw < 280)
-		mw = 280;
-	mh = 178;
+	mw = ui.w - 40;
+	if (mw > 440)
+		mw = 440;
+	if (mw < 240)
+		mw = 240;
+	mh = 132;
 	mx = (ui.w - mw) / 2;
 	my = (ui.h - mh) / 2;
-	if (mx < 0)
-		mx = 0;
-	if (my < 0)
-		my = 0;
 	panel = (struct ngui_rect){ mx, my, mw, mh };
 	ngui_fill_rect(&ui, (struct ngui_rect){ 0, 0, ui.w, ui.h },
 		       NGUI_RGB(8, 10, 16));
@@ -560,31 +517,21 @@ static void draw_modal(void)
 			     NGUI_RADIUS, NGUI_RADIUS, ui.theme.panel);
 	ngui_frame_round(&ui, panel, NGUI_RADIUS, NGUI_RADIUS,
 			 NGUI_RADIUS, NGUI_RADIUS, 1, ui.theme.border);
-	ngui_text(&ui, mx + 18, my + 16,
-		  modal == MODAL_OPEN ? "Open file" : "Save as",
+	ngui_text(&ui, mx + 18, my + 18, "Discard unsaved changes?",
 		  ui.theme.text);
-	ngui_text(&ui, mx + 18, my + 44, "Path", ui.theme.text_dim);
-	input_r = (struct ngui_rect){ mx + 18, my + 62, mw - 36, 28 };
-	ok = ngui_text_input(&ui, ID_DLG_PATH, input_r, &path_input);
-	if (ok & NGUI_INPUT_SUBMIT)
-		modal_ok();
-	else if ((ok & NGUI_INPUT_CANCEL) && !(ok & NGUI_INPUT_NEXT))
-		close_modal();
-
-	if (modal_error[0])
-		ngui_text_ellipsis(&ui,
-			(struct ngui_rect){ mx + 18, my + 96, mw - 36, 18 },
-			mx + 18, my + 96, modal_error, ui.theme.error);
-
-	if (ngui_button(&ui, ID_DLG_CANCEL,
+	ngui_text_ellipsis(&ui,
+		(struct ngui_rect){ mx + 18, my + 42, mw - 36, 18 },
+		mx + 18, my + 42,
+		doc_path[0] ? base_name(doc_path) : "Untitled",
+		ui.theme.text_dim);
+	if (ngui_button(&ui, ID_CONFIRM_CANCEL,
 			(struct ngui_rect){ mx + mw - 188, my + mh - 44,
 					    84, 28 }, "Cancel"))
 		close_modal();
-	if (ngui_button(&ui, ID_DLG_OK,
+	if (ngui_button(&ui, ID_CONFIRM_DISCARD,
 			(struct ngui_rect){ mx + mw - 96, my + mh - 44,
-					    78, 28 },
-			modal == MODAL_OPEN ? "Open" : "Save"))
-		modal_ok();
+					    78, 28 }, "Discard"))
+		discard_and_run();
 }
 
 static void draw(void)
@@ -593,12 +540,22 @@ static void draw(void)
 	struct ngui_rect toolbar, status, edit;
 	int res;
 
+	if (file_dlg.active) {
+		handle_file_dialog_result(ngui_file_dialog(&ui, &file_dlg));
+		return;
+	}
+
 	ngui_fill_rect(&ui, all, ui.theme.bg);
 	toolbar = ngui_cut_top(&all, TE_TOOLBAR_H);
 	status = ngui_cut_bottom(&all, TE_STATUS_H);
 	ngui_inset(&all, TE_MARGIN);
 	edit = all;
 	draw_toolbar(toolbar);
+	/* A toolbar action may have opened the file dialog. */
+	if (file_dlg.active) {
+		handle_file_dialog_result(ngui_file_dialog(&ui, &file_dlg));
+		return;
+	}
 	if (modal == MODAL_NONE) {
 		if (edit.w < 1)
 			edit.w = 1;
@@ -615,28 +572,26 @@ static void draw(void)
 	if (res & NGUI_TEXTAREA_CANCEL)
 		request_action(ACT_QUIT);
 	if (modal != MODAL_NONE)
-		draw_modal();
+		draw_confirm_modal();
 }
 
 static void handle_keys(void)
 {
 	int k;
 
+	if (file_dlg.active) {
+		/* The dialog has already handled its keys; discard any app
+		 * shortcut it deliberately left alone. */
+		while (ngui_key(&ui) != 0)
+			;
+		return;
+	}
 	while ((k = ngui_key(&ui)) != 0) {
 		if (modal == MODAL_CONFIRM) {
 			if (k == NGUI_KEY_ESC)
 				close_modal();
 			else if (k == '\r' || k == '\n')
 				discard_and_run();
-			continue;
-		}
-		if (modal == MODAL_OPEN || modal == MODAL_SAVEAS) {
-			if (k == NGUI_KEY_ESC &&
-			    ngui_focus(&ui) != ID_DLG_PATH)
-				close_modal();
-			else if ((k == '\r' || k == '\n') &&
-				 ngui_focus(&ui) != ID_DLG_PATH)
-				modal_ok();
 			continue;
 		}
 		switch (k) {
@@ -687,7 +642,7 @@ void _start(const char *arg)
 	dirty = 0;
 	modal = MODAL_NONE;
 	pending_action = ACT_NONE;
-	path_input.placeholder = "/share/FILE.TXT";
+	file_dlg.active = 0;
 
 	if (arg && arg[0]) {
 		const char *err = load_file(arg, 1);

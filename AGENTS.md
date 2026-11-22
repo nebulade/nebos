@@ -826,7 +826,15 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   is 512 (511 characters).  `ngui_text_area` is the multi-line editor built
   on the same event model: soft wrap at word boundaries, caret/selection,
   Ctrl+A, word and page movement, and the scrolling pane above; `textedit`
-  is its user and the gallery shows it.
+  is its user and the gallery shows it.  `ngui_file_dialog` is the modal
+  Open/Save browser: it lists the VFS (the root shows the mount table), with
+  Up/Home/Refresh, a scrollable row list, a file-name field and
+  Cancel/Open|Save.  Clicking a folder enters it, clicking a file selects
+  it, double-click or Enter accepts, and Esc cancels; the file-name field
+  also takes a path.  On accept it returns an absolute result path and stays
+  active so the app can close it or show an I/O error for another try.
+  Textedit uses it for Open/Save As and the gallery's Inputs section has a
+  live demo.
 - **Graphics**: `vga.c/h`, `vga_copy.S`, `blit.c/h`, `gpu.c`, `ati.c`, `nvidia.c`,
   `nv50.c`, `pci.h` — VESA LFB + shadow buffer.  Drawing goes into a
   `struct surface` render target: `vga_target()` is the screen's shadow buffer
@@ -1848,11 +1856,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   syscalls resolve relative paths against it, so commands keep working after
   `cd` (the shell passes arguments verbatim).  The one argument is passed as a
   C string on the top of the user stack (`process_create_user(..., arg)`), so
-  `_start(const char *arg)` needs no crt0.  `ngui.c/h` is the shared userland
-  GUI toolkit linked into `ucmd_files.c`, `ucmd_textedit.c`,
+  `_start(const char *arg)` needs no crt0.  `ngui.c/h` and `ngui_file.c`
+  are the shared userland GUI toolkit linked into `ucmd_files.c`,
+  `ucmd_textedit.c`,
   `ucmd_mines.c`, `ucmd_solitaire.c`, `ucmd_process.c` and the external
   `gallery.elf` (buttons, menu items, text fields with a disabled state, the
-  multi-line `ngui_text_area`, icons, layout cuts and scroll panes);
+  multi-line `ngui_text_area`, the modal `ngui_file_dialog`, icons, layout
+  cuts and scroll panes);
   `files` opens the selected text file through
   `/ramfs/bin/textedit`, image files through `/ramfs/bin/view`, and `.htm`/`.html`
   files through `/ramfs/bin/browser`.  `ngui_end_ex()`
@@ -1864,9 +1874,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   boundaries, a caret with Home/End/PageUp/PageDown/arrow/word-jump movement,
   mouse and double-click word selection, Ctrl+A, Backspace/Delete and
   Ctrl+Backspace/Delete, Tab insertion and a vertical scrollbar.  The toolbar
-  has New, Open, Save and Save As; Open/Save As use a small in-window path
-  dialog (`ngui_text_input`) and save with `SYS_WRITE_FILE`, so an installed
-  board can edit `/data` files and `/share` always works.  CRLF/CR are
+  has New, Open, Save and Save As; Open/Save As use `ngui_file_dialog` (a
+  directory list with the mounts at `/`, Up/Home/Refresh, a file-name field
+  and Cancel/Open|Save).  A failed load/save puts the error back in the
+  dialog and leaves it open instead of losing the chosen path.  Files are
+  read and written through the VFS, so an installed board can edit `/data`
+  files and `/share` always works.  CRLF/CR are
   normalized to LF on load; files are capped at 256 KB.  The status bar shows
   the 1-based line/column, byte count and the file name with `(modified)`.
   Ctrl+N/O/S work anywhere in the window, Ctrl+Q/W or Esc quit, and a modified
@@ -1877,8 +1890,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
 - **Gallery**: `gallery.c` is the ngui widget gallery: typography and
   truncation, the drawing primitives and clip stack, the theme palette, every
   icon in `ICON_LIST`, live buttons/icon buttons, text fields (including a disabled,
-  read-only field) with event feedback, the multi-line text area, a nested
-  draggable scroll pane and the `ngui_cut_*` layout helpers.  The real
+  read-only field) with event feedback, the multi-line text area, a live
+  `ngui_file_dialog` example, a nested draggable scroll pane and the
+  `ngui_cut_*` layout helpers.  The real
   ELF ships in the pack as `bin/gallery.app`; `ucmd_gallery.c` is the tiny
   `bin/gallery` launcher, which prefers `/share/GALLERY` (development upload
   via `make gallery-dev`), then the pack copy, then the `GALLERY` disk
@@ -3369,8 +3383,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    bytes, ~945 KiB gzip; 6000 454,608 bytes, ~204 KiB gzip), the RTL8821A
    firmware and tables (31,898 + 11,668
    bytes), the 15 full-colour app icons and `install/kernel.bin` is
-   ~3.19 MB gzip (~0.8 MB under the cap), inflating to ~7.3 MB, which adds
-   about a second to the boot; the floppy lite pack is ~770 KB gzip
+   ~3.20 MB gzip (~0.8 MB under the cap), inflating to ~7.3 MB, which adds
+   about a second to the boot; the floppy lite pack is ~781 KB gzip
    and deliberately omits the firmware, the cursor bundle,
    `install/kernel.bin` and the browser (`BROWSER` on `root.img` is the
    floppy copy).  `libdeflate-gzip -12` is still preferred.  Over
@@ -3997,14 +4011,16 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `ttyS4`), not the legacy COM1; the legacy port floats at `0xFF`, which
     `serial_init()` now detects before the PIT starts polling it.
 
-44. Textedit/ngui text-area limits: no undo/redo, clipboard, find/replace,
-    line numbers, syntax highlighting or word-count; selection is mouse drag,
-    double-click or Ctrl+A because the kernel key path exposes no Shift+arrow
-    chord.  Open/Save As are a single path field (no file browser; use
-    `files` or the `open` dialog's path field), files are capped at 256 KB,
-    text is Latin-1 and saves always write LF line endings.  The title-bar X
-    kills the process without the discard prompt, and paths are limited to 63
-    characters (`VFS_PATH_MAX`); longer input gets a "Path is too long" error.
-    The widget scans the buffer to
-    wrap and find the caret each frame, so a 256 KB document is noticeably
-    more CPU-hungry than a small one.
+44. Textedit/ngui text-area/file-dialog limits: no undo/redo, clipboard,
+    find/replace, line numbers, syntax highlighting or word-count; selection
+    is mouse drag, double-click or Ctrl+A because the kernel key path exposes
+    no Shift+arrow chord.  `ngui_file_dialog` lists at most 128 entries (then
+    reports truncation), has no new-folder/rename/delete, no file-type
+    filter, no toolbar path completion and no overwrite confirmation; the
+    file-name field accepts a path.  Files are capped at 256 KB, text is
+    Latin-1 and saves always write LF line endings.  The title-bar X kills
+    the process without the discard prompt, and paths are limited to 63
+    characters (`VFS_PATH_MAX`); longer input gets a "Path is too long"
+    error.  The text area scans the buffer to wrap and find the caret each
+    frame, so a 256 KB document is noticeably more CPU-hungry than a small
+    one.

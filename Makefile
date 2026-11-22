@@ -348,7 +348,10 @@ $(UFONT_WOFF): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
 NGUI = $(UL)/ngui/ngui.o
 $(NGUI): OPT = -Os
 $(NGUI): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
-NGUI_APP = $(NGUI) $(FONT16) $(UFONT_OBJS)
+NGUI_FILE = $(UL)/ngui/ngui_file.o
+$(NGUI_FILE): OPT = -Os
+$(NGUI_FILE): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
+NGUI_APP = $(NGUI) $(NGUI_FILE) $(FONT16) $(UFONT_OBJS)
 
 # Window-manager/terminal drawing helpers (wm and term).
 UWM = $(UL)/uwm/uwm_lib.o

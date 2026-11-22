@@ -140,6 +140,54 @@ struct ngui_text_area {
 #define NGUI_TEXTAREA_CHANGED 1
 #define NGUI_TEXTAREA_CANCEL  2
 
+/* A modal file Open/Save dialog.  The caller owns the state; open it with a
+ * directory or file path (and optionally a suggested file name), then call
+ * ngui_file_dialog() every frame.  It fills the canvas with a dark modal
+ * backdrop and lists the current directory (the VFS root shows the mount
+ * table), with Up/Home/Refresh, a scrollable list, a file-name field and
+ * Cancel/Open|Save buttons.  Click a folder to enter it, click a file to
+ * select it, double-click a file (or press Enter) to accept, Esc to cancel.
+ *
+ * The returned result path is absolute and shorter than NGUI_FILE_PATH_MAX.
+ * NGUI_FILE_ACCEPTED leaves the dialog active so the app can perform the I/O
+ * and then either ngui_file_dialog_close() it or ngui_file_dialog_error() it
+ * (which keeps it open for another try).  NGUI_FILE_CANCELLED closes it. */
+#define NGUI_FILE_OPEN       0
+#define NGUI_FILE_SAVE       1
+
+#define NGUI_FILE_NONE       0
+#define NGUI_FILE_ACCEPTED   1
+#define NGUI_FILE_CANCELLED  2
+
+#define NGUI_FILE_PATH_MAX   64
+#define NGUI_FILE_NAME_MAX   64
+#define NGUI_FILE_MAX_ENTRIES 128
+
+struct ngui_file_entry {
+	char name[NGUI_FILE_NAME_MAX];
+	unsigned int size;
+	unsigned char is_dir;
+	unsigned char is_mount;
+};
+
+struct ngui_file_dialog {
+	int active;
+	int mode;
+	unsigned int id_base;
+	char path[NGUI_FILE_PATH_MAX];
+	struct ngui_file_entry entries[NGUI_FILE_MAX_ENTRIES];
+	unsigned int count;
+	int selected;
+	int truncated;
+	struct ngui_scroll scroll;
+	struct ngui_input name;
+	char error[96];
+	char result[NGUI_FILE_PATH_MAX];
+	int last_click;
+	unsigned int last_click_ms;
+	int need_focus;
+};
+
 struct ngui_slider {
 	int dragging;
 };
@@ -349,6 +397,14 @@ int ngui_text_input(struct ngui *ui, unsigned int id, struct ngui_rect r,
 		    struct ngui_input *in);
 int ngui_text_area(struct ngui *ui, unsigned int id, struct ngui_rect r,
 		   struct ngui_text_area *ta);
+void ngui_file_dialog_open(struct ngui_file_dialog *fd, int mode,
+			   const char *start_path,
+			   const char *suggested_name,
+			   unsigned int id_base);
+int  ngui_file_dialog(struct ngui *ui, struct ngui_file_dialog *fd);
+void ngui_file_dialog_close(struct ngui_file_dialog *fd);
+void ngui_file_dialog_error(struct ngui_file_dialog *fd, const char *msg);
+const char *ngui_file_dialog_result(const struct ngui_file_dialog *fd);
 /* Ask for `shape` (enum cursor_shape) while the pointer is in `r` (and in
  * the current clip); returns 1 when it is.  ngui_set_cursor() sets it
  * unconditionally for the current frame. */
