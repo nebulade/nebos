@@ -216,9 +216,9 @@ static int cmd_bootlog(struct term *t, const char *args)
 	return 0;
 }
 
-/* Save the always-on COM1 capture (xHCI, usbhid, USB errors and explicit
- * touchpad diagnostics) to a file.  On a serial-less board, write it to the
- * USB ESP and read it from Linux after a reboot. */
+/* Save the always-on COM1 capture to a file, or print the whole capture on
+ * screen.  On a serial-less board, write it to the USB ESP and read it from
+ * Linux after a reboot. */
 static int cmd_seriallog(struct term *t, const char *args)
 {
 	const char *p;
@@ -234,35 +234,13 @@ static int cmd_seriallog(struct term *t, const char *args)
 
 		while (i < len) {
 			unsigned int j = i, k;
-			int show = 0;
 
 			while (j < len && p[j] != '\n')
 				j++;
-			{
-				static const char *const pat[3] = {
-					"xhci", "usbhid", "touchpad"
-				};
-
-				for (k = 0; k < 3; k++) {
-					const char *q = pat[k];
-					unsigned int a, b;
-
-					for (a = i; a < j && !show; a++) {
-						for (b = 0; q[b] &&
-						     a + b < j &&
-						     p[a + b] == q[b]; b++)
-							;
-						if (!q[b])
-							show = 1;
-					}
-				}
-			}
-			if (show) {
-				for (k = i; k < j; k++)
-					if (p[k] != '\r')
-						io_putchar(p[k]);
-				io_putchar('\n');
-			}
+			for (k = i; k < j; k++)
+				if (p[k] != '\r')
+					io_putchar(p[k]);
+			io_putchar('\n');
 			i = j < len ? j + 1 : j;
 		}
 		if (bootcon_serlog_truncated())
