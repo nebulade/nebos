@@ -36,7 +36,12 @@ void io_drain_keyboard(void);
 #define IO_KEY_CTRL_RIGHT 0x10A
 #define IO_KEY_CTRL_DELETE 0x10B
 #define IO_KEY_CTRL_BACKSPACE 0x10C
+#define IO_KEY_ALT_TAB       0x10D  /* Alt+Tab (Shift+Alt+Tab is separate) */
+#define IO_KEY_ALT_SHIFT_TAB 0x10E
 int io_poll_key(void);
+/* 1 while either Alt key is held.  The WM uses it to end an Alt+Tab
+   switcher session when Alt is released. */
+int io_alt_down(void);
 /* Same as io_poll_key but also reads port 0x60 when buffer empty (for full-screen programs). */
 int io_poll_key_with_hw(void);
 /* 1 when the IRQ1 storm guard masked the keyboard; the WM then polls the

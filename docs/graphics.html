@@ -334,6 +334,26 @@
 			<li><strong>Focus and z-order</strong> are explicit; closing a window kills its session and frees its canvas.</li>
 		</ul>
 
+		<h3>Alt+Tab switcher</h3>
+		<p>
+			Either Alt key is tracked in <span class="file">kernel/io.c</span>,
+			which turns Tab while Alt is held into
+			<code>IO_KEY_ALT_TAB</code> (and Shift+Alt+Tab into
+			<code>IO_KEY_ALT_SHIFT_TAB</code>) with the normal typematic
+			repeat. <code>wm_pump_keyboard()</code> consumes the chord so the
+			focused client never receives a Tab and queues
+			<code>WM_CHORD_NEXT</code>/<code>WM_CHORD_PREV</code> in the
+			eight-entry chord ring of <code>struct wm_status</code>, since
+			the WM has no window key queue of its own. The WM derives the
+			most-recently-focused order from the window <code>focused</code>
+			flags it refreshes every frame, draws a centred icon strip with
+			the selected app's name (popovers are excluded), and calls
+			<code>SYS_WM_FOCUS</code> for the selection when
+			<code>alt_down</code> drops. A quick Alt+Tab tap therefore
+			switches without a visible overlay; holding Alt keeps the strip
+			up while repeated Tabs walk the list.
+		</p>
+
 		<h3>Compositing cost</h3>
 		<p>
 			The WM keeps a front-to-back order: the focused window first, then

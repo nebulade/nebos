@@ -605,6 +605,18 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   moved `WM_RESIZE_MIN_STEP` (8 px), and the release forces the final
   geometry; the kernel carries the previous front canvas over so the content
   does not blink black while the client reflows (see the canvas API bullet).
+  **Alt+Tab** switches windows through the same MRU focus order.  `io.c`
+  tracks either Alt key and turns Tab while Alt is held into
+  `IO_KEY_ALT_TAB`/`IO_KEY_ALT_SHIFT_TAB` (with typematic repeat);
+  `wm_pump_keyboard()` consumes the chord so the focused client never sees a
+  Tab and queues `WM_CHORD_NEXT`/`WM_CHORD_PREV` in `struct wm_status`'s
+  eight-entry chord ring, because the WM itself is not a window with a key
+  queue.  The WM keeps the MRU list from the `focused` flags it already
+  refreshes (`sw_track_focus()`), draws a centred icon strip with the
+  selected app's name while `alt_down` is set, and focuses the selection
+  with `SYS_WM_FOCUS` when Alt is released (a quick tap switches without a
+  visible overlay).  Popovers are filtered out of the list; Shift+Alt+Tab
+  walks backwards.
   The desktop background is `wm_prefs.bg_rgb` (default `#202030`), unless a
   wallpaper image is installed.  The image viewer and the Settings app's
   *Appearance* page pre-render an image to a screen-aspect RGB565

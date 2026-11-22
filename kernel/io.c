@@ -51,6 +51,7 @@ static const unsigned char scancode_to_ascii[256] __attribute__((section(".rodat
 
 static int shift_pressed;
 static int ctrl_pressed;
+static int alt_pressed;
 static int kbd_extended;  /* 1 after 0xE0, next byte is extended scancode */
 
 /* Software typematic repeat.  PS/2 keyboards repeat in hardware; the USB HID
@@ -304,6 +305,7 @@ void io_drain_keyboard(void)
 		(void)inb(KB_DATA);
 	kbd_head = kbd_tail = 0;
 	kbd_extended = 0;
+	alt_pressed = 0;
 	repeat_active = 0;
 }
 
@@ -353,10 +355,16 @@ static int kbd_process_byte_inner(unsigned char sc)
 			kbd_repeat_stop(1, sc & 0x7F);
 			if (sc == 0x9D)   /* right Ctrl release */
 				ctrl_pressed = 0;
+			if (sc == 0xB8)   /* right Alt release */
+				alt_pressed = 0;
 			return 0;  /* key release */
 		}
 		if (sc == 0x1D) {         /* right Ctrl */
 			ctrl_pressed = 1;
+			return 0;
+		}
+		if (sc == 0x38) {         /* right Alt (AltGr) */
+			alt_pressed = 1;
 			return 0;
 		}
 		if (sc == 0x14 || sc == 0x15) {
@@ -392,6 +400,7 @@ static int kbd_process_byte_inner(unsigned char sc)
 	if (sc & 0x80) {
 		if (sc == 0xAA || sc == 0xB6) shift_pressed = 0;
 		if (sc == 0x9D) ctrl_pressed = 0;
+		if (sc == 0xB8) alt_pressed = 0;
 		kbd_repeat_stop(0, sc & 0x7F);
 		return 0;
 	}
@@ -406,6 +415,17 @@ static int kbd_process_byte_inner(unsigned char sc)
 	if (sc == 0x2A || sc == 0x36) {
 		shift_pressed = 1;
 		return 0;
+	}
+	if (sc == 0x38) {         /* left Alt */
+		alt_pressed = 1;
+		return 0;
+	}
+	if (sc == 0x0F && alt_pressed) {
+		/* Alt+Tab / Shift+Alt+Tab: the WM owns this as a window
+		 * switcher chord; do not deliver a plain Tab to the window. */
+		key = shift_pressed ? IO_KEY_ALT_SHIFT_TAB : IO_KEY_ALT_TAB;
+		kbd_repeat_start(key, 0, sc);
+		return key;
 	}
 	if (sc == 0x1D) {
 		ctrl_pressed = 1;
@@ -524,4 +544,9 @@ void io_set_raw_keyboard(int on)
 int io_keyboard_raw(void)
 {
 	return kbd_raw;
+}
+
+int io_alt_down(void)
+{
+	return alt_pressed;
 }

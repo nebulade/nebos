@@ -98,6 +98,11 @@ struct wm_mouse_info {
 	unsigned int buttons;      /* bit0 left, bit1 right, bit2 middle */
 };
 
+/* Alt+Tab chord events queued in struct wm_status. */
+#define WM_CHORD_QUEUE 8
+#define WM_CHORD_NEXT 1   /* Alt+Tab: next window in MRU order */
+#define WM_CHORD_PREV 2   /* Shift+Alt+Tab: previous window */
+
 struct wm_status {
 	struct wm_mouse_info mouse;
 	unsigned int full_redraw;
@@ -120,6 +125,14 @@ struct wm_status {
 	 * (SYS_WM_OPEN_SETTINGS); the sequence makes every request visible. */
 	unsigned int settings_req_seq;
 	unsigned int settings_req_section;
+	/* Alt+Tab chords for the WM.  The WM has no window key queue of its
+	 * own, so the kernel consumes the chord and publishes the events
+	 * here.  chord_head is a monotonic write counter: the event at
+	 * position n lives in chord_keys[n % WM_CHORD_QUEUE].  alt_down lets
+	 * the WM commit the selection when Alt is released. */
+	unsigned int alt_down;
+	unsigned int chord_head;
+	unsigned int chord_keys[WM_CHORD_QUEUE];
 };
 
 /* Wallpaper file: one header followed by tightly packed RGB565 pixels,

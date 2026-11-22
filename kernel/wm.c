@@ -63,6 +63,12 @@ static unsigned int wm_settings_req_seq;
 static unsigned int wm_settings_req_section;
 static unsigned int wm_last_seen;
 
+/* Alt+Tab chords are routed to the WM through struct wm_status: the WM is
+ * not a window, so it has no key queue of its own.  This ring decouples the
+ * 2 ms keyboard pump from the WM's 10 ms poll. */
+static unsigned int wm_chord_head;
+static unsigned int wm_chord_keys[WM_CHORD_QUEUE];
+
 static inline unsigned int irq_save_disable(void)
 {
 	unsigned int flags;
@@ -1159,6 +1165,8 @@ static void wm_route_scroll(unsigned int mx, unsigned int my)
 
 int wm_server_poll(struct wm_status *out)
 {
+	unsigned int i;
+
 	if (!wm_server_is_wm() || !out)
 		return -1;
 	wm_last_seen = get_ticks_ms();
@@ -1185,6 +1193,10 @@ int wm_server_poll(struct wm_status *out)
 	out->prefs = wm_prefs;
 	out->settings_req_seq = wm_settings_req_seq;
 	out->settings_req_section = wm_settings_req_section;
+	out->alt_down = io_alt_down() ? 1 : 0;
+	out->chord_head = wm_chord_head;
+	for (i = 0; i < WM_CHORD_QUEUE; i++)
+		out->chord_keys[i] = wm_chord_keys[i];
 	wm_full_redraw = 0;
 	return 0;
 }
@@ -1388,8 +1400,6 @@ static int wm_point_in_rect(int px, int py,
 	return px >= rx && px < rx + (int)rw &&
 	       py >= ry && py < ry + (int)rh;
 }
-
-
 
 static void wm_focus_index(unsigned int idx)
 {
@@ -1616,7 +1626,6 @@ void wm_pump_keyboard(void)
 
 	if (io_keyboard_raw())
 		return;   /* an inline command is polling for keys itself */
-
 	if (!fw)
 		return;
 
@@ -1631,6 +1640,21 @@ void wm_pump_keyboard(void)
 		}
 		if (!k)
 			break;
+		/* Alt+Tab and Shift+Alt+Tab are global window-switcher chords:
+		 * they must not reach the focused window (or a popover).  A
+		 * typematic repeat after Alt was released is ignored. */
+		if (k == IO_KEY_ALT_TAB || k == IO_KEY_ALT_SHIFT_TAB) {
+			if (io_alt_down()) {
+				unsigned int slot = wm_chord_head %
+						    WM_CHORD_QUEUE;
+
+				wm_chord_keys[slot] =
+					k == IO_KEY_ALT_TAB ? WM_CHORD_NEXT :
+							      WM_CHORD_PREV;
+				wm_chord_head++;
+			}
+			continue;
+		}
 		if (fw->canvas_window) {
 			unsigned int next = (fw->key_head + 1) % 16;
 
