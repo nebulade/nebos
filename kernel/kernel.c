@@ -484,6 +484,11 @@ void kernel_main(void)
 	boot_trace("gdt");
 
 	mm_init();
+	/* Keep a RAM copy of the boot console text and the COM1 trail as soon
+	 * as the frame allocator can give us pages; `bootlog`/`seriallog` and
+	 * the bootscan window read them.  Everything before this point is
+	 * still in the small BSS early-serial buffer. */
+	bootcon_log_init();
 	mm_dump();
 	boot_trace("mm");
 	boot_val("mm free KB", mm_free_pages() * 4);
@@ -493,9 +498,6 @@ void kernel_main(void)
 	bootcon_fb_info();
 	paging_init();
 	boot_trace("paging");
-	/* Keep a RAM copy of the boot console text; the WM hides the
-	 * framebuffer console later and this is what `bootlog` prints. */
-	bootcon_log_init();
 	/* paging_init only ORs in PSE; make sure the BSP's SSE state is on
 	 * before any drawing path can select an SSE2 helper. */
 	cpu_enable_sse();

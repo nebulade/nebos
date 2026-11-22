@@ -16,9 +16,11 @@
 /* Ring for the storage scan thread's own serial output (see bootcon.c).  It
  * is allocated on demand from the frame allocator, not BSS. */
 #define BOOTCON_SCAN_PAGES 4
-/* Always-on COM1 capture used by `seriallog save` on serial-less boards.
- * The xHCI/USB/touchpad debug lines go here even though the UART is absent. */
-#define BOOTCON_SERLOG_PAGES 16
+/* Always-on COM1 capture used by `seriallog save` and the bootscan window.
+ * The xHCI/USB/touchpad debug lines go here even though the UART is absent.
+ * The buffer keeps the newest bytes (it drops the older half when full), so
+ * a live window can keep tailing a long uptime. */
+#define BOOTCON_SERLOG_PAGES 32
 
 void bootcon_init(void);
 int  bootcon_ok(void);
@@ -41,6 +43,16 @@ void bootcon_log_init(void);
 const char *bootcon_log(unsigned int *len);
 int bootcon_log_truncated(void);
 
+/* Unified view for the `bootscan` window (SYS_BOOTLOG).  `src` is
+ * SYS_BOOTLOG_BOOT/SERIAL/SCAN from syscall.h.  stat fills the absolute
+ * counters; `start` is the oldest byte still available (0 for the linear boot
+ * console log).  read copies from absolute offset off and returns the byte
+ * count (0 when there is nothing left). */
+int bootcon_log_stat(int src, unsigned int *total, unsigned int *start,
+		     unsigned int *cap, int *active);
+unsigned int bootcon_log_read(int src, unsigned int off, char *dst,
+			      unsigned int max);
+
 /* Capture the bootscan kernel thread's serial output.  begin() is called by
  * the thread itself (it allocates the ring and records the thread pid), end()
  * stops the capture when the thread returns.  serial_putc() feeds every COM1
@@ -50,17 +62,14 @@ int bootcon_log_truncated(void);
 void bootcon_scan_begin(void);
 void bootcon_scan_end(void);
 void bootcon_scan_char(char c);
-unsigned int bootcon_scan_total(void);
-unsigned int bootcon_scan_start(void);
-unsigned int bootcon_scan_capacity(void);
-int bootcon_scan_running(void);
 /* Copy up to max bytes from absolute offset off; off is clamped to the
  * oldest byte still in the ring.  Returns the byte count. */
 unsigned int bootcon_scan_read(unsigned int off, char *dst, unsigned int max);
 
-/* Always-on COM1 log (independent of the bootscan thread).  It starts at
- * bootcon_log_init() and keeps the first BOOTCON_SERLOG_PAGES pages of
- * serial output; later output is dropped after the buffer fills. */
+/* Always-on COM1 log (independent of the bootscan thread).  It is seeded with
+ * the characters captured before the page allocator was up and then keeps
+ * the newest bytes in a BOOTCON_SERLOG_PAGES ring: when full, the older half
+ * is dropped (the returned buffer stays contiguous for `seriallog save`). */
 void bootcon_serlog_char(char c);
 const char *bootcon_serlog(unsigned int *len);
 int bootcon_serlog_truncated(void);

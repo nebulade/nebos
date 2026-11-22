@@ -1911,24 +1911,34 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   via `make gallery-dev`), then the pack copy, then the `GALLERY` disk
   fallback on `root.img`/FAT mounts.  Like the browser launcher it spawns
   the real app parented and waits for it.
-- **Boot scan window**: `ucmd_bootscan.c` is the `bootscan` window, a live
-  tail of the `bootscan` kernel thread's own COM1 output.  `boot_storage_main()`
-  calls `bootcon_scan_begin()`/`bootcon_scan_end()`; while active,
-  `serial_putc()` passes every COM1 character through `bootcon_scan_char()`,
-  which keeps only the owning thread's output (CRs dropped) in a 16 KB
-  frame-allocated ring.  The ring survives the thread, so a later manual
-  `bootscan` launch still shows the completed scan.  The deferred USB mount
-  pass runs after `bootcon_scan_end()`, so its lines go to COM1/netmon but
-  not into the window; the window's scan completes before the slow USB
-  probe.  `SYS_BOOTLOG` (122, STAT
-  fills `struct sys_bootlog` with total/start/capacity/active, READ copies
-  one 1 KB chunk from an absolute offset) is the ring-3 view.  The WM spawns
+- **Boot log window**: `ucmd_bootscan.c` is the `bootscan` window, a live
+  tail with three tabs: *Boot* (`bootcon_puts()`'s text log), *Serial* (the
+  always-on COM1 capture) and *Scan* (`boot_storage_main()`'s own trail).
+  `SYS_BOOTLOG` (122) selects one of the three sources with its op
+  (`SYS_BOOTLOG_OP(src, STAT|READ)`): STAT fills `struct sys_bootlog` with
+  total/start/capacity/active, READ copies one 1 KB chunk from an absolute
+  offset and fails when that byte was already dropped, so the client re-reads
+  the counters.  The Boot source is the linear 32 KB `bootcon_log()` buffer;
+  the Serial source is the newest 128 KB of COM1 output (on overflow it
+  drops the older half at a line boundary, which keeps the buffer contiguous
+  for `seriallog save` and lets the window tail forever), seeded with the
+  handful of characters `serial_putc()` captured before `mm_init` from a
+  256-byte BSS buffer; the Scan source is the same 16 KB frame-allocated ring
+  as before.  `boot_storage_main()` calls `bootcon_scan_begin()`/
+  `bootcon_scan_end()`; while active, `serial_putc()` passes every COM1
+  character through `bootcon_scan_char()`, which keeps only the owning
+  thread's output (CRs dropped).  The ring survives the thread, so a later
+  manual `bootscan` launch still shows the completed scan.  The deferred USB
+  mount pass runs after `bootcon_scan_end()`, so its lines are in the Serial
+  tab (and COM1/netmon) but not in the Scan tab; the Scan tab completes
+  before the slow USB probe.  The WM spawns
   the window before the terminal, waits (2 s bound) for it to appear and
   places it flush right under the top bar, so the terminal is created last
-  and owns the focus.  The app follows the tail while the scan runs, keeps
-  the scrollback afterwards (wheel/PgUp/PgDn/Up/Down/Home/End, scrolling up
-  pauses the follow), colours `vfs:`/`blk:`/`[boot]` lines, and closes with
-  Esc or the title-bar X.
+  and owns the focus.  Each tab keeps its own scrollback and follows its tail
+  while at the bottom (wheel/PgUp/PgDn/Up/Down/Home/End, scrolling up pauses
+  the follow); a dot marks a hidden tab that received new output.  Click a
+  tab, press 1/2/3 or Tab to switch.  `vfs:`/`blk:`/`[boot]` lines are
+  coloured, and Esc or the title-bar X closes the window.
 - **Process monitor**: `ucmd_process.c` — the graphical task manager (`process`
   or the start menu's `Tasks` entry), the ngui counterpart of `top`.  It
   samples once per second and keeps 60 s
@@ -2716,7 +2726,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
 `cd [path]`, `ls [path]`, `cat <path>`, `save <path> <text>`, `rm <path>`,
 `mkdir <path>`, `rmdir <path>`, `hello`, `acpidump` (writes the mapped
 DSDT to `/share/DSDT.BIN`), `reboot`, `poweroff`,
-`display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb`, `touchpad [probe] [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional] [invert on|off]`, `lspci [id]`, `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `bootscan` (the live boot storage-scan window), `seriallog save <path>|show` (write the always-on COM1 capture to a file, or print the whole capture on screen), `sched`, `format [-y] <device> [size]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
+`display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb`, `touchpad [probe] [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional] [invert on|off]`, `lspci [id]`, `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `bootscan` (the live boot-log window with Boot/Serial/Scan tabs), `bootlog [save <path>]` (the boot console text), `seriallog save <path>|show` (the newest COM1 capture), `sched`, `format [-y] <device> [size]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
 `ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `spin [ms]`, `membench` (ring-3 speed check: TSC, ALU, heap/BSS memcpy, syscall rates), `backlight [0-100|up|down]` (also `probe`), `keytest` (raw scancode tap), `help`, `clear`, `serial test`, `kexec`, `dbg`, `service [list|status <name>|start|stop|restart|kill <name>|logs <name>|logtail <name>|--gui]` (init's client; `websrv` is the first service and holds the raw NIC receiver while running), `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), `textedit [file]` (Notepad-like plain-text editor; start menu/dock *Textedit*), `browser [url|file]` (disk app launcher; waits for the app so a terminal launch is foreground), and `chat [config-path]` (Cloudron Chat client).
 
 Network: `netinfo`, `netrecv`, `netsend`, `netip [a.b.c.d]`, `dhcp` (re-run the
@@ -3246,9 +3256,14 @@ QEMU gotchas that bit once:
 
 ### Serial-less boards: save the COM1 capture to a file
 
-`serial_putc()` feeds an always-on 64 KB COM1 ring (`bootcon_serlog_char()`,
+`serial_putc()` feeds an always-on 128 KB COM1 capture (`bootcon_serlog_char()`,
 allocated from the frame allocator by `bootcon_log_init()`), independent of
-the `bootscan` thread.  `seriallog save <path>` writes it to a file; on a
+the `bootscan` thread.  The first characters are captured in a 256-byte BSS
+buffer before the allocator exists and replayed into the capture once it is
+up, so the log starts at the very first kernel line.  The capture keeps the
+newest bytes: when full it drops the older half at a line boundary, which
+keeps the buffer contiguous for the file write and lets the bootscan Serial
+tab keep tailing.  `seriallog save <path>` writes it to a file; on a
 laptop with no legacy COM1 (the Yoga 720), write it to the USB ESP and read
 it from Linux after a reboot:
 
@@ -3476,13 +3491,14 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     ~0x8bf20 once the frame bitmap moved out of BSS; with the ioremap
     window, the EHCI handoff fix, the boot-scan log ring, the init bootstrap,
     parent-pid tree kill, the tty control syscalls and `TTY_MAX` 16, the
-    early BSP LAPIC/EOI, the boot-stage markers and the Synaptics touchpad it
-    is ~0x8f260, ~3.5 KB below the `0x90000` wall.  The WM and `sys_wm.o`
-    build with `-Os` because their extra settings code otherwise pushed the
-    `.data` end across a page boundary and moved the 4 KB-aligned BSS by a
-    whole page; the
-    remaining limit
-    is kernel code/buffers only.
+    early BSP LAPIC/EOI, the boot-stage markers, the Synaptics touchpad and
+    the three-source boot log (Boot/Serial/Scan) it is ~0x8fd60, ~0.7 KB
+    below the `0x90000` wall.  The WM and `sys_wm.o` build with `-Os` because
+    their extra settings code otherwise pushed the `.data` end across a page
+    boundary and moved the 4 KB-aligned BSS by a whole page; `bootcon.o`
+    builds with `-Os` for the same reason (its unified log reader at `-O2`
+    crossed that boundary).  The remaining limit is kernel code/buffers
+    only.
 
 22. Browser limits: JavaScript runs inline and external classic scripts on
     QuickJS (ES2025) with the DOM surface described above (creation/mutation/selectors/

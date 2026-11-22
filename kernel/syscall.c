@@ -516,27 +516,37 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 		return process_is_alive((unsigned int)a1);
 	case SYS_KILL:
 		return process_kill((unsigned int)a1);
-	case SYS_BOOTLOG:
-		if (a1 == SYS_BOOTLOG_STAT) {
+	case SYS_BOOTLOG: {
+		unsigned int src, op;
+		unsigned int total, start, cap;
+		int active;
+
+		if (a1 < 0 || a1 >= SYS_BOOTLOG_SRC_COUNT * 2)
+			return -1;
+		src = (unsigned int)a1 >> 1;
+		op = (unsigned int)a1 & 1u;
+		if (bootcon_log_stat((int)src, &total, &start, &cap,
+				     &active) != 0)
+			return -1;
+		if (op == SYS_BOOTLOG_STAT) {
 			struct sys_bootlog *out = (struct sys_bootlog *)a2;
 
 			if (!paging_user_range_ok(current_proc()->cr3,
 						  (unsigned int)out,
 						  sizeof(*out), 1))
 				return -1;
-			out->total = bootcon_scan_total();
-			out->start = bootcon_scan_start();
-			out->capacity = bootcon_scan_capacity();
-			out->active = (unsigned int)bootcon_scan_running();
+			out->total = total;
+			out->start = start;
+			out->capacity = cap;
+			out->active = (unsigned int)active;
 			return 0;
 		}
-		if (a1 == SYS_BOOTLOG_READ) {
+		if (op == SYS_BOOTLOG_READ) {
 			unsigned int off = (unsigned int)a2;
-			unsigned int total = bootcon_scan_total();
 			unsigned int n;
 
-			if (off < bootcon_scan_start())
-				return -1;      /* ring wrapped; re-read the info */
+			if (off < start)
+				return -1;      /* dropped; re-read the info */
 			if (off >= total)
 				return 0;
 			n = total - off;
@@ -545,9 +555,11 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 			if (!paging_user_range_ok(current_proc()->cr3,
 						  (unsigned int)a3, n, 1))
 				return -1;
-			return (int)bootcon_scan_read(off, (char *)a3, n);
+			return (int)bootcon_log_read((int)src, off,
+						     (char *)a3, n);
 		}
 		return -1;
+	}
 	case SYS_CHDIR: {
 		char arg[VFS_PATH_MAX], abs[VFS_PATH_MAX];
 		unsigned int size;

@@ -686,10 +686,12 @@
 			and netlog mirrors are still fed before the dead check.
 			<code>serial_puthex</code> and <code>serial_putdec</code> are the
 			structured dump helpers used by drivers.  Every COM1 character is
-			also appended to an always-on 64 KB ring (even when the UART is
-			absent); <code>seriallog save &lt;path&gt;</code> writes it to a
-			file.  On the Yoga, save it on the USB ESP and read the xHCI/USB
-			trace from Linux.
+			also appended to an always-on 128 KB capture (even when the UART is
+			absent; the first bytes are held in a small BSS buffer before the
+			allocator exists, and the capture drops its older half at a line
+			boundary when full); <code>seriallog save &lt;path&gt;</code> writes it to a
+			file, and the <code>bootscan</code> Serial tab tails it live.  On the
+			Yoga, save it on the USB ESP and read the xHCI/USB trace from Linux.
 		</p>
 	</section>
 

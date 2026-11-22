@@ -135,21 +135,30 @@
 #define SYS_BLK_READ      119 /* (index, lba, void *buf512) -> 0/<0 */
 #define SYS_MOUNT_CTL     120 /* (op, a2, a3) */
 
-/* Boot storage-scan log (the `bootscan` kernel thread's serial output,
- * captured while it runs).  STAT fills struct sys_bootlog, READ copies from
- * absolute byte offset a2 into the caller's SYS_BOOTLOG_CHUNK buffer at a3
- * and returns the number of bytes (0 at the end, <0 on a bad range).  The
- * producer is a ring: `start` is the oldest byte still available. */
-#define SYS_BOOTLOG       122
-#define SYS_BOOTLOG_STAT  0
-#define SYS_BOOTLOG_READ  1
-#define SYS_BOOTLOG_CHUNK 1024
+/* Kernel boot logs (the `bootscan` window's tabs).  a1 is
+ * SYS_BOOTLOG_OP(source, kind):
+ *   STAT fills struct sys_bootlog, READ copies from absolute byte offset a2
+ *   into the caller's SYS_BOOTLOG_CHUNK buffer at a3 and returns the number
+ *   of bytes (0 at the end, <0 when the range fell out of the source).
+ * Sources: the direct-LFB boot console text, the always-on COM1 capture
+ * (newest bytes kept) and the boot storage-scan kernel thread's own trail.
+ * `start` is the absolute offset of the oldest byte still available; a
+ * source drops old bytes when its buffer fills. */
+#define SYS_BOOTLOG           122
+#define SYS_BOOTLOG_BOOT      0
+#define SYS_BOOTLOG_SERIAL    1
+#define SYS_BOOTLOG_SCAN      2
+#define SYS_BOOTLOG_SRC_COUNT 3
+#define SYS_BOOTLOG_STAT      0
+#define SYS_BOOTLOG_READ      1
+#define SYS_BOOTLOG_OP(src, kind) ((src) * 2 + (kind))
+#define SYS_BOOTLOG_CHUNK     1024
 
 struct sys_bootlog {
 	unsigned int total;      /* bytes ever written */
 	unsigned int start;      /* absolute offset of the oldest available byte */
-	unsigned int capacity;   /* ring size in bytes (0: no log) */
-	unsigned int active;     /* the scan thread is still producing */
+	unsigned int capacity;   /* buffer size in bytes (0: no log) */
+	unsigned int active;     /* the producer can still append */
 };
 #define SYS_MOUNT_POLICY_SET 0 /* (const struct sys_mount_policy *) -> 0/<0 */
 #define SYS_MOUNT_POLICY_GET 1 /* (index, struct sys_mount_policy *out) -> 1/0 */

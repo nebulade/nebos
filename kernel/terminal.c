@@ -216,9 +216,9 @@ static int cmd_bootlog(struct term *t, const char *args)
 	return 0;
 }
 
-/* Save the always-on COM1 capture to a file, or print the whole capture on
- * screen.  On a serial-less board, write it to the USB ESP and read it from
- * Linux after a reboot. */
+/* Save the always-on COM1 capture to a file, or print the newest window of
+ * it on screen.  On a serial-less board, write it to the USB ESP and read it
+ * from Linux after a reboot. */
 static int cmd_seriallog(struct term *t, const char *args)
 {
 	const char *p;
@@ -232,6 +232,8 @@ static int cmd_seriallog(struct term *t, const char *args)
 	    args[3] == 'w' && (args[4] == ' ' || args[4] == '\0')) {
 		unsigned int i = 0;
 
+		if (bootcon_serlog_truncated())
+			io_putstr("seriallog: [older bytes dropped]\n");
 		while (i < len) {
 			unsigned int j = i, k;
 
@@ -243,8 +245,6 @@ static int cmd_seriallog(struct term *t, const char *args)
 			io_putchar('\n');
 			i = j < len ? j + 1 : j;
 		}
-		if (bootcon_serlog_truncated())
-			io_putstr("seriallog: [truncated]\n");
 		return 0;
 	}
 	if (!(args[0] == 's' && args[1] == 'a' && args[2] == 'v' &&
@@ -272,7 +272,7 @@ static int cmd_seriallog(struct term *t, const char *args)
 		}
 	}
 	if (bootcon_serlog_truncated())
-		io_putstr("seriallog: [truncated]\n");
+		io_putstr("seriallog: [older bytes dropped]\n");
 	return 0;
 }
 

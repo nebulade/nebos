@@ -16,6 +16,7 @@
 #include "mm.h"
 #include "process.h"
 #include "serial.h"
+#include "syscall.h"
 #include "vga.h"
 
 #define CELL_W  8
@@ -42,11 +43,20 @@ static unsigned int log_cap;
 static unsigned int log_len;
 static int log_truncated;
 
-/* Always-on COM1 log (the `seriallog save` source). */
+/* Always-on COM1 log (the `seriallog` source and the bootscan Serial tab).
+ * `serlog_total` counts every captured byte; the buffer holds the newest
+ * `serlog_len` of them, so absolute offsets survive the drops. */
 static char *serlog_buf;
 static unsigned int serlog_cap;
 static unsigned int serlog_len;
+static unsigned int serlog_total;
 static int serlog_truncated;
+/* serial_putc() runs before the page allocator exists; keep those first
+ * characters in BSS and replay them into the ring at log_init.  The window
+ * before mm_init is just the version line, the start/gdt traces and the
+ * allocator's bitmap line, so 256 bytes is enough to seed a complete log. */
+static char serlog_early[256];
+static unsigned int serlog_early_len;
 
 /* Serial output of the bootscan kernel thread (bootcon_scan_begin). */
 static char *scan_buf;
@@ -214,7 +224,7 @@ static void newline(void)
 
 void bootcon_log_init(void)
 {
-	unsigned int mem;
+	unsigned int mem, i;
 
 	if (!serlog_buf) {
 		mem = mm_alloc_pages(BOOTCON_SERLOG_PAGES);
@@ -222,8 +232,13 @@ void bootcon_log_init(void)
 			serlog_buf = (char *)mem;
 			serlog_cap = BOOTCON_SERLOG_PAGES * PAGE_SIZE;
 			serlog_len = 0;
+			serlog_total = 0;
 			serlog_truncated = 0;
-			serlog_buf[0] = '\0';
+			/* Replay the characters serial_putc() captured
+			 * before the page allocator was up. */
+			for (i = 0; i < serlog_early_len; i++)
+				bootcon_serlog_char(serlog_early[i]);
+			serlog_early_len = 0;
 		}
 	}
 
@@ -286,17 +301,35 @@ int bootcon_log_truncated(void)
 
 /* Every COM1 character, independent of the bootscan thread and of whether
  * the UART itself answered.  `seriallog save` writes this to a file on the
- * USB ESP so a serial-less board can be debugged from Linux. */
+ * USB ESP so a serial-less board can be debugged from Linux.  CRs are
+ * dropped (serial_puts emits them before every LF), so the buffer is a plain
+ * LF-only text stream.  When full, the older half is dropped to make room,
+ * which keeps the buffer contiguous and the capture live. */
 void bootcon_serlog_char(char c)
 {
-	if (!serlog_buf)
+	if (c == '\r')
 		return;
-	if (serlog_len + 1 < serlog_cap) {
-		serlog_buf[serlog_len++] = c;
-		serlog_buf[serlog_len] = '\0';
-	} else {
+	if (!serlog_buf || !serlog_cap) {
+		if (serlog_early_len < sizeof(serlog_early))
+			serlog_early[serlog_early_len++] = c;
+		return;
+	}
+	if (serlog_len >= serlog_cap) {
+		unsigned int drop = serlog_cap / 2;
+		unsigned int i;
+
+		/* Keep whole lines where possible. */
+		while (drop < serlog_len && serlog_buf[drop] != '\n')
+			drop++;
+		if (drop < serlog_len)
+			drop++;
+		for (i = 0; i + drop < serlog_len; i++)
+			serlog_buf[i] = serlog_buf[i + drop];
+		serlog_len -= drop;
 		serlog_truncated = 1;
 	}
+	serlog_buf[serlog_len++] = c;
+	serlog_total++;
 }
 
 const char *bootcon_serlog(unsigned int *len)
@@ -308,6 +341,68 @@ const char *bootcon_serlog(unsigned int *len)
 int bootcon_serlog_truncated(void)
 {
 	return serlog_truncated;
+}
+
+/* Unified source view for SYS_BOOTLOG (the bootscan window).  See bootcon.h. */
+int bootcon_log_stat(int src, unsigned int *total, unsigned int *start,
+		     unsigned int *cap, int *active)
+{
+	switch (src) {
+	case SYS_BOOTLOG_BOOT:
+		*total = log_len;
+		*start = 0;
+		*cap = log_cap;
+		*active = log_buf && log_len < log_cap;
+		return 0;
+	case SYS_BOOTLOG_SERIAL:
+		*total = serlog_total;
+		*start = serlog_total - serlog_len;
+		*cap = serlog_cap;
+		*active = serlog_buf != 0;
+		return 0;
+	case SYS_BOOTLOG_SCAN:
+		*total = scan_total;
+		*start = scan_start;
+		*cap = scan_cap;
+		*active = scan_active;
+		return 0;
+	default:
+		return -1;
+	}
+}
+
+unsigned int bootcon_log_read(int src, unsigned int off, char *dst,
+			      unsigned int max)
+{
+	unsigned int i, n;
+
+	switch (src) {
+	case SYS_BOOTLOG_BOOT:
+		if (!log_buf || off >= log_len)
+			return 0;
+		n = log_len - off;
+		if (n > max)
+			n = max;
+		for (i = 0; i < n; i++)
+			dst[i] = log_buf[off + i];
+		return n;
+	case SYS_BOOTLOG_SERIAL: {
+		unsigned int base = serlog_total - serlog_len;
+
+		if (!serlog_buf || off < base || off >= serlog_total)
+			return 0;
+		n = serlog_total - off;
+		if (n > max)
+			n = max;
+		for (i = 0; i < n; i++)
+			dst[i] = serlog_buf[off + i - base];
+		return n;
+	}
+	case SYS_BOOTLOG_SCAN:
+		return bootcon_scan_read(off, dst, max);
+	default:
+		return 0;
+	}
 }
 
 /* ---- bootscan thread serial capture ---------------------------------- */
@@ -349,26 +444,6 @@ void bootcon_scan_char(char c)
 		scan_start = scan_total - scan_cap + 1;
 	scan_buf[scan_total % scan_cap] = c;
 	scan_total++;
-}
-
-unsigned int bootcon_scan_total(void)
-{
-	return scan_total;
-}
-
-unsigned int bootcon_scan_start(void)
-{
-	return scan_start;
-}
-
-unsigned int bootcon_scan_capacity(void)
-{
-	return scan_cap;
-}
-
-int bootcon_scan_running(void)
-{
-	return scan_active;
 }
 
 unsigned int bootcon_scan_read(unsigned int off, char *dst, unsigned int max)

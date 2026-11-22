@@ -132,6 +132,10 @@ KERNEL_OS = terminal disk fat nvidia nv50 uhci ohci ehci xhci asix rndis \
 	peek ne2000 r8168 blkdev fatdetect fatformat format install usbmsc dbg vfs \
 	wm sys_wm ideapad i2c touchpad usbhid
 $(addprefix $(B)/kernel/,$(addsuffix .o,$(KERNEL_OS))): OPT = -Os
+# bootcon.c carries the unified boot/serial/scan log reader; at -O2 its extra
+# text moved the .data end across a page boundary and shifted the 4 KB-aligned
+# BSS by a whole page, which the 0x90000 wall cannot afford.
+$(B)/kernel/bootcon.o: OPT = -Os
 $(B)/kernel/e1000e.o: OPT = -Oz
 # The ACPI table/S5 parser and the poweroff path are cold boot/shutdown code
 # and the kernel is close to the low-memory wall; squeeze them hard.
