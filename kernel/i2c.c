@@ -165,20 +165,6 @@ void i2c_dw_dump(unsigned int base)
 	serial_putc(SERIAL_COM1, '\n');
 }
 
-void i2c_dw_clock_spt(unsigned int base)
-{
-	/* LPSS private 0x200: bit 0 gates the functional clock, bits 1..15
-	 * are the M divider, bits 16..30 the N divider, bit 31 updates the
-	 * divider.  With the gate off the DesignWare register file still
-	 * answers (the component type reads) but the I2C FSM never drives
-	 * the bus.  Linux's intel-lpss enables it before the device probe;
-	 * the BIOS leaves unused LPSS blocks gated.  SPT-LP runs the LPSS
-	 * clock at 120 MHz with the unity divider (the clk_summary shows
-	 * 120000000 for i2c_designware.0 pclk), so M=N=1. */
-	dw_wr(base, 0x200, 0x80010003u);
-	dw_delay_ms(1);
-}
-
 int i2c_dw_init(unsigned int base)
 {
 	unsigned int t0;
@@ -234,7 +220,18 @@ int i2c_dw_transfer(unsigned int base, unsigned int addr,
 	 * short: a failed poll must not block the housekeeping loop. */
 	deadline = 10 + (wrlen + rdlen);
 
-	dw_wr(base, DW_IC_TAR, addr & 0x7f);
+	/* IC_TAR may only change while the controller is disabled (unless
+	 * the IP was built with IC_DYNAMIC_TAR_UPDATE); Linux's
+	 * i2c_dw_xfer_init() disables it around the write as well. */
+	if ((dw_rd(base, DW_IC_TAR) & 0x3ff) != (addr & 0x7f)) {
+		dw_wr(base, DW_IC_ENABLE, 0);
+		t0 = get_ticks_ms();
+		while ((dw_rd(base, DW_IC_ENABLE_STATUS) & 1) &&
+		       get_ticks_ms() - t0 < 5)
+			;
+		dw_wr(base, DW_IC_TAR, addr & 0x7f);
+		dw_wr(base, DW_IC_ENABLE, IC_ENABLE_EN);
+	}
 	dw_clear_irq(base);
 	i2c_last_abort = 0;
 

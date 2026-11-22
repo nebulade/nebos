@@ -1525,22 +1525,33 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `intel-lpss 0000:00:15.0: enabling device (0000 -> 0002)`), clears the
   LPSS `PMECTRLSTATUS` at PCI config `0x84` (the DSDT `LPD0(SB10)` target;
   the PMC `PWRMBASE + 0x84` address is a different register and leaves the
-  I2C FSM power-gated), enables the LPSS functional clock at private
-  `0x200` (gate + M=6/N=5 for the 120 MHz I2C clock; the BIOS leaves
-  unused LPSS blocks gated, and the register file still answers while the
-  I2C FSM does not drive the bus), maps the BAR and probes the Synaptics
-  at `0x2c`; the HID descriptor vendor/product
+  I2C FSM power-gated), asserts/releases the LPSS reset at private
+  `0x204` (the I2C clock is a fixed 120 MHz with no divider, as in Linux's
+  `intel-lpss`, so private `0x200` is not written), maps the BAR and
+  probes the Synaptics at `0x2c`.  The touchpad only ACKs once the EC was
+  told an ACPI OS is running: the DSDT's `EC0._REG` writes `OSTY` (OS type)
+  and `ECRD` (EC driver ready) into the EC memory window, and before that
+  the EC keeps the touchpad (it NAKed its address under NebOS while the
+  same controller setup works in Linux).  `ideapad_init()` does that write
+  at boot (see the board-sensors bullet) and the I2C0 probe retries the
+  address for up to a second.  The HID descriptor vendor/product
   `0x06CB/0x7F8F` filters out the Wacom touchscreen on I2C1.  The BIOS
   already leaves GPP_C16/C17 in native function 1 (Linux's `pins` shows
   `mode 1 0x84000702 0x58`), so the kernel does not rewrite the pads.  The
   Synaptics probe follows Linux i2c-hid: address ACK, read the HID
-  descriptor, then power-on (`0x0800`), reset (`0x0100`) and the
-  zero-length reset-complete input report.  The report line is
+  descriptor from register `0x0020` (`TPD1._DSM`; the Elan's is `0x0001`),
+  then power-on (`0x0800`), reset (`0x0100`) and the zero-length
+  reset-complete input report, and finally selects touchpad mode like
+  hid-multitouch (`SET_REPORT` feature 4 Input Mode = 3, feature 6 surface
+  and button switches on): a Windows Precision Touchpad sends plain mouse
+  report 2 until then.  `i2c.c` changes `IC_TAR` only with the controller
+  disabled, as the DesignWare databook requires.  The report line is
   a GPIO with no driver, so `touchpad_poll()` reads the input register every
   25 ms (back-to-back reads stall the device).  The Elan `0x5D` vendor report
   carries a finger bitmask and five packed bytes per active finger; the
   Synaptics Windows-Precision report 3 carries five 5-byte finger records
-  (tip/confidence, contact id, 16-bit X/Y), then scan time, contact count
+  (bit 0 confidence, bit 1 tip, contact id, 16-bit X/Y; a contact counts
+  while its tip bit is set), then scan time, contact count
   and the clickpad bit.  Both decoders feed the device-independent
   `touchpad_gesture.c/h` engine.  The engine owns
   pointer scaling, taps, the physical-button latch and two-finger
@@ -1560,7 +1571,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `rightclick off|tap|corner|both`, `tapclick on|off`,
   `scroll on|off|natural|traditional` and `invert on|off`; `touchpad probe`
   reruns a failed boot probe and prints the LPSS PCI id/BAR/command, the
-  DesignWare component type, the 0x200 clock and 0x204 reset registers, and
+  DesignWare component type, the private 0x200 and 0x204 reset registers, and
   the PMECTRLSTATUS before/after clear on failure.
   `mouseinfo` lists the Elan/Synaptics VID/PID.
 - **USB**: `usb.c/h` — controller-agnostic core: device enumeration,
@@ -1739,7 +1750,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   capacity scale and the mA->mW rate conversion, and `BMF0` (0xC0 bits
   4..7, 6 = SIMPLO) the vendor string.  The probe validates design/full
   capacity, voltage and the status/vendor bits, so an address that is not
-  this EC reads as absent, and the backend only reads (no EC writes).
+  this EC reads as absent.  Its only EC write is `EC0._REG`'s OS handshake
+  at boot: byte `0xA3` gets `OSTY` = 6 (bits 0..3, OSYS `0x07DF` as Linux
+  and Windows 10 report it) and `ECRD` = 1 (bit 6), a read-modify-write that
+  keeps `ADPT`; the EC hands the I2C touchpad to the OS only after it.
   `SYS_POWER_INFO` reports source `SYS_POWER_SRC_IDEAPAD`; `powerinfo`
   prints `ideapad`, and the WM top bar and Settings use the same snapshot.
   `power_src.c` tries the ThinkPad backend first, then the IdeaPad EC, then

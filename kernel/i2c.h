@@ -16,11 +16,6 @@ extern unsigned int i2c_last_abort;
 /* Raw component-type / reset-release access for the LPSS scan. */
 unsigned int i2c_dw_comp_type(unsigned int base);
 void i2c_dw_reset_release(unsigned int base);
-/* Sunrise Point-LP only: enable the LPSS functional clock gate and set
- * the fractional divider (0x200).  The BIOS leaves it off for unused
- * LPSS blocks; the register file still answers, but the I2C FSM does not
- * drive the bus. */
-void i2c_dw_clock_spt(unsigned int base);
 /* One-line controller register dump for the seriallog. */
 void i2c_dw_dump(unsigned int base);
 

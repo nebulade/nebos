@@ -17,6 +17,7 @@
  *   0xED  BFCB   alternate last-full capacity (16-bit)
  *   0xF1  bit 6  ORRF (use BFCB when set)
  *   0xA3  bit 7  ADPT (AC adapter online)
+ *   0xA3  bits 0..3 OSTY, bit 6 ECRD (written once, see ideapad_os_ready)
  *
  * The DSDT scales capacities by BASC = 10 when BAM0 == 0 (the pack reports
  * in 10 mWh units) and converts BAC0 from mA to mW with BPV0.  The _BST rate
@@ -93,12 +94,31 @@ int ideapad_present(void)
 	return 1;
 }
 
+/* EC0._REG(3, 1) in the DSDT: OSTP() reports the OS type (OSTY, 0xA3 bits
+ * 0..3; Linux and Windows 10 make OSYS 0x07DF, OSTY 6), then ECFG(1) sets
+ * ECRD (0xA3 bit 6), "the OS EC driver is ready".  Until the OS does this
+ * the EC keeps the I2C touchpad to itself (the Synaptics NAKs its address
+ * on the LPSS I2C0 bus), the way an ACPI-less OS finds it.  Both fields are
+ * Preserve, so this is the same byte read-modify-write the AML does. */
+static void ideapad_os_ready(unsigned char *p)
+{
+	unsigned int v = p[0xA3];
+
+	p[0xA3] = (unsigned char)((v & ~0x4Fu) | 0x06u | 0x40u);
+	serial_puts(SERIAL_COM1, "touchpad: ideapad EC os ready a3 ");
+	serial_puthex(SERIAL_COM1, v);
+	serial_puts(SERIAL_COM1, " -> ");
+	serial_puthex(SERIAL_COM1, p[0xA3]);
+	serial_putc(SERIAL_COM1, '\n');
+}
+
 void ideapad_init(void)
 {
 	if (!ideapad_present())
 		return;
 	serial_puts(SERIAL_COM1,
 		    "ideapad: EC battery/AC at 0xFF000800\n");
+	ideapad_os_ready(ecmm);
 }
 
 void ideapad_power_read(struct power_info *out, int detail)

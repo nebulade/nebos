@@ -27,6 +27,7 @@
 #include "touchpad.h"
 #include "touchpad_gesture.h"
 #include "i2c.h"
+#include "ideapad.h"
 #include "io.h"
 #include "paging.h"
 #include "pci.h"
@@ -40,6 +41,8 @@
 
 #define TP_HID_DESC_REG		0x0001
 #define TP_HID_DESC_LEN		30
+/* TPD1._DSM(HID-I2C UUID, 1) in the Yoga DSDT: the descriptor register. */
+#define TP_SYN_DESC_REG		0x0020
 
 #define TP_CMD_REG		0x0005
 #define TP_CMD_RESET		0x0100
@@ -364,12 +367,34 @@ static int probe_controller(unsigned int base)
 	return 1;
 }
 
+/* HID-over-I2C SET_REPORT (opcode 3) of a one-byte feature report: the
+ * command word carries type 3 (feature) and the report id, the data register
+ * gets a 2-byte length (including itself), the id and the value. */
+static void syn_set_feature(unsigned int data_reg, unsigned int id,
+			    unsigned int val)
+{
+	unsigned char b[10];
+
+	b[0] = (unsigned char)(tp_cmd_reg & 0xff);
+	b[1] = (unsigned char)(tp_cmd_reg >> 8);
+	b[2] = (unsigned char)(0x30 | id);
+	b[3] = 0x03;
+	b[4] = (unsigned char)(data_reg & 0xff);
+	b[5] = (unsigned char)(data_reg >> 8);
+	b[6] = 4;
+	b[7] = 0;
+	b[8] = (unsigned char)id;
+	b[9] = (unsigned char)val;
+	(void)i2c_dw_transfer(tp_base, tp_addr, b, 10, 0, 0);
+	msleep(10);
+}
+
 /* Synaptics 06CB:7F8F Windows-Precision touchpad (Yoga 720-13IKB) on the
  * Sunrise Point-LP LPSS I2C0.  The HID descriptor is the standard 30-byte
  * HID-over-I2C block; report 3 is five 5-byte finger records (tip/confidence,
  * contact id, 16-bit X, 16-bit Y), then scan time, contact count and the
  * clickpad button. */
-static int probe_synaptics(unsigned int base)
+static int probe_synaptics(unsigned int base, unsigned int tries)
 {
 	unsigned char desc[TP_HID_DESC_LEN + 2];
 	unsigned char ack[2];
@@ -380,9 +405,6 @@ static int probe_synaptics(unsigned int base)
 		tp_err = "i2c init failed";
 		return 0;
 	}
-	/* The LPSS reset release at 0x204 clears the 0x200 clock gate, so
-	 * enable the functional clock after it. */
-	i2c_dw_clock_spt(base);
 	tp_base = base;
 	tp_addr = TP_SYN_ADDR;
 	if (!tp_dbg_seen) {
@@ -394,14 +416,20 @@ static int probe_synaptics(unsigned int base)
 	 * descriptor; only the report-descriptor stage powers the device on
 	 * and resets it.  Do the same, with a power-on/retry fallback for a
 	 * device left asleep by a previous OS. */
-	if (i2c_dw_transfer(base, tp_addr, 0, 0, ack, 1) != 0) {
+	/* The EC releases the touchpad once ideapad_os_ready() told it an
+	 * ACPI OS is running; give it up to a second on I2C0. */
+	while (i2c_dw_transfer(base, tp_addr, 0, 0, ack, 1) != 0) {
+		if (--tries) {
+			msleep(50);
+			continue;
+		}
 		tp_err = "no device at 0x2c";
 		tp_err_val = i2c_last_abort;
 		i2c_dw_dump(base);
 		return 0;
 	}
 	for (i = 0; i < 4; i++) {
-		if (hid_read_reg(tp_addr, TP_HID_DESC_REG, desc,
+		if (hid_read_reg(tp_addr, TP_SYN_DESC_REG, desc,
 				 sizeof(desc)) == 0)
 			break;
 		if (!tried_power) {
@@ -461,6 +489,12 @@ static int probe_synaptics(unsigned int base)
 	}
 	hid_write_reg(tp_addr, tp_cmd_reg, TP_CMD_WAKE);
 	msleep(60);
+	/* A Windows Precision Touchpad reports as a plain mouse (report 2)
+	 * until the host selects touchpad mode, like hid-multitouch's
+	 * mt_set_modes(): feature 4 Input Mode = 3, then feature 6 surface
+	 * and button switches on. */
+	syn_set_feature(get16(desc + off + 18), 4, 3);
+	syn_set_feature(get16(desc + off + 18), 6, 3);
 
 	tp_kind = TP_KIND_SYNAPTICS;
 	/* The Windows-Precision report uses the logical frame from its
@@ -578,7 +612,8 @@ int touchpad_init(void)
 			tp_dbg_seen = 1;
 			continue;
 		}
-		if (probe_synaptics(base))
+		if (probe_synaptics(base, k == 0 && ideapad_present() ?
+				    20 : 1))
 			return 1;
 		tp_dbg_seen = 1;
 	}
@@ -669,7 +704,9 @@ static int synaptics_decode(const unsigned char *buf, struct tpg_frame *f,
 		unsigned int f0 = buf[p];
 		int x, y;
 
-		if (!(f0 & 0x01))
+		/* Bit 0 is Confidence, bit 1 Tip Switch (usages 0x47, 0x42
+		 * in that order); a lift-off report keeps confidence set. */
+		if (!(f0 & 0x02))
 			continue;
 		x = (int)get16(buf + p + 1);
 		y = (int)get16(buf + p + 3);
