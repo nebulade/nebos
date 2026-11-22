@@ -517,7 +517,9 @@
 		<p>
 			<span class="file">ngui.c</span>/<span class="file">ngui.h</span> is an
 			immediate-mode GUI toolkit shared by the ring-3 apps. It provides
-			clipped RGB565 primitives, buttons, menu items, text fields, the
+			clipped RGB565 primitives, buttons, menu items, horizontal tab
+			strips (<code>ngui_tabs</code>, with an active underline and
+			fresh-output dots), text fields, the
 			multi-line text area, the modal file dialog, the Adwaita symbolic
 			icons (see <a href="#icons">UI icons</a>), a theme palette, layout
 			cut helpers and scrolling panes. It is linked into <code>files</code>, <code>textedit</code>,
@@ -588,7 +590,7 @@
 			</div>
 			<div class="card">
 				<h3>gallery</h3>
-				<p>Live showcase of every ngui control and primitive, including the multi-line editor and a working file-dialog example. Ships in the pack as <code>bin/gallery.app</code>; a launcher prefers <code>/share/GALLERY</code> for development.</p>
+				<p>Live showcase of every ngui control and primitive, including the live tab strip (<code>ngui_tabs</code>), the multi-line editor and a working file-dialog example. Ships in the pack as <code>bin/gallery.app</code>; a launcher prefers <code>/share/GALLERY</code> for development.</p>
 			</div>
 			<div class="card">
 				<h3>chat</h3>

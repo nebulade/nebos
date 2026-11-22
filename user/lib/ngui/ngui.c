@@ -1541,6 +1541,94 @@ int ngui_section(struct ngui *ui, struct ngui_rect r, const char *caption,
 	return fired;
 }
 
+/* Width of one tab: the label plus 10 px on each side and room for the
+ * fresh-output dot.  Reserved even without a dot, so the row does not move
+ * when a tab becomes fresh. */
+static int ngui_tab_width(struct ngui *ui, const struct ngui_tab *tab)
+{
+	return (int)ngui_text_width_ui(ui, tab->label ? tab->label : "") + 30;
+}
+
+static int ngui_tab_at(struct ngui *ui, struct ngui_rect r,
+		       const struct ngui_tab *tabs, int count, int x, int y)
+{
+	int i, tx = r.x;
+
+	if (!ngui_rect_contains(&r, x, y))
+		return -1;
+	for (i = 0; i < count && tx < r.x + r.w; i++) {
+		int w = ngui_tab_width(ui, &tabs[i]);
+
+		if (x >= tx && x < tx + w)
+			return i;
+		tx += w + 2;
+	}
+	return -1;
+}
+
+int ngui_tabs(struct ngui *ui, struct ngui_tabs *t, struct ngui_rect r,
+	      const struct ngui_tab *tabs, int count)
+{
+	int i, x, changed = 0;
+	int lh, ty;
+
+	if (!ui || !t || !tabs || count <= 0)
+		return 0;
+	if (t->active < 0 || t->active >= count)
+		t->active = 0;
+	if (!ui->pressed && !ui->released && !ui->buttons)
+		t->press = 0;
+
+	if (ui->pressed)
+		t->press = ngui_tab_at(ui, r, tabs, count,
+				       ui->press_x, ui->press_y) + 1;
+	if (ui->released) {
+		int hit = ngui_tab_at(ui, r, tabs, count,
+				      ui->release_x, ui->release_y);
+
+		if (hit >= 0 && hit + 1 == t->press && hit != t->active) {
+			t->active = hit;
+			changed = 1;
+		}
+		t->press = 0;
+	}
+
+	lh = ngui_text_line_height(ui, ui->font_px, 0);
+	ty = r.y + (r.h - lh) / 2;
+	if (ty < r.y)
+		ty = r.y;
+
+	ngui_push_clip(ui, r);
+	x = r.x;
+	for (i = 0; i < count && x < r.x + r.w; i++) {
+		const char *label = tabs[i].label ? tabs[i].label : "";
+		int w = ngui_tab_width(ui, &tabs[i]);
+		struct ngui_rect tr = rect_make(x, r.y, w, r.h);
+		int hot = ui->inside &&
+			ngui_rect_contains(&tr, ui->mouse_x, ui->mouse_y);
+		unsigned short color;
+
+		if (i == t->active)
+			ngui_fill_rect(ui, tr, ui->theme.panel_alt);
+		else if (hot || t->press == i + 1)
+			ngui_fill_rect(ui, tr, ui->theme.button);
+		color = (i == t->active || hot) ? ui->theme.text :
+			ui->theme.text_dim;
+		ngui_text(ui, x + 10, ty, label, color);
+		if (i == t->active)
+			ngui_fill_rect(ui, rect_make(x, r.y + r.h - 2, w, 2),
+				       ui->theme.accent);
+		if (tabs[i].fresh && i != t->active)
+			ngui_fill_round_rect(ui,
+					     rect_make(x + w - 12,
+						       r.y + r.h / 2 - 2, 4, 4),
+					     2, 2, 2, 2, ui->theme.accent);
+		x += w + 2;
+	}
+	ngui_pop_clip(ui);
+	return changed;
+}
+
 /* Shared by the byte and UTF-8 variants: one hover/selection row with an
  * optional signal icon and right-aligned text. */
 static int ngui_list_row_common(struct ngui *ui, unsigned int id,

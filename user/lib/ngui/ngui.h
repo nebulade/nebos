@@ -192,6 +192,20 @@ struct ngui_slider {
 	int dragging;
 };
 
+/* A horizontal tab strip.  `label` is required; `fresh` draws a small accent
+ * dot for a hidden tab that received new output.  The caller paints the strip
+ * background and owns `active`; `press` is component state and may be left
+ * zero.  r is the tab row (the caller leaves room for its own border). */
+struct ngui_tab {
+	const char *label;
+	int fresh;
+};
+
+struct ngui_tabs {
+	int active;     /* in/out: selected tab index */
+	int press;      /* internal: pressed index + 1, 0 = none */
+};
+
 /* A flat menu panel: the surface, a body rectangle for the caller's widgets
  * and a one-line footer for status text.  There is no title bar or close
  * button; the app is dismissed by clicking outside it or pressing Esc.  Use
@@ -393,6 +407,11 @@ int  ngui_tile(struct ngui *ui, unsigned int id, struct ngui_rect r,
 /* Horizontal slider; writes *value and returns 1 when it changed. */
 int  ngui_slider(struct ngui *ui, unsigned int id, struct ngui_slider *s,
 		 struct ngui_rect r, int *value, int min, int max);
+/* Horizontal tab strip: draws every tab that fits in r, the active accent
+ * underline and the fresh dots, and handles press/release selection.  Updates
+ * t->active and returns 1 when the user clicked another tab. */
+int  ngui_tabs(struct ngui *ui, struct ngui_tabs *t, struct ngui_rect r,
+	       const struct ngui_tab *tabs, int count);
 int ngui_text_input(struct ngui *ui, unsigned int id, struct ngui_rect r,
 		    struct ngui_input *in);
 int ngui_text_area(struct ngui *ui, unsigned int id, struct ngui_rect r,

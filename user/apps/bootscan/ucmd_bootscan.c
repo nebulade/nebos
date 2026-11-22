@@ -61,10 +61,11 @@ static struct logsrc src[TAB_COUNT] = {
 
 static struct ngui ui;
 static struct ngui_scroll sc;
+static struct ngui_tabs tabbar = { .active = TAB_SERIAL };
+static struct ngui_tab tab_view[TAB_COUNT];
 static int cur = TAB_SERIAL;
 static int follow = 1;
 static int pending_tail;
-static int pressed_tab = -1;
 static int quit;
 
 static unsigned int count_lines(const struct logsrc *s)
@@ -191,69 +192,28 @@ static int pull(struct logsrc *s)
 	return changed;
 }
 
-static struct ngui_rect tab_rect(int i)
-{
-	struct ngui_rect r;
-	int x = PAD, j;
-
-	r.y = 3;
-	r.h = TAB_H - 6;
-	for (j = 0; j < i; j++)
-		x += (int)ngui_text_width_ui(&ui, src[j].label) + 32;
-	r.x = x;
-	r.w = (int)ngui_text_width_ui(&ui, src[i].label) + 30;
-	return r;
-}
-
 static void draw_tabs(void)
 {
 	struct ngui_rect hr = { 0, 0, ui.w, TAB_H };
+	struct ngui_rect tr = { PAD, 3, ui.w - 2 * PAD, TAB_H - 6 };
 	struct ngui_rect br = { 0, TAB_H - 1, ui.w, 1 };
 	int i;
 
 	ngui_fill_rect(&ui, hr, ui.theme.panel);
 	ngui_fill_rect(&ui, br, ui.theme.border);
+	tabbar.active = cur;
 	for (i = 0; i < TAB_COUNT; i++) {
-		struct ngui_rect r = tab_rect(i);
-		int hot = ui.inside &&
-			ngui_rect_contains(&r, ui.mouse_x, ui.mouse_y);
-		int lh = ngui_text_line_height(&ui, LINE_PX, 0);
-		int ty = r.y + (r.h - lh) / 2;
-		unsigned short color;
-
-		if (i == cur)
-			ngui_fill_rect(&ui, r, ui.theme.panel_alt);
-		else if (hot)
-			ngui_fill_rect(&ui, r, ui.theme.button);
-		color = (i == cur || hot) ? ui.theme.text : ui.theme.text_dim;
-		if (ty < r.y)
-			ty = r.y;
-		ngui_text(&ui, r.x + 10, ty, src[i].label, color);
-		if (i == cur)
-			ngui_fill_rect(&ui, (struct ngui_rect){ r.x, TAB_H - 3,
-							       r.w, 2 },
-				       ui.theme.accent);
-		if (src[i].fresh && i != cur)
-			ngui_fill_round_rect(&ui, (struct ngui_rect){
-						     r.x + r.w - 12,
-						     r.y + r.h / 2 - 2, 4, 4 },
-					     2, 2, 2, 2, ui.theme.accent);
-		if (hot)
-			ngui_set_cursor(&ui, CURSOR_DEFAULT);
+		tab_view[i].label = src[i].label;
+		tab_view[i].fresh = src[i].fresh;
 	}
-}
-
-static int tab_hit(int x, int y)
-{
-	int i;
-
-	for (i = 0; i < TAB_COUNT; i++) {
-		struct ngui_rect r = tab_rect(i);
-
-		if (ngui_rect_contains(&r, x, y))
-			return i;
+	if (ngui_tabs(&ui, &tabbar, tr, tab_view, TAB_COUNT)) {
+		cur = tabbar.active;
+		src[cur].fresh = 0;
+		src[cur].trim_lines = 0;
+		sc.offset = 0;
+		follow = 1;
+		pending_tail = 1;
 	}
-	return -1;
 }
 
 static void select_tab(int i)
@@ -261,26 +221,13 @@ static void select_tab(int i)
 	if (i < 0 || i >= TAB_COUNT || i == cur)
 		return;
 	cur = i;
+	tabbar.active = i;
 	src[i].fresh = 0;
 	src[i].trim_lines = 0;
 	sc.offset = 0;
 	follow = 1;
 	pending_tail = 1;
 	ngui_invalidate(&ui);
-}
-
-static void tab_input(void)
-{
-	int i;
-
-	if (ui.pressed)
-		pressed_tab = tab_hit(ui.press_x, ui.press_y);
-	if (ui.released) {
-		i = tab_hit(ui.release_x, ui.release_y);
-		if (i >= 0 && i == pressed_tab)
-			select_tab(i);
-		pressed_tab = -1;
-	}
 }
 
 static void draw_footer(struct ngui_rect r)
@@ -323,9 +270,9 @@ static void draw_footer(struct ngui_rect r)
 static void draw(void)
 {
 	struct ngui_rect body, foot;
-	struct logsrc *s = &src[cur];
+	struct logsrc *s;
 	int line_h = ngui_text_line_height(&ui, LINE_PX, 1);
-	unsigned int lines = count_lines(s);
+	unsigned int lines;
 	unsigned int pos = 0, idx = 0;
 	int max, y;
 
@@ -335,6 +282,10 @@ static void draw(void)
 	ngui_fill_rect(&ui, (struct ngui_rect){ 0, 0, ui.w, ui.h },
 		       ui.theme.bg);
 	draw_tabs();
+
+	/* draw_tabs() may have switched the tab on a click this frame. */
+	s = &src[cur];
+	lines = count_lines(s);
 
 	body.x = PAD;
 	body.y = TAB_H + 2;
@@ -484,7 +435,6 @@ void _start(const char *arg)
 			u_sleep_ms(POLL_MS);
 			continue;
 		}
-		tab_input();
 		scroll_keys();
 		if (quit)
 			break;

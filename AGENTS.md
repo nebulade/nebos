@@ -824,8 +824,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   of `netmenu`; `ngui_section` draws captioned section headers with an
   optional action button, `ngui_list_row` is a two-line hover/selected row
   with optional signal bars and trailing text, and `ngui_signal_bars` draws
-  the four-bar strength icon.  The WM draws no outer chrome, so a popover
-  fills its whole window.  Text fields use the proportional font with
+  the four-bar strength icon.  `ngui_tabs` draws a horizontal tab strip with
+  the active accent underline and fresh-output dots, handles press/release
+  selection and returns 1 when `t->active` changed; the caller paints the
+  strip background and owns the tab content.  The WM draws no outer chrome,
+  so a popover fills its whole window.  Text fields use the proportional font with
   measured caret,
   selection and horizontal scrolling, and support mouse drag-selection,
   double-click select-all, Ctrl+Left/Right word jumps,
@@ -1911,7 +1914,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   use.
 - **Gallery**: `gallery.c` is the ngui widget gallery: typography and
   truncation, the drawing primitives and clip stack, the theme palette, every
-  icon in `ICON_LIST`, live buttons/icon buttons, text fields (including a disabled,
+  icon in `ICON_LIST`, live buttons/icon buttons, a live `ngui_tabs` strip,
+  text fields (including a disabled,
   read-only field) with event feedback, the multi-line text area, a live
   `ngui_file_dialog` example, a nested draggable scroll pane and the
   `ngui_cut_*` layout helpers.  The real
@@ -1921,8 +1925,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   fallback on `root.img`/FAT mounts.  Like the browser launcher it spawns
   the real app parented and waits for it.
 - **Boot log window**: `ucmd_bootscan.c` is the `bootscan` window, a live
-  tail with three tabs: *Boot* (`bootcon_puts()`'s text log), *Serial* (the
-  always-on COM1 capture) and *Scan* (`boot_storage_main()`'s own trail).
+  tail with three `ngui_tabs` tabs: *Boot* (`bootcon_puts()`'s text log),
+  *Serial* (the always-on COM1 capture) and *Scan* (`boot_storage_main()`'s
+  own trail).
   `SYS_BOOTLOG` (122) selects one of the three sources with its op
   (`SYS_BOOTLOG_OP(src, STAT|READ)`): STAT fills `struct sys_bootlog` with
   total/start/capacity/active, READ copies one 1 KB chunk from an absolute
