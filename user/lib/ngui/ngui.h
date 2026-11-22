@@ -115,6 +115,31 @@ struct ngui_scroll {
 	unsigned int bar_ms;          /* last animation step (u_ticks_ms) */
 };
 
+/* A multi-line, soft-wrapping plain-text editor.  The caller owns the text
+ * buffer and keeps the state; the widget edits it in place, supports a caret,
+ * mouse drag selection, double-click word selection, Ctrl+A, the arrow /
+ * Home / End / PageUp / PageDown / word-jump keys, Backspace/Delete and
+ * Ctrl+Backspace/Delete, inserts Tab, scrolls to the caret and draws its own
+ * vertical scrollbar.  The NUL at text[len] is maintained.  Esc is consumed:
+ * it clears the focus and returns NGUI_TEXTAREA_CANCEL so the app can close a
+ * dialog or quit.  Other Ctrl shortcuts are left in the key queue for the
+ * app.  line/column are 1-based and updated by every call. */
+struct ngui_text_area {
+	char *text;
+	unsigned int cap;            /* bytes available in text, including NUL */
+	unsigned int len;
+	unsigned int cursor;
+	unsigned int anchor;         /* selection anchor (== cursor: none) */
+	int dragging;
+	int read_only;
+	struct ngui_scroll scroll;
+	unsigned int last_click_ms;  /* previous press, for double-click word select */
+	unsigned int line, column;   /* caret position after the last call */
+};
+
+#define NGUI_TEXTAREA_CHANGED 1
+#define NGUI_TEXTAREA_CANCEL  2
+
 struct ngui_slider {
 	int dragging;
 };
@@ -322,6 +347,8 @@ int  ngui_slider(struct ngui *ui, unsigned int id, struct ngui_slider *s,
 		 struct ngui_rect r, int *value, int min, int max);
 int ngui_text_input(struct ngui *ui, unsigned int id, struct ngui_rect r,
 		    struct ngui_input *in);
+int ngui_text_area(struct ngui *ui, unsigned int id, struct ngui_rect r,
+		   struct ngui_text_area *ta);
 /* Ask for `shape` (enum cursor_shape) while the pointer is in `r` (and in
  * the current clip); returns 1 when it is.  ngui_set_cursor() sets it
  * unconditionally for the current frame. */

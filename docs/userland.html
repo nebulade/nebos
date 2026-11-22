@@ -419,7 +419,7 @@
 		<div class="grid">
 			<div class="card">
 				<h3>Files &amp; text</h3>
-				<p><code>ls</code> <code>cat</code> <code>save</code> <code>rm</code> <code>mkdir</code> <code>rmdir</code> <code>edit</code> <code>files</code> <code>view</code></p>
+				<p><code>ls</code> <code>cat</code> <code>save</code> <code>rm</code> <code>mkdir</code> <code>rmdir</code> <code>edit</code> <code>textedit</code> <code>files</code> <code>view</code></p>
 			</div>
 			<div class="card">
 				<h3>System</h3>
@@ -431,7 +431,7 @@
 			</div>
 			<div class="card">
 				<h3>GUI</h3>
-				<p><code>wm</code> <code>term</code> <code>bootscan</code> <code>files</code> <code>disks</code> <code>view</code> <code>mines</code> <code>solitaire</code> <code>process</code> <code>service --gui</code> <code>gallery</code> <code>browser</code> <code>chat</code> <code>clock</code> <code>colors</code> <code>settime</code></p>
+				<p><code>wm</code> <code>term</code> <code>bootscan</code> <code>files</code> <code>textedit</code> <code>disks</code> <code>view</code> <code>mines</code> <code>solitaire</code> <code>process</code> <code>service --gui</code> <code>gallery</code> <code>browser</code> <code>chat</code> <code>clock</code> <code>colors</code> <code>settime</code></p>
 			</div>
 		</div>
 		<p>
@@ -452,7 +452,7 @@
 	<section id="apps">
 		<h2>GUI applications</h2>
 		<ul>
-			<li><strong>files</strong> — browser for the VFS; opens text in <code>edit</code>, images in <code>view</code>, HTML in <code>browser</code>. First user of ngui.</li>
+			<li><strong>files</strong> — browser for the VFS; opens text in <code>textedit</code>, images in <code>view</code>, HTML in <code>browser</code>. First user of ngui.</li>
 			<li><strong>bootscan</strong> — live tail of the boot storage-scan kernel thread's output (the WM opens it before the terminal, flush right under the top bar). The kernel captures the thread's COM1 trail (mounts, probes, boot traces) into a ring exposed by <code>SYS_BOOTLOG</code>; the window follows the tail while the scan runs, keeps the scrollback afterwards, pauses the follow when scrolled up, and closes with Esc. The deferred USB mount pass runs after the window's ring closes, so its lines appear on COM1/netmon but not in the bootscan scrollback. Also startable from the shell.</li>
 			<li><strong>process</strong> — graphical task manager (start menu <em>Tasks</em> entry or <code>process</code>), the ngui counterpart of <code>top</code>. It samples once per second into 60 s histories of CPU busy (<code>SYS_SCHEDINFO</code> idle ticks summed over all CPUs), physical memory in use (<code>SYS_MEMINFO</code>) and NIC throughput (<code>SYS_NET_INFO.rx_bytes</code>/<code>tx_bytes</code> from the netdev frame counters), then draws the three graphs with ngui rectangles and lines. The table is a process tree: it lists PID, state, CPU%, memory, total CPU time and name, indents children under their <code>parent_pid</code>, and still sorts sibling groups by PID, state, CPU, memory, time or name when a header is clicked; PgUp/PgDn or the wheel scrolls. Selecting a row shows its pid/ppid and details; <em>End task</em> asks for a second click and then calls <code>SYS_KILL</code> (which kills the subtree), while kernel threads (<code>kernel_thread</code> in the process snapshot), the monitor itself and init are protected. Esc closes it.</li>
 			<li><strong>disks</strong> — storage manager (start menu <em>Disks</em> entry, or the <em>Disks</em> button in <code>files</code>): devices, MBR partitions and mounts; per-volume mount name, read-only and automount saved to <code>/data/MOUNTS.CFG</code>; Format and Install NebOS dialogs that run <code>format -y</code>/<code>install -y</code> on a private tty and show the log. See <a href="filesystems.html#disks">Filesystems → Storage manager</a>.</li>
@@ -462,7 +462,8 @@
 			<li><strong>solitaire</strong> — Klondike with drag-and-drop, scoring and a win animation.</li>
 			<li><strong>mines</strong> — second ngui canvas app; shares the toolkit and event model.</li>
 			<li><strong>view</strong> — fit/1:1/zoom/pan image viewer, animated GIF playback. Its <em>Background</em> button (or <code>b</code>) cover-scales the image to a screen-aspect RGB565 wallpaper, writes <code>/data/WALLPAPR.BIN</code> when the data volume is mounted (otherwise the RAM-only <code>/share/wallpaper</code>), and signals the WM; the status bar reports the result.</li>
-			<li><strong>edit</strong> — text editor that draws its own text with the 8x16 font.</li>
+			<li><strong>textedit</strong> — the Notepad-like plain-text editor (start menu and dock <em>Textedit</em>, or <code>textedit [file]</code>). The editor area is ngui's multi-line <code>ngui_text_area</code>: soft wrapping at word boundaries, a caret with arrow/Home/End/PageUp/PageDown/word movement, mouse and double-click word selection, Ctrl+A, Tab insertion and a vertical scrollbar. The toolbar offers New, Open, Save and Save As; Open/Save As use an in-window path field, CRLF is normalized to LF on load and writes go through <code>SYS_WRITE_FILE</code> (256 KB cap). The status bar shows the 1-based line/column, byte count and the file name with <code>(modified)</code>. Ctrl+N/O/S work anywhere in the window; Ctrl+Q/W or Esc quit, and a modified buffer asks before New/Open/quit discard it. The title-bar X still closes without a prompt, because the canvas ABI has no close-request event.</li>
+			<li><strong>edit</strong> — terminal-canvas text editor that draws its own text with the 8x16 font; kept for shell-only use.</li>
 			<li><strong>clock</strong> / <strong>colors</strong> — small window canvas demos.</li>
 			<li><strong>settime</strong> — the standalone Date &amp; Time editor (the Settings app has the same editor on its Date &amp; Time page). It reads and writes the CMOS RTC through <code>SYS_RTC_GET</code>/<code>SYS_RTC_SET</code>; the <em>Sync NTP</em> button asks the kernel's SNTP client (<code>SYS_NTP_SYNC</code>, 106) for UTC and writes the result to the RTC. The two-digit RTC year is expanded over 1970–2069 so dead-battery defaults such as 1980/1990 can be corrected.</li>
 			<li><strong>netmenu</strong> — the top-bar quick-settings popover, opened by clicking anywhere in the right top-bar status area (temperature, date/time, network and AC/battery items). It is a chromeless <code>WIN_F_POPOVER</code> canvas window, anchored flush under the bar at the right screen edge and dismissed by a click outside or <code>Esc</code>. It shows the battery/AC and clock summary, a brightness slider when the panel PWM is present, and six pills: Network, Power, Date &amp; Time, Appearance, Windows and About. A pill is a launcher: it calls <code>SYS_WM_OPEN_SETTINGS(section)</code>, the WM opens or focuses <code>bin/settings</code> at that section, and the popover closes. All editors and lists now live in the Settings window.</li>
@@ -477,9 +478,10 @@
 			the 8×16 bitmap. UTF-8 text APIs additionally fall back to the
 			monochrome Noto Emoji subset for common emoji (format-12 cmap);
 			the browser still uses the Latin-1 byte path. Terminal contents and
-			the editor stay bitmap;
+			the old <code>edit</code> command stay bitmap;
 			ngui text fields use the proportional face for text, caret,
-			selection and horizontal scrolling. The browser detaches the font
+			selection and horizontal scrolling, and Textedit's multi-line
+			text area uses the mono face. The browser detaches the font
 			arena before <code>heap_reset()</code> and reattaches after the page
 			heap is mapped.
 		</p>
@@ -562,6 +564,7 @@
 			<li><code>user/apps/chat/ucmd_chat.c</code>, <code>user/apps/chat/chat_login.c</code>, <code>user/lib/ujson/ujson.c</code>, <code>user/lib/uhttp/uhttp_cookie.c</code> — chat client</li>
 			<li><code>user/apps/wifi/ucmd_wifi.c</code>, <code>user/lib/wifi/wpa.c</code>, <code>user/lib/tls/wpa_crypto.c</code> — <code>wifi</code> command and the WPA2-PSK supplicant</li>
 			<li><code>user/apps/disks/ucmd_disks.c</code> — storage manager</li>
+			<li><code>user/apps/textedit/ucmd_textedit.c</code> — Notepad-like text editor and its ngui text-area user</li>
 			<li><code>user/apps/process/ucmd_process.c</code> — graphical task manager and its history graphs</li>
 			<li><code>user/apps/bootscan/ucmd_bootscan.c</code> — live boot-scan log window (<code>SYS_BOOTLOG</code>, <code>kernel/bootcon.c</code>)</li>
 			<li><code>user/apps/netmenu/ucmd_netmenu.c</code> — top-bar quick-settings popover</li>

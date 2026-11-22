@@ -246,8 +246,8 @@ struct sm_app {
 };
 
 /* Every self-contained GUI application in the pack.  Terminal and Settings
- * are WM actions (a new terminal canvas and the Settings window); edit gets a
- * scratch file so it can start without a file argument. */
+ * are WM actions (a new terminal canvas and the Settings window); Textedit
+ * starts with an empty Untitled buffer and prompts for a path when saved. */
 static const struct sm_app sm_apps[] = {
 	{ "Terminal",    "",                    "",                     0x3C8CD2u, 'T', SM_ACT_TERM,     APP_ICON_TERMINAL, "term" },
 	{ "Files",       "/ramfs/bin/files",    "",                     0xE0A030u, 'F', SM_ACT_SPAWN,    APP_ICON_FILES,    "Files" },
@@ -255,7 +255,7 @@ static const struct sm_app sm_apps[] = {
 	{ "Gallery",     "/ramfs/bin/gallery",  "",                     0xC864B4u, 'G', SM_ACT_SPAWN,    APP_ICON_GALLERY,  "ngui gallery" },
 	{ "Chat",        "/ramfs/bin/chat",     "",                     0x55A055u, 'C', SM_ACT_SPAWN,    APP_ICON_CHAT,     "Chat" },
 	{ "Clock",       "/ramfs/bin/clock",    "",                     0x8C8C9Cu, 'C', SM_ACT_SPAWN,    APP_ICON_CLOCK,    "clock" },
-	{ "Text editor", "/ramfs/bin/edit",     "/share/UNTITLED.TXT",  0xD27850u, 'E', SM_ACT_SPAWN,    APP_ICON_EDITOR,   "edit" },
+	{ "Textedit",    "/ramfs/bin/textedit", "",                     0xD27850u, 'E', SM_ACT_SPAWN,    APP_ICON_EDITOR,   "Textedit" },
 	{ "Colors",      "/ramfs/bin/colors",   "",                     0xC85A5Au, 'P', SM_ACT_SPAWN,    APP_ICON_COLORS,   "colors" },
 	{ "Mines",       "/ramfs/bin/mines",    "",                     0x8C6CD2u, 'M', SM_ACT_SPAWN,    APP_ICON_MINES,    "mines" },
 	{ "Cards",       "/ramfs/bin/solitaire","",                     0x3CA08Cu, 'S', SM_ACT_SPAWN,    APP_ICON_CARDS,    "Solitaire" },

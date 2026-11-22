@@ -16,7 +16,7 @@
 #define FM_PATH_H       26
 #define FM_STATUS_H     18
 #define FM_SIDEBAR_W    140
-#define FM_EDIT_MAX     16384
+#define FM_EDIT_MAX     262144
 #define FM_STATUS_MS    3000
 
 enum {
@@ -534,15 +534,15 @@ static void open_selected(void)
 		return;
 	}
 	if (e->size > FM_EDIT_MAX) {
-		set_status("File too large for the editor", 1);
+		set_status("File too large for Textedit", 1);
 		return;
 	}
 	path_join(cwd, e->name, path, sizeof(path));
-	pid = u_spawn_detached("/ramfs/bin/edit", path, 0, cwd);
+	pid = u_spawn_detached("/ramfs/bin/textedit", path, 0, cwd);
 	if (pid <= 0)
-		set_status("Cannot launch the editor", 1);
+		set_status("Cannot launch Textedit", 1);
 	else
-		set_status("Opened in the editor", 0);
+		set_status("Opened in Textedit", 0);
 }
 
 static void new_folder(void)

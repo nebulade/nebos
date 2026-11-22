@@ -2564,3 +2564,708 @@ int ngui_scroll_keys(struct ngui *ui, struct ngui_scroll *s)
 	scroll_clamp(s);
 	return 1;
 }
+
+/* ---- multi-line text area ---------------------------------------------- */
+
+#define TA_PAD_X          6
+#define TA_PAD_Y          4
+#define TA_TAB_COLS       4
+#define TA_SCROLL_RESERVE 10
+
+struct ta_metrics {
+	int rows;
+	int caret_row;
+	int caret_pen;               /* 26.6 pixels from the visual-line start */
+	unsigned int seg_start;
+	unsigned int seg_end;
+};
+
+static int ta_word_char(unsigned char c)
+{
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+	       (c >= '0' && c <= '9') || c == '_' || c >= 0x80;
+}
+
+/* Advance of one character in 26.6 pixels, matching ngui_text_px()'s
+ * mono face (or its 8 px bitmap fallback).  Tabs are handled separately. */
+static int ta_char_advance(struct ngui *ui, unsigned char c)
+{
+	struct ufont_face *f = ngui_face(ui, 0, 0, 1);
+	int a;
+
+	if (!f)
+		return 8 << 6;
+	a = ufont_advance_cp(f, ui ? ui->font_px : 14, c);
+	return a > 0 ? a : (8 << 6);
+}
+
+static int ta_tab_advance(struct ngui *ui, int pen)
+{
+	int tab = ta_char_advance(ui, ' ') * TA_TAB_COLS;
+
+	if (tab < 1)
+		tab = 8 << 6;
+	return tab - pen % tab;
+}
+
+static int ta_pen_at(struct ngui *ui, const struct ngui_text_area *ta,
+		     unsigned int start, unsigned int pos)
+{
+	int pen = 0;
+	unsigned int p;
+
+	if (pos > ta->len)
+		pos = ta->len;
+	for (p = start; p < pos; p++) {
+		if (ta->text[p] == '\t')
+			pen += ta_tab_advance(ui, pen);
+		else
+			pen += ta_char_advance(ui, (unsigned char)ta->text[p]);
+	}
+	return pen;
+}
+
+static unsigned int ta_line_end(const struct ngui_text_area *ta,
+				unsigned int pos)
+{
+	while (pos < ta->len && ta->text[pos] != '\n')
+		pos++;
+	return pos;
+}
+
+/* End of the visual segment starting at s, wrapping at `avail` (26.6
+ * pixels).  Breaks after the last space/tab that fits; otherwise breaks
+ * before the character that would overflow.  Always consumes >= 1 char when
+ * s < e, so callers cannot loop. */
+static unsigned int ta_seg_end(struct ngui *ui,
+			       const struct ngui_text_area *ta,
+			       unsigned int s, unsigned int e, int avail,
+			       int *used)
+{
+	unsigned int p = s, last_break = s;
+	int pen = 0, last_pen = 0;
+
+	if (avail < 1)
+		avail = 1;
+	while (p < e) {
+		unsigned char c = (unsigned char)ta->text[p];
+		int w;
+
+		if (c == '\t')
+			w = ta_tab_advance(ui, pen);
+		else
+			w = ta_char_advance(ui, c);
+		if (pen + w > avail && p > s) {
+			if (last_break > s) {
+				*used = last_pen;
+				return last_break;
+			}
+			*used = pen;
+			return p;
+		}
+		pen += w;
+		p++;
+		if (c == ' ' || c == '\t') {
+			last_break = p;
+			last_pen = pen;
+		}
+		if (pen >= avail && p < e) {
+			*used = pen;
+			return p;
+		}
+	}
+	*used = pen;
+	return e;
+}
+
+static void ta_sel_bounds(const struct ngui_text_area *ta,
+			  unsigned int *a, unsigned int *b)
+{
+	if (ta->anchor < ta->cursor) {
+		*a = ta->anchor;
+		*b = ta->cursor;
+	} else {
+		*a = ta->cursor;
+		*b = ta->anchor;
+	}
+}
+
+static int ta_delete_range(struct ngui_text_area *ta, unsigned int a,
+			   unsigned int b)
+{
+	unsigned int i;
+
+	if (a >= b || b > ta->len)
+		return 0;
+	for (i = b; i < ta->len; i++)
+		ta->text[i - (b - a)] = ta->text[i];
+	ta->len -= b - a;
+	ta->text[ta->len] = '\0';
+	if (ta->cursor >= b)
+		ta->cursor -= b - a;
+	else if (ta->cursor > a)
+		ta->cursor = a;
+	if (ta->anchor >= b)
+		ta->anchor -= b - a;
+	else if (ta->anchor > a)
+		ta->anchor = a;
+	return 1;
+}
+
+static int ta_delete_selection(struct ngui_text_area *ta)
+{
+	unsigned int a, b;
+
+	ta_sel_bounds(ta, &a, &b);
+	return ta_delete_range(ta, a, b);
+}
+
+static int ta_insert_char(struct ngui_text_area *ta, char c)
+{
+	unsigned int i;
+
+	ta_delete_selection(ta);
+	if (ta->len + 1 >= ta->cap)
+		return 0;
+	i = ta->len + 1;
+	while (i > ta->cursor) {
+		ta->text[i] = ta->text[i - 1];
+		i--;
+	}
+	ta->text[ta->cursor] = c;
+	ta->cursor++;
+	ta->len++;
+	ta->anchor = ta->cursor;
+	return 1;
+}
+
+static unsigned int ta_word_next(const struct ngui_text_area *ta,
+				 unsigned int pos)
+{
+	while (pos < ta->len && ta_word_char((unsigned char)ta->text[pos]))
+		pos++;
+	while (pos < ta->len && !ta_word_char((unsigned char)ta->text[pos]))
+		pos++;
+	return pos;
+}
+
+static unsigned int ta_word_prev(const struct ngui_text_area *ta,
+				 unsigned int pos)
+{
+	while (pos > 0 && !ta_word_char((unsigned char)ta->text[pos - 1]))
+		pos--;
+	while (pos > 0 && ta_word_char((unsigned char)ta->text[pos - 1]))
+		pos--;
+	return pos;
+}
+
+static unsigned int ta_word_delete_end(const struct ngui_text_area *ta,
+				       unsigned int pos)
+{
+	if (pos < ta->len && ta_word_char((unsigned char)ta->text[pos])) {
+		while (pos < ta->len &&
+		       ta_word_char((unsigned char)ta->text[pos]))
+			pos++;
+		while (pos < ta->len &&
+		       !ta_word_char((unsigned char)ta->text[pos]))
+			pos++;
+		return pos;
+	}
+	while (pos < ta->len && !ta_word_char((unsigned char)ta->text[pos]))
+		pos++;
+	while (pos < ta->len && ta_word_char((unsigned char)ta->text[pos]))
+		pos++;
+	return pos;
+}
+
+static void ta_measure(struct ngui *ui, const struct ngui_text_area *ta,
+		       int avail, struct ta_metrics *m,
+		       unsigned int *line_out, unsigned int *column_out)
+{
+	unsigned int pos = 0, line_start = 0, line_no = 1;
+	int row = 0, found = 0;
+
+	m->rows = 0;
+	m->caret_row = 0;
+	m->caret_pen = 0;
+	m->seg_start = 0;
+	m->seg_end = 0;
+	*line_out = 1;
+	*column_out = 1;
+
+	for (;;) {
+		unsigned int le = ta_line_end(ta, pos);
+		unsigned int s = pos;
+
+		for (;;) {
+			unsigned int e;
+			int used = 0;
+
+			if (s >= le) {
+				e = le;
+			} else {
+				e = ta_seg_end(ui, ta, s, le, avail, &used);
+			}
+			if (!found && ta->cursor >= s && ta->cursor <= e) {
+				m->caret_row = row;
+				m->caret_pen = ta_pen_at(ui, ta, s,
+							 ta->cursor);
+				m->seg_start = s;
+				m->seg_end = e;
+				found = 1;
+			}
+			row++;
+			if (e >= le)
+				break;
+			s = e;
+		}
+		if (ta->cursor >= line_start && ta->cursor <= le) {
+			*line_out = line_no;
+			*column_out = ta->cursor - line_start + 1;
+		}
+		if (le >= ta->len)
+			break;
+		pos = le + 1;
+		line_start = pos;
+		line_no++;
+	}
+	m->rows = row;
+}
+
+/* Position at a 26.6 x offset inside [s, e), rounded to the nearest character
+ * boundary. */
+static unsigned int ta_pos_at_pen(struct ngui *ui,
+				  const struct ngui_text_area *ta,
+				  unsigned int s, unsigned int e, int target)
+{
+	unsigned int p = s;
+	int pen = 0;
+
+	if (target < 0)
+		target = 0;
+	while (p < e) {
+		int w = ta->text[p] == '\t' ? ta_tab_advance(ui, pen) :
+			ta_char_advance(ui, (unsigned char)ta->text[p]);
+
+		if (target < pen + (w + 1) / 2)
+			return p;
+		pen += w;
+		p++;
+	}
+	return e;
+}
+
+/* The position on visual row `target_row` closest to `target_pen`. */
+static unsigned int ta_pos_at_row(struct ngui *ui,
+				  const struct ngui_text_area *ta,
+				  int avail, int target_row, int target_pen)
+{
+	unsigned int pos = 0;
+	int row = 0;
+
+	if (target_row < 0)
+		target_row = 0;
+	for (;;) {
+		unsigned int le = ta_line_end(ta, pos);
+		unsigned int s = pos;
+
+		for (;;) {
+			unsigned int e;
+			int used = 0;
+
+			if (s >= le)
+				e = le;
+			else
+				e = ta_seg_end(ui, ta, s, le, avail, &used);
+			if (row == target_row)
+				return ta_pos_at_pen(ui, ta, s, e, target_pen);
+			row++;
+			if (e >= le)
+				break;
+			s = e;
+		}
+		if (le >= ta->len)
+			break;
+		pos = le + 1;
+	}
+	return ta->len;
+}
+
+static unsigned int ta_pos_at_xy(struct ngui *ui,
+				 const struct ngui_text_area *ta,
+				 int avail, const struct ngui_rect *view,
+				 int x, int y)
+{
+	int line_h = ngui_text_line_height(ui, ui->font_px, 1);
+	int row, pen;
+
+	if (line_h < 1)
+		line_h = 16;
+	if (y < view->y)
+		y = view->y;
+	if (y >= view->y + view->h)
+		y = view->y + view->h - 1;
+	row = (y - view->y - TA_PAD_Y + ta->scroll.offset) / line_h;
+	if (row < 0)
+		row = 0;
+	pen = ((x - (view->x + TA_PAD_X)) << 6);
+	if (pen < 0)
+		pen = 0;
+	return ta_pos_at_row(ui, ta, avail, row, pen);
+}
+
+static void ta_move_vertical(struct ngui *ui, struct ngui_text_area *ta,
+			     int avail, const struct ta_metrics *m,
+			     const struct ngui_rect *view, int delta)
+{
+	int line_h = ngui_text_line_height(ui, ui->font_px, 1);
+	int target;
+
+	if (line_h < 1)
+		line_h = 16;
+	target = m->caret_row + delta;
+	if (target < 0)
+		target = 0;
+	if (target >= m->rows)
+		target = m->rows > 0 ? m->rows - 1 : 0;
+	ta->cursor = ta_pos_at_row(ui, ta, avail, target, m->caret_pen);
+	ta->anchor = ta->cursor;
+	ngui_scroll_ensure_visible(&ta->scroll,
+				   TA_PAD_Y + target * line_h, line_h);
+	(void)view;
+}
+
+/* Selected text gets the theme colour; a drag over a tab keeps its cells
+ * highlighted.  Draws one visual segment, splitting the run at tabs so the
+ * glyph positions match the pen used for wrapping and hit-testing. */
+static void ta_draw_segment(struct ngui *ui,
+			    const struct ngui_text_area *ta,
+			    unsigned int s, unsigned int e, int x0, int y,
+			    unsigned int sel_a, unsigned int sel_b)
+{
+	int pen = 0, run_pen = 0;
+	unsigned int p, run_start = s;
+
+	if (sel_b > sel_a) {
+		unsigned int sa = sel_a > s ? sel_a : s;
+		unsigned int sb = sel_b < e ? sel_b : e;
+
+		if (sa < sb) {
+			int pa = ta_pen_at(ui, ta, s, sa);
+			int pb = ta_pen_at(ui, ta, s, sb);
+			struct ngui_rect hr;
+
+			hr.x = x0 + (pa >> 6);
+			hr.y = y;
+			hr.w = ((pb + 32) >> 6) - (pa >> 6);
+			if (hr.w < 1)
+				hr.w = 1;
+			hr.h = ngui_text_line_height(ui, ui->font_px, 1);
+			ngui_fill_rect(ui, hr, ui->theme.selection);
+		}
+	}
+
+	for (p = s; p < e; p++) {
+		if (ta->text[p] == '\t') {
+			if (p > run_start)
+				ngui_text_px(ui, x0 + (run_pen >> 6), y,
+					     ta->text + run_start,
+					     p - run_start, ui->theme.text,
+					     ui->font_px, 0, 0, 1);
+			pen += ta_tab_advance(ui, pen);
+			run_start = p + 1;
+			run_pen = pen;
+		} else {
+			pen += ta_char_advance(ui,
+					       (unsigned char)ta->text[p]);
+		}
+	}
+	if (e > run_start)
+		ngui_text_px(ui, x0 + (run_pen >> 6), y, ta->text + run_start,
+			     e - run_start, ui->theme.text, ui->font_px,
+			     0, 0, 1);
+}
+
+int ngui_text_area(struct ngui *ui, unsigned int id, struct ngui_rect r,
+		   struct ngui_text_area *ta)
+{
+	struct ngui_rect view;
+	struct ta_metrics m;
+	unsigned int line, column, sel_a, sel_b;
+	int focused, avail, line_h, result = 0, k, caret_moved = 0;
+
+	if (!ui || !ta || !ta->text)
+		return 0;
+	if (ta->cap < 1)
+		return 0;
+	if (ta->len >= ta->cap) {
+		ta->len = ta->cap - 1;
+		ta->text[ta->len] = '\0';
+	}
+	if (ta->cursor > ta->len)
+		ta->cursor = ta->len;
+	if (ta->anchor > ta->len)
+		ta->anchor = ta->len;
+
+	focused = ui->focus == id;
+	line_h = ngui_text_line_height(ui, ui->font_px, 1);
+	if (line_h < 1)
+		line_h = 16;
+	view.x = r.x + 1;
+	view.y = r.y + 1;
+	view.w = r.w - 2;
+	view.h = r.h - 2;
+	if (view.w < 1)
+		view.w = 1;
+	if (view.h < 1)
+		view.h = 1;
+	avail = (view.w - 2 * TA_PAD_X - TA_SCROLL_RESERVE) << 6;
+	if (avail < (8 << 6))
+		avail = 8 << 6;
+
+	ngui_fill_rect(ui, r, focused ? ui->theme.panel_alt : ui->theme.panel);
+	ngui_fill_rect(ui, view, ui->theme.bg);
+	ngui_cursor_rect(ui, view, CURSOR_TEXT);
+
+	ta_measure(ui, ta, avail, &m, &line, &column);
+	ta->scroll.view_h = view.h;
+	ta->scroll.content_h = m.rows * line_h + 2 * TA_PAD_Y;
+	ngui_scroll_begin(ui, view, &ta->scroll);
+	if (ngui_scroll_wheel(ui, view, &ta->scroll))
+		ui->dirty = 1;
+
+	if (ui->pressed && ngui_rect_contains(&view, ui->press_x,
+					      ui->press_y)) {
+		unsigned int pos = ta_pos_at_xy(ui, ta, avail, &view,
+						ui->press_x, ui->press_y);
+		unsigned int now = u_ticks_ms();
+		int dbl = ta->last_click_ms &&
+			  (unsigned int)(now - ta->last_click_ms) <= 500;
+
+		ta->cursor = pos;
+		if (dbl && pos < ta->len &&
+		    ta_word_char((unsigned char)ta->text[pos])) {
+			unsigned int a = pos, b = pos;
+
+			while (a > 0 &&
+			       ta_word_char((unsigned char)ta->text[a - 1]))
+				a--;
+			while (b < ta->len &&
+			       ta_word_char((unsigned char)ta->text[b]))
+				b++;
+			ta->anchor = a;
+			ta->cursor = b;
+			ta->dragging = 0;
+		} else {
+			ta->anchor = pos;
+			ta->dragging = 1;
+		}
+		ta->last_click_ms = now;
+		ngui_set_focus(ui, id);
+		ui->focus_claimed = 1;
+		ui->last_blink = now;
+		ui->caret_on = 1;
+		focused = 1;
+		caret_moved = 1;
+	} else if (ui->pressed) {
+		ta->dragging = 0;
+	}
+
+	if (ta->dragging && (ui->buttons & 1) && !ui->released) {
+		ta->cursor = ta_pos_at_xy(ui, ta, avail, &view,
+					  ui->mouse_x, ui->mouse_y);
+		ngui_invalidate(ui);
+		caret_moved = 1;
+	}
+	if (ui->released)
+		ta->dragging = 0;
+
+	if (ui->focus == id) {
+		while ((k = ngui_key_peek(ui)) != 0) {
+			int changed = 0;
+			int handled = 1;
+
+			if (k >= 0x20 && k <= 0x7E) {
+				if (!ta->read_only)
+					changed = ta_insert_char(ta, (char)k);
+			} else if (k == '\n' || k == '\r') {
+				if (!ta->read_only)
+					changed = ta_insert_char(ta, '\n');
+			} else if (k == '\t') {
+				if (!ta->read_only)
+					changed = ta_insert_char(ta, '\t');
+			} else if (k == NGUI_KEY_BACKSPACE || k == 0x7F) {
+				if (!ta->read_only) {
+					if (ta_delete_selection(ta))
+						changed = 1;
+					else if (ta->cursor > 0)
+						changed = ta_delete_range(
+							ta, ta->cursor - 1,
+							ta->cursor);
+				}
+			} else if (k == NGUI_KEY_DELETE) {
+				if (!ta->read_only) {
+					if (ta_delete_selection(ta))
+						changed = 1;
+					else if (ta->cursor < ta->len)
+						changed = ta_delete_range(
+							ta, ta->cursor,
+							ta->cursor + 1);
+				}
+			} else if (k == NGUI_KEY_CTRL_BACKSPACE) {
+				if (!ta->read_only) {
+					if (ta_delete_selection(ta))
+						changed = 1;
+					else
+						changed = ta_delete_range(
+							ta,
+							ta_word_prev(ta,
+								     ta->cursor),
+							ta->cursor);
+				}
+			} else if (k == NGUI_KEY_CTRL_DELETE) {
+				if (!ta->read_only) {
+					if (ta_delete_selection(ta)) {
+						changed = 1;
+					} else {
+						unsigned int a = ta->cursor;
+						unsigned int b =
+							ta_word_delete_end(ta, a);
+
+						if (b == a) {
+							a = ta_word_prev(ta,
+									 ta->cursor);
+							b = ta->cursor;
+						}
+						changed = ta_delete_range(ta,
+									  a, b);
+					}
+				}
+			} else if (k == NGUI_KEY_LEFT) {
+				if (ta->cursor > 0)
+					ta->cursor--;
+				ta->anchor = ta->cursor;
+			} else if (k == NGUI_KEY_RIGHT) {
+				if (ta->cursor < ta->len)
+					ta->cursor++;
+				ta->anchor = ta->cursor;
+			} else if (k == NGUI_KEY_CTRL_LEFT) {
+				ta->cursor = ta_word_prev(ta, ta->cursor);
+				ta->anchor = ta->cursor;
+			} else if (k == NGUI_KEY_CTRL_RIGHT) {
+				ta->cursor = ta_word_next(ta, ta->cursor);
+				ta->anchor = ta->cursor;
+			} else if (k == NGUI_KEY_HOME) {
+				ta->cursor = m.seg_start;
+				ta->anchor = ta->cursor;
+			} else if (k == NGUI_KEY_END) {
+				ta->cursor = m.seg_end;
+				ta->anchor = ta->cursor;
+			} else if (k == NGUI_KEY_UP) {
+				ta_move_vertical(ui, ta, avail, &m, &view, -1);
+			} else if (k == NGUI_KEY_DOWN) {
+				ta_move_vertical(ui, ta, avail, &m, &view, 1);
+			} else if (k == NGUI_KEY_PAGE_UP) {
+				int page = view.h / line_h - 1;
+
+				if (page < 1)
+					page = 1;
+				ta_move_vertical(ui, ta, avail, &m, &view,
+						 -page);
+			} else if (k == NGUI_KEY_PAGE_DOWN) {
+				int page = view.h / line_h - 1;
+
+				if (page < 1)
+					page = 1;
+				ta_move_vertical(ui, ta, avail, &m, &view,
+						 page);
+			} else if (k == 0x01) {   /* Ctrl+A: select all */
+				ta->anchor = 0;
+				ta->cursor = ta->len;
+				ta->dragging = 0;
+			} else if (k == NGUI_KEY_ESC) {
+				ui->focus = 0;
+				result |= NGUI_TEXTAREA_CANCEL;
+			} else {
+				handled = 0;
+			}
+			if (!handled)
+				break;
+			ngui_key(ui);
+			if (changed)
+				result |= NGUI_TEXTAREA_CHANGED;
+			if (k != NGUI_KEY_ESC) {
+				caret_moved = 1;
+				ta_measure(ui, ta, avail, &m, &line, &column);
+			}
+		}
+	}
+
+	/* The edit keys can change both the wrap and the caret row. */
+	ta_measure(ui, ta, avail, &m, &line, &column);
+	ta->line = line;
+	ta->column = column;
+	ta->scroll.view_h = view.h;
+	ta->scroll.content_h = m.rows * line_h + 2 * TA_PAD_Y;
+	if (caret_moved)
+		ngui_scroll_ensure_visible(&ta->scroll,
+					   TA_PAD_Y + m.caret_row * line_h,
+					   line_h);
+
+	ta_sel_bounds(ta, &sel_a, &sel_b);
+	{
+		unsigned int pos = 0;
+		int row = 0;
+
+		for (;;) {
+			unsigned int le = ta_line_end(ta, pos);
+			unsigned int s = pos;
+
+			for (;;) {
+				unsigned int e;
+				int used = 0;
+				int y;
+
+				if (s >= le)
+					e = le;
+				else
+					e = ta_seg_end(ui, ta, s, le, avail,
+						       &used);
+				y = view.y + TA_PAD_Y + row * line_h -
+				    ta->scroll.offset;
+				if (y + line_h > view.y &&
+				    y < view.y + view.h)
+					ta_draw_segment(ui, ta, s, e,
+							view.x + TA_PAD_X, y,
+							sel_a, sel_b);
+				if (row == m.caret_row && ui->focus == id &&
+				    ui->caret_on) {
+					int cx = view.x + TA_PAD_X +
+						 (m.caret_pen >> 6);
+
+					if (cx < view.x)
+						cx = view.x;
+					if (cx >= view.x + view.w)
+						cx = view.x + view.w - 1;
+					ngui_fill_rect(ui,
+						rect_make(cx, y, 1, line_h),
+						ui->theme.accent);
+				}
+				row++;
+				if (e >= le)
+					break;
+				s = e;
+			}
+			if (le >= ta->len)
+				break;
+			pos = le + 1;
+		}
+	}
+
+	ngui_scroll_end(ui, view, &ta->scroll);
+	ngui_frame(ui, r, ui->focus == id ? ui->theme.accent :
+					ui->theme.border);
+	if (ui->inside && ngui_rect_contains(&r, ui->mouse_x, ui->mouse_y))
+		ui->hot = id;
+	return result;
+}

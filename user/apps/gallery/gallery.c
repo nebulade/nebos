@@ -27,7 +27,7 @@
 #define THEME_H         140
 #define ICONS_H         100
 #define BUTTONS_H       140
-#define INPUTS_H        250
+#define INPUTS_H        440
 #define SCROLL_H        220
 #define LAYOUT_H        190
 #define CURSORS_H       230
@@ -64,6 +64,7 @@ enum {
 	ID_IN_EMAIL,
 	ID_IN_EVENTS,
 	ID_IN_DISABLED,
+	ID_IN_TEXTAREA,
 	ID_BTN_RESET_FIELDS,
 
 	ID_NAV_BASE = 0x100,
@@ -86,7 +87,7 @@ static const char *const sec_descs[SEC_COUNT] = {
 	"the ngui_theme_dark palette",
 	"every Adwaita symbolic icon",
 	"buttons and icon buttons",
-	"single-line text fields",
+	"single-line fields and the multi-line text area",
 	"a nested draggable scroll pane",
 	"ngui_cut_* layout helpers",
 	"every mouse cursor shape"
@@ -114,6 +115,8 @@ static struct ngui_input name_in;
 static struct ngui_input email_in;
 static struct ngui_input events_in;
 static struct ngui_input disabled_in;
+static struct ngui_text_area area_in;
+static char area_text[512];
 
 static int sec_y[SEC_COUNT];
 static int sec_content_h;
@@ -235,6 +238,8 @@ static const char *focus_name(void)
 		return "prefilled";
 	case ID_IN_EVENTS:
 		return "events";
+	case ID_IN_TEXTAREA:
+		return "text area";
 	default:
 		return "none";
 	}
@@ -775,6 +780,31 @@ static void draw_buttons(struct ngui *g, struct ngui_rect card)
 			   g->theme.border);
 }
 
+static void area_reset(void)
+{
+	static const char demo[] =
+		"ngui_text_area is a multi-line editor.\n"
+		"\n"
+		"Click to place the caret, drag to select,\n"
+		"double-click a word, or press Ctrl+A.\n"
+		"Tab inserts a tab stop; the arrows, Home,\n"
+		"End and PageUp/PageDown move around.\n"
+		"Long lines soft-wrap at word boundaries.\n";
+
+	s_copy(area_text, demo, sizeof(area_text));
+	area_in.text = area_text;
+	area_in.cap = sizeof(area_text);
+	area_in.len = s_len(area_text);
+	area_in.cursor = 0;
+	area_in.anchor = 0;
+	area_in.dragging = 0;
+	area_in.scroll.offset = 0;
+	area_in.scroll.bar_vis = 0;
+	area_in.scroll.bar_target = 0;
+	area_in.line = 1;
+	area_in.column = 1;
+}
+
 static void draw_inputs(struct ngui *g, struct ngui_rect card)
 {
 	int x = card.x + CARD_PAD;
@@ -877,6 +907,7 @@ static void draw_inputs(struct ngui *g, struct ngui_rect card)
 		ngui_input_set(&email_in, "ada@nebos.org");
 		ngui_input_set(&events_in, "");
 		ngui_input_set(&disabled_in, "Read-only value");
+		area_reset();
 		ngui_set_focus(g, 0);
 		s_copy(input_feedback, "Fields reset to their defaults.",
 			sizeof(input_feedback));
@@ -887,6 +918,46 @@ static void draw_inputs(struct ngui *g, struct ngui_rect card)
 		ngui_text(g, x + 120, top + 192,
 			  "ngui_input_set() rewrites a field.",
 			  g->theme.border);
+
+	{
+		int area_y = top + 246;
+		struct ngui_rect ar = rect_make(x, area_y,
+						card.w - 2 * CARD_PAD,
+						card.h -
+						(area_y - card.y) - 14);
+
+		ngui_text_ellipsis(g,
+			rect_make(x, area_y - 20, ar.w, 16),
+			x, area_y - 20,
+			"Multi-line text area (ngui_text_area) - Esc leaves the field",
+			g->theme.accent);
+		if (rect_visible(g, ar)) {
+			int r = ngui_text_area(g, ID_IN_TEXTAREA, ar,
+					       &area_in);
+
+			if (r & NGUI_TEXTAREA_CHANGED) {
+				char b[96];
+				unsigned int n = 0;
+
+				s_append(b, &n, "text area: ", sizeof(b));
+				s_append_uint(b, &n, area_in.len, sizeof(b));
+				s_append(b, &n, " bytes, Ln ", sizeof(b));
+				s_append_uint(b, &n, area_in.line, sizeof(b));
+				s_append(b, &n, " Col ", sizeof(b));
+				s_append_uint(b, &n, area_in.column,
+					      sizeof(b));
+				s_copy(input_feedback, b,
+					sizeof(input_feedback));
+				feedback_error = 0;
+				event_set("text area changed");
+			} else if (r & NGUI_TEXTAREA_CANCEL) {
+				s_copy(input_feedback, "Text area focus left.",
+					sizeof(input_feedback));
+				feedback_error = 0;
+				event_set("text area cancelled");
+			}
+		}
+	}
 }
 
 static void draw_scroll(struct ngui *g, struct ngui_rect card)
@@ -1327,6 +1398,7 @@ void _start(const char *arg)
 	disabled_in.placeholder = "Cannot edit";
 	disabled_in.disabled = 1;
 	ngui_input_set(&disabled_in, "Read-only value");
+	area_reset();
 
 	gallery_layout();
 	page.content_h = sec_content_h;

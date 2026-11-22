@@ -213,7 +213,7 @@
 			rows and a rounded Power tile. Every self-contained GUI
 			application in the pack gets a row with its full-colour GNOME app
 			icon (the coloured letter tile remains only as a fallback) —
-			Terminal, Files, Web, Gallery, Chat, Clock, Text editor, Colors,
+			Terminal, Files, Web, Gallery, Chat, Clock, Textedit, Colors,
 			Mines, Cards, Disks, Tasks, Services, Settings and Date &amp; Time — the
 			pointer highlights the hovered row, and an outside press dismisses
 			the panel. Row height shrinks to keep the whole list inside the
@@ -227,7 +227,7 @@
 			A macOS-like dock floats at the bottom centre.  It is a WM-drawn
 			overlay, not a work-area reservation, so maximized windows keep
 			their full height and simply pass underneath it.  The pinned row
-			is Terminal, Files, Web, Chat, Text editor, Gallery, Clock,
+			is Terminal, Files, Web, Chat, Textedit, Gallery, Clock,
 			Colors, Mines, Cards, Disks, Tasks and Settings (after a thin
 			separator); Services and Date &amp; Time stay in the start menu.
 			Icons use a 48&nbsp;px base, shrinking to 24&nbsp;px on narrow
@@ -497,13 +497,14 @@
 			immediate-mode GUI toolkit shared by the ring-3 apps. It provides
 			clipped RGB565 primitives, buttons, menu items, text fields, the
 			Adwaita symbolic icons (see <a href="#icons">UI icons</a>), a theme palette, layout cut helpers and scrolling
-			panes. It is linked into <code>files</code>, <code>mines</code>,
-			<code>solitaire</code>, <code>process</code>, <code>chat</code>,
-			<code>settings</code>, <code>netmenu</code> and the real
-			<code>gallery.elf</code>.
+			panes. It is linked into <code>files</code>, <code>textedit</code>,
+			<code>mines</code>, <code>solitaire</code>, <code>process</code>,
+			<code>chat</code>, <code>settings</code>, <code>netmenu</code> and
+			the real <code>gallery.elf</code>.
 		</p>
 		<ul>
-			<li><strong>Text fields</strong> support drag-selection, double-click select-all, Ctrl+Left/Right word jumps, Ctrl+Delete/Backspace word deletion and Ctrl+A. They use the proportional face with measured caret, selection and horizontal scrolling; a field marked <code>disabled</code> ignores pointer and keyboard input, drops the focus and paints its value dimmed in the same proportional face. A field marked <code>secret</code> is measured and painted from a <code>*</code> mask (caret, selection and click positions follow the mask, Ctrl+Left/Right jump to the ends), and Tab returns <code>NGUI_INPUT_NEXT</code> together with <code>NGUI_INPUT_CANCEL</code> so forms can move the focus. Fields hold up to 511 characters (<code>NGUI_INPUT_MAX</code> 512). The terminal and editor keep the 8×16 cell grid.</li>
+			<li><strong>Text fields</strong> support drag-selection, double-click select-all, Ctrl+Left/Right word jumps, Ctrl+Delete/Backspace word deletion and Ctrl+A. They use the proportional face with measured caret, selection and horizontal scrolling; a field marked <code>disabled</code> ignores pointer and keyboard input, drops the focus and paints its value dimmed in the same proportional face. A field marked <code>secret</code> is measured and painted from a <code>*</code> mask (caret, selection and click positions follow the mask, Ctrl+Left/Right jump to the ends), and Tab returns <code>NGUI_INPUT_NEXT</code> together with <code>NGUI_INPUT_CANCEL</code> so forms can move the focus. Fields hold up to 511 characters (<code>NGUI_INPUT_MAX</code> 512). The terminal and the old <code>edit</code> command keep the 8×16 cell grid; the multi-line text area uses the mono face.</li>
+			<li><strong>Multi-line text area</strong> (<code>ngui_text_area</code>) is the Notepad-like editor used by <code>textedit</code> and shown in the gallery. It edits a caller-owned byte buffer in place with soft wrapping at word boundaries, a blinking caret, mouse drag and double-click word selection, Ctrl+A, arrow/Home/End/PageUp/PageDown and word-jump movement, Backspace/Delete and Ctrl+Backspace/Delete word deletion, Tab insertion and the same overlay vertical scrollbar. It maintains the caret's 1-based line/column, keeps only visible text drawn, and leaves app-level Ctrl shortcuts in the key queue so the window can handle Ctrl+S/O/N/Q. Esc clears the focus and returns <code>NGUI_TEXTAREA_CANCEL</code>.</li>
 			<li><strong>Popover components</strong> give a menu panel its surface: <code>ngui_popover_begin()</code> fills the canvas and returns the body and footer rectangles (no title bar or close button); <code>ngui_section()</code> draws a captioned section header with an optional right-aligned action button; <code>ngui_list_row()</code> is a two-line hover/selected row with optional signal bars and trailing text; <code>ngui_tile()</code> is a rounded quick-settings tile and <code>ngui_slider()</code> a draggable horizontal slider. The WM draws no outer chrome, so the app paints the whole window.</li>
 			<li><strong>Scroll panes</strong> keep the wheel and page keys, and draw a Firefox-style overlay pill instead of a permanent track. It is hidden by default, animates in from the pane's right edge while the pointer is over the pane, brightens over the hit strip and turns accent-coloured while dragged. Presses in the strip start a drag (or jump the thumb) and do not reach the rows or buttons beneath it; content uses the full pane width in every app.</li>
 			<li><strong>Clip stack</strong> keeps nested panes and popups inside their parents.</li>
@@ -528,7 +529,7 @@
 			fit beside the built-in set. Missing fonts fall back to the 8×16 bitmap. The browser
 			detaches the font arena before <code>heap_reset()</code> and
 			reattaches after <code>heap_start()</code>; terminal content and
-			the editor keep the bitmap cells.
+			the old <code>edit</code> command keep the bitmap cells.
 		</p>
 		<p>
 			UTF-8 text is available through <code>ngui_text_utf8*</code> and
@@ -547,7 +548,11 @@
 		<div class="grid">
 			<div class="card">
 				<h3>files</h3>
-				<p>File browser on the VFS: opens text in <code>edit</code>, images in <code>view</code> and HTML in <code>browser</code>. The first ngui user.</p>
+				<p>File browser on the VFS: opens text in <code>textedit</code>, images in <code>view</code> and HTML in <code>browser</code>. The first ngui user.</p>
+			</div>
+			<div class="card">
+				<h3>textedit</h3>
+				<p>Notepad-like plain-text editor (start menu and dock <em>Textedit</em>): a soft-wrapping <code>ngui_text_area</code> with caret, mouse/double-click selection, word and page keys and a vertical scrollbar; New/Open/Save/Save As toolbar with an in-window path dialog; Ln/Col/bytes status and a modified marker. Ctrl+N/O/S work anywhere, Ctrl+Q/W or Esc quit, and New/Open/quit ask before discarding a modified buffer. Files are capped at 256 KB and CRLF is normalized to LF.</p>
 			</div>
 			<div class="card">
 				<h3>process</h3>
@@ -740,7 +745,7 @@
 			<li><code>user/lib/ufont/ufont.c</code>, <code>user/lib/ufont/ufont_ttf.c</code>, <code>user/lib/ufont/ufont_draw.c</code> — fixed-point TrueType text</li>
 			<li><code>user/lib/ufont/ufont_woff.c</code> — WOFF 1.0 to sfnt (browser only)</li>
 			<li><code>fonts/*.ttf</code> — Arimo / Liberation Mono / Noto Emoji subsets in the pack</li>
-			<li><code>user/apps/files/ucmd_files.c</code>, <code>user/apps/process/ucmd_process.c</code>, <code>user/apps/gallery/gallery.c</code>, <code>user/apps/solitaire/ucmd_solitaire.c</code>, <code>user/apps/chat/ucmd_chat.c</code></li>
+			<li><code>user/apps/files/ucmd_files.c</code>, <code>user/apps/textedit/ucmd_textedit.c</code>, <code>user/apps/process/ucmd_process.c</code>, <code>user/apps/gallery/gallery.c</code>, <code>user/apps/solitaire/ucmd_solitaire.c</code>, <code>user/apps/chat/ucmd_chat.c</code></li>
 			<li><code>user/lib/img/img*.c</code> — image codecs</li>
 			<li><code>kernel/ati.c</code>, <code>kernel/nvidia.c</code>, <code>kernel/intel.c</code>, <code>kernel/nv50.c</code></li>
 			<li><code>kernel/backlight.c</code>, <code>kernel/backlight.h</code> — Cherryview/VLV and Sunrise Point-LP PCH panel PWM</li>

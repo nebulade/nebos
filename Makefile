@@ -397,7 +397,7 @@ $(UL)/wifi/wpa.o: XFLAGS = $(SECTION_CFLAGS)
 # explicit .elf rule below.
 UCMDS = cpuinfo ls cat save rm mkdir rmdir \
         meminfo mouseinfo storage top process bootscan \
-        clock colors edit wm term spin \
+        clock colors edit textedit wm term spin \
         netinfo netip netdns host dhcp \
         netsend netrecv ping pong netlog \
         netconsole netregs netloop netreset net100 netmac curl \
@@ -421,10 +421,11 @@ $(U)/apps/%.elf: $(U)/apps/%.o $(UCMD_LD)
 	$(OBJCOPY) --strip-all $@ $@
 
 # Objects that were always compiled without the libc headers.
-$(call app,edit).o $(call app,wm).o $(call app,files).o $(call app,mines).o \
+$(call app,edit).o $(call app,textedit).o $(call app,wm).o \
+$(call app,files).o $(call app,mines).o \
 $(call app,settime).o $(call app,solitaire).o $(U)/apps/gallery/gallery.o \
 $(U)/apps/hello/hello.o: XFLAGS =
-$(call app,settime).o $(call app,solitaire).o: OPT = -Os
+$(call app,textedit).o $(call app,settime).o $(call app,solitaire).o: OPT = -Os
 # Both link with --gc-sections; the section-per-function build lets the pack
 # drop their unreachable helpers (the rootfs cap is tight).
 $(call app,wm).o: XFLAGS = $(SECTION_CFLAGS)
@@ -456,6 +457,10 @@ $(call app,term).elf: $(call app,term).o $(UWM) $(FONT16) $(UFONT_OBJS) $(UCMD_L
 
 # ngui canvas apps.
 $(call app,files).elf: $(call app,files).o $(NGUI_APP) $(UCMD_LD) $(LIBC_A)
+	$(ULINK)
+
+# Textedit: Notepad-like plain text editor built on ngui_text_area().
+$(call app,textedit).elf: $(call app,textedit).o $(NGUI_APP) $(UCMD_LD) $(LIBC_A)
 	$(ULINK)
 
 # Task manager: process table with CPU, memory and network history graphs.
