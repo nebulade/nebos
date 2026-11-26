@@ -1,0 +1,24 @@
+name: Mirror Nebos from Gogs
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout GitHub repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch Gogs master and update GitHub master
+        run: |
+          git remote add upstream https://git.nebulon.de/nebulon/nebos.git
+          git fetch --prune upstream +refs/heads/master:refs/remotes/upstream/master
+          git push --force origin refs/remotes/upstream/master:refs/heads/master
