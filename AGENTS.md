@@ -2127,7 +2127,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   height grow to the line (`flex_stretch_h[]`, set by the measure pass:
   before the item is laid out when the height is definite, else once the
   line is known); `align-items` parses `flex-start`/`start`/`baseline` as 3,
-  separate from stretch (0).  `flex-direction: column` is
+  separate from stretch (0).  `flex-direction: row-reverse` (also from the
+  `flex-flow` shorthand, `br_style.flex_rev`) reverses each line's items and
+  swaps start/end packing (Spiegel's hero figure is first in the markup and
+  sits on the right); `column-reverse` is laid out as a column.
+  `flex-direction: column` is
   `layout_flex_column()`: items stack with the gap, `justify-content`
   shares out the free height of the container's measured box in the draw
   pass, and `start`/`center`/`end` items shrink to their content width (a
@@ -2167,7 +2171,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   once, `check` is true), but a script-built face is not rendered.  The
   compatibility
   ladder is `testdata/browser/compat/`
-  (`make compat-serve`); pages 010–074 and 030a pass (036a needs the
+  (`make compat-serve`); pages 010–079 and 030a pass (036a needs the
   POST echo server).  Closed `<details>` are skipped and `<video>` gets a
   placeholder box.  Inline `<svg>` is rendered by `svg_raster.c/h`
   (freestanding, host test `make test-svg`): every path command including
@@ -2186,7 +2190,19 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   absolute length, and an `inline-flex` box with only inline content stays in
   the text line.  Up to `BR_MAX_DEFERRED` (256) absolute/fixed boxes are
   painted after the flow; past that a box is painted in place against its
-  containing block.  The default page canvas follows
+  containing block.  Painting a deferred box appends its subtree's own
+  positioned boxes; `paint_deferred_list()` sorts and paints those right
+  after it when it is a stacking context (z-index, opacity, transform), so
+  tagesschau.de's absolute teaser images inside a `z-index: 1` picture stay
+  below the `z-index: 121` fixed header when scrolled; children with a
+  z-index of a non-context box are re-sorted into the top-level list.  An
+  inline-level relative/sticky box with a z-index stays in its line instead
+  of becoming a stacked block (BBC's `* { z-index: 3000 }` nav turned every
+  inline-block `<li>` into its own row).  A row of inline-blocks
+  (`layout_inline_blocks()`) is centred/right-aligned by the container's
+  `text-align` when it fits one line, and `intrinsic_width()` counts the
+  row's 8 px per-box slack and 4 px gaps, so a shrink-to-fit parent no
+  longer wraps its last item.  The default page canvas follows
   `ngui_theme_dark` (dark page, light text, `theme.panel` for `<pre>`), but
   the `html`/`body` background fills the whole page canvas, so a site's white
   page has no dark side gutters; other `background-color`/`color` CSS still
@@ -2532,7 +2548,17 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   entity-decoded (`&amp; &lt; &gt; &quot; &#39; &apos;` and ASCII numeric
   references), and text set through `innerHTML` is decoded like the page
   parser's.  `isConnected` is true when the top ancestor is a child of the
-  document root.  The timer table holds 1024 timers and a tick runs up to
+  document root.  HTML comments stay in the page tree as `display: none`
+  nodes with `data`/`nodeValue` (and lower-case `#comment`/`#text`
+  `nodeName`s): Svelte 5 hydrates Spiegel by walking the server markup's
+  `<!--[-->`/`<!--]-->` markers with the native `firstChild`/`nextSibling`
+  getters.  `indexedDB` exists, but `open()`/`deleteDatabase()` fail
+  asynchronously with an `UnknownError`, like a browser with blocked
+  storage.  An `<img>` with a `data:` source shares the bitmap of an
+  identical source (Spiegel repeats 27 placeholder SVGs 286 times), and an
+  SVG image with no drawable element is one transparent pixel at its
+  intrinsic layout size, so lazy-load placeholders no longer exhaust
+  `BR_MAX_IMAGES` or the pixel budget.  The timer table holds 1024 timers and a tick runs up to
   32 due ones (heise's components each await `setTimeout(0)`).  fetch()/XHR are synchronous inside a Promise:
   `js_host_http` submits `X <method> <len> <ctype> <url>` to a helper and
   returns the status and body whatever the HTTP status (2 MB response, 16 KB
@@ -3690,6 +3716,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     errors even though the static page renders.  CSS also lacks multiple
     background layers, `background-attachment`, 3D/perspective transforms
     and transformed text/descendants (`scale`/`rotate` paint the element box
+    IndexedDB cannot store anything (every open fails).
     and inline images; layout geometry is unchanged), border-radius clipping
     of descendant content, gradients/box-shadow (a gradient
     background falls back to its last solid colour), or CSS `color-mix`.

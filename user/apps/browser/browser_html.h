@@ -161,6 +161,7 @@ struct br_style {
 	unsigned char clear;        /* 0 none, 1 left, 2 right, 3 both */
 	unsigned char flex_grow;    /* flex-grow, 0..100 */
 	unsigned char flex_col;     /* flex-direction: column */
+	unsigned char flex_rev;     /* flex-direction: row-reverse */
 	unsigned char flex_wrap;    /* flex-wrap: wrap */
 	unsigned char justify;      /* 0 start, 1 center, 2 end, 3 between, 4 around */
 	unsigned char align_items;  /* 0 stretch, 1 center, 2 end, 3 start */

@@ -6395,10 +6395,30 @@ static void parse_decls(struct br_doc *d, const char *s,
 				decl_add(out, nout, PROP_WIDTH_KIND, bk,
 					 important);
 			}
-		} else if (str_eq(prop, "flex-direction")) {
-			decl_add(out, nout, PROP_FLEX_COL,
-				 contains_ci_len(s + vstart, vend - vstart,
-						  "column"), important);
+		} else if (str_eq(prop, "flex-direction") ||
+			   str_eq(prop, "flex-flow")) {
+			/* 1 column, 2 row-reverse (column-reverse is laid
+			 * out as a column). */
+			int dir = contains_ci_len(s + vstart, vend - vstart,
+						  "column") ? 1 :
+				  contains_ci_len(s + vstart, vend - vstart,
+						  "row-reverse") ? 2 : 0;
+
+			if (str_eq(prop, "flex-direction") || dir ||
+			    contains_ci_len(s + vstart, vend - vstart, "row"))
+				decl_add(out, nout, PROP_FLEX_COL, dir,
+					 important);
+			if (str_eq(prop, "flex-flow")) {
+				const char *v = s + vstart;
+				unsigned int vl = vend - vstart;
+
+				if (contains_ci_len(v, vl, "nowrap"))
+					decl_add(out, nout, PROP_FLEX_WRAP, 2,
+						 important);
+				else if (contains_ci_len(v, vl, "wrap"))
+					decl_add(out, nout, PROP_FLEX_WRAP, 1,
+						 important);
+			}
 		} else if (str_eq(prop, "flex-wrap")) {
 			int wrap = 0;
 
@@ -9554,7 +9574,8 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 		st->flex_grow = (unsigned char)dcl->val;
 		break;
 	case PROP_FLEX_COL:
-		st->flex_col = (unsigned char)(dcl->val != 0);
+		st->flex_col = (unsigned char)(dcl->val == 1);
+		st->flex_rev = (unsigned char)(dcl->val == 2);
 		break;
 	case PROP_FLEX_WRAP:
 		st->flex_wrap = (unsigned char)(dcl->val == 1);  /* 2: nowrap */
@@ -9753,6 +9774,10 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	}
 
 	*out = *parent;
+	if (d->nodes[node].type == BR_NODE_COMMENT) {
+		out->display = BR_DISPLAY_NONE;
+		return;
+	}
 	out->has_bg = 0;
 	out->bg_set = 0;
 	out->bg_image = 0;
@@ -9789,6 +9814,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 		out->mp_calc_px[i] = 0;
 	}
 	out->flex_grow = out->flex_col = out->flex_wrap = 0;
+	out->flex_rev = 0;
 	out->justify = out->align_items = out->align_self = 0;
 	out->grid_ncols = out->grid_gap = out->grid_slot = 0;
 	out->grid_auto = 0;
@@ -10426,6 +10452,20 @@ static int br_parse_pass(struct br_doc *d, const char *html,
 		if (i + 3 < len && html[i + 1] == '!' && html[i + 2] == '-' &&
 		    html[i + 3] == '-') {
 			int p = find_ci(html, len, "-->", 3, i + 4);
+			unsigned int end = p >= 0 ? (unsigned int)p : len;
+
+			/* Comments stay in the tree (display: none): Svelte
+			 * and other hydrating frameworks walk the server
+			 * markup with firstChild/nextSibling and expect their
+			 * <!--[--> / <!--]--> markers there. */
+			if (sp <= 63) {
+				unsigned int h = br_create_comment(d,
+					html + i + 4,
+					end > i + 4 ? end - i - 4 : 0);
+
+				if (h)
+					br_append_child(d, stack[sp], h);
+			}
 			i = p >= 0 ? (unsigned int)p + 3 : len;
 			continue;
 		}

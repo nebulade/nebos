@@ -199,7 +199,9 @@ static unsigned int node_name(unsigned int node, char *buf, unsigned int cap)
 		s = br_tag_name(n->tag);
 	while (s && *s && i + 1 < cap) {
 		char c = *s++;
-		if (c >= 'a' && c <= 'z')
+		/* "#text"/"#comment" stay lower case; element names are
+		 * upper case in an HTML document. */
+		if (c >= 'a' && c <= 'z' && n->type == BR_NODE_ELEM)
 			c = (char)(c - 'a' + 'A');
 		buf[i++] = c;
 	}
@@ -2189,7 +2191,9 @@ static int node_has(js_State *state, void *p, const char *name)
 		node_push_text(state, node);
 		return 1;
 	}
-	if (!strcmp(name, "nodeValue")) {
+	if (!strcmp(name, "nodeValue") ||
+	    (!strcmp(name, "data") &&
+	     (n->type == BR_NODE_TEXT || n->type == BR_NODE_COMMENT))) {
 		if (n->type == BR_NODE_TEXT || n->type == BR_NODE_COMMENT)
 			js_pushlstring(state, D->text + n->text_off,
 				       (int)n->text_len);
@@ -2593,7 +2597,10 @@ static int node_put(js_State *state, void *p, const char *name)
 		}
 		return 1;
 	}
-	if (!strcmp(name, "nodeValue")) {
+	if (!strcmp(name, "nodeValue") ||
+	    (!strcmp(name, "data") &&
+	     (D->nodes[node].type == BR_NODE_TEXT ||
+	      D->nodes[node].type == BR_NODE_COMMENT))) {
 		const char *text = js_tostring(state, -1);
 
 		if (br_set_text_node(D, node, text,

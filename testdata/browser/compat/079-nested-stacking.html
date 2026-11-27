@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>079 nested stacking contexts</title>
+<style>
+  body { background: #ffffff; color: #202020; font-family: sans-serif;
+         margin: 12px; font-size: 16px; }
+  /* A fixed header above a teaser picture (tagesschau.de): the picture is
+     a relative z-index:1 box whose absolute image is its child, so the
+     image stays inside the picture's stacking context, below the header. */
+  #bar { position: fixed; top: 0; left: 0; right: 0; height: 60px;
+         background: #00ff00; z-index: 121; }
+  #page { padding-top: 40px; }
+  .pic { position: relative; z-index: 1; width: 240px; height: 0;
+         padding-top: 120px; background: #c0c0c0; }
+  .pic .img { position: absolute; top: 0; left: 0; width: 240px;
+              height: 120px; background: #ff0000; }
+  /* A z-index:auto absolute box: its z-index:5 child escapes to the root
+     context and paints above the later z-index:2 box. */
+  #auto { position: absolute; left: 300px; top: 120px; width: 100px;
+          height: 100px; background: #cccccc; }
+  #auto .up { position: absolute; left: 50px; top: 50px; width: 100px;
+              height: 100px; background: #0000ff; z-index: 5; }
+  #mid { position: absolute; left: 380px; top: 130px; width: 100px;
+         height: 100px; background: #ffff00; z-index: 2; }
+</style>
+</head>
+<body>
+<div id="bar"></div>
+<div id="page">
+<div class="pic"><div class="img"></div></div>
+<p>PASS when the green bar covers the top of the red image (only the lower
+red part shows below it) and the blue square overlaps the yellow one.</p>
+<div id="auto"><div class="up"></div></div>
+<div id="mid"></div>
+</div>
+</body>
+</html>

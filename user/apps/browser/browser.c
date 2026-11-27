@@ -6495,9 +6495,26 @@ static int preload_fill_jobs(void)
 			unsigned char *data;
 			unsigned int len;
 
+			unsigned int uh = script_cache_hash(src) | 1u;
+			int k;
+
 			preload_node = i + 1;
+			/* Share like a remote source: a news front page
+			 * repeats a few placeholder SVGs hundreds of times
+			 * (Spiegel: 286 <img>, 27 distinct), and one slot
+			 * each used up BR_MAX_IMAGES. */
+			for (k = 0; k < image_count; k++)
+				if (images[k].state == 1 &&
+				    images[k].url_hash == uh)
+					break;
+			if (k < image_count) {
+				nd->img_index = (short)k;
+				layout_valid = 0;
+				image_repaint();
+				continue;
+			}
 			if (data_url_decode(src, &data, &len) == 0) {
-				preload_decode(i, 0, data, len, 0);
+				preload_decode(i, 0, data, len, src);
 				free(data);
 			} else {
 				doc.nodes[i].img_index = -2;
@@ -9968,6 +9985,16 @@ static int svg_decode_image(const unsigned char *data, unsigned int len,
 	}
 	if (h > 2048)
 		h = 2048;
+	/* An SVG with nothing to draw (a lazy-load placeholder,
+	 * `data:image/svg+xml,<svg viewBox='0 0 949 534'></svg>`) keeps its
+	 * intrinsic size for layout but is one transparent pixel: Spiegel
+	 * has ~30 of them, and at full size they took the whole image budget
+	 * before the real photos arrived. */
+	for (c = doc.nodes[svg].first; c; c = doc.nodes[c].next)
+		if (doc.nodes[c].type == BR_NODE_ELEM)
+			break;
+	if (!c)
+		w = h = 1;
 	if (w < 1)
 		w = 1;
 	if (h < 1)
@@ -11147,6 +11174,9 @@ static int text_space(char c)
  * word, image or inline box is its own line, so the result is the widest
  * unbreakable piece (CSS auto table layout needs both). */
 static int iw_min;
+static int inline_block_flows(unsigned int node, const struct br_style *cs,
+			      int depth);
+
 #define IW_ADD(w) do { int iw_w_ = (w); \
 	if (iw_min) { if (iw_w_ > max_w) max_w = iw_w_; } \
 	else line_w += iw_w_; } while (0)
@@ -11316,6 +11346,15 @@ static int intrinsic_width(struct ngui *ui, unsigned int node,
 				cw += intrinsic_width(ui, c, &cs, depth + 1,
 						      base);
 
+			/* A row of inline-blocks is laid out by
+			 * layout_inline_blocks(): 8 px of slack per box and
+			 * a 4 px gap.  Count them too, or a shrink-to-fit
+			 * parent (BBC's centred inline-block subnav list)
+			 * is too narrow and its last item wraps. */
+			if (!iw_min && !flex_row && !cs.float_left &&
+			    cs.display == BR_DISPLAY_INLINE_BLOCK &&
+			    !inline_block_flows(c, &cs, 0))
+				cw += 8 + (line_w > 0 ? 4 : 0);
 			if (flex_row || cs.float_left ||
 			    cs.display == BR_DISPLAY_INLINE ||
 			    cs.display == BR_DISPLAY_INLINE_BLOCK) {
@@ -11715,6 +11754,44 @@ static unsigned int layout_inline_blocks(struct lay *l, unsigned int first,
 
 	flush_line(l);
 	y = l->y;
+	/* text-align of the container: a row that fits on one line is
+	 * offset as a whole (BBC's centred subnav list).  Wrapped rows stay
+	 * left-aligned. */
+	if (row_align == BR_ALIGN_CENTER || row_align == BR_ALIGN_RIGHT) {
+		unsigned int m = first;
+		int tw = 0, cnt = 0;
+
+		while (m) {
+			struct br_node *md = &doc.nodes[m];
+			struct br_style ms;
+			int cw;
+
+			if (md->type == BR_NODE_TEXT) {
+				if (!text_node_blank(md))
+					break;
+				if (cnt)
+					tw += 4;
+				m = md->next;
+				continue;
+			}
+			br_style_for(&doc, m, pst, &ms);
+			if (ms.display == BR_DISPLAY_NONE) {
+				m = md->next;
+				continue;
+			}
+			if (ms.display != BR_DISPLAY_INLINE_BLOCK)
+				break;
+			cw = flex_item_width(l, m, &ms, avail) + 8;
+			if (cw > avail)
+				cw = avail;
+			tw += cw + (cnt ? 4 : 0);
+			cnt++;
+			m = md->next;
+		}
+		if (cnt && tw < avail)
+			x += row_align == BR_ALIGN_CENTER ? (avail - tw) / 2 :
+			     avail - tw;
+	}
 	while (n) {
 		struct br_node *nd = &doc.nodes[n];
 		struct br_style cs;
@@ -12006,7 +12083,7 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 	idx = 0;
 	while (idx < nitem) {
 		int start = idx, count = 0, row_w = 0;
-		int free_w, x, extra = 0, row_h = 0, k;
+		int free_w, x, extra = 0, row_h = 0, k, jc;
 
 		while (idx < nitem) {
 			int add = it[idx].w + (count ? gap : 0);
@@ -12029,16 +12106,32 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 		if (free_w < 0)
 			free_w = 0;
 		x = row_left;
-		if (pst->justify == 1) {
+		jc = pst->justify;
+		if (pst->flex_rev) {
+			/* row-reverse: the line's items run right to left,
+			 * and start/end swap sides (Spiegel's hero figure
+			 * comes first in the markup and sits on the right). */
+			for (k = 0; k < count / 2; k++) {
+				struct flex_item t = it[start + k];
+
+				it[start + k] = it[start + count - 1 - k];
+				it[start + count - 1 - k] = t;
+			}
+			if (jc == 0)
+				jc = 2;
+			else if (jc == 2)
+				jc = 0;
+		}
+		if (jc == 1) {
 			x += free_w / 2;
-		} else if (pst->justify == 2) {
+		} else if (jc == 2) {
 			x += free_w;
-		} else if (pst->justify == 3) {
+		} else if (jc == 3) {
 			extra = count > 1 ? free_w / (count - 1) : 0;
-		} else if (pst->justify == 4) {
+		} else if (jc == 4) {
 			extra = count ? free_w / count : 0;
 			x += extra / 2;
-		} else if (pst->justify == 5) {
+		} else if (jc == 5) {
 			extra = count ? free_w / (count + 1) : 0;
 			x += extra;
 		}
@@ -14293,6 +14386,15 @@ static int layout_out_of_flow(struct lay *l, unsigned int n,
 	if (!(cs->pos == 1 || cs->pos == 2 ||
 	      ((cs->pos == 3 || cs->pos == 4) && cs->z_set)))
 		return 0;
+	/* An inline-level relative box keeps its place in the line: taken
+	 * out as a stacked block it started a row of its own (BBC sets
+	 * `z-index: 3000` on every nav descendant, and each inline-block
+	 * <li> became a full-width line).  It loses only its z-order. */
+	if ((cs->pos == 3 || cs->pos == 4) &&
+	    (cs->display == BR_DISPLAY_INLINE_BLOCK ||
+	     (cs->display == BR_DISPLAY_INLINE &&
+	      !br_tag_is_block(doc.nodes[n].tag))))
+		return 0;
 	if ((cs->pos == 3 || cs->pos == 4) && l->draw &&
 	    ndeferred < BR_MAX_DEFERRED) {
 		/* Relative or sticky z-index (a sticky site
@@ -14607,15 +14709,16 @@ static int deferred_cmp(const struct br_deferred *a,
 	return 0;
 }
 
-static void sort_deferred(void)
+static void sort_deferred_range(int from, int to)
 {
 	int i;
 
-	for (i = 1; i < ndeferred; i++) {
+	for (i = from + 1; i < to; i++) {
 		struct br_deferred key = deferred[i];
 		int j = i;
 
-		while (j > 0 && deferred_cmp(&deferred[j - 1], &key) > 0) {
+		while (j > from &&
+		       deferred_cmp(&deferred[j - 1], &key) > 0) {
 			deferred[j] = deferred[j - 1];
 			j--;
 		}
@@ -14660,147 +14763,195 @@ static void hit_add_occluder(unsigned int node, int at)
  * second pass can clear the page again. */
 static unsigned short render_bg;
 
-static void paint_deferred(struct lay *l, int skip_neg)
+/* Paint one deferred box.  Returns -1 when nothing was painted, else 1
+ * when the box forms a stacking context (a z-index, opacity or a
+ * transform) and 0 when it does not. */
+static int paint_deferred_one(struct lay *l, const struct br_deferred *d)
 {
 	struct br_style base = root_style();
+	struct br_style st;
+	int hide, op, blend, hit0;
 
-		int i;
+	br_style_for(&doc, d->node, &base, &st);
+	if (st.display == BR_DISPLAY_NONE)
+		return -1;
+	/* A transparent or visibility:hidden positioned box
+	 * still gets its boxes (scripts measure it) but no
+	 * paint and no hit rectangles.  A translucent one
+	 * (a 50% modal backdrop, a fading tooltip) is
+	 * blended over what is under it; the opacity may be
+	 * mid-transition. */
+	hit0 = nhits;
+	op = anim_value(d->node, ANIM_OP, st.opacity,
+			&st);
+	hide = op == 0 || st.vis_hidden;
+	blend = !hide && op < 255 && alpha_begin(page_rect);
+	l->draw = !hide;
+	l->left = d->flow_left;
+	l->right = d->flow_right;
+	l->y = d->flow_y;
+	l->parent_top = d->parent_top;
+	l->line_left = l->line_x = l->left;
+	l->run_x = l->left;
+	l->line_y = l->y;
+	l->line_h = 0;
+	l->nruns = 0;
+	l->space_pending = 0;
+	l->align = st.align;
+	if (st.pos == 2 && block_h[d->node]) {
+		struct ngui_rect clip;
+		int ch = block_h[d->node] + 24;
+		int pr = page_rect.x + page_rect.w - 12;
+		int x0 = page_rect.x, x1 = pr;
+		int y0 = page_rect.y;
 
-		for (i = 0; i < ndeferred; i++) {
-			if (skip_neg && deferred[i].z_set &&
-			    deferred[i].z_index < 0)
-				continue;
-			struct br_style st;
-			int hide, op, blend, hit0;
-
-			br_style_for(&doc, deferred[i].node, &base, &st);
-			if (st.display == BR_DISPLAY_NONE)
-				continue;
-			/* A transparent or visibility:hidden positioned box
-			 * still gets its boxes (scripts measure it) but no
-			 * paint and no hit rectangles.  A translucent one
-			 * (a 50% modal backdrop, a fading tooltip) is
-			 * blended over what is under it; the opacity may be
-			 * mid-transition. */
-			hit0 = nhits;
-			op = anim_value(deferred[i].node, ANIM_OP, st.opacity,
-					&st);
-			hide = op == 0 || st.vis_hidden;
-			blend = !hide && op < 255 && alpha_begin(page_rect);
-			l->draw = !hide;
-			l->left = deferred[i].flow_left;
-			l->right = deferred[i].flow_right;
-			l->y = deferred[i].flow_y;
-			l->parent_top = deferred[i].parent_top;
-			l->line_left = l->line_x = l->left;
-			l->run_x = l->left;
-			l->line_y = l->y;
-			l->line_h = 0;
-			l->nruns = 0;
-			l->space_pending = 0;
-			l->align = st.align;
-			if (st.pos == 2 && block_h[deferred[i].node]) {
-				struct ngui_rect clip;
-				int ch = block_h[deferred[i].node] + 24;
-				int pr = page_rect.x + page_rect.w - 12;
-				int x0 = page_rect.x, x1 = pr;
-				int y0 = page_rect.y;
-
-				/* A box placed by `bottom` (a page footer) is
-				 * clipped and filled where layout_block puts
-				 * it, against the bottom edge. */
-				if (st.bottom_set && !st.top_set) {
-					ch = block_h[deferred[i].node] +
-					     mp_px(&st, 0, pr - page_rect.x) +
-					     mp_px(&st, 2, pr - page_rect.x);
-					y0 = page_rect.y + page_rect.h -
-					     st.bottom - ch;
-				}
-
-				/* The background pre-fill spans the box's own
-				 * columns, not the whole page: Docusaurus parks
-				 * a white "Skip to main content" link at
-				 * `left: 100%` with a z-index above the navbar,
-				 * and a full-width fill painted over the bar. */
-				if (st.left_set)
-					x0 = page_rect.x + st.left;
-				else if (!st.right_set)
-					x0 = deferred[i].flow_left;
-				if (st.width_kind == 1) {
-					if (st.right_set && !st.left_set)
-						x0 = pr - st.right - st.width;
-					x1 = x0 + st.width;
-				} else if (st.right_set) {
-					x1 = pr - st.right;
-				}
-				/* The pre-fill moves with translate() like the
-				 * box: an off-canvas drawer parked at
-				 * translateX(100%) (go.dev) filled the whole
-				 * page white. */
-				if (st.transform_set || anim_has(deferred[i].node)) {
-					int tx = st.tx_pct ? (x1 - x0) * st.tx / 100 :
-						 st.tx;
-					int ty = st.ty_pct ? (int)block_h[deferred[i].node] *
-						 st.ty / 100 : st.ty;
-
-					if (!st.transform_set)
-						tx = ty = 0;
-					tx = anim_value(deferred[i].node, ANIM_TX, tx, &st);
-					ty = anim_value(deferred[i].node, ANIM_TY, ty, &st);
-					x0 += tx;
-					x1 += tx;
-					y0 += ty;
-				}
-				if (x0 >= pr || x1 <= page_rect.x)
-					continue;       /* entirely off-screen */
-				if (x0 < page_rect.x)
-					x0 = page_rect.x;
-				if (x1 > pr)
-					x1 = pr;
-				if (y0 < page_rect.y) {
-					ch -= page_rect.y - y0;
-					y0 = page_rect.y;
-				}
-				clip.x = x0;
-				clip.y = y0;
-				clip.w = x1 - x0;
-				if (ch > page_rect.h)
-					ch = page_rect.h;
-				if (ch <= 0)
-					continue;
-				clip.h = ch;
-				ngui_push_clip(&ui, clip);
-				if (st.has_bg && !hide)
-					ngui_fill_rect(&ui, clip, st.bg);
-				layout_block(l, deferred[i].node, &st, 0,
-					     deferred[i].link);
-				ngui_pop_clip(&ui);
-			} else {
-				layout_block(l, deferred[i].node, &st, 0,
-					     deferred[i].link);
-			}
-			if (!hide && !st.pe_none &&
-			    (st.pos == 1 || st.pos == 2) &&
-			    (st.has_bg || st.bg_image || st.z_set))
-				hit_add_occluder(deferred[i].node, hit0);
-			if (blend) {
-				const struct br_layout_box *b =
-					&layout_boxes[deferred[i].node];
-				struct ngui_rect box = page_rect;
-
-				/* The box itself; descendants may overflow
-				 * it, so a full-page box is the safe case. */
-				if (deferred[i].node < BR_MAX_NODES &&
-				    b->valid) {
-					box.x = b->x;
-					box.y = b->y;
-					box.w = b->w;
-					box.h = b->h;
-				}
-				alpha_end(page_rect, box, op);
-			}
+		/* A box placed by `bottom` (a page footer) is
+		 * clipped and filled where layout_block puts
+		 * it, against the bottom edge. */
+		if (st.bottom_set && !st.top_set) {
+			ch = block_h[d->node] +
+			     mp_px(&st, 0, pr - page_rect.x) +
+			     mp_px(&st, 2, pr - page_rect.x);
+			y0 = page_rect.y + page_rect.h -
+			     st.bottom - ch;
 		}
+
+		/* The background pre-fill spans the box's own
+		 * columns, not the whole page: Docusaurus parks
+		 * a white "Skip to main content" link at
+		 * `left: 100%` with a z-index above the navbar,
+		 * and a full-width fill painted over the bar. */
+		if (st.left_set)
+			x0 = page_rect.x + st.left;
+		else if (!st.right_set)
+			x0 = d->flow_left;
+		if (st.width_kind == 1) {
+			if (st.right_set && !st.left_set)
+				x0 = pr - st.right - st.width;
+			x1 = x0 + st.width;
+		} else if (st.right_set) {
+			x1 = pr - st.right;
+		}
+		/* The pre-fill moves with translate() like the
+		 * box: an off-canvas drawer parked at
+		 * translateX(100%) (go.dev) filled the whole
+		 * page white. */
+		if (st.transform_set || anim_has(d->node)) {
+			int tx = st.tx_pct ? (x1 - x0) * st.tx / 100 :
+				 st.tx;
+			int ty = st.ty_pct ? (int)block_h[d->node] *
+				 st.ty / 100 : st.ty;
+
+			if (!st.transform_set)
+				tx = ty = 0;
+			tx = anim_value(d->node, ANIM_TX, tx, &st);
+			ty = anim_value(d->node, ANIM_TY, ty, &st);
+			x0 += tx;
+			x1 += tx;
+			y0 += ty;
+		}
+		if (x0 >= pr || x1 <= page_rect.x)
+			return -1;       /* entirely off-screen */
+		if (x0 < page_rect.x)
+			x0 = page_rect.x;
+		if (x1 > pr)
+			x1 = pr;
+		if (y0 < page_rect.y) {
+			ch -= page_rect.y - y0;
+			y0 = page_rect.y;
+		}
+		clip.x = x0;
+		clip.y = y0;
+		clip.w = x1 - x0;
+		if (ch > page_rect.h)
+			ch = page_rect.h;
+		if (ch <= 0)
+			return -1;
+		clip.h = ch;
+		ngui_push_clip(&ui, clip);
+		if (st.has_bg && !hide)
+			ngui_fill_rect(&ui, clip, st.bg);
+		layout_block(l, d->node, &st, 0,
+			     d->link);
+		ngui_pop_clip(&ui);
+	} else {
+		layout_block(l, d->node, &st, 0,
+			     d->link);
 	}
+	if (!hide && !st.pe_none &&
+	    (st.pos == 1 || st.pos == 2) &&
+	    (st.has_bg || st.bg_image || st.z_set))
+		hit_add_occluder(d->node, hit0);
+	if (blend) {
+		const struct br_layout_box *b =
+			&layout_boxes[d->node];
+		struct ngui_rect box = page_rect;
+
+		/* The box itself; descendants may overflow
+		 * it, so a full-page box is the safe case. */
+		if (d->node < BR_MAX_NODES &&
+		    b->valid) {
+			box.x = b->x;
+			box.y = b->y;
+			box.w = b->w;
+			box.h = b->h;
+		}
+		alpha_end(page_rect, box, op);
+	}
+	return st.z_set || op < 255 || st.transform_set;
+}
+
+/* Paint deferred[from..ndeferred).  Painting a box lays out its subtree,
+ * which appends that subtree's own positioned boxes to the list.  Those
+ * belong to the box's stacking context: they are sorted and painted right
+ * after it, not at the end of the whole list (tagesschau.de's teaser
+ * images are absolute children of a `z-index: 1` picture box, and painted
+ * last they covered the `z-index: 121` fixed header).  When the box is not
+ * a stacking context, children with their own z-index stay in the list
+ * (re-sorted at the top level); the others are painted with it. */
+static void paint_deferred_list(struct lay *l, int from, int skip_neg,
+				int top)
+{
+	int i;
+
+	for (i = from; i < ndeferred; i++) {
+		struct br_deferred d = deferred[i];
+		int start = ndeferred, ctx, e, j;
+
+		if (skip_neg && d.z_set && d.z_index < 0)
+			continue;
+		ctx = paint_deferred_one(l, &d);
+		if (ndeferred <= start)
+			continue;
+		e = start;
+		if (ctx == 0) {
+			/* Escaping children (a z-index) first. */
+			for (j = start; j < ndeferred; j++)
+				if (deferred[j].z_set) {
+					struct br_deferred t = deferred[j];
+
+					memmove(&deferred[e + 1], &deferred[e],
+						(unsigned int)(j - e) *
+						sizeof(deferred[0]));
+					deferred[e++] = t;
+				}
+		}
+		if (ctx >= 0 && e < ndeferred) {
+			int end = ndeferred;
+
+			sort_deferred_range(e, end);
+			paint_deferred_list(l, e, 0, 0);
+		}
+		ndeferred = e;
+		if (top && ndeferred > start)
+			sort_deferred_range(i + 1, ndeferred);
+	}
+}
+
+static void paint_deferred(struct lay *l, int skip_neg)
+{
+	paint_deferred_list(l, 0, skip_neg, 1);
+}
 
 static void render_flow(struct lay *l, int left, int right, int y0)
 {
@@ -14835,7 +14986,7 @@ static void render_flow(struct lay *l, int left, int right, int y0)
 	render_seq++;
 	base = root_style();
 	layout_children(l, doc.root, &base, 0, 0);
-	sort_deferred();
+	sort_deferred_range(0, ndeferred);
 }
 
 /* Boxes with a negative z-index paint below the flow.  They are only known

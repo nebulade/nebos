@@ -3134,6 +3134,39 @@ def("Notification", Object.assign(function Notification() {
 	if (typeof cb === "function") cb("denied");
 	return Promise.resolve("denied");
 } }));
+/* IndexedDB exists but cannot open a database, like a browser whose storage
+ * is blocked: open()/deleteDatabase() requests fail asynchronously with an
+ * UnknownError, which libraries treat as "no persistent cache" (FAZ's push
+ * loader read the bare global and threw a ReferenceError). */
+function IDBRequest() {
+	this.readyState = "pending"; this.result = undefined; this.error = null;
+	this.onsuccess = this.onerror = this.onblocked = this.onupgradeneeded = null;
+	this._l = {};
+}
+IDBRequest.prototype = {
+	addEventListener: function (t, f) { (this._l[t] = this._l[t] || []).push(f); },
+	removeEventListener: function (t, f) { this._l[t] = (this._l[t] || []).filter(function (x) { return x !== f; }); },
+	dispatchEvent: function () { return true; }
+};
+function idbFail() {
+	var r = new IDBRequest();
+	later(function () {
+		var e = new g.Event("error");
+		r.readyState = "done";
+		r.error = new Error("The operation failed for reasons unrelated to the database itself");
+		r.error.name = "UnknownError";
+		try { Object.defineProperty(e, "target", { value: r }); } catch (x) {}
+		if (typeof r.onerror === "function") r.onerror(e);
+		(r._l.error || []).forEach(function (f) { f.call(r, e); });
+	});
+	return r;
+}
+def("IDBRequest", IDBRequest);
+def("IDBOpenDBRequest", IDBRequest);
+def("IDBFactory", function IDBFactory() { throw new TypeError("Illegal constructor"); });
+def("indexedDB", { open: idbFail, deleteDatabase: idbFail,
+	databases: function () { return Promise.resolve([]); },
+	cmp: function (a, b) { return a < b ? -1 : a > b ? 1 : 0; } });
 def("reportError", function (e) { con.error(e); });
 def("scroll", g.scrollTo);
 def("visualViewport", { width: g.innerWidth, height: g.innerHeight, scale: 1,
