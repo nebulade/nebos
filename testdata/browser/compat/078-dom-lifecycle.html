@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>078 document lifecycle and DOM APIs</title>
+<style>
+  body { background: #ffffff; color: #202020; font-family: sans-serif;
+         margin: 12px; font-size: 16px; }
+  #result { background: #ffc8c8; color: #000000; padding: 8px;
+            margin-top: 12px; white-space: pre-wrap; }
+</style>
+<script type="importmap">
+{ "imports": { "util": "./js/078-util.js", "lib/": "./js/" } }
+</script>
+<script>
+window.__nb078 = ["head:" + document.readyState];
+document.addEventListener("DOMContentLoaded", function () {
+	__nb078.push("dcl:" + document.readyState);
+}, { once: true });
+window.onload = function () { __nb078.push("load:" + document.readyState); };
+</script>
+<script defer src="js/078-defer.js"></script>
+<script type="module">
+import { twice } from "util";
+import { twice as t2 } from "lib/078-util.js";
+__nb078.push("module:" + twice(21) + ":" + t2(1));
+</script>
+</head>
+<body>
+<h1>078 &mdash; document lifecycle and DOM APIs</h1>
+<p>readyState loading &rarr; interactive &rarr; complete, defer and module
+   order, import maps, DOMContentLoaded/load, listener options, Event and
+   EventTarget subclasses, classList, select/option, TreeWalker and large
+   querySelectorAll results.</p>
+<select id="sel"></select>
+<div id="many"></div>
+<div id="result">checking...</div>
+<script>
+'use strict';
+const fails = [];
+function check(name, ok) { if (!ok) fails.push(name); }
+
+/* listener options and handler kinds */
+let n = 0, h = 0, prop = 0;
+const btn = document.createElement('button');
+document.body.appendChild(btn);
+btn.addEventListener('click', () => n++, { once: true });
+btn.addEventListener('click', { handleEvent(e) { h += this.inc; }, inc: 2 });
+btn.onclick = () => { prop++; };
+btn.click(); btn.click();
+check('once', n === 1);
+check('handleEvent', h === 4);
+check('onclick-prop', prop === 2);
+
+/* Event / EventTarget subclasses */
+class Ping extends Event { constructor(v) { super('ping'); this.v = v; } }
+class Bus extends EventTarget {}
+const bus = new Bus();
+let got = 0;
+bus.addEventListener('ping', e => { got = e.v; });
+bus.dispatchEvent(new Ping(7));
+check('EventTarget-subclass', got === 7);
+check('Event-instanceof', new Ping(1) instanceof Event && new CustomEvent('x') instanceof Event);
+
+/* classList */
+const d = document.createElement('div');
+d.classList.add('a', 'b', 'c');
+d.classList.replace('b', 'x');
+check('classList', d.className === 'a x c' && d.classList.item(1) === 'x' &&
+      d.classList.length === 3 && [...d.classList].join() === 'a,x,c');
+
+/* select / option */
+const sel = document.getElementById('sel');
+sel.add(new Option('one', '1'));
+const o2 = document.createElement('option');
+o2.text = 'two';
+sel.add(o2);
+check('select', sel.options.length === 2 && o2.text === 'two' &&
+      sel.options[0].value === '1');
+
+/* TreeWalker */
+const tw = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
+let walked = 0;
+while (tw.nextNode()) walked++;
+check('TreeWalker', walked >= 5);
+
+/* querySelectorAll past 256 results, attributes iterable */
+const many = document.getElementById('many');
+many.innerHTML = '<i></i>'.repeat(300);
+check('qsa-300', document.querySelectorAll('#many i').length === 300);
+check('attributes', [...document.getElementById('sel').attributes].length === 1);
+
+/* misc platform objects */
+check('DOMRect', new DOMRect(1, 2, 3, 4).right === 4);
+check('getSelection', typeof getSelection().removeAllRanges === 'function');
+check('MessageChannel', typeof MessageChannel === 'function');
+
+function finish() {
+  const order = __nb078.join(' ');
+  check('order', order === 'head:loading defer:interactive:src module:42:2 dcl:interactive load:complete');
+  const r = document.getElementById('result');
+  r.style.background = fails.length ? '#ffc8c8' : '#c8f0c8';
+  r.textContent = (fails.length ? 'LIFECYCLE-FAIL ' + fails.join(',') : 'LIFECYCLE-OK') + '\n' + order;
+}
+window.addEventListener('load', () => setTimeout(finish, 0));
+</script>
+</body>
+</html>

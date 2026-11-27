@@ -101,6 +101,7 @@ void js_pushnumber(js_State *J, double v);
 void js_pushstring(js_State *J, const char *v);
 void js_pushlstring(js_State *J, const char *v, int n);
 void js_copy(js_State *J, int idx);
+void js_rot2(js_State *J);
 void js_pop(js_State *J, int n);
 int js_gettop(js_State *J);
 

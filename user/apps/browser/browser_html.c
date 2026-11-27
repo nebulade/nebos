@@ -16,6 +16,7 @@ static int is_ident(char c);
  * in the 4 MB user window.  heap_reset() on navigation releases them with
  * the rest of the page heap. */
 static struct br_rule rule_fallback[BR_RULE_FALLBACK];
+static struct br_decl decl_fallback[BR_RULE_FALLBACK * 8];
 static char css_store[BR_CSS_SIZE];
 static int root_font_px = 16;
 /* Distinct background-image URLs per page (app stores give every card an
@@ -948,7 +949,8 @@ void br_doc_init(struct br_doc *d)
 	for (i = 0; i < sizeof(*d); i++)
 		((unsigned char *)d)[i] = 0;
 	rule_index_reset(d);
-	d->nodes = malloc(BR_MAX_NODES * sizeof(*d->nodes));
+	d->node_cap = BR_NODES_MIN;
+	d->nodes = malloc(d->node_cap * sizeof(*d->nodes));
 	d->text = malloc(BR_TEXT_SIZE);
 	d->attrs = malloc(BR_ATTR_SIZE);
 	if (!d->nodes || !d->text || !d->attrs) {
@@ -962,6 +964,9 @@ void br_doc_init(struct br_doc *d)
 	}
 	d->rules = rule_fallback;
 	d->rule_cap = BR_RULE_FALLBACK;
+	d->decls = decl_fallback;
+	d->decl_cap = BR_RULE_FALLBACK * 8;
+	d->ndecls = 0;
 	d->attrs_used = 1;      /* offset 0 = "no attribute" */
 	d->attrs[0] = '\0';
 	d->nvars = 0;
@@ -976,11 +981,15 @@ void br_doc_init(struct br_doc *d)
 }
 
 void br_set_rule_store(struct br_doc *d, struct br_rule *buf,
-		       unsigned int cap)
+		       unsigned int cap, struct br_decl *decls,
+		       unsigned int decl_cap)
 {
-	if (!buf || !cap) {
+	d->ndecls = 0;
+	if (!buf || !cap || !decls || !decl_cap) {
 		d->rules = rule_fallback;
 		d->rule_cap = BR_RULE_FALLBACK;
+		d->decls = decl_fallback;
+		d->decl_cap = BR_RULE_FALLBACK * 8;
 		d->nrules = 0;
 		return;
 	}
@@ -988,6 +997,8 @@ void br_set_rule_store(struct br_doc *d, struct br_rule *buf,
 		cap = BR_MAX_RULES;
 	d->rules = buf;
 	d->rule_cap = cap;
+	d->decls = decls;
+	d->decl_cap = decl_cap;
 	d->nrules = 0;
 }
 
@@ -1000,6 +1011,7 @@ static void doc_reset(struct br_doc *d)
 	d->attrs_used = 1;
 	d->attrs[0] = '\0';
 	d->nrules = 0;
+	d->ndecls = 0;
 	d->ncontent = 0;
 	d->npe_rules = 0;
 	rule_index_reset(d);
@@ -1013,7 +1025,7 @@ static void doc_reset(struct br_doc *d)
 	d->nscripts = 0;
 	d->scripts_truncated = 0;
 	font_reset();
-	for (i = 0; i < BR_MAX_NODES; i++) {
+	for (i = 0; i < d->node_cap; i++) {
 		d->nodes[i].type = BR_NODE_ELEM;
 		d->nodes[i].tag = BR_TAG_UNKNOWN;
 		d->nodes[i].flags = 0;
@@ -1052,7 +1064,7 @@ static unsigned int node_append(struct br_doc *d, unsigned int parent,
 	unsigned int idx;
 	struct br_node *n;
 
-	if (d->nnode >= BR_MAX_NODES) {
+	if (d->nnode >= d->node_cap) {
 		d->truncated = 1;
 		return 0;
 	}
@@ -1070,6 +1082,59 @@ static unsigned int node_append(struct br_doc *d, unsigned int parent,
 	return idx;
 }
 
+static int tag_is_block(unsigned int t)
+{
+	switch (t) {
+	case BR_TAG_HTML: case BR_TAG_HEAD: case BR_TAG_BODY:
+	case BR_TAG_TITLE: case BR_TAG_STYLE: case BR_TAG_SCRIPT:
+	case BR_TAG_META: case BR_TAG_LINK: case BR_TAG_BASE:
+	case BR_TAG_P: case BR_TAG_DIV: case BR_TAG_HR:
+	case BR_TAG_H1: case BR_TAG_H2: case BR_TAG_H3: case BR_TAG_H4:
+	case BR_TAG_H5: case BR_TAG_H6: case BR_TAG_UL: case BR_TAG_OL:
+	case BR_TAG_LI: case BR_TAG_BLOCKQUOTE: case BR_TAG_PRE:
+	case BR_TAG_CENTER: case BR_TAG_TABLE: case BR_TAG_THEAD:
+	case BR_TAG_TBODY: case BR_TAG_TFOOT: case BR_TAG_TR: case BR_TAG_TD:
+	case BR_TAG_TH: case BR_TAG_CAPTION: case BR_TAG_FORM:
+	case BR_TAG_MAIN: case BR_TAG_HEADER: case BR_TAG_FOOTER:
+	case BR_TAG_NAV: case BR_TAG_SECTION: case BR_TAG_ARTICLE:
+	case BR_TAG_ASIDE: case BR_TAG_FIGURE: case BR_TAG_FIGCAPTION:
+	case BR_TAG_DETAILS: case BR_TAG_SUMMARY: case BR_TAG_DL:
+	case BR_TAG_DT: case BR_TAG_DD: case BR_TAG_ADDRESS:
+	case BR_TAG_TEMPLATE: case BR_TAG_NOSCRIPT: case BR_TAG_OPTION:
+	case BR_TAG_COL: case BR_TAG_COLGROUP:
+		return 1;
+	}
+	return 0;
+}
+
+/* A whitespace-only run that cannot render: inside table/list/select
+ * structure, or right after a block-level element (or as the first child
+ * of a block, where it would start the line).  Dropping these keeps big
+ * documents (Sphinx pages: ~5000 such runs) inside BR_MAX_NODES; only
+ * br_parse()'s second pass for an overfull document does it. */
+static int ws_prune;     /* set by br_parse() for an overfull document */
+
+static int ws_ignorable(struct br_doc *d, unsigned int parent)
+{
+	struct br_node *p = &d->nodes[parent];
+	unsigned int last = p->last;
+
+	if (!ws_prune || p->type != BR_NODE_ELEM)
+		return 0;
+	switch (p->tag) {
+	case BR_TAG_HTML: case BR_TAG_HEAD: case BR_TAG_TABLE:
+	case BR_TAG_THEAD: case BR_TAG_TBODY: case BR_TAG_TFOOT:
+	case BR_TAG_TR: case BR_TAG_UL: case BR_TAG_OL: case BR_TAG_DL:
+	case BR_TAG_SELECT: case BR_TAG_COLGROUP:
+		return 1;
+	}
+	if (!last)
+		return parent && tag_is_block(p->tag);
+	return d->nodes[last].type == BR_NODE_COMMENT ||
+	       (d->nodes[last].type == BR_NODE_ELEM &&
+		tag_is_block(d->nodes[last].tag));
+}
+
 static unsigned int append_text(struct br_doc *d, unsigned int parent,
 				const char *s, unsigned int len, int pre)
 {
@@ -1079,6 +1144,15 @@ static unsigned int append_text(struct br_doc *d, unsigned int parent,
 
 	if (len == 0)
 		return 0;
+	if (!pre) {
+		unsigned int k = 0;
+
+		while (k < len && (s[k] == ' ' || s[k] == '\n' ||
+				   s[k] == '\t' || s[k] == '\r'))
+			k++;
+		if (k == len && ws_ignorable(d, parent))
+			return 0;
+	}
 	if (d->text_used + 2 >= BR_TEXT_SIZE) {
 		d->truncated = 1;
 		return 0;
@@ -1101,13 +1175,21 @@ static unsigned int append_text(struct br_doc *d, unsigned int parent,
 
 /* Raw text child (no entity decoding, whitespace kept): the body of a
  * data-block <script> such as type="application/json", which scripts read
- * through textContent.  Bodies longer than a text node holds are dropped. */
+ * through textContent. */
 static unsigned int append_raw_text(struct br_doc *d, unsigned int parent,
 				    const char *s, unsigned int len)
 {
 	unsigned int idx, i;
 
-	if (len == 0 || len > 0xFFFFu)
+	/* A text node holds 64 KB: longer bodies (Next.js' __NEXT_DATA__ JSON)
+	 * become several adjacent text nodes, which textContent joins. */
+	while (len > 0xFFFFu) {
+		if (!append_raw_text(d, parent, s, 0xFFFFu))
+			return 0;
+		s += 0xFFFFu;
+		len -= 0xFFFFu;
+	}
+	if (len == 0)
 		return 0;
 	if (d->text_used + len + 1 >= BR_TEXT_SIZE) {
 		d->truncated = 1;
@@ -1501,7 +1583,7 @@ unsigned int br_create_element(struct br_doc *d, const char *name,
 
 	if (!d || !name)
 		return 0;
-	if (d->nnode >= BR_MAX_NODES) {
+	if (d->nnode >= d->node_cap) {
 		d->truncated = 1;
 		return 0;
 	}
@@ -1512,7 +1594,7 @@ unsigned int br_create_element(struct br_doc *d, const char *name,
 	n->flags = BR_NODE_DETACHED;
 	n->tag = (unsigned char)br_tag_from_name(name);
 	if (n->tag == BR_TAG_UNKNOWN && len)
-		n->name_off = store_attr(d, name, len, 31);
+		n->name_off = store_attr(d, name, len, 63);
 	return idx + 1;
 }
 
@@ -1524,7 +1606,7 @@ unsigned int br_create_text(struct br_doc *d, const char *text,
 
 	if (!d)
 		return 0;
-	if (d->nnode >= BR_MAX_NODES || d->text_used + len + 1 > BR_TEXT_SIZE) {
+	if (d->nnode >= d->node_cap || d->text_used + len + 1 > BR_TEXT_SIZE) {
 		d->truncated = 1;
 		return 0;
 	}
@@ -1559,7 +1641,7 @@ unsigned int br_create_fragment(struct br_doc *d)
 
 	if (!d)
 		return 0;
-	if (d->nnode >= BR_MAX_NODES) {
+	if (d->nnode >= d->node_cap) {
 		d->truncated = 1;
 		return 0;
 	}
@@ -2208,7 +2290,7 @@ static void parse_attrs_generic(struct br_doc *d, struct br_node *n,
 	unsigned int start = d->attrs_used;
 
 	while (i < len) {
-		char name[32];
+		char name[64];
 		unsigned int nl = 0, vstart, vlen;
 		char quote = 0;
 
@@ -2279,7 +2361,7 @@ static void parse_attrs(struct br_doc *d, struct br_node *n,
 	unsigned int i = 0;
 
 	while (i < len) {
-		char name[32];
+		char name[64];
 		unsigned int nl = 0, vstart, vlen;
 		char quote = 0;
 
@@ -2543,6 +2625,8 @@ enum {
 	PROP_ASPECT_W, PROP_ASPECT_H, PROP_CURSOR,
 	PROP_TX_PCT, PROP_TY_PCT, PROP_TR_MASK, PROP_TR_MS, PROP_TR_EASE,
 	PROP_PE_NONE,
+	PROP_G_COLS, PROP_G_ROWS, PROP_G_AREAS, PROP_G_COL, PROP_G_ROW,
+	PROP_G_AREA, PROP_G_RGAP,
 	PROP_COUNT
 };
 
@@ -3406,7 +3490,15 @@ static int parse_display(const char *s, unsigned int len)
 		return BR_DISPLAY_INLINE;
 	if (i == 12 && ci_eq_n(s, "inline-block", 12))
 		return BR_DISPLAY_INLINE_BLOCK;
-	if (i == 10 && ci_eq_n(s, "list-item", 10))
+	if (i == 9 && ci_eq_n(s, "list-item", 9))
+		return BR_DISPLAY_BLOCK;
+	if (i == 9 && ci_eq_n(s, "flow-root", 9))
+		return BR_DISPLAY_BLOCK;
+	if (i == 12 && ci_eq_n(s, "inline-table", 12))
+		return BR_DISPLAY_INLINE_BLOCK;
+	/* table-row, table-row-group, table-caption, ...: the table code
+	 * works from the tags, so these are blocks here. */
+	if (i > 6 && ci_eq_n(s, "table-", 6))
 		return BR_DISPLAY_BLOCK;
 	if (i == 4 && ci_eq_n(s, "flex", 4))
 		return BR_DISPLAY_FLEX;
@@ -3424,14 +3516,16 @@ static int parse_display(const char *s, unsigned int len)
 		return BR_DISPLAY_BLOCK;
 	if (i == 10 && ci_eq_n(s, "table-cell", 10))
 		return BR_DISPLAY_BLOCK;
-	/* Grid shells are common on news/wiki pages, but the two-column
-	 * heuristic is not reliable for their nested area templates yet.
-	 * Collapse them to block flow so the content stays readable. */
 	if (i == 4 && ci_eq_n(s, "grid", 4))
-		return BR_DISPLAY_BLOCK;
+		return BR_DISPLAY_GRID;
 	if (i == 11 && ci_eq_n(s, "inline-grid", 11))
-		return BR_DISPLAY_BLOCK;
-	return BR_DISPLAY_INLINE;
+		return BR_DISPLAY_GRID | BR_DISPLAY_INLINE_FLAG;
+	if ((i == 4 && ci_eq_n(s, "ruby", 4)) ||
+	    (i > 5 && ci_eq_n(s, "ruby-", 5)))
+		return BR_DISPLAY_INLINE;
+	/* contents, inherit, unknown keywords: not a value we apply; the
+	 * declaration is dropped so the cascade keeps its display. */
+	return -1;
 }
 
 static void decl_add(struct br_decl *out, unsigned int *nout,
@@ -4490,6 +4584,45 @@ static int parse_grid_cols(const char *s, unsigned int len,
 			break;
 	}
 	return n;
+}
+
+/* Raw property values (grid templates/placements) for the layout engine.
+ * Index 0 means none; an identical recent value is reused, since a sheet
+ * repeats the same template under many selectors. */
+static unsigned int rawv_store(struct br_doc *d, const char *s,
+			       unsigned int len)
+{
+	unsigned int i, off, lo;
+
+	while (len && is_space(*s)) {
+		s++;
+		len--;
+	}
+	while (len && is_space(s[len - 1]))
+		len--;
+	if (!len || len > 1000)
+		return 0;
+	lo = d->nrawv > 64 ? d->nrawv - 64 : 1;
+	for (i = d->nrawv; i >= lo && i > 0; i--) {
+		const char *v = d->attrs + d->rawv_off[i];
+
+		if (!strncmp(v, s, len) && v[len] == '\0')
+			return i;
+	}
+	if (d->nrawv + 1 >= BR_MAX_RAWV)
+		return 0;
+	off = store_attr(d, s, len, 1000);
+	if (!off)
+		return 0;
+	d->rawv_off[++d->nrawv] = off;
+	return d->nrawv;
+}
+
+const char *br_rawv(const struct br_doc *d, unsigned int idx)
+{
+	if (!idx || idx > d->nrawv)
+		return "";
+	return d->attrs + d->rawv_off[idx];
 }
 
 static int parse_grid_slot(const char *s, unsigned int len)
@@ -6004,9 +6137,10 @@ static void parse_decls(struct br_doc *d, const char *s,
 
 			decl_add(out, nout, PROP_NOWRAP, nw, important);
 		} else if (str_eq(prop, "display")) {
-			decl_add(out, nout, PROP_DISPLAY,
-				 parse_display(s + vstart, vend - vstart),
-				 important);
+			int dv = parse_display(s + vstart, vend - vstart);
+
+			if (dv >= 0)
+				decl_add(out, nout, PROP_DISPLAY, dv, important);
 		} else if (str_eq(prop, "visibility")) {
 			int h = contains_ci_len(s + vstart, vend - vstart,
 						"hidden") ||
@@ -6350,94 +6484,112 @@ static void parse_decls(struct br_doc *d, const char *s,
 		} else if (str_eq(prop, "transform-origin")) {
 			add_transform_origin(out, nout, s + vstart,
 					     vend - vstart, important);
-		} else if (str_eq(prop, "grid-template-columns") ||
-			   str_eq(prop, "grid-template")) {
+		} else if (str_eq(prop, "grid-template-columns")) {
+			decl_add(out, nout, PROP_G_COLS,
+				 (short)rawv_store(d, s + vstart, vend - vstart),
+				 important);
+		} else if (str_eq(prop, "grid-template-rows")) {
+			decl_add(out, nout, PROP_G_ROWS,
+				 (short)rawv_store(d, s + vstart, vend - vstart),
+				 important);
+		} else if (str_eq(prop, "grid-template-areas")) {
+			decl_add(out, nout, PROP_G_AREAS,
+				 (short)rawv_store(d, s + vstart, vend - vstart),
+				 important);
+		} else if (str_eq(prop, "grid-template") ||
+			   str_eq(prop, "grid")) {
+			/* <rows> / <cols>, or "a b" <row-size> ... / <cols>:
+			 * the quoted strings are the areas, the rest before
+			 * the slash the row sizes.  grid: auto-flow forms are
+			 * not supported. */
 			const char *v = s + vstart;
-			unsigned int vl = vend - vstart;
-			unsigned short val[2];
-			unsigned char kind[2];
-			int n, q;
+			unsigned int vl = vend - vstart, q, slash = vl, an = 0,
+				     rn = 0;
+			char areas[600], rows[200];
+			int inq = 0;
 
-			if (str_eq(prop, "grid-template")) {
-				for (q = 0; q < (int)vl; q++)
-					if (v[q] == '/') {
-						q++;
-						while (q < (int)vl && is_space(v[q]))
-							q++;
-						v += q;
-						vl -= (unsigned int)q;
-						break;
-					}
-			}
-			if (grid_repeat_count(v, vl) >= 1) {
-				/* repeat(N, 1fr) / repeat(N, minmax(0,1fr)):
-				 * Tailwind's grid-cols-N.  N equal columns
-				 * (GRID_FIXED + N); one column is plain block
-				 * flow, which also resets a smaller breakpoint's
-				 * count. */
-				int cnt = grid_repeat_count(v, vl);
-
-				decl_add(out, nout, PROP_GRID_AUTO,
-					 cnt >= 2 ? BR_GRID_FIXED + cnt : 0,
-					 important);
-				decl_add(out, nout, PROP_GRID_NCOLS, 0,
-					 important);
-			} else if (contains_ci_len(v, vl, "auto-fit") ||
-			    contains_ci_len(v, vl, "auto-fill")) {
-				unsigned int mp = 0;
-				int found = 0;
-				unsigned short mw = 200;
-				unsigned char mk = 1;
-
-				for (q = 0; q + 7 <= (int)vl; q++)
-					if (ci_eq_n(v + q, "minmax(", 7)) {
-						mp = (unsigned int)q + 7;
-						found = 1;
-						break;
-					}
-				if (found)
-					parse_grid_track(v, vl, &mp, &mw, &mk);
-				if (mk != 1 || mw < 80)
-					mw = 200;
-				if (mw > 480)
-					mw = 480;
-				decl_add(out, nout, PROP_GRID_AUTO, 1, important);
-				decl_add(out, nout, PROP_WIDTH, mw, important);
-				decl_add(out, nout, PROP_WIDTH_KIND, 1, important);
-			} else {
-				n = parse_grid_cols(v, vl, val, kind);
-				if (n > 0) {
-					decl_add(out, nout, PROP_WIDTH, val[0],
-						 important);
-					decl_add(out, nout, PROP_WIDTH_KIND,
-						 kind[0], important);
-					decl_add(out, nout, PROP_GRID_NCOLS, n,
-						 important);
-				}
-				if (n > 1) {
-					decl_add(out, nout, PROP_MAXW, val[1],
-						 important);
-					decl_add(out, nout, PROP_MAXW_KIND,
-						 kind[1], important);
+			for (q = 0; q < vl; q++) {
+				if (v[q] == '"' || v[q] == '\'')
+					inq = !inq;
+				if (!inq && v[q] == '/') {
+					slash = q;
+					break;
 				}
 			}
-		} else if (str_eq(prop, "gap") || str_eq(prop, "column-gap")) {
-			/* From the value, not the block start: gap was
-			 * ignored on nearly every site. */
+			if (!contains_ci_len(v, vl, "auto-flow")) {
+				inq = 0;
+				for (q = 0; q < slash; q++) {
+					char c = v[q];
+
+					if (c == '"' || c == '\'') {
+						if (an + 2 < sizeof(areas))
+							areas[an++] = '"';
+						inq = !inq;
+						continue;
+					}
+					if (inq) {
+						if (an + 2 < sizeof(areas))
+							areas[an++] = c;
+					} else if (rn + 2 < sizeof(rows)) {
+						rows[rn++] = c;
+					}
+				}
+				decl_add(out, nout, PROP_G_AREAS,
+					 (short)rawv_store(d, areas, an), important);
+				decl_add(out, nout, PROP_G_ROWS,
+					 (short)rawv_store(d, rows, rn), important);
+				decl_add(out, nout, PROP_G_COLS,
+					 slash < vl ? (short)rawv_store(d,
+						v + slash + 1, vl - slash - 1) : 0,
+					 important);
+			}
+		} else if (str_eq(prop, "grid-column") ||
+			   str_eq(prop, "grid-column-start")) {
+			decl_add(out, nout, PROP_G_COL,
+				 (short)rawv_store(d, s + vstart, vend - vstart),
+				 important);
+		} else if (str_eq(prop, "grid-row") ||
+			   str_eq(prop, "grid-row-start")) {
+			decl_add(out, nout, PROP_G_ROW,
+				 (short)rawv_store(d, s + vstart, vend - vstart),
+				 important);
+		} else if (str_eq(prop, "grid-area")) {
+			decl_add(out, nout, PROP_G_AREA,
+				 (short)rawv_store(d, s + vstart, vend - vstart),
+				 important);
+		} else if (str_eq(prop, "gap") || str_eq(prop, "grid-gap") ||
+			   str_eq(prop, "column-gap") ||
+			   str_eq(prop, "grid-column-gap") ||
+			   str_eq(prop, "row-gap") ||
+			   str_eq(prop, "grid-row-gap")) {
+			/* gap: <row> [<column>]; flex rows and grid columns
+			 * use the column gap, stacking the row gap. */
 			unsigned int gp = vstart;
-			unsigned short gv = 0;
-			unsigned char gk = 1;
+			unsigned short gv = 0, gv2;
+			unsigned char gk = 1, gk2 = 1;
+			int is_row = str_eq(prop, "row-gap") ||
+				     str_eq(prop, "grid-row-gap");
+			int is_col = str_eq(prop, "column-gap") ||
+				     str_eq(prop, "grid-column-gap");
 
 			if (parse_grid_track(s, vend, &gp, &gv, &gk) && gk == 1) {
 				if (gv > 120)
 					gv = 120;
-				decl_add(out, nout, PROP_GRID_GAP, gv, important);
+				gv2 = gv;
+				if (!is_row && !is_col &&
+				    parse_grid_track(s, vend, &gp, &gv2, &gk2)) {
+					if (gk2 != 1)
+						gv2 = gv;
+					else if (gv2 > 120)
+						gv2 = 120;
+				}
+				if (!is_col)
+					decl_add(out, nout, PROP_G_RGAP, gv,
+						 important);
+				if (!is_row)
+					decl_add(out, nout, PROP_GRID_GAP,
+						 is_col ? gv : gv2, important);
 			}
-		} else if (str_eq(prop, "grid-area")) {
-			int slot = parse_grid_slot(s + vstart, vend - vstart);
-
-			if (slot)
-				decl_add(out, nout, PROP_GRID_SLOT, slot, important);
 		} else if (str_eq(prop, "width") ||
 			   str_eq(prop, "max-width") ||
 			   str_eq(prop, "min-width") ||
@@ -7032,6 +7184,16 @@ static void parse_decls(struct br_doc *d, const char *s,
 				units[3] = units[1];
 				cpx[3] = cpx[1];
 			}
+			/* A negative padding makes the declaration invalid. */
+			if (is_pad) {
+				int k;
+
+				for (k = 0; k < nv; k++)
+					if ((units[k] != 5 && vals[k] < 0) ||
+					    (units[k] == 5 && vals[k] <= 0 &&
+					     cpx[k] < 0))
+						nv = 0;
+			}
 			if (nv > 0) {
 				int k;
 
@@ -7095,6 +7257,10 @@ static void parse_decls(struct br_doc *d, const char *s,
 				p = PROP_PT;
 				if (au)
 					unit = 0;
+				/* negative padding: invalid, keep the cascade */
+				if ((unit != 5 && v < 0) ||
+				    (unit == 5 && v <= 0 && cpx < 0))
+					continue;
 			}
 			side = prop + (prop[0] == 'p' ? 8 : 7);
 			if (str_eq(side, "right"))
@@ -7677,7 +7843,10 @@ static void parse_css(struct br_doc *d, const char *s, unsigned int len)
 		{
 			const char *list = s + sstart;
 			unsigned int ll = send - sstart, pos = 0, st, en;
+			unsigned int doff = 0xFFFFFFFFu;
 
+			if (d->ndecls + nd > d->decl_cap)
+				continue;
 			while (d->nrules < d->rule_cap &&
 			       sel_list_next(list, ll, &pos, &st, &en)) {
 				struct sel_part parts[SEL_PARTS];
@@ -7715,8 +7884,14 @@ static void parse_css(struct br_doc *d, const char *s, unsigned int len)
 				if (pe)
 					d->npe_rules++;
 				r->nd = (unsigned char)nd;
-				for (k = 0; k < nd; k++)
-					r->d[k] = decls[k];
+				/* The selector list's rules share one copy. */
+				if (doff == 0xFFFFFFFFu) {
+					doff = d->ndecls;
+					for (k = 0; k < nd; k++)
+						d->decls[doff + k] = decls[k];
+					d->ndecls += nd;
+				}
+				r->d_off = doff;
 				rule_index_add(d, d->nrules - 1,
 					       attr_ptr(d, r->key_off),
 					       s_len(attr_ptr(d, r->key_off)));
@@ -9274,6 +9449,13 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 	case PROP_GRID_AUTO:
 		st->grid_auto = (unsigned char)dcl->val;  /* 1 auto-fit, >16 fixed */
 		break;
+	case PROP_G_COLS: st->g_cols = (unsigned short)dcl->val; break;
+	case PROP_G_ROWS: st->g_rows = (unsigned short)dcl->val; break;
+	case PROP_G_AREAS: st->g_areas = (unsigned short)dcl->val; break;
+	case PROP_G_COL: st->g_col = (unsigned short)dcl->val; break;
+	case PROP_G_ROW: st->g_row = (unsigned short)dcl->val; break;
+	case PROP_G_AREA: st->g_area = (unsigned short)dcl->val; break;
+	case PROP_G_RGAP: st->g_rgap = (unsigned char)dcl->val; break;
 	case PROP_POS:
 		st->pos = (unsigned char)dcl->val;
 		break;
@@ -9479,6 +9661,9 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	out->justify = out->align_items = out->align_self = 0;
 	out->grid_ncols = out->grid_gap = out->grid_slot = 0;
 	out->grid_auto = 0;
+	out->g_rgap = 0;
+	out->g_cols = out->g_rows = out->g_areas = 0;
+	out->g_col = out->g_row = out->g_area = 0;
 	out->aspect_w = out->aspect_h = 0;
 	out->pos = out->left_set = out->top_set = 0;
 	out->right_set = out->bottom_set = 0;
@@ -9706,8 +9891,8 @@ void br_style_for(struct br_doc *d, unsigned int node,
 			continue;
 		}
 		for (k = 0; k < r->nd; k++)
-			cascade_decl(out, &r->d[k], spec, spec_imp, best,
-				     best_imp);
+			cascade_decl(out, &d->decls[r->d_off + k], spec,
+				     spec_imp, best, best_imp);
 	}
 	css_env_active = 0;
 	css_nlocal = 0;
@@ -9969,7 +10154,10 @@ static unsigned int script_src_attr(struct br_doc *d, const char *s,
  * src scripts are allowed; the browser fetches them separately.  Returns 1
  * for a classic script, 2 for type="module", 0 to skip (also for a
  * `nomodule` fallback, since module scripts run). */
-static int script_is_javascript(const char *s, unsigned int len)
+/* 0: not a script we run, 1 classic, 2 module, 3 import map.  *flags gets
+ * BR_SCRIPT_DEFER/ASYNC from the attributes. */
+static int script_is_javascript(const char *s, unsigned int len,
+				unsigned int *flags)
 {
 	int kind = 1;
 
@@ -10014,6 +10202,10 @@ static int script_is_javascript(const char *s, unsigned int len)
 		}
 		if (ne - ns == 8 && ci_eq_n(s + ns, "nomodule", 8))
 			return 0;
+		if (ne - ns == 5 && ci_eq_n(s + ns, "defer", 5))
+			*flags |= BR_SCRIPT_DEFER;
+		if (ne - ns == 5 && ci_eq_n(s + ns, "async", 5))
+			*flags |= BR_SCRIPT_ASYNC;
 		if (ne - ns == 4 && ci_eq_n(s + ns, "type", 4)) {
 			unsigned int vn = has_val ? ve - vs : 0;
 
@@ -10021,6 +10213,10 @@ static int script_is_javascript(const char *s, unsigned int len)
 				continue;
 			if (vn == 6 && ci_eq_n(s + vs, "module", 6)) {
 				kind = 2;
+				continue;
+			}
+			if (vn == 9 && ci_eq_n(s + vs, "importmap", 9)) {
+				kind = 3;
 				continue;
 			}
 			if ((vn == 15 && ci_eq_n(s + vs, "text/javascript", 15)) ||
@@ -10033,10 +10229,15 @@ static int script_is_javascript(const char *s, unsigned int len)
 			return 0;
 		}
 	}
+	if (kind == 3)
+		*flags = BR_SCRIPT_IMPORTMAP;
+	else if (kind == 2)
+		*flags |= BR_SCRIPT_DEFER;
 	return kind;
 }
 
-int br_parse(struct br_doc *d, const char *html, unsigned int len)
+static int br_parse_pass(struct br_doc *d, const char *html,
+			 unsigned int len)
 {
 	unsigned short stack[64];
 	unsigned int sp = 0;
@@ -10050,6 +10251,30 @@ int br_parse(struct br_doc *d, const char *html, unsigned int len)
 		br_doc_init(d);
 	if (!d->nodes || !d->text || !d->attrs)
 		return -1;
+	/* Size the node arena for this page: about two nodes per tag (text
+	 * runs) plus headroom for script-built DOM, so a small page does not
+	 * pay for the 32K-node worst case (~10 MB of the 64 MB heap). */
+	{
+		unsigned int k, tags = 0, want;
+
+		for (k = 0; k + 1 < len; k++)
+			if (html[k] == '<' && html[k + 1] != '/')
+				tags++;
+		want = tags * 2 + 8192;
+		if (want < BR_NODES_MIN)
+			want = BR_NODES_MIN;
+		if (want > BR_MAX_NODES)
+			want = BR_MAX_NODES;
+		if (want > d->node_cap) {
+			struct br_node *nn = malloc(want * sizeof(*d->nodes));
+
+			if (nn) {
+				free(d->nodes);
+				d->nodes = nn;
+				d->node_cap = want;
+			}
+		}
+	}
 	doc_reset(d);
 	d->script_src = html;
 	stack[0] = 0;
@@ -10082,7 +10307,7 @@ int br_parse(struct br_doc *d, const char *html, unsigned int len)
 		}
 		if (i + 1 < len && html[i + 1] == '/') {
 			unsigned int ns = i + 2, ne, tag, k, n;
-			char name[32];
+			char name[64];
 
 			while (ns < len && is_space(html[ns]))
 				ns++;
@@ -10129,7 +10354,7 @@ int br_parse(struct br_doc *d, const char *html, unsigned int len)
 		/* start tag */
 		{
 			unsigned int ns = i + 1, ne, tag, k, n;
-			char name[16];
+			char name[64];
 			unsigned int attr_start, attr_end;
 			int selfclose = 0;
 
@@ -10187,13 +10412,16 @@ int br_parse(struct br_doc *d, const char *html, unsigned int len)
 				unsigned int idx;
 				struct br_script *script = 0;
 
+				unsigned int sflags = 0;
 				int kind = script_is_javascript(html + attr_start,
-							attr_end - attr_start);
+							attr_end - attr_start,
+							&sflags);
 
 				if (kind) {
 					if (d->nscripts < BR_MAX_SCRIPTS) {
 						script = &d->scripts[d->nscripts++];
 						script->module = kind == 2;
+						script->flags = sflags;
 						script->node = 0;
 						script->off = i;
 						script->len = end > i ? end - i : 0;
@@ -10341,7 +10569,7 @@ int br_parse(struct br_doc *d, const char *html, unsigned int len)
 					    attr_end - attr_start);
 				if (tag == BR_TAG_UNKNOWN)
 					d->nodes[idx].name_off =
-						store_attr(d, name, n, 31);
+						store_attr(d, name, n, 63);
 				/* HTML ignores the self-closing flag on a
 				 * normal element (`<div/>` opens a div); only
 				 * SVG content (and unknown/custom tags, kept
@@ -10362,6 +10590,25 @@ int br_parse(struct br_doc *d, const char *html, unsigned int len)
 
 	d->inline_css_len = css_len;
 	return 0;
+}
+
+/* Parse a page.  A document that (nearly) fills the node arena is parsed
+ * again with layout-irrelevant whitespace runs dropped (ws_ignorable), so
+ * huge pages (Sphinx docs: 16K tags) fit and keep room for script-built
+ * nodes; normal pages keep every text node, since CSS can make blocks
+ * inline (li { display: inline }) and then the spaces matter. */
+int br_parse(struct br_doc *d, const char *html, unsigned int len)
+{
+	int rv;
+
+	ws_prune = 0;
+	rv = br_parse_pass(d, html, len);
+	if (rv == 0 && d->nnode + 2048 > d->node_cap) {
+		ws_prune = 1;
+		rv = br_parse_pass(d, html, len);
+		ws_prune = 0;
+	}
+	return rv;
 }
 
 int br_parse_plain(struct br_doc *d, const char *text, unsigned int len)

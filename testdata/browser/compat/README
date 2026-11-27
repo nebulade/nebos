@@ -17,7 +17,7 @@ Serve this directory from the host and open it on the board:
   browser http://<host>:8000/            # board
   browser http://10.0.2.2:8000/         # QEMU with -netdev user
 
-Status: 010-074 and 030a pass.  036a needs the POST echo server:
+Status: 010-078 and 030a pass.  036a needs the POST echo server:
 
   python3 testdata/browser/compat/post_server.py
   browser /floppy1/036a.htm      # action is http://10.0.2.2:8765/echo
@@ -33,7 +33,7 @@ Rules for new pages:
   - no network assets outside this directory (036a is the one explicit
     POST test and documents its server);
   - pages up to 034 are static; 035-037 use JavaScript and assert their own
-    PASS/FAIL line;
+    PASS/FAIL line (078 too; its helper scripts live in js/);
   - explicit white background and dark text;
   - page chrome uses only primitives introduced earlier in the ladder;
   - keep the two panes at fixed offsets: floats with explicit px widths.

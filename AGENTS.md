@@ -2050,9 +2050,19 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `position: relative`/`absolute`/`fixed`/`sticky`, `right`/`bottom`,
   `z-index`, `transform: translate`/`scale`/`rotate` with
   `transform-origin` (paint-time box and inline-image transforms), flex rows
-  with `justify-content` (including `space-evenly`)/`align-items`, two-column
-  grids and `repeat(N, 1fr)`/`repeat(N, minmax(0,1fr))` equal-column grids
-  (Tailwind `grid-cols-N`; `grid_auto` = `BR_GRID_FIXED` + N), `aspect-ratio`
+  with `justify-content` (including `space-evenly`)/`align-items`, CSS grid
+  (`layout_grid()`: track lists with px/%/em/rem/vw, `fr`, `auto`,
+  `minmax()`, `fit-content()` and `repeat()` including `auto-fill`/
+  `auto-fit`; `grid-template-areas`, named lines and their implicit
+  `name-start`/`name-end` areas; `grid-column`/`grid-row`/`grid-area` by
+  line, negative line, `span` or area name; row-major auto-placement; row
+  and column `gap`; auto tracks sized from their items' max-content width,
+  then stretched or shrunk toward min-content; rows laid out in order, a
+  spanning item growing its last row; stretched items record their area
+  height in `flex_stretch_h` like flex items, `center`/`end` use the
+  measured `block_h`.  The CSS parser keeps grid templates and placements
+  as raw strings in a per-document table, `br_rawv()`, because they are
+  parsed against the container width at layout), `aspect-ratio`
   as the preferred height of an auto-height box (`aspect-video`/
   `aspect-square` frames), table colspan and percentage columns (columns
   whose one-line widths do not fit get their min-content width plus a share
@@ -2060,8 +2070,20 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   one-column fallback row is scaled down to the table as well as up: a
   Hacker News comment page used to lay out 5000 px wide; fallback rows
   cache the table's column widths per pass, which removed an O(rows^2)
-  text measurement), a `<br>` on an empty line is one empty line, and basic
-  `float: left/right` columns.  Inline and inline-block `<svg>` icons are
+  text measurement), a `<br>` on an empty line is one empty line, and
+  `float: left/right` columns (a normal block after a float flows beside it:
+  `float_active` stays set for the siblings and only the float's own
+  container, `lay.float_owner`, clears it at its end; tables, flex/grid,
+  `overflow: hidden` boxes and blocks with a background or border start
+  below the float, since boxes paint in document order).  `display: inline`
+  on a block tag (`li`/`div`/`form` navigation rows) lays it out as an
+  inline box, except for the table tags, `html`/`body`, `hr` and `pre`;
+  `display: list-item`/`flow-root`/`table-*` are blocks and unknown values
+  (`contents`) drop the declaration.  Negative padding is invalid (dropped
+  at parse time, clamped to 0 when a `calc()` turns negative at layout).
+  A block's content box starts with an empty line (`line_x` reset): a stale
+  `line_x` made `flush_line()` add a phantom 2 px line between adjacent
+  blocks unless whitespace text happened to reset it.  Inline and inline-block `<svg>` icons are
   line runs like `<img>` (`RUN_SVG`), and an inline-block holding only
   inline text with no box of its own stays in the text line instead of
   starting a row of boxes.  An absolutely positioned or block `<img>`
@@ -2255,9 +2277,20 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   for 12 s, the phase breakdown to read before optimizing a page.  QuickJS
   is compiled `-O1` (`QJS_CFLAGS`): faster than `-Os` and `-O2` on the
   store's scripts and ~170 KB smaller than `-O2`.  Page, CSS and
-  image buffers come from the ring-3 libc heap; the DOM uses fixed static
-  arenas (6144 nodes, 512 KB attributes, 4608 rules), and page bodies are
-  capped at 2 MB with CSS sheets up to 832 KB (six sheets).  Each image gets
+  image buffers come from the ring-3 libc heap; so does the DOM: a node
+  arena sized per page by `br_parse()` (two nodes per tag plus 8192 for
+  script-built nodes, at least `BR_NODES_MIN` 8192, at most `BR_MAX_NODES`
+  32768, 320 bytes a node; a page that comes within 2048 nodes of the cap
+  is parsed a second time with layout-irrelevant whitespace runs dropped,
+  `ws_ignorable()`), 2 MB of text, 4 MB of attributes and `BR_MAX_RULES`
+  (32768) rules whose declarations live in one `BR_DECL_POOL` (196608)
+  pool, stored once per selector list.  The ~62 bytes of per-node layout
+  tables in `browser.c` (`node_tables_alloc()`: boxes, block heights, list
+  markers, paint state) are page-heap too, which took ~1 MB out of the
+  browser's BSS (the ELF image window is 4 MB).  Page bodies are capped at
+  2 MB and CSS sheets at 832 KB, 24 sheets (`BR_MAX_SHEETS`); `<link>`s
+  that are `alternate`, `disabled` or whose `media` does not match are
+  skipped, and a full rule table is logged as `[css] rule table full`.  Each image gets
   an `img_estimate()`-sized decode arena, freed as soon as the scaled bitmap
   exists.  Decoding reuses one scratch arena per page (`decode_arena_get`;
   above 8 MB it is released after its image), because a per-image
@@ -2297,11 +2330,26 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   arena, so a large image no longer reserves a fixed 24 MB.  `<script>`
   blocks are collected by `browser_html.c`; inline bodies run directly and
   `<script src>` bodies are fetched through the same local/network path as
-  pages and CSS (2 MB cap), in document order, through the vendored QuickJS
+  pages and CSS (2 MB cap) and run through the vendored QuickJS
   engine (`third_party/quickjs/`, 2026-06-04, ES2025: classes, arrow
   functions, `let`/`const`, template literals, destructuring, spread,
   async/await, Promise, Map/Set, BigInt, optional chaining; linked only
-  into `browser.elf`).  `js_mu.c/h` keeps the MuJS-style value-stack API
+  into `browser.elf`), in the order a browser uses (`run_page_scripts()`,
+  `script_order[]`): parser-blocking classic scripts while
+  `document.readyState` is `"loading"`, then `defer` and module scripts
+  (`"interactive"`), then `async` ones (`BR_SCRIPT_DEFER/ASYNC` from the
+  tag); then `DOMContentLoaded` on `document`, `"complete"`, and
+  `load`/`pageshow` on `window`, each state change with a
+  `readystatechange` (`js_browser_set_ready_state()`,
+  `js_browser_document_event()`).  The DOM is complete before the first
+  script, so only the relative order matters.  `<script type="importmap">`
+  (`BR_SCRIPT_IMPORTMAP`) is applied before any module resolves:
+  `js_browser_importmap()` keeps `imports` and `scopes` as (scope, key,
+  value) triples with URL-like keys/values pre-resolved, and
+  `module_resolve()` takes an exact key or the longest `/`-ending prefix
+  (GitHub imports `"react"` that way); a local page's `file:///` module
+  URLs are read as paths.  Up to 96 scripts (`BR_MAX_SCRIPTS`); their URLs
+  live in the page heap.  `js_mu.c/h` keeps the MuJS-style value-stack API
   the DOM layer was written against (C functions see `this` at index 0,
   userdata has/put/delete hooks become QuickJS exotic-class methods with a
   backing object for expandos, `js_try`/`js_typeerror` longjmp to the
@@ -2428,12 +2476,42 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `window.dispatchEvent`,
   `instanceof`-able DOM classes (`HTMLElement`, `Node`, ...), and Element
   methods (`closest`, `append`/`prepend`/`before`/`after`, `replaceWith`,
-  `insertAdjacentHTML`, `toggleAttribute`, `*AttributeNS`) on the node
-  wrappers' own prototype.  A node wrapper resolves names through the C
+  `insertAdjacentHTML`, `toggleAttribute`, `*AttributeNS`, `hasAttributes`,
+  `isEqualNode`, `<dialog>` `show`/`showModal`/`close`) on the node
+  wrappers' own prototype.  For feature probes it also has the element
+  classes by tag (`HTMLDialogElement`, `HTMLDivElement`, ...), `Option`/
+  `Audio`, `select.add()`/`selectedOptions`/`option.text`, a live
+  `DOMTokenList` for `classList` (`__nb_tokens`, called by the C
+  `classList` getter: `add(a, b)`, `replace`, `item`, `[i]`, iteration),
+  a live `TreeWalker`, reflected `hidden`/`tabIndex`/`lang`/`dir`/
+  `htmlFor`/..., `DOMRect`/`DOMPoint`/2D `DOMMatrix`, a `Range` and an
+  empty `Selection`, `document.styleSheets`/`importNode`/
+  `elementFromPoint`/`write`/`domain`/`firstElementChild` (and a synthetic
+  `<head>` when the markup has none), `postMessage` to the window,
+  `MessageChannel`/`BroadcastChannel` (asynchronous, this realm only),
+  `WebSocket`/`EventSource` that fail like an unreachable server, a denied
+  `Notification`, and `NodeList`/`HTMLCollection` that accept the arrays
+  the DOM returns (`Array.prototype.item`/`namedItem` stand in for their
+  methods).  `querySelectorAll`/`getElementsBy*` return every match (a
+  `BR_MAX_NODES` result buffer; the cap used to be 256).  Reflected
+  `src`/`href`/`action` are absolute URLs and `attributes` is an iterable
+  array.  Element classes share the wrappers' prototype (a patch to
+  `Element.prototype` reaches every element) while the document,
+  fragment and text classes get their own, so a polyfill can patch
+  `Element.prototype.querySelector` and then `Document.prototype.
+  querySelector` (GitHub's popover polyfill) without redefining one
+  non-configurable property twice.  `document.currentScript` was one node
+  off (the previous sibling) before.  A node wrapper resolves names through the C
   hook, then its own expandos (the backing object), then its real
   prototype chain with the wrapper as receiver (`js_mu.c`), so prototype
   getters/setters see the element and a Custom Element upgrade's prototype
-  takes effect.  `innerHTML`/`outerHTML` serialize the live tree (escaped
+  takes effect; an accessor defined on the element itself (GitHub's
+  Catalyst attribute properties) also runs with the element as `this`.
+  Script and module bodies are read into one 2 MB scratch buffer per page
+  (`script_scratch()`, used by `read_url()` while `read_url_scratch` is
+  set) and run from exact-size copies, so GitHub's ~60 modules do not
+  need a fresh contiguous 2 MB block each from the fragmenting first-fit
+  heap (late lazy chunks used to fail with "out of memory").  `innerHTML`/`outerHTML` serialize the live tree (escaped
   text, raw `script`/`style` text, quoted attributes, no end tag for void
   elements; 2 MB cap).  Attribute values in the getAttribute list are
   entity-decoded (`&amp; &lt; &gt; &quot; &#39; &apos;` and ASCII numeric
@@ -3542,9 +3620,13 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     QuickJS (ES2025) with the DOM surface described above (creation/mutation/selectors/
     attributes/classList/dataset/style/innerHTML/timers/events).  Event
     listeners support capture/bubble, `preventDefault`, `stopPropagation`,
-    `Event` and `document.createEvent`; still missing: inline event
-    attributes (`onclick=`), `MouseEvent`/`CustomEvent` and
-    `once`/`passive` options.  POST uses
+    `Event` and `document.createEvent`, the `{capture, once}` options
+    object, `handleEvent` objects, duplicate-registration suppression,
+    inline `on*=` attributes and `el.onclick = fn`/`window.onload = fn`
+    handler properties (2048 listeners per page); `Event` and its
+    subclasses are subclassable constructors and `EventTarget` is
+    constructible; still missing: `passive`/`signal` options on element
+    listeners.  POST uses
     `application/x-www-form-urlencoded`; a redirected POST follows as GET,
     and `enctype=multipart/form-data` plus file inputs are unsupported.
     ES modules, `fetch`/`XMLHttpRequest` and Web Storage work (see the
@@ -3575,8 +3657,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `querySelector(All)`/`getElementsByClassName`/`getElementById` called on
     an inert document (`.call(parsed, "body")`) answer for that document:
     DOMPurify used to get the page's real `<body>` and empty it.
-    Also missing: `defer`/`async` ordering,
-    `document.implementation.createDocument`, canvas/2D/WebGL contexts
+    Also missing: `document.implementation.createDocument`, canvas/2D/WebGL contexts
     (`<canvas>.getContext()` returns `null` for every type, like a browser
     with them disabled, so MapLibre on maps.nebulon.de reports "Failed to
     initialize WebGL" instead of a TypeError), user-state
@@ -3617,8 +3698,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     minimum since there are no scrollable inner boxes, and auto when the
     containing height is indefinite -- they used to resolve against the
     width), flex rows with wrap/grow/gap/justify/
-    align, two-track, `repeat(N, 1fr)` and `repeat(auto-fit, minmax(...))`
-    grids (no `grid-column` spans), `aspect-ratio`, inline-block
+    align, CSS grid with track lists, areas, named lines, spans and
+    auto-placement (no `grid-auto-flow: column`/`dense`, `grid-auto-rows`/
+    `-columns`, subgrid, `justify-items`/`justify-self`, `order`, or
+    `minmax()`/`calc()` track sizes beyond a px/% minimum; a grid item's
+    paint order is row order), `aspect-ratio`, inline-block
     runs, basic proportional table columns, table rowspan/colspan/percentage
     columns and inline SVG (filled/stroked geometry, `use`/`symbol`,
     transforms; gradients, patterns, clip paths, masks, filters, markers and
@@ -3639,12 +3723,17 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `box-sizing: border-box`, `margin: 0 auto` and `calc(percent ± px)`
     work in widths, margins/padding, heights and min/max;
     percentage widths resolve against the containing block.  Float support
-    is the basic Bootstrap-grid case: consecutive floated blocks are laid
-    side by side with percentage/px widths, left floats pack from the row's
-    left edge and right floats from its right edge, inline floats are
+    covers Bootstrap grids and article floats: consecutive floated blocks are
+    laid side by side with percentage/px widths, left floats pack from the
+    row's left edge and right floats from its right edge, inline floats are
     blockified (Bootstrap floats the navbar brand and its text links), inline
-    text following a float wraps beside it, `clear` advances past the active
-    float, and a float without a width uses a text-width estimate.  `@media` width
+    text and normal blocks following a float wrap beside it (a block with a
+    background/border, a table or a flex/grid/overflow box starts below,
+    and so does any block when less than 120 px is left beside the float),
+    `clear` advances past the active float, and a float without a width
+    uses a text-width estimate.  Floats that start in one block and should
+    keep shortening the lines of a later, unrelated block are cleared at the
+    end of their container.  `@media` width
     blocks are evaluated against the canvas width at page-parse time, so a
     window resize does not re-evaluate them until the next load.  An
     absolutely positioned box placed by `bottom` without an explicit

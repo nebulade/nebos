@@ -78,7 +78,7 @@ static unsigned int decode_arena_size;
 /* The ufont arena (built-in faces, @font-face files and glyph masks); the
  * 512 KB default holds the built-in set but not a page's web fonts. */
 #define BR_FONT_ARENA         (3u * 1024u * 1024u)
-#define BR_MAX_SHEETS   6
+#define BR_MAX_SHEETS   24
 #define BR_HISTORY      16
 #define BR_URL_MAX      4096   /* = UHTTP_PATH_MAX: google.com's JS URL is ~3.7 KB */
 #define BR_STATUS_MAX   200
@@ -215,7 +215,15 @@ struct br_layout_box {
 	int w, h;
 	unsigned char valid;
 };
-static struct br_layout_box layout_boxes[BR_MAX_NODES];
+static struct br_layout_box *layout_boxes;
+/* Last painted opacity/translate per element, for CSS transitions. */
+struct paint_state {
+	short tx, ty;
+	unsigned char op;
+	unsigned char seen;     /* bit per ANIM_* prop */
+};
+
+static struct paint_state *pstate;
 /* Inline boxes are built from their line runs in flush_line(): a box is
  * replaced when a new layout pass (or a re-layout at the same or an
  * earlier line) reaches it, and grown when its runs continue on the same
@@ -223,10 +231,10 @@ static struct br_layout_box layout_boxes[BR_MAX_NODES];
  * inline box (node + 1), so nested spans grow their ancestors too. */
 static unsigned int inline_box_pass_id;
 static unsigned int inline_box_flush_id;
-static unsigned int inline_box_pass[BR_MAX_NODES];
-static unsigned int inline_box_flush[BR_MAX_NODES];
-static int inline_box_y[BR_MAX_NODES];
-static unsigned short inline_box_parent[BR_MAX_NODES];
+static unsigned int *inline_box_pass;
+static unsigned int *inline_box_flush;
+static int *inline_box_y;
+static unsigned short *inline_box_parent;
 
 /* Images are loaded one per main-loop iteration so the parsed page stays
  * interactive while a slow network/TLS fetch or 4K decode is in progress. */
@@ -244,8 +252,8 @@ static unsigned int post_status_ttl;
 
 /* Content-relative position/height of each <img>, recorded by the measure
  * pass so image loading can be deferred until it is near the viewport. */
-static unsigned short img_top[BR_MAX_NODES];
-static unsigned short img_h[BR_MAX_NODES];
+static unsigned short *img_top;
+static unsigned short *img_h;
 
 /* One reusable I/O buffer: the two halves double as the gzip input scratch
  * for page/CSS fetches, where the heap has no room for another multi-megabyte
@@ -355,6 +363,7 @@ struct lay {
 	int space_pending;
 	unsigned char float_active;
 	int float_left, float_right, float_bottom;
+	unsigned int float_owner;   /* the block whose children float */
 	struct lay_run runs[96];
 	int nruns;
 	unsigned short box_owner;  /* node + 1 of the open inline box */
@@ -608,16 +617,16 @@ static int form_is_control(unsigned int node)
 static struct hit hits[HIT_MAX];
 static int nhits;
 
-static unsigned short block_h[BR_MAX_NODES];
+static unsigned short *block_h;
 /* Border-box height a flex container stretches an item to (align-items:
  * stretch in a row with a taller line or a definite height), 0 = none.
  * Written by the measure pass, read by both. */
-static unsigned short flex_stretch_h[BR_MAX_NODES];
+static unsigned short *flex_stretch_h;
 /* Measure-pass top of each block, in the same document coordinates as
  * img_top[] (layout_boxes[] is rewritten in screen coordinates by every
  * paint, so it cannot drive the lazy background loader). */
-static unsigned short block_top[BR_MAX_NODES];
-static char li_marker[BR_MAX_NODES][12];
+static unsigned short *block_top;
+static char (*li_marker)[12];
 
 /* one connection object; the browser fetches one resource at a time */
 
@@ -723,8 +732,63 @@ static char *trim(char *s)
 
 /* ---- per-process heap ---- */
 
+/* Script and module bodies are read into one 2 MB buffer per page and
+ * handed out as exact-size copies: a fresh 2 MB malloc per module needs a
+ * contiguous hole that GitHub's ~60 modules fragment away (late lazy
+ * chunks failed with "out of memory").  read_url() uses it while set. */
+static unsigned char *script_scratch_buf;
+static unsigned char *read_url_scratch;
+
+static unsigned char *script_scratch(void)
+{
+	if (!script_scratch_buf)
+		script_scratch_buf = (unsigned char *)malloc(BR_SCRIPT_MAX + 1);
+	return script_scratch_buf;
+}
+
+/* The per-node layout side tables (block heights, boxes, list markers,
+ * paint state, ...) are ~62 bytes a node: at BR_MAX_NODES they would not
+ * fit the 4 MB ring-3 image window next to the code, so they live in the
+ * page heap with the document they describe and are rebuilt per page. */
+static int node_tables_alloc(void)
+{
+	unsigned int n = BR_MAX_NODES;
+	unsigned char *p = (unsigned char *)calloc(n, sizeof(*layout_boxes) +
+		3 * sizeof(unsigned int) + 6 * sizeof(unsigned short) +
+		sizeof(*li_marker) + sizeof(*pstate));
+
+	if (!p)
+		return -1;
+	layout_boxes = (struct br_layout_box *)p;
+	p += n * sizeof(*layout_boxes);
+	inline_box_pass = (unsigned int *)p;
+	p += n * sizeof(unsigned int);
+	inline_box_flush = (unsigned int *)p;
+	p += n * sizeof(unsigned int);
+	inline_box_y = (int *)p;
+	p += n * sizeof(int);
+	pstate = (struct paint_state *)p;
+	p += n * sizeof(*pstate);
+	inline_box_parent = (unsigned short *)p;
+	p += n * sizeof(unsigned short);
+	img_top = (unsigned short *)p;
+	p += n * sizeof(unsigned short);
+	img_h = (unsigned short *)p;
+	p += n * sizeof(unsigned short);
+	block_h = (unsigned short *)p;
+	p += n * sizeof(unsigned short);
+	flex_stretch_h = (unsigned short *)p;
+	p += n * sizeof(unsigned short);
+	block_top = (unsigned short *)p;
+	p += n * sizeof(unsigned short);
+	li_marker = (char (*)[12])p;
+	return 0;
+}
+
 static int heap_start(void)
 {
+	if (node_tables_alloc() != 0)
+		return -1;
 	image_io_buf = (unsigned char *)malloc(2u * BR_IMG_FILE_MAX);
 	if (!image_io_buf)
 		return -1;
@@ -746,6 +810,8 @@ static void heap_clear(void)
 	decode_arena = 0;        /* lives in the page heap too */
 	decode_arena_size = 0;
 	heap_reset();
+	pstate = 0;             /* the node side tables were in that heap */
+	script_scratch_buf = 0;
 	/* The document arenas live in that heap; drop the stale pointers so
 	 * the next br_parse_plain() allocates fresh ones. */
 	doc.nodes = 0;
@@ -761,9 +827,13 @@ static void browser_rules_alloc(void)
 {
 	struct br_rule *rules;
 
+	struct br_decl *decls;
+
 	rules = (struct br_rule *)malloc(
 		(unsigned int)(BR_MAX_RULES * sizeof(struct br_rule)));
-	br_set_rule_store(&doc, rules, rules ? BR_MAX_RULES : 0);
+	decls = (struct br_decl *)malloc(BR_DECL_POOL * sizeof(*decls));
+	br_set_rule_store(&doc, rules, rules ? BR_MAX_RULES : 0, decls,
+			  decls ? BR_DECL_POOL : 0);
 }
 
 /* ---- status ---- */
@@ -2238,31 +2308,34 @@ static void prefetch_module_preloads(void)
 #define SCRIPT_REMOTE 2
 #define SCRIPT_ERROR  3
 
-static char script_urls[BR_MAX_SCRIPTS][BR_URL_MAX];
+static char (*script_urls)[BR_URL_MAX];   /* page heap, per run */
+static unsigned char script_order[BR_MAX_SCRIPTS];
+static unsigned int script_norder;
 static unsigned char script_kind[BR_MAX_SCRIPTS];
 static struct fetch_worker *script_slot[BR_MAX_SCRIPTS];
 
 static void script_submit_window(unsigned int *next, char *err,
 				 unsigned int errcap)
 {
-	while (*next < doc.nscripts) {
+	while (*next < script_norder) {
 		struct fetch_worker *w;
+		unsigned int k = script_order[*next];
 
-		if (script_kind[*next] != SCRIPT_REMOTE) {
+		if (script_kind[k] != SCRIPT_REMOTE || script_slot[k]) {
 			(*next)++;
 			continue;
 		}
 		w = fetch_worker_alloc();
 		if (!w)
 			return;
-		if (fetch_worker_submit(w, script_urls[*next], BR_SCRIPT_MAX,
+		if (fetch_worker_submit(w, script_urls[k], BR_SCRIPT_MAX,
 					0, 0, 0, 0, err, errcap) != 0) {
 			fetch_worker_release(w);
-			script_kind[*next] = SCRIPT_ERROR;
+			script_kind[k] = SCRIPT_ERROR;
 			(*next)++;
 			continue;
 		}
-		script_slot[*next] = w;
+		script_slot[k] = w;
 		(*next)++;
 	}
 }
@@ -2273,7 +2346,8 @@ static void script_submit_window(unsigned int *next, char *err,
 static void run_page_scripts(void)
 {
 	struct js_browser_host host;
-	unsigned int i, next = 0;
+	unsigned int i, oi, next = 0;
+	int interactive = 0;
 	char err[64], ferr[64];
 
 	if (!doc.nscripts)
@@ -2307,7 +2381,49 @@ static void run_page_scripts(void)
 	}
 	resize_sent_w = -1;
 	resize_pending = 0;
+	script_urls = (char (*)[BR_URL_MAX])malloc(
+		(unsigned int)doc.nscripts * BR_URL_MAX);
+	if (!script_urls) {
+		js_host_status("JavaScript: out of memory", 1);
+		return;
+	}
+	/* Import maps first: they must be known before any module resolves
+	 * a bare specifier. */
+	for (i = 0; i < doc.nscripts; i++) {
+		struct br_script *script = &doc.scripts[i];
+
+		if ((script->flags & BR_SCRIPT_IMPORTMAP) && !script->src_off)
+			js_browser_importmap(doc.script_src + script->off,
+					     script->len, page_url);
+	}
 	prefetch_module_preloads();
+	/* Execution order: parser-blocking classic scripts, then defer and
+	 * module scripts, then async ones (all in document order).  The DOM is
+	 * already complete, so only the relative order matters. */
+	{
+		unsigned int n = 0, pass;
+
+		for (pass = 0; pass < 3; pass++)
+			for (i = 0; i < doc.nscripts; i++) {
+				struct br_script *sc = &doc.scripts[i];
+				unsigned int ph;
+
+				if (sc->flags & BR_SCRIPT_IMPORTMAP)
+					continue;
+				if ((sc->flags & BR_SCRIPT_ASYNC) &&
+				    (sc->src_off || sc->module))
+					ph = 2;
+				else if (sc->module ||
+					 ((sc->flags & BR_SCRIPT_DEFER) &&
+					  sc->src_off))
+					ph = 1;
+				else
+					ph = 0;
+				if (ph == pass)
+					script_order[n++] = (unsigned char)i;
+			}
+		script_norder = n;
+	}
 
 	for (i = 0; i < doc.nscripts; i++) {
 		struct br_script *script = &doc.scripts[i];
@@ -2334,9 +2450,19 @@ static void run_page_scripts(void)
 	}
 	script_submit_window(&next, ferr, sizeof(ferr));
 
-	for (i = 0; i < doc.nscripts; i++) {
-		struct br_script *script = &doc.scripts[i];
+	for (oi = 0; oi < script_norder; oi++) {
+		struct br_script *script;
 
+		i = script_order[oi];
+		script = &doc.scripts[i];
+		/* Parser-blocking scripts are done: the document is now
+		 * "interactive" for defer/module scripts (DOMContentLoaded
+		 * comes after them). */
+		if (!interactive && (script->module ||
+		    (script->flags & (BR_SCRIPT_DEFER | BR_SCRIPT_ASYNC)))) {
+			interactive = 1;
+			js_browser_set_ready_state("interactive");
+		}
 		/* document.currentScript for classic scripts (null for modules) */
 		js_browser_set_current_script(script->module ? 0 : script->node);
 		if (script_kind[i] == SCRIPT_INLINE) {
@@ -2417,12 +2543,12 @@ static void run_page_scripts(void)
 							sizeof(err)) != 0) {
 						fetch_worker_release(w);
 						script_kind[i] = SCRIPT_ERROR;
-						if (i == next)
+						if (oi == next)
 							next++;
 						continue;
 					}
 					script_slot[i] = w;
-					if (i == next)
+					if (oi == next)
 						next++;
 				}
 				set_status("Loading script...", 0, 0);
@@ -2434,8 +2560,7 @@ static void run_page_scripts(void)
 				/* The body gets its own buffer (scripts are up
 				 * to 2 MB); image_io_buf takes the gzip
 				 * stream. */
-				body = rv == 0 ? (unsigned char *)malloc(
-					BR_SCRIPT_MAX + 1) : 0;
+				body = rv == 0 ? script_scratch() : 0;
 				if (body)
 					rv = fetch_worker_read_body(w, body,
 						BR_SCRIPT_MAX, image_io_buf,
@@ -2459,25 +2584,53 @@ static void run_page_scripts(void)
 						     script_urls[i],
 						     "script is too large");
 				else {
+					/* An exact copy: the script may load
+					 * modules through the same scratch. */
+					unsigned char *src = (unsigned char *)
+						malloc((unsigned int)rv + 1);
+
 					body[rv] = '\0';
 					script_cache_put(script_urls[i], body,
 							 (unsigned int)rv);
-					if (script->module)
-						js_browser_run_module(
-							(const char *)body,
-							script_urls[i]);
-					else
-						js_browser_run(
-							(const char *)body,
-							script_urls[i]);
+					if (src) {
+						memcpy(src, body,
+						       (unsigned int)rv + 1);
+						if (script->module)
+							js_browser_run_module(
+								(const char *)src,
+								script_urls[i]);
+						else
+							js_browser_run(
+								(const char *)src,
+								script_urls[i]);
+						free(src);
+					} else {
+						script_error("Cannot run script",
+							     script_urls[i],
+							     "out of memory");
+					}
 				}
-				free(body);
 			}
 		}
 		if (pending_action)
 			break;
 	}
 	js_browser_set_current_script(0);
+	free(script_urls);
+	script_urls = 0;
+	/* The document lifecycle: DOMContentLoaded after the deferred scripts,
+	 * then "complete" and window load (images keep loading lazily, so
+	 * load does not wait for them). */
+	if (!pending_action && js_browser_active()) {
+		if (!interactive)
+			js_browser_set_ready_state("interactive");
+		js_browser_document_event("DOMContentLoaded");
+	}
+	if (!pending_action && js_browser_active()) {
+		js_browser_set_ready_state("complete");
+		js_browser_window_event("load");
+		js_browser_window_event("pageshow");
+	}
 	/* Keep the state alive for setTimeout/ready callbacks; load_page() and
 	 * load_home() stop it before the next navigation. */
 	if (doc.scripts_truncated && !js_last_error)
@@ -4649,6 +4802,12 @@ static int js_worker_http(const char *method, const char *url,
 
 /* ---- HTTP / file fetch ---- */
 
+static void read_url_free(unsigned char *buf)
+{
+	if (buf != read_url_scratch)
+		free(buf);
+}
+
 static int read_url(const char *url, unsigned int cap, unsigned char **out,
 		    unsigned int *outlen, int *is_local, char *ctype,
 		    unsigned int ctcap, char *final, unsigned int finalcap,
@@ -4681,14 +4840,15 @@ static int read_url(const char *url, unsigned int cap, unsigned char **out,
 			s_copy(pathbuf, url, i + 1);
 			open_url = pathbuf;
 		}
-		buf = (unsigned char *)malloc(cap);
+		buf = read_url_scratch ? read_url_scratch :
+		      (unsigned char *)malloc(cap);
 		if (!buf) {
 			s_copy(err, "out of memory", errcap);
 			return -1;
 		}
 		rv = u_syscall3(SYS_READ_FILE, (int)open_url, (int)buf, (int)cap);
 		if (rv < 0) {
-			free(buf);
+			read_url_free(buf);
 			s_copy(err, "file not found", errcap);
 			return -1;
 		}
@@ -4704,7 +4864,8 @@ static int read_url(const char *url, unsigned int cap, unsigned char **out,
 		return 0;
 	}
 
-	buf = (unsigned char *)malloc(cap);
+	buf = read_url_scratch ? read_url_scratch :
+	      (unsigned char *)malloc(cap);
 	if (!buf) {
 		s_copy(err, "out of memory", errcap);
 		return -1;
@@ -4712,16 +4873,16 @@ static int read_url(const char *url, unsigned int cap, unsigned char **out,
 	rv = fetch_remote(url, cap, post, post_len, buf, cap, image_io_buf,
 			  BR_PAGE_COMP_MAX, &fetch_meta, &tr, err, errcap);
 	if (rv == FETCH_ABORT) {
-		free(buf);
+		read_url_free(buf);
 		return FETCH_ABORT;
 	}
 	if (rv < 0) {
-		free(buf);
+		read_url_free(buf);
 		return -1;
 	}
 	len = (unsigned int)rv;
 	if (len == 0) {
-		free(buf);
+		read_url_free(buf);
 		s_copy(err, "empty response", errcap);
 		return -1;
 	}
@@ -5098,19 +5259,37 @@ static int fetch_script_text(const char *url, unsigned char **out,
 	*outlen = 0;
 	if (url[0] != '/' && script_cache_get(url, out, outlen))
 		return 0;
+	read_url_scratch = script_scratch();
 	rv = read_url(url, BR_SCRIPT_MAX, &buf, &len, &local, ctype,
 		      sizeof(ctype), final, sizeof(final), err, errcap,
 		      &truncated, 0, 0);
+	read_url_scratch = 0;
 	if (rv != 0)
 		return rv;
 	if (truncated || len >= BR_SCRIPT_MAX) {
-		free(buf);
+		if (buf != script_scratch_buf)
+			free(buf);
 		s_copy(err, "script is too large", errcap);
 		return -1;
 	}
 	buf[len] = '\0';
 	if (!local)
 		script_cache_put(url, buf, len);
+	/* Hand back an exact-size copy; the read buffer is the page's
+	 * script scratch (or, without one, a malloc that is freed whole). */
+	{
+		unsigned char *fit = (unsigned char *)malloc(len + 1);
+
+		if (fit) {
+			memcpy(fit, buf, len + 1);
+			if (buf != script_scratch_buf)
+				free(buf);
+			buf = fit;
+		} else if (buf == script_scratch_buf) {
+			s_copy(err, "out of memory", errcap);
+			return -1;
+		}
+	}
 	*out = buf;
 	*outlen = len;
 	return 0;
@@ -5391,8 +5570,18 @@ static int load_stylesheets(void)
 		if (nd->type != BR_NODE_ELEM || nd->tag != BR_TAG_LINK)
 			continue;
 		rel = br_rel(&doc, i);
-		if (!contains_ci(rel, "stylesheet"))
+		if (!contains_ci(rel, "stylesheet") ||
+		    contains_ci(rel, "alternate") ||
+		    br_find_attr(&doc, i, "disabled"))
 			continue;
+		/* media="print", a dark-scheme-only sheet, ...: skip sheets
+		 * whose media list does not match this screen. */
+		{
+			const char *media = br_find_attr(&doc, i, "media");
+
+			if (media && media[0] && !br_media_matches(media))
+				continue;
+		}
 		href = br_href(&doc, i);
 		if (!href[0])
 			continue;
@@ -5537,6 +5726,11 @@ css_failed:
 	}
 	br_set_font_base(page_url);
 	br_parse_inline_css(&doc);
+	if (doc.nrules >= doc.rule_cap || doc.ndecls + BR_DECLS > doc.decl_cap) {
+		u_puts("[css] rule table full (");
+		u_putdec(doc.nrules);
+		u_puts(" rules); later rules dropped\n");
+	}
 	load_font_faces();
 	br_reset_styles(&doc);
 	layout_valid = 0;
@@ -7177,8 +7371,15 @@ static int mp_px(const struct br_style *st, int side, int base)
 	default: raw = st->pl; break;
 	}
 	if (st->mp_unit[side] == 5)
-		return base * raw / 100 + st->mp_calc_px[side];
-	return css_mp_px(st, raw, st->mp_unit[side], base);
+		raw = base * raw / 100 + st->mp_calc_px[side];
+	else
+		raw = css_mp_px(st, raw, st->mp_unit[side], base);
+	/* Padding is never negative (CSS drops such a value; a calc() that
+	 * only turns negative at this width clamps).  LWN's centring calc
+	 * otherwise pushed its whole column off the left edge. */
+	if (side >= 4 && raw < 0)
+		raw = 0;
+	return raw;
 }
 
 static int style_width_px(const struct br_style *st, int base)
@@ -8877,12 +9078,10 @@ static int pseudo_box_w(unsigned int node, const struct br_style *st, int pe,
 			struct br_style *ps, int base);
 static void emit_pseudo_box(struct lay *l, const struct br_style *parent,
 			    const struct br_style *ps, unsigned short link);
-static void layout_grid_children(struct lay *l, unsigned int parent,
-				 const struct br_style *pst, int depth,
-				 unsigned short link);
-static void layout_grid_auto(struct lay *l, unsigned int parent,
-			     const struct br_style *pst, int depth,
-			     unsigned short link);
+static void layout_grid(struct lay *l, unsigned int parent,
+			const struct br_style *pst, int depth,
+			unsigned short link);
+static int node_is_ancestor(unsigned int anc, unsigned int n);
 static int flex_item_width(struct lay *l, unsigned int n,
 			   const struct br_style *cs, int avail);
 static unsigned int layout_inline_blocks(struct lay *l, unsigned int first,
@@ -9973,13 +10172,6 @@ struct anim {
 	unsigned int seq;       /* render_seq of the last paint that saw it */
 };
 
-struct paint_state {
-	short tx, ty;
-	unsigned char op;
-	unsigned char seen;     /* bit per ANIM_* prop */
-};
-
-static struct paint_state pstate[BR_MAX_NODES];
 static struct anim anims[ANIM_MAX];
 static int nanims;
 static int render_pass;
@@ -10131,7 +10323,8 @@ static unsigned int alpha_snap_px;
 
 static void anim_reset(void)
 {
-	memset(pstate, 0, sizeof(pstate));
+	if (pstate)
+		memset(pstate, 0, BR_MAX_NODES * sizeof(*pstate));
 	nanims = 0;
 	nanim_ended = 0;
 	alpha_snap = 0;         /* lived in the page heap that is being reset */
@@ -10615,6 +10808,13 @@ static void layout_block(struct lay *l, unsigned int node,
 	l->line_left = l->left;
 	l->line_right = l->right;
 	l->y = top + bt + pt;
+	/* A fresh content box starts an empty line: a stale line_x from the
+	 * parent made flush_line() see a phantom line and add its height
+	 * (2 px between adjacent blocks unless whitespace text reset it). */
+	if (!l->nruns) {
+		l->line_x = l->run_x = l->left;
+		l->line_y = l->y;
+	}
 
 	if (doc.nodes[node].tag == BR_TAG_HR) {
 		if (l->draw)
@@ -10704,11 +10904,8 @@ static void layout_block(struct lay *l, unsigned int node,
 		else if (doc.nodes[node].tag == BR_TAG_TABLE &&
 			 table_has_rowspan(node))
 			layout_table(l, node, st, depth + 1, link);
-		else if (st->grid_auto)
-			layout_grid_auto(l, node, st, depth + 1, link);
-		else if (st->display == BR_DISPLAY_GRID && st->grid_ncols >= 2 &&
-			 st->grid_gap > 0)
-			layout_grid_children(l, node, st, depth + 1, link);
+		else if (st->display == BR_DISPLAY_GRID)
+			layout_grid(l, node, st, depth + 1, link);
 		else if (st->display == BR_DISPLAY_FLEX && !st->flex_col &&
 			 flex_wants_row(node, st))
 			layout_flex_children(l, node, st, depth + 1, link);
@@ -10721,7 +10918,10 @@ static void layout_block(struct lay *l, unsigned int node,
 	flush_line(l);
 	if (clip_pushed)
 		ngui_pop_clip(l->ui);
-	if (l->float_active) {
+	/* Floats stay inside the block whose children they are; the blocks
+	 * that flowed beside them leave them active for their siblings. */
+	if (l->float_active && (l->float_owner == node ||
+				!node_is_ancestor(l->float_owner, node))) {
 		if (l->y < l->float_bottom)
 			l->y = l->float_bottom;
 		l->float_active = 0;
@@ -11054,6 +11254,39 @@ static int intrinsic_width(struct ngui *ui, unsigned int node,
 	return line_w > max_w ? line_w : max_w;
 }
 
+/* A block that starts its own formatting context: it is placed below an
+ * active float instead of flowing beside it. */
+static int float_bfc(unsigned int n, const struct br_style *cs)
+{
+	unsigned char t = doc.nodes[n].tag;
+
+	/* Boxes are painted in document order, so a block with its own
+	 * background or border would cover the float (a browser paints
+	 * floats above in-flow backgrounds): such a block starts below. */
+	if (cs->has_bg || cs->bg_image || cs->border_w[0] || cs->border_w[1] ||
+	    cs->border_w[2] || cs->border_w[3])
+		return 1;
+	return cs->display == BR_DISPLAY_FLEX || cs->display == BR_DISPLAY_GRID ||
+	       cs->overflow_hidden || t == BR_TAG_TABLE || t == BR_TAG_IMG ||
+	       t == BR_TAG_VIDEO || t == BR_TAG_IFRAME || t == BR_TAG_HR ||
+	       t == BR_TAG_PRE || t == BR_TAG_FORM;
+}
+
+/* 1 when `anc` is a proper ancestor of `n`. */
+static int node_is_ancestor(unsigned int anc, unsigned int n)
+{
+	int guard = 0;
+
+	if (!anc || anc >= doc.nnode || n >= doc.nnode)
+		return 0;
+	while (n && guard++ < 256) {
+		n = doc.nodes[n].parent;
+		if (n == anc)
+			return 1;
+	}
+	return 0;
+}
+
 /* Lay consecutive floated block children side by side.  Bootstrap's grid is
  * the main user: .row > .col-md-* with float:left and a percentage width.
  * Each column is laid out with its own left/right edge and the row advances
@@ -11214,6 +11447,15 @@ static unsigned int layout_float_group(struct lay *l, unsigned int first,
 			inline_next = cs.display != BR_DISPLAY_BLOCK &&
 				      cs.display != BR_DISPLAY_NONE &&
 				      !br_tag_is_block(nd->tag);
+			/* A normal block after the float flows beside it too
+			 * (its line boxes are shortened, like a Wikipedia
+			 * paragraph next to the infobox), unless it starts a
+			 * formatting context of its own or no usable width is
+			 * left next to the floats. */
+			if (!inline_next && cs.display == BR_DISPLAY_BLOCK &&
+			    !float_bfc(n, &cs) && !cs.clear &&
+			    fl_right - fl_left >= 120)
+				inline_next = 1;
 		}
 		if (inline_next) {
 			if (l->float_active) {
@@ -11228,6 +11470,7 @@ static unsigned int layout_float_group(struct lay *l, unsigned int first,
 			l->float_left = fl_left;
 			l->float_right = fl_right;
 			l->float_bottom = fl_bottom;
+			l->float_owner = doc.nodes[first].parent;
 			l->y = row_top;
 		} else {
 			l->float_active = 0;
@@ -11867,7 +12110,7 @@ static void layout_flex_column(struct lay *l, unsigned int parent,
 	unsigned int c;
 	int box_left = l->left, box_right = l->right;
 	int avail = box_right - box_left;
-	int gap = pst->grid_gap, y0 = l->y;
+	int gap = pst->g_rgap, y0 = l->y;
 	int n = 0, k = 0, total = 0, lead = 0, extra = 0;
 	unsigned char row_align = l->align;
 
@@ -11982,153 +12225,530 @@ static void layout_flex_column(struct lay *l, unsigned int parent,
 	emit_pseudo(l, parent, pst, 2, link);
 }
 
-/* Two-column CSS grid: track sizes from grid-template-columns (px, %, fr)
- * plus the grid-area hints used by site shells (site notice/footer full
- * width, column-start left, page-content right).  Anything more elaborate
- * falls back to normal block flow. */
-static int grid_track_width(unsigned char kind, unsigned short val,
-			    int avail, int other)
+/* ---- CSS grid ----
+ *
+ * The general grid: grid-template-columns/rows track lists (px, %, em/rem,
+ * vw, fr, auto, min/max-content, minmax(), fit-content(), repeat(N, ...) and
+ * repeat(auto-fill|auto-fit, ...)), grid-template-areas, and item placement
+ * by line numbers (negative from the end), spans, area names or the
+ * row-major auto-placement cursor.  Columns are sized from the tracks
+ * (auto ones from their items' max-content width, then stretched or shrunk
+ * to the container); rows are laid out in order, each as tall as its
+ * tallest item, and a spanning item grows its last row.  In the measure
+ * pass every stretchable item records its area height (flex_stretch_h), so
+ * the draw pass fills backgrounds to the row like a browser. */
+#define GRID_MAXC  24
+#define GRID_MAXR  96
+#define GRID_ITEMS 256
+
+struct gtrack {
+	unsigned char kind;     /* 0 fixed, 1 fr, 2 auto */
+	int base;               /* px (fixed, or the minimum of minmax) */
+	int fr;                 /* fr * 100 */
+	int maxpx;              /* minmax(a, <px>) ceiling, 0 none */
+};
+
+/* Named grid lines from [name ...] in a track list. */
+#define GRID_LNAMES 48
+struct glines {
+	int n;
+	char name[GRID_LNAMES][32];
+	int line[GRID_LNAMES];
+};
+
+struct gitem {
+	unsigned int node;
+	int r0, r1, c0, c1;     /* lines, 0-based, end exclusive; -1 auto */
+	int h;
+	struct br_style cs;
+};
+
+static const char *g_skip_ws(const char *s)
 {
-	if (kind == 2)
-		return avail * (int)val / 100;
-	if (kind == 1)
-		return val;
-	return other;
+	while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r')
+		s++;
+	return s;
 }
 
-static void layout_grid_children(struct lay *l, unsigned int parent,
-				 const struct br_style *pst, int depth,
-				 unsigned short link)
+/* One length/size token.  Returns its kind (0 px, 1 fr, 2 auto) and sets
+ * *v (px, or fr * 100); -1 when the token is not a size. */
+static int g_size(const char **pp, int avail, int fpx, int *v)
 {
-	unsigned int n;
-	int row_left = l->left, row_right = l->right;
-	int avail = row_right - row_left;
-	int gap = pst->grid_gap;
-	int track_total = avail - gap;
-	int col0, col1, x0, x1;
-	int row_y, row_bottom, have_left = 0, have_right = 0;
-	unsigned int c;
+	const char *s = g_skip_ws(*pp);
+	int whole = 0, frac = 0, scale = 1, any = 0, neg = 0, r;
 
-	if (avail < 32 || depth > 48)
-		return;
-	if (track_total < 16)
-		track_total = 16;
-
-	col0 = grid_track_width((unsigned char)(pst->width_kind),
-				pst->width, track_total, 0);
-	col1 = grid_track_width((unsigned char)(pst->max_width_kind),
-				pst->max_width, track_total, 0);
-	if (pst->width_kind == 3 && pst->max_width_kind == 3) {
-		int w0 = pst->width ? pst->width : 1;
-		int w1 = pst->max_width ? pst->max_width : 1;
-
-		col0 = track_total * w0 / (w0 + w1);
-		col1 = track_total - col0;
-	} else if (pst->width_kind == 3) {
-		col0 = track_total - col1;
-		if (col0 < 24)
-			col0 = 24;
-	} else if (pst->max_width_kind == 3) {
-		col1 = track_total - col0;
-		if (col1 < 24)
-			col1 = 24;
+	*v = 0;
+	if (!strncmp(s, "auto", 4) || !strncmp(s, "min-content", 11) ||
+	    !strncmp(s, "max-content", 11)) {
+		while (*s && *s != ' ' && *s != ',' && *s != ')')
+			s++;
+		*pp = s;
+		return 2;
 	}
-	if (col0 < 24)
-		col0 = 24;
-	if (col1 < 24)
-		col1 = 24;
-	if (col0 + col1 > track_total) {
-		col1 = track_total - col0;
-		if (col1 < 24)
-			col1 = 24;
+	if (*s == '-') {
+		neg = 1;
+		s++;
 	}
-	x0 = row_left;
-	x1 = row_left + col0 + gap;
-
-	/* Direct text makes a grid ambiguous; use block flow instead. */
-	for (c = doc.nodes[parent].first; c; c = doc.nodes[c].next) {
-		struct br_node *nd = &doc.nodes[c];
-
-		if (nd->type == BR_NODE_TEXT && !text_node_blank(nd)) {
-			layout_children(l, parent, pst, depth, link);
-			return;
+	while (*s >= '0' && *s <= '9') {
+		whole = whole * 10 + (*s++ - '0');
+		any = 1;
+	}
+	if (*s == '.') {
+		s++;
+		while (*s >= '0' && *s <= '9') {
+			if (scale < 1000) {
+				frac = frac * 10 + (*s - '0');
+				scale *= 10;
+			}
+			s++;
+			any = 1;
 		}
 	}
+	if (!any)
+		return -1;
+	if (!strncmp(s, "fr", 2)) {
+		*v = whole * 100 + frac * 100 / scale;
+		*pp = s + 2;
+		return 1;
+	}
+	if (*s == '%') {
+		r = (whole * 100 + frac * 100 / scale) * avail / 10000;
+		s++;
+	} else if (!strncmp(s, "rem", 3)) {
+		r = whole * 16 + frac * 16 / scale;
+		s += 3;
+	} else if (!strncmp(s, "em", 2)) {
+		r = whole * fpx + frac * fpx / scale;
+		s += 2;
+	} else if (!strncmp(s, "vw", 2)) {
+		r = (whole * 100 + frac * 100 / scale) * page_rect.w / 10000;
+		s += 2;
+	} else if (!strncmp(s, "ch", 2)) {
+		r = (whole * fpx + frac * fpx / scale) / 2;
+		s += 2;
+	} else {
+		r = whole;
+		if (!strncmp(s, "px", 2))
+			s += 2;
+	}
+	*v = neg ? -r : r;
+	*pp = s;
+	return 0;
+}
 
-	row_y = row_bottom = l->y;
-	n = doc.nodes[parent].first;
-	while (n) {
-		struct br_node *nd = &doc.nodes[n];
-		struct br_style cs;
-		unsigned short lk = link;
-		int slot, x, w;
+/* The closing ')' of a function whose '(' was just consumed. */
+static const char *g_close(const char *s)
+{
+	int depth = 1;
 
-		if (nd->type == BR_NODE_TEXT) {
-			n = nd->next;
+	while (*s && depth) {
+		if (*s == '(')
+			depth++;
+		else if (*s == ')')
+			depth--;
+		if (depth)
+			s++;
+	}
+	return s;
+}
+
+/* Parse a track list into t[]; repeat(auto-fill/auto-fit) expands to as
+ * many tracks as fit (auto-fit: no more than there are items). */
+static int g_tracks(const char *s, int avail, int gap, int fpx, int nitems,
+		    struct gtrack *t, int max, struct glines *ln)
+{
+	int n = 0, guard = 0;
+
+	while (*s && n < max && guard++ < 256) {
+		s = g_skip_ws(s);
+		if (!*s)
+			break;
+		if (*s == '[') {            /* line names, before track n */
+			s++;
+			for (;;) {
+				char nm[32];
+				int k = 0;
+
+				s = g_skip_ws(s);
+				if (!*s || *s == ']')
+					break;
+				while (*s && *s != ']' && *s != ' ' &&
+				       *s != '\t' && *s != '\n') {
+					if (k < 31)
+						nm[k++] = *s;
+					s++;
+				}
+				nm[k] = '\0';
+				if (ln && ln->n < GRID_LNAMES && k) {
+					memcpy(ln->name[ln->n], nm, (size_t)k + 1);
+					ln->line[ln->n++] = n;
+				}
+			}
+			if (*s)
+				s++;
 			continue;
 		}
-		br_style_for(&doc, n, pst, &cs);
-		if (cs.display == BR_DISPLAY_NONE) {
-			n = nd->next;
+		if (!strncmp(s, "repeat(", 7)) {
+			const char *a = g_skip_ws(s + 7), *end = g_close(s + 7);
+			struct gtrack rt[GRID_MAXC];
+			char body[256];
+			int cnt = 0, auto_fit = 0, auto_fill = 0, nr, k, len;
+
+			if (!strncmp(a, "auto-fit", 8)) {
+				auto_fit = 1;
+				a += 8;
+			} else if (!strncmp(a, "auto-fill", 9)) {
+				auto_fill = 1;
+				a += 9;
+			} else {
+				while (*a >= '0' && *a <= '9')
+					cnt = cnt * 10 + (*a++ - '0');
+			}
+			a = g_skip_ws(a);
+			if (*a == ',')
+				a++;
+			len = (int)(end - a);
+			if (len < 0)
+				len = 0;
+			if (len >= (int)sizeof(body))
+				len = sizeof(body) - 1;
+			memcpy(body, a, (size_t)len);
+			body[len] = '\0';
+			nr = g_tracks(body, avail, gap, fpx, nitems, rt,
+				      GRID_MAXC, 0);
+			if (nr <= 0) {
+				s = *end ? end + 1 : end;
+				continue;
+			}
+			if (auto_fit || auto_fill) {
+				int sum = 0;
+
+				for (k = 0; k < nr; k++)
+					sum += (rt[k].base > 0 ? rt[k].base :
+						(rt[k].maxpx ? rt[k].maxpx : 80)) +
+					       gap;
+				cnt = sum > 0 ? (avail + gap) / sum : 1;
+				if (cnt < 1)
+					cnt = 1;
+				if (auto_fit && nitems > 0 &&
+				    cnt * nr > nitems)
+					cnt = (nitems + nr - 1) / nr;
+			}
+			if (cnt > GRID_MAXC)
+				cnt = GRID_MAXC;
+			for (; cnt > 0 && n < max; cnt--)
+				for (k = 0; k < nr && n < max; k++)
+					t[n++] = rt[k];
+			s = *end ? end + 1 : end;
 			continue;
 		}
-		if (nd->tag == BR_TAG_A && nd->href_off)
-			lk = (unsigned short)n;
-		slot = cs.grid_slot;
-		if (!slot) {
-			if (!have_left)
-				slot = 2;
-			else if (!have_right)
-				slot = 3;
-			else
-				slot = 2;
+		if (!strncmp(s, "minmax(", 7)) {
+			const char *a = s + 7, *end = g_close(s + 7);
+			int v1, v2, k1, k2;
+
+			k1 = g_size(&a, avail, fpx, &v1);
+			a = g_skip_ws(a);
+			if (*a == ',')
+				a++;
+			k2 = g_size(&a, avail, fpx, &v2);
+			t[n].kind = k2 == 1 ? 1 : (k2 == 0 ? 0 : 2);
+			t[n].base = k1 == 0 ? v1 : 0;
+			t[n].fr = k2 == 1 ? v2 : 0;
+			t[n].maxpx = k2 == 0 ? v2 : 0;
+			if (k2 == 0 && k1 == 0) {
+				/* minmax(px, px): grows from base to max */
+				t[n].kind = 2;
+			}
+			n++;
+			s = *end ? end + 1 : end;
+			continue;
 		}
-		if (slot == 1) {
-			if (have_left || have_right) {
-				row_y = row_bottom;
-				have_left = have_right = 0;
-			}
-			x = row_left;
-			w = avail;
-		} else if (slot == 2) {
-			if (have_left) {
-				row_y = row_bottom;
-				have_left = have_right = 0;
-			}
-			x = x0;
-			w = col0;
-			have_left = 1;
-		} else {
-			if (have_right) {
-				row_y = row_bottom;
-				have_left = have_right = 0;
-			}
-			x = x1;
-			w = col1;
-			have_right = 1;
+		if (!strncmp(s, "fit-content(", 12)) {
+			const char *a = s + 12, *end = g_close(s + 12);
+			int v;
+
+			t[n].kind = 2;
+			t[n].base = 0;
+			t[n].fr = 0;
+			t[n].maxpx = g_size(&a, avail, fpx, &v) == 0 ? v : 0;
+			n++;
+			s = *end ? end + 1 : end;
+			continue;
 		}
-		cs.width_kind = 0;
-		cs.max_width_kind = 0;
-		l->left = x;
-		l->right = x + w;
-		if (l->right < l->left + 8)
-			l->right = l->left + 8;
-		l->y = row_y;
-		l->line_left = l->line_x = l->left;
-		l->run_x = l->left;
-		l->line_y = l->y;
-		l->line_h = 0;
-		l->nruns = 0;
-		l->space_pending = 0;
-		l->align = cs.align;
-		layout_block(l, n, &cs, depth + 1, lk);
-		if (l->y > row_bottom)
-			row_bottom = l->y;
-		n = nd->next;
+		{
+			int v, k = g_size(&s, avail, fpx, &v);
+
+			if (k < 0) {
+				/* unknown token (calc(), a name): skip it */
+				while (*s && *s != ' ')
+					s++;
+				continue;
+			}
+			t[n].kind = (unsigned char)k;
+			t[n].base = k == 0 ? v : 0;
+			t[n].fr = k == 1 ? v : 0;
+			t[n].maxpx = 0;
+			n++;
+		}
 	}
-	l->left = row_left;
-	l->right = row_right;
-	l->y = row_bottom;
+	return n;
+}
+
+/* grid-template-areas: names[r][c] (one byte id per distinct name, 0 for
+ * '.'); name text in pool.  Returns rows, sets *ncols. */
+static int g_areas(const char *s, unsigned char names[][GRID_MAXC],
+		   int *ncols, char pool[][32], int *npool)
+{
+	int rows = 0;
+
+	*ncols = 0;
+	*npool = 0;
+	while (*s && rows < GRID_MAXR) {
+		int c = 0;
+
+		while (*s && *s != '"' && *s != '\'')
+			s++;
+		if (!*s)
+			break;
+		s++;
+		while (*s && *s != '"' && *s != '\'') {
+			char nm[32];
+			int k = 0, id = 0, p;
+
+			s = g_skip_ws(s);
+			if (!*s || *s == '"' || *s == '\'')
+				break;
+			while (*s && *s != ' ' && *s != '\t' && *s != '"' &&
+			       *s != '\'') {
+				if (k < 31)
+					nm[k++] = *s;
+				s++;
+			}
+			nm[k] = '\0';
+			if (c >= GRID_MAXC)
+				continue;
+			if (nm[0] != '.') {
+				for (p = 0; p < *npool; p++)
+					if (!strcmp(pool[p], nm))
+						break;
+				if (p == *npool && *npool < 63) {
+					memcpy(pool[p], nm, (size_t)k + 1);
+					(*npool)++;
+				}
+				id = p < 63 ? p + 1 : 0;
+			}
+			names[rows][c++] = (unsigned char)id;
+		}
+		if (*s)
+			s++;
+		if (c > *ncols)
+			*ncols = c;
+		for (; c < GRID_MAXC; c++)
+			names[rows][c] = 0;
+		rows++;
+	}
+	return rows;
+}
+
+/* Bounding box of area `id` (1-based); 0 when absent. */
+static int g_area_box(unsigned char names[][GRID_MAXC], int rows, int cols,
+		      int id, int *r0, int *r1, int *c0, int *c1)
+{
+	int r, c, found = 0;
+
+	for (r = 0; r < rows; r++)
+		for (c = 0; c < cols; c++)
+			if (names[r][c] == id) {
+				if (!found) {
+					*r0 = r;
+					*r1 = r + 1;
+					*c0 = c;
+					*c1 = c + 1;
+					found = 1;
+				} else {
+					if (r < *r0) *r0 = r;
+					if (r + 1 > *r1) *r1 = r + 1;
+					if (c < *c0) *c0 = c;
+					if (c + 1 > *c1) *c1 = c + 1;
+				}
+			}
+	return found;
+}
+
+/* One placement half: "<line>", "span N", "<area name>" or "auto".
+ * Line numbers become 0-based; a negative line counts from the end
+ * (nlines = explicit tracks + 1).  *span gets a span, else 0. */
+static int g_named_line(const struct glines *ln, const char *tok,
+			const char *suffix)
+{
+	char full[48];
+	int i;
+
+	if (!ln)
+		return -1;
+	snprintf(full, sizeof(full), "%s%s", tok, suffix);
+	for (i = 0; i < ln->n; i++)
+		if (!strcmp(ln->name[i], full))
+			return ln->line[i];
+	return -1;
+}
+
+static const struct glines *g_cur_lines;    /* this axis' named lines */
+static struct glines clines, rlines;
+
+static int g_line(const char *s, int len, int nlines, int *span,
+		  char pool[][32], int npool, unsigned char names[][GRID_MAXC],
+		  int arows, int acols, int is_col, int is_end)
+{
+	char tok[40];
+	int k = 0, v = 0, neg = 0;
+
+	*span = 0;
+	while (len > 0 && (*s == ' ' || *s == '\t')) {
+		s++;
+		len--;
+	}
+	while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t'))
+		len--;
+	if (len <= 0 || (len == 4 && !strncmp(s, "auto", 4)))
+		return -1;
+	if (len > 5 && !strncmp(s, "span ", 5)) {
+		s += 5;
+		len -= 5;
+		while (len > 0 && *s == ' ') {
+			s++;
+			len--;
+		}
+		while (len > 0 && *s >= '0' && *s <= '9') {
+			v = v * 10 + (*s++ - '0');
+			len--;
+		}
+		*span = v > 0 ? v : 1;
+		return -1;
+	}
+	if (*s == '-' && len > 1 && s[1] >= '0' && s[1] <= '9') {
+		neg = 1;
+		s++;
+		len--;
+	}
+	if (*s >= '0' && *s <= '9') {
+		while (len > 0 && *s >= '0' && *s <= '9') {
+			v = v * 10 + (*s++ - '0');
+			len--;
+		}
+		if (v == 0)
+			return -1;
+		if (neg)
+			return nlines - v >= 0 ? nlines - v : 0;
+		return v - 1;
+	}
+	/* an area name: its start (or end) line on this axis */
+	while (len > 0 && k < 39) {
+		tok[k++] = *s++;
+		len--;
+	}
+	tok[k] = '\0';
+	{
+		int p, r0, r1, c0, c1;
+
+		for (p = 0; p < npool; p++)
+			if (!strcmp(pool[p], tok) &&
+			    g_area_box(names, arows, acols, p + 1, &r0, &r1,
+				       &c0, &c1))
+				return is_col ? (is_end ? c1 : c0) :
+						(is_end ? r1 : r0);
+	}
+	/* a named line, or the implicit area of <name>-start/<name>-end */
+	{
+		int v2 = g_named_line(g_cur_lines, tok, "");
+
+		if (v2 < 0)
+			v2 = g_named_line(g_cur_lines, tok,
+					  is_end ? "-end" : "-start");
+		return v2;
+	}
+}
+
+/* "a / b" placement on one axis: sets a0/a1 (or -1) and the span. */
+static void g_axis(const char *s, int nlines, int *a0, int *a1, int *span,
+		   char pool[][32], int npool, unsigned char names[][GRID_MAXC],
+		   int arows, int acols, int is_col)
+{
+	const char *slash = strchr(s, '/');
+	int sp0 = 0, sp1 = 0, len0 = slash ? (int)(slash - s) : (int)strlen(s);
+
+	g_cur_lines = is_col ? &clines : &rlines;
+
+	*a0 = g_line(s, len0, nlines, &sp0, pool, npool, names, arows, acols,
+		     is_col, 0);
+	*a1 = slash ? g_line(slash + 1, (int)strlen(slash + 1), nlines, &sp1,
+			     pool, npool, names, arows, acols, is_col, 1) : -1;
+	if (!slash && *a0 >= 0) {
+		/* a bare area name covers the area on this axis */
+		int p, r0, r1, c0, c1;
+		char tok[40];
+		int k = 0;
+		const char *q = g_skip_ws(s);
+
+		while (*q && *q != ' ' && k < 39)
+			tok[k++] = *q++;
+		tok[k] = '\0';
+		for (p = 0; p < npool; p++)
+			if (!strcmp(pool[p], tok) &&
+			    g_area_box(names, arows, acols, p + 1, &r0, &r1,
+				       &c0, &c1)) {
+				*a1 = is_col ? c1 : r1;
+				break;
+			}
+		if (p == npool) {
+			int e = g_named_line(g_cur_lines, tok, "-end");
+
+			if (e > *a0)
+				*a1 = e;
+		}
+	}
+	*span = sp0 ? sp0 : sp1;
+	if (*a0 >= 0 && *a1 >= 0 && *a1 < *a0) {
+		int t = *a0;
+
+		*a0 = *a1;
+		*a1 = t;
+	}
+	if (*a0 >= 0 && *a1 >= 0 && *a1 == *a0)
+		*a1 = *a0 + 1;
+	if (*a0 < 0 && *a1 >= 0) {
+		*a0 = *a1 - (*span ? *span : 1);
+		if (*a0 < 0)
+			*a0 = 0;
+	}
+	if (*a0 >= 0 && *a1 < 0)
+		*a1 = *a0 + (*span ? *span : 1);
+}
+
+static int g_free(unsigned char occ[][GRID_MAXC], int r0, int r1, int c0,
+		  int c1)
+{
+	int r, c;
+
+	for (r = r0; r < r1; r++)
+		for (c = c0; c < c1; c++)
+			if (occ[r][c])
+				return 0;
+	return 1;
+}
+
+static void g_mark(unsigned char occ[][GRID_MAXC], int r0, int r1, int c0,
+		   int c1)
+{
+	int r, c;
+
+	for (r = r0; r < r1; r++)
+		for (c = c0; c < c1; c++)
+			occ[r][c] = 1;
+}
+
+static void lay_reset_line(struct lay *l)
+{
 	l->line_left = l->line_x = l->left;
 	l->run_x = l->left;
 	l->line_y = l->y;
@@ -12137,109 +12757,455 @@ static void layout_grid_children(struct lay *l, unsigned int parent,
 	l->space_pending = 0;
 }
 
-/* repeat(auto-fit, minmax(<min>, 1fr)): pick as many equal columns as fit,
- * capped at four.  Used by the project docs' card grids.  A fixed
- * repeat(N, 1fr) (Tailwind grid-cols-N) uses exactly N columns. */
-static void layout_grid_auto(struct lay *l, unsigned int parent,
-			     const struct br_style *pst, int depth,
-			     unsigned short link)
+static void layout_grid(struct lay *l, unsigned int parent,
+			const struct br_style *pst, int depth,
+			unsigned short link)
 {
-	unsigned int n, c;
-	int row_left = l->left, row_right = l->right;
-	int avail = row_right - row_left;
-	int gap = pst->grid_gap;
-	int minw = pst->width_kind == 1 ? pst->width : 200;
-	int ncols, colw, x, y = l->y, start_y = l->y, row_h = 0, col = 0;
+	static struct gitem items[GRID_ITEMS];
+	static unsigned char names[GRID_MAXR][GRID_MAXC];
+	static unsigned char occ[GRID_MAXR][GRID_MAXC];
+	static char pool[63][32];
+	struct gtrack cols[GRID_MAXC], rows[GRID_MAXR];
+	int colw[GRID_MAXC], colx[GRID_MAXC + 1];
+	int rowh[GRID_MAXR], rowy[GRID_MAXR + 1];
+	int box_left = l->left, box_right = l->right;
+	int avail = box_right - box_left;
+	int cgap = pst->grid_gap, rgap = pst->g_rgap;
+	int fpx = pst->font_px ? pst->font_px : 16;
+	int nitems = 0, ncols, nrows_t, arows = 0, acols = 0, npool = 0;
+	int nrows = 0, i, r, c, y0 = l->y;
+	int cur_r = 0, cur_c = 0;
+	unsigned int n;
+	int saved_base;
 
-	if (avail < 32 || depth > 48) {
+	if (depth > 48 || avail < 16) {
 		layout_children(l, parent, pst, depth, link);
 		return;
 	}
-	for (c = doc.nodes[parent].first; c; c = doc.nodes[c].next) {
-		struct br_node *nd = &doc.nodes[c];
-
-		if (nd->type == BR_NODE_TEXT && !text_node_blank(nd)) {
+	/* Text directly in the grid would be an anonymous item: use flow. */
+	for (n = doc.nodes[parent].first; n; n = doc.nodes[n].next)
+		if (doc.nodes[n].type == BR_NODE_TEXT &&
+		    !text_node_blank(&doc.nodes[n])) {
 			layout_children(l, parent, pst, depth, link);
 			return;
 		}
-	}
-	if (minw < 80)
-		minw = 80;
-	ncols = (avail + gap) / (minw + gap);
-	if (ncols < 1)
-		ncols = 1;
-	if (ncols > 4)
-		ncols = 4;
-	if (pst->grid_auto > BR_GRID_FIXED) {
-		/* grid-template-columns: repeat(N, 1fr) */
-		ncols = pst->grid_auto - BR_GRID_FIXED;
-		while (ncols > 1 && (avail - gap * (ncols - 1)) / ncols < 48)
-			ncols--;
-	}
-	colw = (avail - gap * (ncols - 1)) / ncols;
-	if (colw < 24)
-		colw = 24;
-	x = row_left;
-	n = doc.nodes[parent].first;
-	while (n) {
-		struct br_node *nd = &doc.nodes[n];
-		struct br_style cs;
+	/* Collect the in-flow items. */
+	for (n = doc.nodes[parent].first; n && nitems < GRID_ITEMS;
+	     n = doc.nodes[n].next) {
+		struct gitem *it = &items[nitems];
 		unsigned short lk = link;
-		int h;
 
-		if (nd->type == BR_NODE_TEXT) {
-			n = nd->next;
+		if (doc.nodes[n].type != BR_NODE_ELEM)
 			continue;
-		}
-		br_style_for(&doc, n, pst, &cs);
-		if (cs.display == BR_DISPLAY_NONE) {
-			n = nd->next;
+		br_style_for(&doc, n, pst, &it->cs);
+		if (it->cs.display == BR_DISPLAY_NONE)
 			continue;
-		}
-		if (nd->tag == BR_TAG_A && nd->href_off)
+		if (doc.nodes[n].tag == BR_TAG_A && doc.nodes[n].href_off)
 			lk = (unsigned short)n;
-		cs.width_kind = 0;
-		cs.max_width_kind = 0;
-		l->left = x;
-		l->right = x + colw;
-		if (l->right < l->left + 8)
-			l->right = l->left + 8;
-		l->y = y;
-		l->line_left = l->line_x = l->left;
-		l->run_x = l->left;
-		l->line_y = l->y;
-		l->line_h = 0;
-		l->nruns = 0;
-		l->space_pending = 0;
-		l->align = cs.align;
-		layout_block(l, n, &cs, depth + 1, lk);
-		h = l->y - y;
-		if (h > row_h)
-			row_h = h;
-		col++;
-		n = nd->next;
-		if (col == ncols) {
-			y += row_h + gap;
-			x = row_left;
-			row_h = 0;
-			col = 0;
-		} else {
-			x += colw + gap;
+		l->y = y0;
+		lay_reset_line(l);
+		if (layout_out_of_flow(l, n, &it->cs, depth, lk))
+			continue;
+		it->node = n;
+		nitems++;
+	}
+	l->y = y0;
+	lay_reset_line(l);
+	if (!nitems)
+		return;
+
+	if (pst->g_areas)
+		arows = g_areas(br_rawv(&doc, pst->g_areas), names, &acols,
+				pool, &npool);
+	clines.n = rlines.n = 0;
+	ncols = pst->g_cols ? g_tracks(br_rawv(&doc, pst->g_cols), avail, cgap,
+				       fpx, nitems, cols, GRID_MAXC, &clines) :
+			      0;
+	for (; ncols < acols; ncols++) {
+		cols[ncols].kind = 1;   /* area columns without tracks */
+		cols[ncols].base = 0;
+		cols[ncols].fr = 100;
+		cols[ncols].maxpx = 0;
+	}
+	nrows_t = pst->g_rows ? g_tracks(br_rawv(&doc, pst->g_rows), avail,
+					 rgap, fpx, 0, rows, GRID_MAXR,
+					 &rlines) : 0;
+	if (ncols < 1) {
+		ncols = 1;
+		cols[0].kind = 1;
+		cols[0].base = 0;
+		cols[0].fr = 100;
+		cols[0].maxpx = 0;
+	}
+
+	/* Placement. */
+	memset(occ, 0, sizeof(occ));
+	for (i = 0; i < nitems; i++) {
+		struct gitem *it = &items[i];
+		const char *ga = br_rawv(&doc, it->cs.g_area);
+		int span_c = 0, span_r = 0;
+
+		it->r0 = it->r1 = it->c0 = it->c1 = -1;
+		if (ga[0]) {
+			/* grid-area: <name> | r0 / c0 / r1 / c1 */
+			if (!strchr(ga, '/')) {
+				g_axis(ga, ncols + 1, &it->c0, &it->c1, &span_c,
+				       pool, npool, names, arows, acols, 1);
+				g_axis(ga, (arows > nrows_t ? arows : nrows_t) + 1,
+				       &it->r0, &it->r1, &span_r, pool, npool,
+				       names, arows, acols, 0);
+			} else {
+				char part[4][40];
+				int np = 0, k = 0;
+				const char *q = ga;
+
+				memset(part, 0, sizeof(part));
+				for (; *q && np < 4; q++) {
+					if (*q == '/') {
+						np++;
+						k = 0;
+						continue;
+					}
+					if (k < 39)
+						part[np][k++] = *q;
+				}
+				{
+					char rs[84], cs2[84];
+
+					snprintf(rs, sizeof(rs), "%s/%s",
+						 part[0], part[2]);
+					snprintf(cs2, sizeof(cs2), "%s/%s",
+						 part[1], part[3][0] ?
+						 part[3] : " auto");
+					g_axis(rs, nrows_t + 1, &it->r0, &it->r1,
+					       &span_r, pool, npool, names,
+					       arows, acols, 0);
+					g_axis(cs2, ncols + 1, &it->c0, &it->c1,
+					       &span_c, pool, npool, names,
+					       arows, acols, 1);
+				}
+			}
+		}
+		if (it->c0 < 0 && it->cs.g_col)
+			g_axis(br_rawv(&doc, it->cs.g_col), ncols + 1, &it->c0,
+			       &it->c1, &span_c, pool, npool, names, arows,
+			       acols, 1);
+		if (it->r0 < 0 && it->cs.g_row)
+			g_axis(br_rawv(&doc, it->cs.g_row),
+			       (arows > nrows_t ? arows : nrows_t) + 1,
+			       &it->r0, &it->r1, &span_r, pool, npool, names,
+			       arows, acols, 0);
+		/* Implicit columns for lines past the template. */
+		if (it->c1 > ncols) {
+			while (ncols < it->c1 && ncols < GRID_MAXC) {
+				cols[ncols].kind = 2;
+				cols[ncols].base = 0;
+				cols[ncols].fr = 0;
+				cols[ncols].maxpx = 0;
+				ncols++;
+			}
+			if (it->c1 > ncols) {
+				it->c1 = ncols;
+				if (it->c0 >= it->c1)
+					it->c0 = it->c1 - 1;
+			}
+		}
+		if (it->c0 < 0) {
+			it->c1 = span_c > 0 ? span_c : 1;  /* width for now */
+			if (it->c1 > ncols)
+				it->c1 = ncols;
+			it->c0 = -1 - it->c1;               /* auto marker */
+		}
+		if (it->r0 < 0) {
+			it->r1 = span_r > 0 ? span_r : 1;
+			it->r0 = -1 - it->r1;
+		}
+		if (it->r0 >= GRID_MAXR) {
+			it->r0 = GRID_MAXR - 1;
+			it->r1 = GRID_MAXR;
+		}
+		if (it->r1 > GRID_MAXR)
+			it->r1 = GRID_MAXR;
+		if (it->c0 >= 0 && it->r0 >= 0)
+			g_mark(occ, it->r0, it->r1, it->c0, it->c1);
+	}
+	/* Auto-placement: fixed-row items first take the first free column,
+	 * then fixed-column and fully automatic items walk the cursor. */
+	for (i = 0; i < nitems; i++) {
+		struct gitem *it = &items[i];
+
+		if (it->r0 >= 0 && it->c0 < 0) {
+			int w = -1 - it->c0;
+
+			for (c = 0; c + w <= ncols; c++)
+				if (g_free(occ, it->r0, it->r1, c, c + w))
+					break;
+			if (c + w > ncols)
+				c = 0;
+			it->c0 = c;
+			it->c1 = c + w;
+			g_mark(occ, it->r0, it->r1, it->c0, it->c1);
 		}
 	}
-	if (col)
-		y += row_h;
-	else if (y > start_y)
-		y -= gap;
-	l->left = row_left;
-	l->right = row_right;
-	l->y = y;
-	l->line_left = l->line_x = l->left;
-	l->run_x = l->left;
-	l->line_y = l->y;
-	l->line_h = 0;
-	l->nruns = 0;
-	l->space_pending = 0;
+	for (i = 0; i < nitems; i++) {
+		struct gitem *it = &items[i];
+		int h, w;
+
+		if (it->r0 >= 0)
+			continue;
+		h = -1 - it->r0;
+		if (it->c0 >= 0) {
+			w = it->c1 - it->c0;
+			for (r = 0; r + h <= GRID_MAXR; r++)
+				if (g_free(occ, r, r + h, it->c0, it->c1))
+					break;
+			if (r + h > GRID_MAXR)
+				r = GRID_MAXR - h;
+		} else {
+			w = -1 - it->c0;
+			for (;;) {
+				if (cur_c + w > ncols) {
+					cur_c = 0;
+					cur_r++;
+				}
+				if (cur_r + h > GRID_MAXR) {
+					cur_r = GRID_MAXR - h;
+					break;
+				}
+				if (g_free(occ, cur_r, cur_r + h, cur_c,
+					   cur_c + w))
+					break;
+				cur_c++;
+			}
+			r = cur_r;
+			it->c0 = cur_c;
+			it->c1 = cur_c + w;
+			cur_c += w;
+		}
+		it->r0 = r;
+		it->r1 = r + h;
+		g_mark(occ, it->r0, it->r1, it->c0, it->c1);
+	}
+	for (i = 0; i < nitems; i++)
+		if (items[i].r1 > nrows)
+			nrows = items[i].r1;
+	if (nrows > GRID_MAXR)
+		nrows = GRID_MAXR;
+
+	/* Column widths. */
+	{
+		int total_gap = cgap * (ncols - 1), used = 0, frsum = 0,
+		    free_px, nauto = 0;
+		int want[GRID_MAXC], minw[GRID_MAXC];
+
+		for (c = 0; c < ncols; c++) {
+			want[c] = cols[c].kind == 0 ? cols[c].base : 0;
+			minw[c] = cols[c].base;
+		}
+		saved_base = iw_min;
+		for (i = 0; i < nitems; i++) {
+			struct gitem *it = &items[i];
+			int deco, w, wm;
+
+			if (it->c1 - it->c0 != 1 || cols[it->c0].kind != 2)
+				continue;
+			deco = mp_px(&it->cs, 7, avail) + mp_px(&it->cs, 5, avail) +
+			       mp_px(&it->cs, 3, avail) + mp_px(&it->cs, 1, avail) +
+			       it->cs.border_w[1] + it->cs.border_w[3];
+			if (it->cs.width_kind == 1)
+				w = it->cs.width + deco;
+			else
+				w = intrinsic_width(l->ui, it->node, &it->cs, 0,
+						    avail) + deco;
+			iw_min = 1;
+			wm = intrinsic_width(l->ui, it->node, &it->cs, 0,
+					     avail) + deco;
+			iw_min = 0;
+			if (wm > w)
+				wm = w;
+			if (w > want[it->c0])
+				want[it->c0] = w;
+			if (wm > minw[it->c0])
+				minw[it->c0] = wm;
+		}
+		iw_min = saved_base;
+		for (c = 0; c < ncols; c++) {
+			if (cols[c].kind == 2) {
+				if (cols[c].maxpx && want[c] > cols[c].maxpx)
+					want[c] = cols[c].maxpx;
+				if (want[c] < cols[c].base)
+					want[c] = cols[c].base;
+				nauto++;
+			}
+			if (cols[c].kind == 1) {
+				frsum += cols[c].fr;
+				want[c] = cols[c].base;
+			}
+			used += want[c];
+		}
+		free_px = avail - total_gap - used;
+		if (frsum > 0 && free_px > 0) {
+			/* fr tracks share the free space; a share below the
+			 * track's minimum keeps the minimum. */
+			int fr_space = free_px;
+
+			for (c = 0; c < ncols; c++)
+				if (cols[c].kind == 1)
+					fr_space += want[c];
+			for (c = 0; c < ncols; c++)
+				if (cols[c].kind == 1) {
+					int w = fr_space * cols[c].fr / frsum;
+
+					if (w < cols[c].base)
+						w = cols[c].base;
+					want[c] = w;
+				}
+		} else if (free_px > 0 && nauto > 0) {
+			/* justify-content: normal stretches auto tracks */
+			for (c = 0; c < ncols; c++)
+				if (cols[c].kind == 2) {
+					int add = free_px / nauto;
+
+					if (cols[c].maxpx &&
+					    want[c] + add > cols[c].maxpx)
+						add = cols[c].maxpx - want[c];
+					if (add > 0)
+						want[c] += add;
+				}
+		} else if (free_px < 0) {
+			/* too wide: shrink the auto tracks toward their
+			 * min-content widths */
+			int over = -free_px, slack = 0;
+
+			for (c = 0; c < ncols; c++)
+				if (cols[c].kind == 2 && want[c] > minw[c])
+					slack += want[c] - minw[c];
+			for (c = 0; c < ncols && slack > 0; c++)
+				if (cols[c].kind == 2 && want[c] > minw[c]) {
+					int cut = (want[c] - minw[c]) *
+						  (over < slack ? over : slack) /
+						  slack;
+
+					want[c] -= cut;
+				}
+		}
+		colx[0] = box_left;
+		for (c = 0; c < ncols; c++) {
+			colw[c] = want[c] > 0 ? want[c] : 0;
+			colx[c + 1] = colx[c] + colw[c] + cgap;
+		}
+	}
+
+	/* Rows, in order. */
+	{
+		int y = y0;
+
+		for (r = 0; r < nrows; r++) {
+			int fixed = r < nrows_t && rows[r].kind == 0 ?
+				    rows[r].base : 0;
+
+			rowh[r] = fixed > 0 ? fixed : 0;
+		}
+		for (r = 0; r < nrows; r++) {
+			rowy[r] = y;
+			/* Draw pass: the row height from the measured items,
+			 * so center/end alignment knows it up front. */
+			if (l->draw)
+				for (i = 0; i < nitems; i++) {
+					struct gitem *it = &items[i];
+					int hh;
+
+					if (it->r0 != r || it->r1 - it->r0 != 1 ||
+					    it->node >= BR_MAX_NODES)
+						continue;
+					hh = block_h[it->node] +
+					     mp_px(&it->cs, 0, avail) +
+					     mp_px(&it->cs, 2, avail);
+					if (hh > rowh[r])
+						rowh[r] = hh;
+				}
+			for (i = 0; i < nitems; i++) {
+				struct gitem *it = &items[i];
+				struct br_style cs;
+				unsigned short lk = link;
+				int x0, x1, off = 0;
+
+				if (it->r0 != r)
+					continue;
+				cs = it->cs;
+				x0 = colx[it->c0];
+				x1 = colx[it->c1] - cgap;
+				if (x1 < x0 + 8)
+					x1 = x0 + 8;
+				if (doc.nodes[it->node].tag == BR_TAG_A &&
+				    doc.nodes[it->node].href_off)
+					lk = (unsigned short)it->node;
+				/* align-self/align-items center or end, from
+				 * the measured height */
+				if (l->draw && it->node < BR_MAX_NODES &&
+				    it->r1 - it->r0 == 1 &&
+				    flex_stretch_h[it->node] == 0) {
+					int a = cs.align_self ? cs.align_self - 1 :
+						pst->align_items;
+					int ih = block_h[it->node] +
+						 mp_px(&cs, 0, avail) +
+						 mp_px(&cs, 2, avail);
+
+					if (a == 1)
+						off = (rowh[r] - ih) / 2;
+					else if (a == 2)
+						off = rowh[r] - ih;
+					if (off < 0)
+						off = 0;
+				}
+				l->left = x0;
+				l->right = x1;
+				l->y = y + off;
+				lay_reset_line(l);
+				l->align = cs.align;
+				layout_block(l, it->node, &cs, depth + 1, lk);
+				it->h = l->y - y - off;
+				if (it->r1 - it->r0 == 1 && it->h > rowh[r])
+					rowh[r] = it->h;
+			}
+			/* A spanning item ending here grows this row. */
+			for (i = 0; i < nitems; i++) {
+				struct gitem *it = &items[i];
+				int k, have = 0;
+
+				if (it->r1 - 1 != r || it->r1 - it->r0 < 2)
+					continue;
+				for (k = it->r0; k < r; k++)
+					have += rowh[k] + rgap;
+				if (it->h - have > rowh[r])
+					rowh[r] = it->h - have;
+			}
+			y += rowh[r] + (r + 1 < nrows ? rgap : 0);
+		}
+		rowy[nrows] = y;
+		/* Measure pass: stretch items to their area (align stretch,
+		 * no own height). */
+		if (!l->draw)
+			for (i = 0; i < nitems; i++) {
+				struct gitem *it = &items[i];
+				int a = it->cs.align_self ? it->cs.align_self - 1 :
+					pst->align_items;
+				int area = rowy[it->r1] - rowy[it->r0] -
+					   (it->r1 < nrows ? rgap : 0);
+
+				if (it->node >= BR_MAX_NODES)
+					continue;
+				if (a == 0 && !it->cs.height_kind)
+					flex_set_stretch(it->node, &it->cs, area,
+							 avail);
+				else
+					flex_stretch_h[it->node] = 0;
+			}
+		l->left = box_left;
+		l->right = box_right;
+		l->y = y;
+		lay_reset_line(l);
+	}
 }
 
 /* Column widths are the widest cell in each column across every row, so all
@@ -13314,6 +14280,16 @@ static int layout_out_of_flow(struct lay *l, unsigned int n,
 /* An element laid out in the text line (an inline span, or an inline-block
  * that flows like one): its runs are tagged with it, so flush_line() can
  * record its box for getBoundingClientRect() and click targeting. */
+/* Block-default tags whose author display:inline is still laid out as a
+ * block (the table code and the root work from the tags). */
+static int display_inline_ignored(unsigned char tag)
+{
+	return tag == BR_TAG_HTML || tag == BR_TAG_BODY ||
+	       tag == BR_TAG_TABLE || tag == BR_TAG_THEAD ||
+	       tag == BR_TAG_TBODY || tag == BR_TAG_TFOOT ||
+	       tag == BR_TAG_TR || tag == BR_TAG_HR || tag == BR_TAG_PRE;
+}
+
 static void layout_inline_box(struct lay *l, unsigned int node,
 			      const struct br_style *cs, int depth,
 			      unsigned short link)
@@ -13373,6 +14349,24 @@ static void layout_children(struct lay *l, unsigned int parent,
 		if (layout_out_of_flow(l, n, &cs, depth, lk)) {
 			n = nd->next;
 			continue;
+		}
+		/* A table/flex/grid/overflow box does not flow around an
+		 * active float: it starts below it. */
+		if (l->float_active && !cs.float_left &&
+		    (cs.display == BR_DISPLAY_BLOCK ||
+		     cs.display == BR_DISPLAY_FLEX ||
+		     cs.display == BR_DISPLAY_GRID) &&
+		    float_bfc(n, &cs)) {
+			flush_line(l);
+			if (l->y < l->float_bottom)
+				l->y = l->float_bottom;
+			l->float_active = 0;
+			l->line_x = l->run_x = l->line_left = l->left;
+			l->line_right = l->right;
+			l->line_y = l->y;
+			l->line_h = 0;
+			l->nruns = 0;
+			l->space_pending = 0;
 		}
 		if (nd->tag == BR_TAG_BR) {
 			/* A <br> on an empty line is itself one empty line
@@ -13455,7 +14449,10 @@ static void layout_children(struct lay *l, unsigned int parent,
 			layout_children(l, n, &cs, depth + 1, lk);
 		} else if (cs.display == BR_DISPLAY_BLOCK ||
 		    cs.display == BR_DISPLAY_FLEX ||
-		    br_tag_is_block(nd->tag))
+		    cs.display == BR_DISPLAY_GRID ||
+		    (br_tag_is_block(nd->tag) &&
+		     (cs.display != BR_DISPLAY_INLINE ||
+		      display_inline_ignored(nd->tag))))
 			layout_block(l, n, &cs, depth + 1, lk);
 		else if (cs.display == BR_DISPLAY_INLINE &&
 			 nd->tag != BR_TAG_TD && nd->tag != BR_TAG_TH)
@@ -13488,7 +14485,7 @@ static int measure_page(int left, int right)
 		img_h[i] = 0;
 		layout_boxes[i].valid = 0;
 	}
-	memset(li_marker, 0, sizeof(li_marker));
+	memset(li_marker, 0, BR_MAX_NODES * sizeof(*li_marker));
 	inline_box_pass_id++;
 	l->box_owner = 0;
 	l->draw = 0;

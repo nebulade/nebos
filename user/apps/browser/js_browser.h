@@ -79,6 +79,18 @@ int js_browser_run_module(const char *source, const char *url);
  * a click on <a href="#/apps">); it fires from the next tick. */
 void js_browser_hashchange(void);
 
+/* <script type="importmap"> body; bare module specifiers resolve
+ * through it.  `base` is the page URL. */
+void js_browser_importmap(const char *json, unsigned int len,
+			  const char *base);
+
+/* document.readyState; any state but "loading" also fires
+ * readystatechange on document. */
+void js_browser_set_ready_state(const char *state);
+
+/* Dispatch a bubbling event (DOMContentLoaded) on document now. */
+void js_browser_document_event(const char *type);
+
 /* Dispatch a plain event (e.g. "resize") on window now. */
 void js_browser_window_event(const char *type);
 

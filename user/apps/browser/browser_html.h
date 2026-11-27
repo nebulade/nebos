@@ -10,7 +10,8 @@
 
 #define BR_CURSOR_AUTO 0
 
-#define BR_MAX_NODES     16384
+#define BR_MAX_NODES     32768
+#define BR_NODES_MIN     8192    /* initial arena; br_parse() grows it */
 
 /* CSS transitions the engine animates (br_style.tr_mask). */
 #define BR_TR_OPACITY   1
@@ -20,15 +21,18 @@
 #define BR_EASE_IN      2
 #define BR_EASE_OUT     3
 #define BR_EASE_IN_OUT  4
-#define BR_TEXT_SIZE     524288
+#define BR_TEXT_SIZE     2097152
 #define BR_ATTR_SIZE     4194304
 #define BR_CSS_SIZE      262144  /* inline <style> text; google.com has ~94 KB */
-#define BR_MAX_RULES     8192
+#define BR_MAX_RULES     32768
+/* Declarations of all rules, shared by a selector list's rules. */
+#define BR_DECL_POOL     196608
 #define BR_RULE_FALLBACK 256
 #define BR_MAX_FACES     16
 #define BR_FACE_FAMILY   40
 #define BR_FACE_URL      192
 #define BR_MAX_VARS      512
+#define BR_MAX_RAWV      4096    /* raw property values (grid templates) */
 #define BR_MAX_LAYERS    48
 /* br_style.content for `content: ""`: a box without generated text. */
 #define BR_CONTENT_EMPTY 0x7FFF
@@ -39,7 +43,7 @@
 #define BR_RULE_HASH     256
 #define BR_DECLS         48
 #define BR_TITLE_MAX     96
-#define BR_MAX_SCRIPTS   32
+#define BR_MAX_SCRIPTS   96
 /* href/src values: google.com links its main script with a ~3.7 KB URL.
  * Matches BR_URL_MAX in browser.c and UHTTP_PATH_MAX. */
 #define BR_URL_ATTR_MAX  4095
@@ -162,7 +166,12 @@ struct br_style {
 	unsigned char align_items;  /* 0 stretch, 1 center, 2 end, 3 start */
 	unsigned char align_self;   /* 0 auto, else align_items + 1 */
 	unsigned char grid_ncols;   /* 1 or 2 supported */
-	unsigned char grid_gap;     /* px */
+	unsigned char grid_gap;     /* column gap, px */
+	unsigned char g_rgap;       /* row gap, px */
+	/* CSS grid, as raw values (br_rawv() index, 0 = none): the general
+	 * grid layout parses them with the container's width at hand. */
+	unsigned short g_cols, g_rows, g_areas;  /* grid-template-* */
+	unsigned short g_col, g_row, g_area;     /* item placement */
 	unsigned char grid_slot;    /* 0 auto, 1 full, 2 left, 3 right */
 	unsigned char grid_auto;    /* 1: repeat(auto-fit, minmax(width, 1fr));
 				     * BR_GRID_FIXED + N: N equal columns */
@@ -299,23 +308,28 @@ struct br_rule {
 	unsigned char var_scope;
 	unsigned short raw_len;
 	unsigned int raw_off;
-	struct br_decl d[BR_DECLS];
+	unsigned int d_off;         /* first declaration in d->decls */
 };
 
 /* An inline <script> body.  off/len index script_src, the buffer passed to
  * br_parse(); the caller must keep it alive for as long as the document (the
  * browser keeps the page body until the next navigation). */
+#define BR_SCRIPT_DEFER     1   /* defer, or a module: after parsing */
+#define BR_SCRIPT_ASYNC     2   /* async: run after the classic scripts */
+#define BR_SCRIPT_IMPORTMAP 4   /* <script type="importmap"> JSON */
 struct br_script {
 	unsigned int off;       /* inline body, or empty for src scripts */
 	unsigned int len;
 	unsigned int src_off;   /* src attribute in the attr arena, 0 if inline */
 	unsigned int module;    /* type="module": run as an ES module */
+	unsigned int flags;     /* BR_SCRIPT_* */
 	unsigned int node;      /* the <script> element (document.currentScript) */
 };
 
 struct br_doc {
 	struct br_node *nodes;
 	unsigned int nnode;
+	unsigned int node_cap;      /* allocated nodes (<= BR_MAX_NODES) */
 	unsigned int root;
 	char *text;
 	unsigned int text_used;
@@ -324,6 +338,9 @@ struct br_doc {
 	struct br_rule *rules;
 	unsigned int nrules;
 	unsigned int rule_cap;
+	struct br_decl *decls;      /* rule declaration pool */
+	unsigned int ndecls;
+	unsigned int decl_cap;
 	char title[BR_TITLE_MAX];
 	unsigned int inline_css_len;
 	/* CSS custom properties, stored in the attr arena.  A pragmatic
@@ -335,6 +352,9 @@ struct br_doc {
 	unsigned char var_flags[BR_MAX_VARS];
 	unsigned short var_slot[1024];
 	unsigned int nvars;
+	/* Raw property values for br_rawv(); index 0 is unused. */
+	unsigned int rawv_off[BR_MAX_RAWV];
+	unsigned int nrawv;
 	/* @layer names (hash of the full dotted name) in order of first
 	 * appearance; a rule's `layer` indexes this table + 1. */
 	unsigned int layer_hash[BR_MAX_LAYERS];
@@ -368,7 +388,8 @@ unsigned int br_pseudo(struct br_doc *d, unsigned int node, int pe,
 		       const struct br_style *elem, struct br_style *out,
 		       char *buf, unsigned int cap);
 void br_set_rule_store(struct br_doc *d, struct br_rule *buf,
-		       unsigned int cap);
+		       unsigned int cap, struct br_decl *decls,
+		       unsigned int decl_cap);
 int  br_parse(struct br_doc *d, const char *html, unsigned int len);
 int  br_parse_plain(struct br_doc *d, const char *text, unsigned int len);
 unsigned int br_parse_image_doc(struct br_doc *d, const char *src);
@@ -379,6 +400,9 @@ void br_set_viewport(unsigned int width);
 /* A media query list (`screen and (min-width: 600px)`) against the
  * viewport set above; window.matchMedia() uses the same answers as CSS. */
 int  br_media_matches(const char *query);
+/* A raw property value stored by the CSS parser (grid templates and
+ * placements); "" for 0 or an unknown index. */
+const char *br_rawv(const struct br_doc *d, unsigned int idx);
 void br_set_theme(unsigned short text, unsigned short bg,
 		  unsigned short panel, unsigned short link);
 void br_parse_css_text(struct br_doc *d, const char *css, unsigned int len);

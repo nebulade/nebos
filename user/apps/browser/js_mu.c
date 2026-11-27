@@ -419,7 +419,11 @@ static JSValue mu_ud_inherited_get(JSContext *ctx, struct mu_ud *u,
 	if (own < 0)
 		return JS_EXCEPTION;
 	if (own)
-		return JS_GetProperty(ctx, u->backing, atom);
+		/* An accessor defined on the element itself (Catalyst's
+		 * attribute properties) runs with the element as `this`. */
+		return JS_GetPropertyInternal(ctx, u->backing, atom,
+					      JS_IsObject(receiver) ?
+					      receiver : obj, 0);
 	proto = JS_GetPrototype(ctx, obj);
 	if (JS_IsException(proto))
 		return proto;
@@ -498,9 +502,30 @@ static int mu_ud_set(JSContext *ctx, JSValueConst obj, JSAtom atom,
 		if (r > 0)
 			return 1;
 	}
-	r = JS_GetOwnProperty(ctx, 0, u->backing, atom);
-	if (r < 0)
-		return -1;
+	{
+		JSPropertyDescriptor desc;
+
+		r = JS_GetOwnProperty(ctx, &desc, u->backing, atom);
+		if (r < 0)
+			return -1;
+		if (r) {
+			int acc = (desc.flags & JS_PROP_GETSET) != 0;
+			JSValue ret = JS_UNDEFINED;
+
+			if (acc && JS_IsFunction(ctx, desc.setter))
+				ret = JS_Call(ctx, desc.setter, obj, 1,
+					      (JSValueConst *)&value);
+			JS_FreeValue(ctx, desc.getter);
+			JS_FreeValue(ctx, desc.setter);
+			JS_FreeValue(ctx, desc.value);
+			if (acc) {
+				if (JS_IsException(ret))
+					return -1;
+				JS_FreeValue(ctx, ret);
+				return 1;
+			}
+		}
+	}
 	if (!r) {
 		/* A setter on the prototype chain runs with the element as
 		 * `this`; a plain new property lands on the backing object
@@ -1401,6 +1426,18 @@ const char *js_tostring(js_State *J, int idx)
 const char *js_trystring(js_State *J, int idx, const char *error)
 {
 	return mu_tostring(J, idx, error);
+}
+
+/* Swap the two top values (MuJS js_rot2). */
+void js_rot2(js_State *J)
+{
+	struct mu_slot t;
+
+	if (J->top - J->bot < 2)
+		return;
+	t = J->stk[J->top - 1];
+	J->stk[J->top - 1] = J->stk[J->top - 2];
+	J->stk[J->top - 2] = t;
 }
 
 int js_equal(js_State *J)

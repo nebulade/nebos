@@ -73,6 +73,8 @@ static unsigned int node_of(void *p)
 static int node_has(js_State *state, void *p, const char *name);
 static int node_put(js_State *state, void *p, const char *name);
 static int node_delete(js_State *state, void *p, const char *name);
+static void push_resolved_attr(js_State *state, unsigned int node,
+			       const char *name);
 static void push_element_url(js_State *state, unsigned int node,
 			     const char *name);
 static void rellist_supports(js_State *state);
@@ -214,7 +216,7 @@ static unsigned int node_name(unsigned int node, char *buf, unsigned int cap)
  * per dispatch in a small event-state table and mirrored onto the event
  * object, so a submit handler can cancel the browser's default action. */
 
-#define JS_LISTENERS       256
+#define JS_LISTENERS      2048
 #define JS_EVENT_SLOTS       8
 #define JS_EVENT_TEMPLATES  16
 
@@ -224,6 +226,7 @@ static unsigned int node_name(unsigned int node, char *buf, unsigned int cap)
 struct js_listener {
 	unsigned char used;
 	unsigned char capture;
+	unsigned char once;
 	unsigned int target;
 	char type[24];
 	char ref[32];
@@ -440,10 +443,21 @@ static int listener_call(js_State *state, const struct js_listener *l,
 {
 	js_getregistry(state, l->ref);
 	if (!js_iscallable(state, -1)) {
-		js_pop(state, 1);
-		return 0;
+		/* An EventListener object: call its handleEvent with the
+		 * object as `this`. */
+		if (!js_isobject(state, -1)) {
+			js_pop(state, 1);
+			return 0;
+		}
+		js_getproperty(state, -1, "handleEvent");
+		if (!js_iscallable(state, -1)) {
+			js_pop(state, 2);
+			return 0;
+		}
+		js_rot2(state);
+	} else {
+		push_event_target(state, current_target);
 	}
-	push_event_target(state, current_target);
 	js_getregistry(state, events[slot].objref);
 	if (js_pcall(state, 1)) {
 		report_top(state);
@@ -469,7 +483,17 @@ static void listener_phase(js_State *state, unsigned int target,
 		if (phase == 2 && l->capture)
 			continue;
 		ev_set_target(state, slot, "currentTarget", target);
-		listener_call(state, l, slot, target);
+		if (l->once) {
+			/* Dropped before the call, so a handler that
+			 * re-dispatches cannot run it twice. */
+			struct js_listener tmp = *l;
+
+			l->used = 0;
+			listener_call(state, &tmp, slot, target);
+			js_unref(state, tmp.ref);
+		} else {
+			listener_call(state, l, slot, target);
+		}
 		if (events[slot].immediate)
 			return;
 	}
@@ -502,6 +526,35 @@ static void inline_attr_decode(const char *s, char *d, unsigned int cap)
 		d[n++] = s[i++];
 	}
 	d[n] = '\0';
+}
+
+/* el.onclick = fn / window.onload = fn: an event handler IDL property.
+ * Elements whose on<event> attribute is set use the attribute instead. */
+static void run_prop_handler(js_State *state, unsigned int target,
+			     const char *type, int slot, int *prevented)
+{
+	char name[40];
+
+	if (!events[slot].objref[0])
+		return;
+	snprintf(name, sizeof(name), "on%s", type);
+	if (D && target < D->nnode && br_find_attr(D, target, name))
+		return;
+	push_event_target(state, target);
+	js_getproperty(state, -1, name);
+	if (!js_iscallable(state, -1)) {
+		js_pop(state, 2);
+		return;
+	}
+	js_rot2(state);
+	js_getregistry(state, events[slot].objref);
+	if (js_pcall(state, 1)) {
+		report_top(state);
+		return;
+	}
+	if (js_isboolean(state, -1) && !js_toboolean(state, -1) && prevented)
+		*prevented = 1;
+	js_pop(state, 1);
 }
 
 /* Inline on<event> attributes run at the target and while bubbling, after
@@ -611,6 +664,9 @@ static int dispatch_object(js_State *state, unsigned int target,
 		if (!events[slot].stopped)
 			run_inline_handler(state, path[0], type, slot,
 					   &events[slot].prevented);
+		if (!events[slot].stopped)
+			run_prop_handler(state, path[0], type, slot,
+					 &events[slot].prevented);
 	}
 	/* Bubble only for events that ask for it; stopPropagation stops the
 	 * remaining ancestors. */
@@ -622,6 +678,9 @@ static int dispatch_object(js_State *state, unsigned int target,
 			    path[i] != JS_TARGET_DOCUMENT)
 				run_inline_handler(state, path[i], type, slot,
 						   &events[slot].prevented);
+			if (!events[slot].stopped)
+				run_prop_handler(state, path[i], type, slot,
+						 &events[slot].prevented);
 		}
 	}
 
@@ -638,20 +697,47 @@ static void add_listener(js_State *state, unsigned int target, int remove)
 	const char *type;
 	int i;
 
-	if (!js_iscallable(state, 2))
+	int capture = 0, once = 0;
+
+	if (!js_iscallable(state, 2) && !js_isobject(state, 2))
 		return;
 	type = js_tostring(state, 1);
 	if (!type[0])
 		return;
+	if (js_isobject(state, 3)) {
+		js_getproperty(state, 3, "capture");
+		capture = js_toboolean(state, -1);
+		js_pop(state, 1);
+		js_getproperty(state, 3, "once");
+		once = js_toboolean(state, -1);
+		js_pop(state, 1);
+	} else {
+		capture = js_toboolean(state, 3);
+	}
 	if (!remove) {
+		/* A second registration of the same callback is a no-op. */
+		for (i = 0; i < JS_LISTENERS; i++) {
+			struct js_listener *l = &listeners[i];
+			int eq;
+
+			if (!l->used || l->target != target ||
+			    l->capture != capture || strcmp(l->type, type))
+				continue;
+			js_getregistry(state, l->ref);
+			js_copy(state, 2);
+			eq = js_equal(state);
+			js_pop(state, 2);
+			if (eq)
+				return;
+		}
 		for (i = 0; i < JS_LISTENERS; i++)
 			if (!listeners[i].used)
 				break;
 		if (i == JS_LISTENERS)
 			return;
 		listeners[i].used = 1;
-		listeners[i].capture = js_isboolean(state, 3) &&
-				       js_toboolean(state, 3);
+		listeners[i].once = (unsigned char)once;
+		listeners[i].capture = (unsigned char)capture;
 		listeners[i].target = target;
 		snprintf(listeners[i].type, sizeof(listeners[i].type), "%s",
 			 type);
@@ -665,7 +751,7 @@ static void add_listener(js_State *state, unsigned int target, int remove)
 		int eq;
 
 		if (!l->used || l->target != target ||
-		    strcmp(l->type, type) != 0)
+		    l->capture != capture || strcmp(l->type, type) != 0)
 			continue;
 		js_getregistry(state, l->ref);
 		js_copy(state, 2);
@@ -1667,7 +1753,8 @@ static void push_attributes(js_State *state, unsigned int node)
 	const char *p, *end;
 	unsigned int count = 0;
 
-	js_newobject(state);
+	/* An array, so [...el.attributes] and for-of work (GitHub). */
+	js_newarray(state);
 	if (!D || node >= D->nnode)
 		return;
 	n = &D->nodes[node];
@@ -1701,6 +1788,17 @@ static void push_attributes(js_State *state, unsigned int node)
 
 static void push_classlist(js_State *state, unsigned int node)
 {
+	/* The prelude's live DOMTokenList (item/[i]/replace/forEach/...); the
+	 * C object below is the fallback before the prelude ran. */
+	js_getglobal(state, "__nb_tokens");
+	if (js_iscallable(state, -1)) {
+		js_pushundefined(state);
+		push_node(state, node + 1);
+		js_pushstring(state, "class");
+		if (!js_pcall(state, 2))
+			return;
+	}
+	js_pop(state, 1);
 	js_newobject(state);
 	def_func_data(state, "add", node_classlist_add, 1, node + 1);
 	def_func_data(state, "remove", node_classlist_remove, 1, node + 1);
@@ -1884,18 +1982,28 @@ static void node_click(js_State *state)
 	js_pushundefined(state);
 }
 
-static void node_getelementsbytagname(js_State *state)
+/* querySelectorAll & co. return every match (a static buffer: pushing a
+ * wrapper runs no page script, so nothing can re-enter it). */
+static unsigned int query_out[BR_MAX_NODES];
+
+static void push_query_results(js_State *state, unsigned int root,
+			       const char *selector)
 {
-	unsigned int node = node_of(js_currentfunctiondata(state));
-	const char *name = js_tostring(state, 1);
-	unsigned int out[256];
-	unsigned int n = br_query_all(D, node + 1, name, out, 256);
+	unsigned int n = br_query_all(D, root, selector, query_out,
+				      BR_MAX_NODES);
 
 	js_newarray(state);
 	for (unsigned int i = 0; i < n; i++) {
-		push_node(state, out[i]);
+		push_node(state, query_out[i]);
 		js_setindex(state, -2, (int)i);
 	}
+}
+
+static void node_getelementsbytagname(js_State *state)
+{
+	unsigned int node = node_of(js_currentfunctiondata(state));
+
+	push_query_results(state, node + 1, js_tostring(state, 1));
 }
 
 static void node_getelementsbyclassname(js_State *state)
@@ -1904,8 +2012,6 @@ static void node_getelementsbyclassname(js_State *state)
 	const char *name = js_tostring(state, 1);
 	char sel[256];
 	unsigned int n = 0, i = 0;
-	unsigned int out[256], count;
-
 	while (name[i] && n + 2 < sizeof(sel)) {
 		while (name[i] == ' ')
 			i++;
@@ -1916,12 +2022,7 @@ static void node_getelementsbyclassname(js_State *state)
 			sel[n++] = name[i++];
 	}
 	sel[n] = '\0';
-	count = br_query_all(D, node + 1, sel, out, 256);
-	js_newarray(state);
-	for (i = 0; i < count; i++) {
-		push_node(state, out[i]);
-		js_setindex(state, -2, (int)i);
-	}
+	push_query_results(state, node + 1, sel);
 }
 
 static void node_queryselector(js_State *state)
@@ -1940,15 +2041,8 @@ static void node_queryselector(js_State *state)
 static void node_queryselectorall(js_State *state)
 {
 	unsigned int node = node_of(js_currentfunctiondata(state));
-	unsigned int out[256];
-	unsigned int n = br_query_all(D, node + 1, js_tostring(state, 1),
-				      out, 256);
 
-	js_newarray(state);
-	for (unsigned int i = 0; i < n; i++) {
-		push_node(state, out[i]);
-		js_setindex(state, -2, (int)i);
-	}
+	push_query_results(state, node + 1, js_tostring(state, 1));
 }
 
 static void node_getrect(js_State *state)
@@ -1959,6 +2053,8 @@ static void node_getrect(js_State *state)
 	if (host.rect)
 		host.rect(node, &x, &y, &w, &h);
 	js_newobject(state);
+	js_pushnumber(state, x); js_setproperty(state, -2, "x");
+	js_pushnumber(state, y); js_setproperty(state, -2, "y");
 	js_pushnumber(state, y); js_setproperty(state, -2, "top");
 	js_pushnumber(state, x); js_setproperty(state, -2, "left");
 	js_pushnumber(state, x + w); js_setproperty(state, -2, "right");
@@ -2195,11 +2291,17 @@ static int node_has(js_State *state, void *p, const char *name)
 		push_attr(state, node, "class", 0);
 		return 1;
 	}
-	if (!strcmp(name, "href")) { push_attr(state, node, "href", 0); return 1; }
-	if (!strcmp(name, "src")) { push_attr(state, node, "src", 0); return 1; }
+	/* Reflected URL attributes are absolute in the DOM (Plausible reads
+	 * new URL(document.currentScript.src).origin). */
+	if (n->type == BR_NODE_ELEM &&
+	    (!strcmp(name, "href") || !strcmp(name, "src") ||
+	     (!strcmp(name, "action") && n->tag == BR_TAG_FORM))) {
+		push_resolved_attr(state, node, name);
+		return 1;
+	}
 	if (n->type == BR_NODE_ELEM && n->tag == BR_TAG_SELECT) {
 		if (!strcmp(name, "options")) {
-			push_query_array(state, node, "option");
+			push_query_array(state, node + 1, "option");
 			return 1;
 		}
 		if (!strcmp(name, "multiple")) {
@@ -2607,21 +2709,13 @@ static void js_alert(js_State *state)
 static void push_query_array(js_State *state, unsigned int root,
 			     const char *selector)
 {
-	unsigned int out[256];
-	unsigned int n = br_query_all(D, root, selector, out, 256);
-	unsigned int i;
-
-	js_newarray(state);
-	for (i = 0; i < n; i++) {
-		push_node(state, out[i]);
-		js_setindex(state, -2, (int)i);
-	}
+	push_query_results(state, root, selector);
 }
 
 static void doc_create_element(js_State *state)
 {
 	const char *name = js_tostring(state, 1);
-	char lower[32];
+	char lower[64];
 	unsigned int i;
 
 	for (i = 0; name[i] && i + 1 < sizeof(lower); i++) {
@@ -3054,6 +3148,26 @@ static void url_resolve(const char *base, const char *rel,
 	url_normalize(out);
 }
 
+static void push_resolved_attr(js_State *state, unsigned int node,
+			       const char *name)
+{
+	static char abs_url[4096];
+	const char *v = br_find_attr(D, node, name);
+
+	if (!v || (!v[0] && strcmp(name, "action"))) {
+		js_pushstring(state, "");
+		return;
+	}
+	if (!strncmp(v, "data:", 5) || !strncmp(v, "blob:", 5) ||
+	    !strncmp(v, "javascript:", 11)) {
+		js_pushstring(state, v);
+		return;
+	}
+	url_resolve(current_url ? current_url : "/", v, abs_url,
+		    sizeof(abs_url));
+	js_pushstring(state, abs_url);
+}
+
 /* <a> URL properties are resolved against the page URL, like the DOM. */
 static void push_element_url(js_State *state, unsigned int node,
 			     const char *name)
@@ -3402,7 +3516,7 @@ static void install_globals(js_State *state)
 	js_setproperty(state, -2, "compatMode");
 	js_pushstring(state, D->title);
 	js_setproperty(state, -2, "title");
-	js_pushstring(state, "complete");
+	js_pushstring(state, "loading");
 	js_setproperty(state, -2, "readyState");
 	js_pushnull(state);
 	js_setproperty(state, -2, "currentScript");
@@ -3499,12 +3613,298 @@ static void install_globals(js_State *state)
 	js_pop(state, 1);
 }
 
+/* ---- import maps ----
+ *
+ * <script type="importmap"> JSON: "imports" and "scopes" (string to
+ * string), kept as (scope, key, value) triples in a static pool.  Keys and
+ * values are resolved against the page when they are URL-like, so lookup is
+ * a plain string match: an exact key, or the longest key ending in "/" that
+ * prefixes the specifier.  GitHub's React bundles import "react" this way. */
+#define IMAP_MAX  512
+#define IMAP_POOL 65536
+struct imap_ent {
+	unsigned int scope;     /* pool offset, 0 = top-level imports */
+	unsigned int key;
+	unsigned int val;
+};
+static struct imap_ent imap[IMAP_MAX];
+static unsigned int nimap;
+static char imap_pool[IMAP_POOL];
+static unsigned int imap_used;
+
+static int url_like(const char *s)
+{
+	unsigned int i = 0;
+
+	if (s[0] == '/' || (s[0] == '.' && (s[1] == '/' ||
+	    (s[1] == '.' && s[2] == '/'))))
+		return 1;
+	while ((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z') ||
+	       (i && ((s[i] >= '0' && s[i] <= '9') || s[i] == '+' ||
+		      s[i] == '-' || s[i] == '.')))
+		i++;
+	return i > 0 && s[i] == ':';
+}
+
+static unsigned int imap_store(const char *v, int resolve, const char *base)
+{
+	static char tmp[2048];
+	unsigned int n, off;
+
+	if (resolve && url_like(v)) {
+		url_resolve(base, v, tmp, sizeof(tmp));
+		v = tmp;
+	}
+	n = (unsigned int)strlen(v) + 1;
+	if (imap_used == 0)
+		imap_used = 1;          /* offset 0 = none */
+	if (imap_used + n > IMAP_POOL)
+		return 0;
+	off = imap_used;
+	memcpy(imap_pool + off, v, n);
+	imap_used += n;
+	return off;
+}
+
+/* Parse one JSON string at *p (on the opening quote) into out. */
+static int jstr(const char **p, const char *end, char *out, unsigned int cap)
+{
+	const char *s = *p;
+	unsigned int n = 0;
+
+	if (s >= end || *s != '"')
+		return -1;
+	s++;
+	while (s < end && *s != '"') {
+		char c = *s++;
+
+		if (c == '\\' && s < end) {
+			c = *s++;
+			if (c == 'n') c = '\n';
+			else if (c == 't') c = '\t';
+			else if (c == 'u' && s + 4 <= end) {
+				unsigned int v = 0, k;
+
+				for (k = 0; k < 4; k++) {
+					char h = s[k];
+					v = v * 16 + (unsigned int)(h >= 'a' ? h - 'a' + 10 :
+						h >= 'A' ? h - 'A' + 10 : h - '0');
+				}
+				s += 4;
+				c = v < 128 ? (char)v : '?';
+			}
+		}
+		if (n + 1 < cap)
+			out[n++] = c;
+	}
+	out[n] = '\0';
+	if (s >= end)
+		return -1;
+	*p = s + 1;
+	return 0;
+}
+
+static const char *jws(const char *s, const char *end)
+{
+	while (s < end && (*s == ' ' || *s == '\t' || *s == '\n' ||
+			   *s == '\r' || *s == ','  || *s == ':'))
+		s++;
+	return s;
+}
+
+/* Skip any JSON value. */
+static const char *jskip(const char *s, const char *end)
+{
+	int depth = 0;
+	char tmp[2];
+
+	do {
+		s = jws(s, end);
+		if (s >= end)
+			return end;
+		if (*s == '"') {
+			if (jstr(&s, end, tmp, sizeof(tmp)))
+				return end;
+			continue;
+		}
+		if (*s == '{' || *s == '[')
+			depth++;
+		else if (*s == '}' || *s == ']')
+			depth--;
+		s++;
+	} while (depth > 0);
+	return s;
+}
+
+/* {"key": "value", ...} into the table under `scope`. */
+static const char *imap_object(const char *s, const char *end,
+			       unsigned int scope, const char *base)
+{
+	static char key[1024], val[2048];
+
+	s = jws(s, end);
+	if (s >= end || *s != '{')
+		return jskip(s, end);
+	s++;
+	for (;;) {
+		s = jws(s, end);
+		if (s >= end || *s == '}')
+			return s < end ? s + 1 : end;
+		if (jstr(&s, end, key, sizeof(key)))
+			return end;
+		s = jws(s, end);
+		if (s < end && *s == '"') {
+			if (jstr(&s, end, val, sizeof(val)))
+				return end;
+			if (nimap < IMAP_MAX) {
+				struct imap_ent *e = &imap[nimap];
+
+				e->scope = scope;
+				e->key = imap_store(key, 1, base);
+				e->val = imap_store(val, 1, base);
+				if (e->key && e->val)
+					nimap++;
+			}
+		} else {
+			s = jskip(s, end);
+		}
+	}
+}
+
+void js_browser_importmap(const char *json, unsigned int len,
+			  const char *base)
+{
+	const char *s = json, *end = json + len;
+	static char key[1024];
+
+	s = jws(s, end);
+	if (s >= end || *s != '{')
+		return;
+	s++;
+	for (;;) {
+		s = jws(s, end);
+		if (s >= end || *s == '}')
+			return;
+		if (jstr(&s, end, key, sizeof(key)))
+			return;
+		if (!strcmp(key, "imports")) {
+			s = imap_object(s, end, 0, base);
+		} else if (!strcmp(key, "scopes")) {
+			s = jws(s, end);
+			if (s >= end || *s != '{') {
+				s = jskip(s, end);
+				continue;
+			}
+			s++;
+			for (;;) {
+				unsigned int sc;
+
+				s = jws(s, end);
+				if (s >= end || *s == '}') {
+					s++;
+					break;
+				}
+				if (jstr(&s, end, key, sizeof(key)))
+					return;
+				sc = imap_store(key, 1, base);
+				s = imap_object(s, end, sc ? sc : 0xFFFFFFFFu,
+						base);
+			}
+		} else {
+			s = jskip(s, end);
+		}
+	}
+}
+
+/* Longest match of spec among the entries of one scope; 1 when mapped. */
+static int imap_lookup(const char *spec, unsigned int scope, char *out,
+		       unsigned int cap)
+{
+	unsigned int i, best = 0, best_len = 0;
+	int found = 0;
+
+	for (i = 0; i < nimap; i++) {
+		const char *k;
+		unsigned int kl;
+
+		if (imap[i].scope != scope)
+			continue;
+		k = imap_pool + imap[i].key;
+		kl = (unsigned int)strlen(k);
+		if (!strcmp(k, spec)) {
+			snprintf(out, cap, "%s", imap_pool + imap[i].val);
+			return 1;
+		}
+		if (kl && k[kl - 1] == '/' && !strncmp(spec, k, kl) &&
+		    kl > best_len) {
+			best = i;
+			best_len = kl;
+			found = 1;
+		}
+	}
+	if (!found)
+		return 0;
+	snprintf(out, cap, "%s%s", imap_pool + imap[best].val, spec + best_len);
+	return 1;
+}
+
 static int module_resolve(const char *base, const char *name, char *out,
 			  unsigned int cap)
 {
-	url_resolve(base && base[0] ? base :
-		    (current_url ? current_url : ""), name, out, cap);
+	static char abs_spec[2048];
+	const char *b = base && base[0] ? base :
+			(current_url ? current_url : "");
+	const char *spec = name;
+
+	if (url_like(name)) {
+		url_resolve(b, name, abs_spec, sizeof(abs_spec));
+		spec = abs_spec;
+	}
+	if (nimap) {
+		unsigned int i, best_scope = 0, best_len = 0;
+
+		/* The most specific scope whose prefix matches the importer. */
+		for (i = 0; i < nimap; i++) {
+			const char *sc;
+			unsigned int sl;
+
+			if (!imap[i].scope || imap[i].scope == 0xFFFFFFFFu)
+				continue;
+			sc = imap_pool + imap[i].scope;
+			sl = (unsigned int)strlen(sc);
+			if (sl > best_len && !strncmp(b, sc, sl)) {
+				best_scope = imap[i].scope;
+				best_len = sl;
+			}
+		}
+		if (best_scope && imap_lookup(spec, best_scope, out, cap))
+			return 0;
+		if (imap_lookup(spec, 0, out, cap))
+			return 0;
+	}
+	if (spec == abs_spec)
+		snprintf(out, cap, "%s", abs_spec);
+	else
+		url_resolve(b, name, out, cap);
 	return 0;
+}
+
+void js_browser_set_ready_state(const char *state_name)
+{
+	if (!J || !D)
+		return;
+	js_getglobal(J, "document");
+	js_pushstring(J, state_name);
+	js_setproperty(J, -2, "readyState");
+	js_pop(J, 1);
+	if (strcmp(state_name, "loading"))
+		js_browser_event(JS_TARGET_DOCUMENT, "readystatechange", 0, 0);
+}
+
+void js_browser_document_event(const char *type)
+{
+	if (J && D)
+		js_browser_event(JS_TARGET_DOCUMENT, type, 1, 0);
 }
 
 static char *module_load(const char *url, unsigned int *len)
@@ -3513,7 +3913,9 @@ static char *module_load(const char *url, unsigned int *len)
 
 	if (!host.load_script)
 		return 0;
-	src = host.load_script(url, len);
+	/* A local page's URLs resolve to file:///path; the host reads paths. */
+	src = host.load_script(!strncmp(url, "file:///", 8) ? url + 7 : url,
+			       len);
 	if (J)
 		js_setlimit(J, JS_RUN_LIMIT, 0);
 	if (!src && host.report) {
@@ -3538,6 +3940,8 @@ int js_browser_start(struct br_doc *doc, const struct js_browser_host *h)
 	panic_armed = 0;
 	memset(timers, 0, sizeof(timers));
 	memset(listeners, 0, sizeof(listeners));
+	nimap = 0;
+	imap_used = 0;
 	memset(events, 0, sizeof(events));
 	memset(event_templates, 0, sizeof(event_templates));
 
@@ -3679,7 +4083,7 @@ void js_browser_set_current_script(unsigned int node)
 		return;
 	js_getglobal(J, "document");
 	if (node && node < D->nnode)
-		push_node(J, node);
+		push_node(J, node + 1);
 	else
 		js_pushnull(J);
 	js_setproperty(J, -2, "currentScript");
