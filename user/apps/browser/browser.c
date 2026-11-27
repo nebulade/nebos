@@ -272,6 +272,9 @@ static struct inflate image_inflate_ws;
 #endif
 
 static char page_url[BR_URL_MAX];
+/* <base href> of the current document, resolved; "" when it has none.
+ * resolve_link() uses it in place of page_url. */
+static char base_url[BR_URL_MAX];
 static char page_title[BR_TITLE_MAX];
 static char cwd[64];
 static int page_is_local;
@@ -3294,6 +3297,8 @@ static int resolve_link(const char *base, const char *href, char *out,
 {
 	static char joined[BR_URL_MAX];   /* leaf: off the stack */
 
+	if (base == page_url && base_url[0])
+		base = base_url;
 	if (!href || !href[0] || href[0] == '#')
 		return -1;
 	if (starts_with(href, "mailto:") || starts_with(href, "javascript:") ||
@@ -6817,6 +6822,7 @@ static void load_page(const char *url, int local, int push)
 		show_error("Out of memory", "Cannot allocate the page buffer");
 		return;
 	}
+	base_url[0] = '\0';
 	br_parse_plain(&doc, "", 0);    /* blank while loading */
 	ngui_font_attach(&ui);
 	redraw_now();
@@ -6895,6 +6901,24 @@ static void load_page(const char *url, int local, int push)
 		t_mark = u_ticks_ms();
 		br_parse(&doc, (const char *)body, len);
 		t_parse = u_ticks_ms() - t_mark;
+		/* The first <base href> sets the document base URL. */
+		{
+			unsigned int bi;
+
+			for (bi = 1; bi < doc.nnode; bi++)
+				if (doc.nodes[bi].type == BR_NODE_ELEM &&
+				    doc.nodes[bi].tag == BR_TAG_BASE &&
+				    br_href(&doc, bi)[0]) {
+					char tmp[BR_URL_MAX];
+
+					if (resolve_link(page_url,
+							 br_href(&doc, bi), tmp,
+							 sizeof(tmp)) == 0)
+						s_copy(base_url, tmp,
+						       sizeof(base_url));
+					break;
+				}
+		}
 		s_copy(page_title, doc.title[0] ? doc.title : page_url,
 		       sizeof(page_title));
 		t_mark = u_ticks_ms();
@@ -7029,6 +7053,7 @@ static void load_home(int push)
 		show_error("Out of memory", "Cannot allocate the browser heap");
 		return;
 	}
+	base_url[0] = '\0';
 	br_parse_plain(&doc, "", 0);
 	ngui_font_attach(&ui);
 	redraw_now();
@@ -9427,6 +9452,54 @@ static void svg_draw_children(struct svgr_layer *L, unsigned int node,
 			svg_draw_node(L, c, m, st, alpha, depth + 1);
 }
 
+
+/* Masks are not rendered.  A mask drawn with a gradient or pattern is a
+ * fade (nodejs.org's hexagon backdrop): drawing its content at full
+ * strength covers the page, so such content is skipped.  A mask of plain
+ * shapes (a logo's full-size luminance mask) is drawn unmasked. */
+static int svg_mask_fades_in(unsigned int n, int depth)
+{
+	unsigned int c;
+	const char *f;
+
+	if (depth > 8)
+		return 0;
+	f = br_find_attr(&doc, n, "fill");
+	if (f && strstr(f, "url("))
+		return 1;
+	f = br_find_attr(&doc, n, "style");
+	if (f && strstr(f, "url("))
+		return 1;
+	for (c = doc.nodes[n].first; c; c = doc.nodes[c].next)
+		if (doc.nodes[c].type == BR_NODE_ELEM &&
+		    svg_mask_fades_in(c, depth + 1))
+			return 1;
+	return 0;
+}
+
+static int svg_mask_fades(unsigned int node)
+{
+	const char *m = br_find_attr(&doc, node, "mask");
+	unsigned int tgt;
+	char id[64];
+	unsigned int k = 0;
+
+	if (!m || strncmp(m, "url(", 4))
+		return 0;
+	m += 4;
+	while (*m == ' ' || *m == '"' || *m == '\'')
+		m++;
+	if (*m == '#')
+		m++;
+	while (*m && *m != ')' && *m != '"' && *m != '\'' && k + 1 < sizeof(id))
+		id[k++] = *m++;
+	id[k] = '\0';
+	tgt = k ? br_find_id(&doc, id) : 0;
+	if (!tgt)
+		return 1;       /* an unknown mask: treat as a fade */
+	return svg_mask_fades_in(tgt - 1, 0);
+}
+
 static void svg_draw_node(struct svgr_layer *L, unsigned int node,
 			  const double pm[6], const struct br_style *pst,
 			  unsigned int alpha, int depth)
@@ -9450,6 +9523,8 @@ static void svg_draw_node(struct svgr_layer *L, unsigned int node,
 	    svg_name_is(nm, "title") || svg_name_is(nm, "desc") ||
 	    svg_name_is(nm, "metadata") || svg_name_is(nm, "text") ||
 	    svg_name_is(nm, "foreignobject"))
+		return;
+	if (svg_mask_fades(node))
 		return;
 	br_style_for(&doc, node, pst, &st);
 	if (st.display == BR_DISPLAY_NONE)
@@ -9634,7 +9709,7 @@ static void svg_draw_text(struct ngui *ui, unsigned int node,
 		nm = svg_elem_name(c);
 		if (!nm || svg_name_is(nm, "defs") ||
 		    svg_name_is(nm, "symbol") || svg_name_is(nm, "mask") ||
-		    svg_name_is(nm, "clippath"))
+		    svg_name_is(nm, "clippath") || svg_mask_fades(c))
 			continue;
 		br_style_for(&doc, c, pst, &st);
 		if (st.display == BR_DISPLAY_NONE)

@@ -2490,7 +2490,18 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `<head>` when the markup has none), `postMessage` to the window,
   `MessageChannel`/`BroadcastChannel` (asynchronous, this realm only),
   `WebSocket`/`EventSource` that fail like an unreachable server, a denied
-  `Notification`, and `NodeList`/`HTMLCollection` that accept the arrays
+  `Notification`, WHATWG streams (`ReadableStream` with readers, async
+  iteration, `tee`/`pipeTo`/`pipeThrough`/`from`, `WritableStream`,
+  `TransformStream`, `TextEncoderStream`/`TextDecoderStream`; unbounded
+  queues, no byte streams; `Response.body` is a one-chunk stream and
+  `TextDecoder` keeps a split UTF-8 sequence with `{stream: true}`), a live
+  `attributes` NamedNodeMap (`__nb_attrs` over the C `__nb_rawattrs`
+  snapshot; React empties an element with `for (l = el.attributes;
+  l.length;) el.removeAttributeNode(l[0])`) with real
+  `get/set/removeAttributeNode`, `template.content` that picks up children
+  set later through `innerHTML` (Vue reuses one template), the common node
+  accessors on `Node.prototype` (Svelte 5 calls the `firstChild` getter),
+  `<base href>` for resolving page resources, and `NodeList`/`HTMLCollection` that accept the arrays
   the DOM returns (`Array.prototype.item`/`namedItem` stand in for their
   methods).  `querySelectorAll`/`getElementsBy*` return every match (a
   `BR_MAX_NODES` result buffer; the cap used to be 256).  Reflected
@@ -3706,7 +3717,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     runs, basic proportional table columns, table rowspan/colspan/percentage
     columns and inline SVG (filled/stroked geometry, `use`/`symbol`,
     transforms; gradients, patterns, clip paths, masks, filters, markers and
-    `textPath` are not rendered, a gradient paints its average stop colour)
+    `textPath` are not rendered, a gradient paints its average stop colour;
+  content under a mask painted with a gradient/pattern is skipped, other
+  masks are ignored)
     are supported.
     `position:fixed`/`absolute` boxes are deferred and painted above the
     flow; `z-index` sorts that deferred list; `position:relative` shifts

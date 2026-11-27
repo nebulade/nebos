@@ -2397,6 +2397,22 @@ static int node_has(js_State *state, void *p, const char *name)
 		return 1;
 	}
 	if (!strcmp(name, "attributes")) {
+		/* The prelude's live NamedNodeMap (React empties an element
+		 * with `for (l = el.attributes; l.length;)
+		 * el.removeAttributeNode(l[0])`); __nb_rawattrs is the
+		 * snapshot it reads. */
+		js_getglobal(state, "__nb_attrs");
+		if (js_iscallable(state, -1)) {
+			js_pushundefined(state);
+			push_node(state, node + 1);
+			if (!js_pcall(state, 1))
+				return 1;
+		}
+		js_pop(state, 1);
+		push_attributes(state, node);
+		return 1;
+	}
+	if (!strcmp(name, "__nb_rawattrs")) {
 		push_attributes(state, node);
 		return 1;
 	}

@@ -5609,6 +5609,66 @@ static int calc_unary(const char *s, unsigned int len, unsigned int *i,
 	int sign = 1, digits = 0;
 
 	calc_space(s, len, i);
+	/* min()/max()/clamp() of same-unit arguments (fluid type:
+	 * clamp(2rem, 5vw, 4rem)). */
+	{
+		int fn = 0;
+
+		if (*i + 4 <= len && ci_eq_n(s + *i, "min(", 4))
+			fn = 1;
+		else if (*i + 4 <= len && ci_eq_n(s + *i, "max(", 4))
+			fn = 2;
+		else if (*i + 6 <= len && ci_eq_n(s + *i, "clamp(", 6))
+			fn = 3;
+		if (fn) {
+			struct calc_val a[3];
+			int na = 0, k;
+
+			*i += fn == 3 ? 6 : 4;
+			if (depth > 8)
+				return 0;
+			for (;;) {
+				struct calc_val t;
+
+				if (!calc_sum(s, len, i, &t, depth + 1))
+					return 0;
+				if (na < 3)
+					a[na] = t;
+				na++;
+				calc_space(s, len, i);
+				if (*i < len && s[*i] == ',') {
+					(*i)++;
+					continue;
+				}
+				break;
+			}
+			if (*i >= len || s[*i] != ')' || na > 3 ||
+			    (fn == 3 && na != 3))
+				return 0;
+			(*i)++;
+			for (k = 0; k < na; k++)
+				if (a[k].kind != a[0].kind ||
+				    (a[k].kind != 1 && a[k].kind != 2 &&
+				     a[k].kind != 4))
+					return 0;
+			*v = a[0];
+#define CV(x) ((x).kind == 1 ? (x).px : (x).kind == 2 ? (x).pct : (x).num)
+			if (fn == 3) {
+				*v = a[1];
+				if (CV(*v) > CV(a[2]))
+					*v = a[2];
+				if (CV(*v) < CV(a[0]))
+					*v = a[0];
+			} else {
+				for (k = 1; k < na; k++)
+					if (fn == 1 ? CV(a[k]) < CV(*v) :
+						      CV(a[k]) > CV(*v))
+						*v = a[k];
+			}
+#undef CV
+			return 1;
+		}
+	}
 	if (*i < len && (s[*i] == '(' ||
 			 (*i + 5 <= len && ci_eq_n(s + *i, "calc(", 5)))) {
 		*i += s[*i] == '(' ? 1 : 5;
@@ -5778,19 +5838,21 @@ static unsigned int css_fold_calc(const char *s, unsigned int len, char *out,
 
 	while (i < len && n + 40 < cap) {
 		struct calc_val v;
-		unsigned int j = i + 5;
+		unsigned int j = i;
 
-		if (!(i + 5 <= len && ci_eq_n(s + i, "calc(", 5) &&
-		      (i == 0 || !is_ident(s[i - 1])))) {
+		int fn = (i + 5 <= len && ci_eq_n(s + i, "calc(", 5)) ||
+			 (i + 4 <= len && (ci_eq_n(s + i, "min(", 4) ||
+					   ci_eq_n(s + i, "max(", 4))) ||
+			 (i + 6 <= len && ci_eq_n(s + i, "clamp(", 6));
+
+		if (!fn || (i > 0 && (is_ident(s[i - 1]) || s[i - 1] == '-'))) {
 			out[n++] = s[i++];
 			continue;
 		}
-		if (!calc_sum(s, len, &j, &v, 0) ||
-		    (calc_space(s, len, &j), j >= len || s[j] != ')')) {
+		if (!calc_unary(s, len, &j, &v, 0)) {
 			out[n++] = s[i++];
 			continue;
 		}
-		j++;
 		/* Minified CSS glues tokens to the function's parentheses
 		 * (`padding:var(--a)var(--b)` expands to `calc(..)calc(..)`);
 		 * a folded `10px16px` would be one token. */
@@ -5836,9 +5898,17 @@ static int css_has_calc(const char *s, unsigned int len)
 {
 	unsigned int i;
 
-	for (i = 0; i + 5 <= len; i++)
-		if ((s[i] == 'c' || s[i] == 'C') && ci_eq_n(s + i, "calc(", 5))
+	for (i = 0; i + 4 <= len; i++) {
+		if ((s[i] == 'c' || s[i] == 'C') && i + 5 <= len &&
+		    ci_eq_n(s + i, "calc(", 5))
 			return 1;
+		if ((s[i] == 'c' || s[i] == 'C') && i + 6 <= len &&
+		    ci_eq_n(s + i, "clamp(", 6))
+			return 1;
+		if ((s[i] == 'm' || s[i] == 'M') &&
+		    (ci_eq_n(s + i, "min(", 4) || ci_eq_n(s + i, "max(", 4)))
+			return 1;
+	}
 	return 0;
 }
 

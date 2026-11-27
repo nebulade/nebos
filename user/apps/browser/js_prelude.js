@@ -175,8 +175,38 @@ class TextEncoder {
 	encode(s) { return utf8(s === undefined ? "" : s); }
 }
 class TextDecoder {
-	constructor(label) { this.encoding = "utf-8"; }
-	decode(b) { return b ? unutf8(bytesOf(b)) : ""; }
+	constructor(label, opt) {
+		this.encoding = "utf-8";
+		this.fatal = !!(opt && opt.fatal);
+		this.ignoreBOM = !!(opt && opt.ignoreBOM);
+		this._pend = null;
+	}
+	/* {stream: true} keeps an incomplete trailing UTF-8 sequence for the
+	 * next call, so chunked input (streams) is not mangled. */
+	decode(b, opt) {
+		var u = b ? bytesOf(b) : new Uint8Array(0), k, n, lead, need;
+		if (this._pend) {
+			var m = new Uint8Array(this._pend.length + u.length);
+			m.set(this._pend);
+			m.set(u, this._pend.length);
+			u = m;
+			this._pend = null;
+		}
+		if (opt && opt.stream) {
+			n = u.length;
+			for (k = 1; k <= 3 && k <= n; k++) {
+				lead = u[n - k];
+				if ((lead & 0xC0) === 0x80) continue;
+				need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
+				if (need > k) {
+					this._pend = u.slice(n - k);
+					u = u.subarray(0, n - k);
+				}
+				break;
+			}
+		}
+		return u.length ? unutf8(u) : "";
+	}
 }
 def("TextEncoder", TextEncoder);
 def("TextDecoder", TextDecoder);
@@ -541,7 +571,7 @@ class Response {
 		this.redirected = !!init.redirected;
 		this.type = "basic";
 		this.bodyUsed = false;
-		this.body = null;
+		if (body == null) this._null = true;
 	}
 	text() { this.bodyUsed = true; return Promise.resolve(this._b); }
 	json() {
@@ -998,7 +1028,12 @@ function tag(t) { return function (o) { return o.nodeType === 1 && o.tagName ===
 		return Object.getOwnPropertyDescriptor(nodeproto, name);
 	}
 	["nodeName", "nodeType", "parentNode", "nextSibling", "childNodes",
-	 "attributes"].forEach(function (name) {
+	 "attributes", "firstChild", "lastChild", "previousSibling",
+	 "parentElement", "nodeValue", "textContent", "ownerDocument",
+	 "isConnected", "children", "firstElementChild", "lastElementChild",
+	 "nextElementSibling", "previousElementSibling", "tagName",
+	 "localName", "namespaceURI", "innerHTML", "outerHTML", "className",
+	 "id"].forEach(function (name) {
 		if (own(name)) return;
 		Object.defineProperty(nodeproto, name, {
 			configurable: true, enumerable: false,
@@ -1014,7 +1049,7 @@ function tag(t) { return function (o) { return o.nodeType === 1 && o.tagName ===
 			}
 		});
 	});
-	["cloneNode", "remove", "removeAttributeNode"].forEach(function (name) {
+	["cloneNode", "remove"].forEach(function (name) {
 		if (own(name)) return;
 		Object.defineProperty(nodeproto, name, {
 			configurable: true, enumerable: false, writable: true,
@@ -1297,14 +1332,20 @@ Object.defineProperty(nodeproto, "content", { configurable: true,
 	get: function () {
 		if (this.nodeType !== 1 || this.tagName !== "TEMPLATE")
 			return undefined;
-		if (!this.__nb_tc) {
-			var f = doc.createDocumentFragment();
+		var f = this.__nb_tc;
 
+		if (!f)
+			f = this.__nb_tc = doc.createDocumentFragment();
+		/* template.innerHTML = ... puts new children on the element
+		 * (Vue reuses one template for every static block): they
+		 * replace the content, as the spec's innerHTML would. */
+		if (this.firstChild) {
+			while (f.firstChild)
+				f.removeChild(f.firstChild);
 			while (this.firstChild)
 				f.appendChild(this.firstChild);
-			this.__nb_tc = f;
 		}
-		return this.__nb_tc;
+		return f;
 	} });
 function toNode(n) {
 	return typeof n === "object" && n !== null ? n : doc.createTextNode(String(n));
@@ -2501,6 +2542,8 @@ domClass("HTMLUnknownElement", function () { return false; });
 domClass("SVGSVGElement", function (o) { return o.nodeType === 1 && o.localName === "svg"; });
 domClass("SVGGraphicsElement", function (o) { return o.nodeType === 1 && o.namespaceURI === "http://www.w3.org/2000/svg"; });
 domClass("MathMLElement", function () { return false; });
+/* SVG className is an SVGAnimatedString in a browser; ours is a string. */
+def("SVGAnimatedString", function SVGAnimatedString() { this.baseVal = ""; this.animVal = ""; });
 /* Node lists are arrays here: accept them as NodeList/HTMLCollection. */
 ["NodeList", "HTMLCollection", "RadioNodeList"].forEach(function (n) {
 	var C = function () { throw new TypeError("Illegal constructor"); };
@@ -3128,6 +3171,358 @@ g.navigator.vibrate = g.navigator.vibrate || function () { return false; };
 g.navigator.share = g.navigator.share || undefined;
 g.navigator.canShare = g.navigator.canShare || function () { return false; };
 g.navigator.getGamepads = g.navigator.getGamepads || function () { return []; };
+
+/* element.attributes: a live NamedNodeMap over the C snapshot. */
+function attrMap(el) {
+	function raw() { return el.__nb_rawattrs || []; }
+	var api = {
+		item: function (i) { return raw()[i] || null; },
+		getNamedItem: function (n) {
+			var r = raw(), i;
+			n = String(n).toLowerCase();
+			for (i = 0; i < r.length; i++) if (r[i].name === n) return r[i];
+			return null;
+		},
+		getNamedItemNS: function (ns, n) { return api.getNamedItem(n); },
+		removeNamedItem: function (n) {
+			var a = api.getNamedItem(n);
+			if (!a) throw new DOMException("Not found", "NotFoundError");
+			el.removeAttribute(a.name);
+			return a;
+		},
+		removeNamedItemNS: function (ns, n) { return api.removeNamedItem(n); },
+		setNamedItem: function (a) {
+			var old = api.getNamedItem(a.name);
+			el.setAttribute(a.name, a.value);
+			return old;
+		}
+	};
+	api.setNamedItemNS = api.setNamedItem;
+	api[Symbol.iterator] = function () { return Array.prototype.slice.call(raw())[Symbol.iterator](); };
+	return new Proxy(api, {
+		get: function (o, k) {
+			if (k === "length") return raw().length;
+			if (typeof k === "string" && /^\d+$/.test(k)) return raw()[+k];
+			if (k in o) return o[k];
+			if (typeof k === "string") return api.getNamedItem(k) || undefined;
+			return undefined;
+		},
+		has: function (o, k) {
+			if (k === "length") return true;
+			if (typeof k === "string" && /^\d+$/.test(k)) return +k < raw().length;
+			return k in o;
+		},
+		ownKeys: function () {
+			var r = raw(), out = [], i;
+			for (i = 0; i < r.length; i++) out.push(String(i));
+			return out;
+		},
+		getOwnPropertyDescriptor: function (o, k) {
+			if (typeof k === "string" && /^\d+$/.test(k) && +k < raw().length)
+				return { value: raw()[+k], enumerable: true, configurable: true };
+			return undefined;
+		}
+	});
+}
+def("__nb_attrs", attrMap);
+Object.assign(nodeproto, {
+	getAttributeNode: function (n) {
+		return this.attributes.getNamedItem(n);
+	},
+	removeAttributeNode: function (a) {
+		if (a && a.name) this.removeAttribute(a.name);
+		return a;
+	},
+	setAttributeNode: function (a) {
+		var old = this.getAttributeNode(a.name);
+		this.setAttribute(a.name, a.value);
+		return old;
+	}
+});
+nodeproto.setAttributeNodeNS = nodeproto.setAttributeNode;
+
+/* ---- Streams ----
+ * A small WHATWG Streams implementation: ReadableStream (start/pull/cancel
+ * sources, readers, async iteration, tee, pipeTo/pipeThrough, from()),
+ * WritableStream, TransformStream and the text encoder/decoder streams.
+ * Queuing is unbounded (desiredSize stays 1) and there are no byte
+ * streams; enough for Next.js' RSC payload and fetch() response bodies. */
+(function () {
+	var P = NativePromise;
+
+	function ReadableStream(src, strategy) {
+		var self = this;
+		src = src || {};
+		this._q = [];
+		this._state = "readable";
+		this._err = undefined;
+		this._waits = [];
+		this._src = src;
+		this._pulling = false;
+		this.locked = false;
+		this._ctl = {
+			desiredSize: 1,
+			enqueue: function (c) {
+				if (self._state !== "readable") return;
+				if (self._waits.length) self._waits.shift().res({ value: c, done: false });
+				else self._q.push(c);
+			},
+			close: function () {
+				if (self._state !== "readable") return;
+				self._state = "closed";
+				if (!self._q.length) self._flush();
+			},
+			error: function (e) {
+				if (self._state !== "readable") return;
+				self._state = "errored";
+				self._err = e;
+				self._q = [];
+				self._flush();
+			}
+		};
+		var started = P.resolve(typeof src.start === "function" ?
+			src.start(this._ctl) : undefined);
+		this._started = started.then(function () { self._pull(); },
+			function (e) { self._ctl.error(e); });
+	}
+	ReadableStream.prototype._flush = function () {
+		var w = this._waits;
+		this._waits = [];
+		for (var i = 0; i < w.length; i++) {
+			if (this._state === "errored") w[i].rej(this._err);
+			else w[i].res({ value: undefined, done: true });
+		}
+	};
+	ReadableStream.prototype._pull = function () {
+		var self = this;
+		if (this._pulling || this._state !== "readable" ||
+		    typeof this._src.pull !== "function" ||
+		    (this._q.length && !this._waits.length))
+			return;
+		this._pulling = true;
+		P.resolve().then(function () { return self._src.pull(self._ctl); })
+			.then(function () {
+				self._pulling = false;
+				if (self._waits.length) self._pull();
+			}, function (e) { self._pulling = false; self._ctl.error(e); });
+	};
+	ReadableStream.prototype._read = function () {
+		var self = this;
+		if (this._q.length) {
+			var v = this._q.shift();
+			if (!this._q.length && this._state === "closed") this._flush();
+			else this._pull();
+			return P.resolve({ value: v, done: false });
+		}
+		if (this._state === "closed") return P.resolve({ value: undefined, done: true });
+		if (this._state === "errored") return P.reject(this._err);
+		return new P(function (res, rej) {
+			self._waits.push({ res: res, rej: rej });
+			self._started.then(function () { self._pull(); });
+		});
+	};
+	ReadableStream.prototype.getReader = function (opt) {
+		var self = this;
+		if (this.locked) throw new TypeError("ReadableStream is locked");
+		this.locked = true;
+		var closed = new P(function (res, rej) { self._closedRes = res; self._closedRej = rej; });
+		return {
+			closed: closed,
+			read: function () {
+				return self._read().then(function (r) {
+					if (r.done && self._closedRes) self._closedRes();
+					return r;
+				});
+			},
+			releaseLock: function () { self.locked = false; },
+			cancel: function (r) { return self.cancel(r, true); }
+		};
+	};
+	ReadableStream.prototype.cancel = function (reason, own) {
+		if (this.locked && !own) return P.reject(new TypeError("ReadableStream is locked"));
+		this._q = [];
+		if (this._state === "readable") {
+			this._state = "closed";
+			this._flush();
+		}
+		return P.resolve(typeof this._src.cancel === "function" ?
+			this._src.cancel(reason) : undefined).then(function () {});
+	};
+	ReadableStream.prototype[Symbol.asyncIterator] = function () {
+		var r = this.getReader();
+		return {
+			next: function () { return r.read(); },
+			return: function () { r.releaseLock(); return P.resolve({ done: true, value: undefined }); },
+			[Symbol.asyncIterator]: function () { return this; }
+		};
+	};
+	ReadableStream.prototype.values = ReadableStream.prototype[Symbol.asyncIterator];
+	ReadableStream.prototype.tee = function () {
+		var r = this.getReader(), a, b, ca, cb;
+		function pump() {
+			return r.read().then(function (x) {
+				if (x.done) { ca.close(); cb.close(); return; }
+				ca.enqueue(x.value); cb.enqueue(x.value);
+				return pump();
+			}, function (e) { ca.error(e); cb.error(e); });
+		}
+		a = new ReadableStream({ start: function (c) { ca = c; } });
+		b = new ReadableStream({ start: function (c) { cb = c; } });
+		pump();
+		return [a, b];
+	};
+	ReadableStream.prototype.pipeTo = function (ws, opt) {
+		var r = this.getReader(), w = ws.getWriter();
+		opt = opt || {};
+		function step() {
+			return r.read().then(function (x) {
+				if (x.done) return opt.preventClose ? undefined : w.close();
+				return w.write(x.value).then(step);
+			});
+		}
+		return step().then(function () { r.releaseLock(); w.releaseLock(); },
+			function (e) {
+				if (!opt.preventAbort) w.abort(e);
+				throw e;
+			});
+	};
+	ReadableStream.prototype.pipeThrough = function (t, opt) {
+		this.pipeTo(t.writable, opt).catch(function () {});
+		return t.readable;
+	};
+	ReadableStream.from = function (it) {
+		var iter = it[Symbol.asyncIterator] ? it[Symbol.asyncIterator]() :
+			it[Symbol.iterator]();
+		return new ReadableStream({
+			pull: function (c) {
+				return P.resolve(iter.next()).then(function (x) {
+					if (x.done) c.close();
+					else c.enqueue(x.value);
+				});
+			}
+		});
+	};
+
+	function WritableStream(sink) {
+		sink = sink || {};
+		var self = this;
+		this._sink = sink;
+		this._chain = P.resolve(typeof sink.start === "function" ?
+			sink.start({ error: function (e) { self._err = e; } }) : undefined);
+		this.locked = false;
+	}
+	WritableStream.prototype.getWriter = function () {
+		var self = this, s = this._sink;
+		if (this.locked) throw new TypeError("WritableStream is locked");
+		this.locked = true;
+		var closedRes, closed = new P(function (res) { closedRes = res; });
+		function q(f) {
+			self._chain = self._chain.then(function () {
+				if (self._err) throw self._err;
+				return f();
+			});
+			return self._chain;
+		}
+		return {
+			desiredSize: 1,
+			ready: P.resolve(),
+			closed: closed,
+			write: function (c) {
+				return q(function () {
+					return typeof s.write === "function" ?
+						s.write(c, { error: function (e) { self._err = e; } }) : undefined;
+				});
+			},
+			close: function () {
+				return q(function () {
+					return typeof s.close === "function" ? s.close() : undefined;
+				}).then(function () { closedRes(); });
+			},
+			abort: function (r) {
+				self._err = r || new Error("aborted");
+				return P.resolve(typeof s.abort === "function" ? s.abort(r) : undefined);
+			},
+			releaseLock: function () { self.locked = false; }
+		};
+	};
+	WritableStream.prototype.close = function () {
+		var w = this.getWriter(), p = w.close();
+		w.releaseLock();
+		return p;
+	};
+	WritableStream.prototype.abort = function (r) {
+		this._err = r || new Error("aborted");
+		return P.resolve();
+	};
+
+	function TransformStream(tr) {
+		tr = tr || {};
+		var rc, self = this;
+		this.readable = new ReadableStream({ start: function (c) { rc = c; } });
+		var ctl = {
+			desiredSize: 1,
+			enqueue: function (c) { rc.enqueue(c); },
+			error: function (e) { rc.error(e); },
+			terminate: function () { rc.close(); }
+		};
+		if (typeof tr.start === "function") tr.start(ctl);
+		this.writable = new WritableStream({
+			write: function (c) {
+				return typeof tr.transform === "function" ?
+					tr.transform(c, ctl) : rc.enqueue(c);
+			},
+			close: function () {
+				return P.resolve(typeof tr.flush === "function" ?
+					tr.flush(ctl) : undefined).then(function () { rc.close(); });
+			},
+			abort: function (e) { rc.error(e); }
+		});
+	}
+
+	def("ReadableStream", ReadableStream);
+	def("WritableStream", WritableStream);
+	def("TransformStream", TransformStream);
+	def("ReadableStreamDefaultReader", function ReadableStreamDefaultReader(s) {
+		return s.getReader();
+	});
+	def("ByteLengthQueuingStrategy", function (o) { this.highWaterMark = o && o.highWaterMark; this.size = function (c) { return c.byteLength; }; });
+	def("CountQueuingStrategy", function (o) { this.highWaterMark = o && o.highWaterMark; this.size = function () { return 1; }; });
+	function TextEncoderStream() {
+		var e = new TextEncoder();
+		TransformStream.call(this, { transform: function (c, ctl) { ctl.enqueue(e.encode(String(c))); } });
+		this.encoding = "utf-8";
+	}
+	function TextDecoderStream(label, opt) {
+		var d = new TextDecoder(label, opt);
+		TransformStream.call(this, {
+			transform: function (c, ctl) {
+				var s = d.decode(c, { stream: true });
+				if (s) ctl.enqueue(s);
+			},
+			flush: function (ctl) {
+				var s = d.decode();
+				if (s) ctl.enqueue(s);
+			}
+		});
+		this.encoding = d.encoding;
+	}
+	def("TextEncoderStream", TextEncoderStream);
+	def("TextDecoderStream", TextDecoderStream);
+
+	/* fetch() bodies as one-chunk streams of UTF-8 bytes. */
+	Object.defineProperty(Response.prototype, "body", { configurable: true,
+		get: function () {
+			if (this._stream !== undefined) return this._stream;
+			var b = this._b;
+			if (this._null) return (this._stream = null);
+			this._stream = new ReadableStream({ start: function (c) {
+				if (b) c.enqueue(utf8(b));
+				c.close();
+			} });
+			return this._stream;
+		},
+		set: function (v) { if (v === null) this._null = true; } });
+})();
 
 /* Parsed <template> children are inert in a browser: move them into each
  * template's content fragment before the page's scripts walk the tree
