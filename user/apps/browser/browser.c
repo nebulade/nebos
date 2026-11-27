@@ -9106,6 +9106,9 @@ static void emit_pseudo_box(struct lay *l, const struct br_style *parent,
 static void layout_grid(struct lay *l, unsigned int parent,
 			const struct br_style *pst, int depth,
 			unsigned short link);
+/* Set while render_page() redraws the flow over negative z-index boxes:
+ * the html/body background is the canvas fill and must not cover them. */
+static int skip_root_bg;
 static int node_is_ancestor(unsigned int anc, unsigned int n);
 static int flex_item_width(struct lay *l, unsigned int n,
 			   const struct br_style *cs, int avail);
@@ -10803,7 +10806,9 @@ static void layout_block(struct lay *l, unsigned int node,
 	}
 	if (l->draw && block_h[node] &&
 	    top < page_rect.y + page_rect.h &&
-	    top + block_h[node] > page_rect.y) {
+	    top + block_h[node] > page_rect.y &&
+	    !(skip_root_bg && (doc.nodes[node].tag == BR_TAG_HTML ||
+			       doc.nodes[node].tag == BR_TAG_BODY))) {
 		struct ngui_rect box = {l0, top, r0 - l0, block_h[node]};
 		int rtl = css_radius(st, 0, box.w, box.h);
 		int rtr = css_radius(st, 1, box.w, box.h);
@@ -14651,44 +14656,20 @@ static void hit_add_occluder(unsigned int node, int at)
 	nhits++;
 }
 
-static void render_page(int left, int right, int y0)
+/* The page background the caller filled before render_page(), so a
+ * second pass can clear the page again. */
+static unsigned short render_bg;
+
+static void paint_deferred(struct lay *l, int skip_neg)
 {
-	struct lay *l = &layout_state;
-	struct br_style base = base_style();
-	inline_box_pass_id++;
-	l->box_owner = 0;
-	l->draw = 1;
-	l->ui = &ui;
-	l->left = left;
-	l->right = right;
-	l->y = y0;
-	l->line_x = left;
-	l->run_x = left;
-	l->line_left = left;
-	l->line_right = right;
-	l->line_y = y0;
-	l->line_h = 0;
-	l->align = BR_ALIGN_LEFT;
-	l->cb_h = layout_view_h;
-	l->float_active = 0;
-	l->parent_top = 0;
-	l->cb_left = left;
-	l->cb_right = right;
-	l->cb_top = y0;
-	l->depth = 0;
-	l->nruns = 0;
-	l->space_pending = 0;
-	nhits = 0;
-	ndeferred = 0;
-	render_pass = 1;
-	render_seq++;
-	base = root_style();
-	layout_children(l, doc.root, &base, 0, 0);
-	sort_deferred();
-	{
+	struct br_style base = root_style();
+
 		int i;
 
 		for (i = 0; i < ndeferred; i++) {
+			if (skip_neg && deferred[i].z_set &&
+			    deferred[i].z_index < 0)
+				continue;
 			struct br_style st;
 			int hide, op, blend, hit0;
 
@@ -14752,6 +14733,24 @@ static void render_page(int left, int right, int y0)
 				} else if (st.right_set) {
 					x1 = pr - st.right;
 				}
+				/* The pre-fill moves with translate() like the
+				 * box: an off-canvas drawer parked at
+				 * translateX(100%) (go.dev) filled the whole
+				 * page white. */
+				if (st.transform_set || anim_has(deferred[i].node)) {
+					int tx = st.tx_pct ? (x1 - x0) * st.tx / 100 :
+						 st.tx;
+					int ty = st.ty_pct ? (int)block_h[deferred[i].node] *
+						 st.ty / 100 : st.ty;
+
+					if (!st.transform_set)
+						tx = ty = 0;
+					tx = anim_value(deferred[i].node, ANIM_TX, tx, &st);
+					ty = anim_value(deferred[i].node, ANIM_TY, ty, &st);
+					x0 += tx;
+					x1 += tx;
+					y0 += ty;
+				}
 				if (x0 >= pr || x1 <= page_rect.x)
 					continue;       /* entirely off-screen */
 				if (x0 < page_rect.x)
@@ -14802,6 +14801,70 @@ static void render_page(int left, int right, int y0)
 			}
 		}
 	}
+
+static void render_flow(struct lay *l, int left, int right, int y0)
+{
+	struct br_style base;
+
+	inline_box_pass_id++;
+	l->box_owner = 0;
+	l->draw = 1;
+	l->ui = &ui;
+	l->left = left;
+	l->right = right;
+	l->y = y0;
+	l->line_x = left;
+	l->run_x = left;
+	l->line_left = left;
+	l->line_right = right;
+	l->line_y = y0;
+	l->line_h = 0;
+	l->align = BR_ALIGN_LEFT;
+	l->cb_h = layout_view_h;
+	l->float_active = 0;
+	l->parent_top = 0;
+	l->cb_left = left;
+	l->cb_right = right;
+	l->cb_top = y0;
+	l->depth = 0;
+	l->nruns = 0;
+	l->space_pending = 0;
+	nhits = 0;
+	ndeferred = 0;
+	render_pass = 1;
+	render_seq++;
+	base = root_style();
+	layout_children(l, doc.root, &base, 0, 0);
+	sort_deferred();
+}
+
+/* Boxes with a negative z-index paint below the flow.  They are only known
+ * once the flow has been laid out, so a page that has any is rendered a
+ * second time: those boxes first (at the positions the first pass found),
+ * then the flow over them, then the other positioned boxes. */
+#define NEG_DEFERRED_MAX 32
+static struct br_deferred neg_deferred[NEG_DEFERRED_MAX];
+
+static void render_page(int left, int right, int y0)
+{
+	struct lay *l = &layout_state;
+	int i, nneg = 0;
+
+	render_flow(l, left, right, y0);
+	for (i = 0; i < ndeferred && nneg < NEG_DEFERRED_MAX; i++)
+		if (deferred[i].z_set && deferred[i].z_index < 0)
+			neg_deferred[nneg++] = deferred[i];
+	if (nneg) {
+		ngui_fill_rect(l->ui, page_rect, render_bg);
+		memcpy(deferred, neg_deferred,
+		       (unsigned int)nneg * sizeof(deferred[0]));
+		ndeferred = nneg;
+		paint_deferred(l, 0);
+		skip_root_bg = 1;
+		render_flow(l, left, right, y0);
+		skip_root_bg = 0;
+	}
+	paint_deferred(l, nneg > 0);
 	render_pass = 0;
 }
 
@@ -15360,6 +15423,7 @@ static void draw_page(struct ngui_rect page)
 		return;
 	}
 	ngui_fill_rect(&ui, page, page_bg);
+	render_bg = page_bg;
 	if (!doc.nnode || (page_loading && doc.nnode <= 1)) {
 		const char *s = page_loading ? "Loading..." : "No page";
 		int w = (int)ngui_text_width_ui(&ui, s);
@@ -15384,6 +15448,7 @@ static void draw_page(struct ngui_rect page)
 		ui.w = pagebuf_w;
 		ui.h = pagebuf_h;
 		ngui_fill_rect(&ui, page, page_bg);
+	render_bg = page_bg;
 	}
 
 	/* No gutter of our own: the body's UA margin provides it.  The

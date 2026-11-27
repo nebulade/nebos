@@ -2111,7 +2111,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   px, rem/em at the root size, vw, unitless) into a plain length or the
   `calc(P% + Npx)` form the property parsers read; `var()` substitution
   keeps token boundaries, so minified `font:var(--w)var(--size)` cannot
-  glue into one token.  A rule that uses or defines a custom property some
+  glue into one token.  `min()`/`max()`/`clamp()` of same-unit arguments
+  fold the same way, `light-dark(a, b)` becomes `a` (the browser is always
+  light; Arch wiki's content box was black), and the `font` shorthand
+  accepts spaces around its size/line-height slash (Svelte's
+  `500 3.6rem / 1.2 ...`; numeric weight 600+ is bold there too).  A rule that uses or defines a custom property some
   non-root rule also defines (`BR_VAR_SCOPED`) keeps its raw block and is
   re-expanded per element in `br_style_for()` against the definitions of
   the element's own matched rules (`css_env_build()`; Infima's `.col--3`
@@ -3722,7 +3726,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
   masks are ignored)
     are supported.
     `position:fixed`/`absolute` boxes are deferred and painted above the
-    flow; `z-index` sorts that deferred list; `position:relative` shifts
+    flow; `z-index` sorts that deferred list (a page with negative
+    `z-index` boxes is rendered twice by `render_page()`: those boxes first,
+    at the positions the first pass found, then the flow without the
+    html/body background, `skip_root_bg`, then the other boxes);
+    `position:relative` shifts
     painting without moving flow (and joins the deferred stack when it has a
     z-index), and `position:sticky` supports top and
     bottom offsets and clamps to the containing block.  `prefers-color-scheme`

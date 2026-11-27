@@ -5299,7 +5299,7 @@ static void add_font_shorthand(struct br_decl *out, unsigned int *nout,
 				weight = weight * 10 + (v[ts + q] - '0');
 			}
 			if (q == tl && weight >= 100 && weight <= 900) {
-				bold = weight >= 500;
+				bold = weight >= 600;  /* like font-weight */
 				continue;
 			}
 		}
@@ -5933,6 +5933,49 @@ static void parse_decls(struct br_doc *d, const char *s,
 			len = elen;
 		}
 	}
+	/* light-dark(<light>, <dark>): this browser is always light. */
+	if (contains_ci_len(s, len, "light-dark(")) {
+		static char ld[4096];
+		unsigned int i2 = 0, n2 = 0;
+
+		while (i2 < len && n2 + 1 < sizeof(ld)) {
+			if (i2 + 11 <= len && ci_eq_n(s + i2, "light-dark(", 11) &&
+			    (i2 == 0 || !is_ident(s[i2 - 1]))) {
+				unsigned int j = i2 + 11, depth = 0, a0;
+
+				while (j < len && is_space(s[j]))
+					j++;
+				a0 = j;
+				while (j < len && !(depth == 0 &&
+					(s[j] == ',' || s[j] == ')'))) {
+					if (s[j] == '(')
+						depth++;
+					else if (s[j] == ')')
+						depth--;
+					j++;
+				}
+				while (a0 < j && n2 + 1 < sizeof(ld))
+					ld[n2++] = s[a0++];
+				/* skip the dark argument and the ')' */
+				depth = 0;
+				while (j < len && !(depth == 0 && s[j] == ')')) {
+					if (s[j] == '(')
+						depth++;
+					else if (s[j] == ')')
+						depth--;
+					j++;
+				}
+				i2 = j < len ? j + 1 : len;
+				continue;
+			}
+			ld[n2++] = s[i2++];
+		}
+		if (i2 >= len) {
+			memcpy(expanded, ld, n2);
+			s = expanded;
+			len = n2;
+		}
+	}
 	if (css_has_calc(s, len)) {
 		unsigned int flen = css_fold_calc(s, len, folded,
 						  sizeof(folded));
@@ -6160,8 +6203,26 @@ static void parse_decls(struct br_doc *d, const char *s,
 			decl_add(out, nout, PROP_FONT_FACE, face, important);
 			decl_add(out, nout, PROP_MONO, mono, important);
 		} else if (str_eq(prop, "font")) {
-			add_font_shorthand(out, nout, s + vstart,
-					   vend - vstart, important);
+			/* "500 3.6rem / 1.2 serif": the size/line-height
+			 * slash may have spaces around it (Svelte's tokens). */
+			char fv[512];
+			unsigned int fi, fn = 0;
+
+			for (fi = vstart; fi < vend && fn + 1 < sizeof(fv); fi++) {
+				if (is_space(s[fi])) {
+					unsigned int nx = fi;
+
+					while (nx < vend && is_space(s[nx]))
+						nx++;
+					if ((nx < vend && s[nx] == '/') ||
+					    (fn && fv[fn - 1] == '/')) {
+						fi = nx - 1;
+						continue;
+					}
+				}
+				fv[fn++] = s[fi];
+			}
+			add_font_shorthand(out, nout, fv, fn, important);
 		} else if (str_eq(prop, "text-align")) {
 			int a = BR_ALIGN_LEFT;
 			if (vend - vstart >= 6 &&
