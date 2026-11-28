@@ -498,6 +498,7 @@ void kernel_main(void)
 	bootcon_fb_info();
 	paging_init();
 	boot_trace("paging");
+	wm_tables_init();
 	/* paging_init only ORs in PSE; make sure the BSP's SSE state is on
 	 * before any drawing path can select an SSE2 helper. */
 	cpu_enable_sse();

@@ -2,9 +2,10 @@
  *
  * The dialog owns a directory listing (the VFS root shows the mount table),
  * Up/Home/Refresh controls, a scrollable row list, a file-name field and
- * Cancel/Open|Save.  It is not a separate window: the app draws it on top of
- * its own canvas and calls ngui_file_dialog() until it returns ACCEPTED or
- * CANCELLED.  See ngui.h for the caller contract. */
+ * Cancel/Open|Save.  It runs in its own modal dialog window (ngui_dialog.c)
+ * over the caller's window; the app calls ngui_file_dialog() on every loop
+ * pass until it returns ACCEPTED or CANCELLED.  See ngui.h for the caller
+ * contract. */
 
 #include "ngui.h"
 #include "ucmd_lib.h"
@@ -488,6 +489,7 @@ void ngui_file_dialog_open(struct ngui_file_dialog *fd, int mode,
 
 	if (!fd)
 		return;
+	ngui_dialog_close(&fd->win);
 	for (i = 0; i < sizeof(*fd); i++)
 		((unsigned char *)fd)[i] = 0;
 	fd->active = 1;
@@ -527,9 +529,9 @@ void ngui_file_dialog_open(struct ngui_file_dialog *fd, int mode,
 	}
 }
 
-int ngui_file_dialog(struct ngui *ui, struct ngui_file_dialog *fd)
+static int fd_frame(struct ngui *ui, struct ngui_file_dialog *fd)
 {
-	struct ngui_rect panel, list, r, name_r;
+	struct ngui_rect list, r, name_r;
 	char size_text[24];
 	int pw, ph, px, py, x, y, w, list_y, list_h, name_y, err_y, btn_y;
 	int event = NGUI_FILE_NONE;
@@ -537,10 +539,13 @@ int ngui_file_dialog(struct ngui *ui, struct ngui_file_dialog *fd)
 	unsigned int id_name, i;
 	int k;
 
-	if (!ui || !fd || !fd->active)
-		return NGUI_FILE_NONE;
 	if (ui->focus == 0)
 		fd_focus_name(ui, fd);
+	if (fd->win.close_requested) {
+		fd->win.close_requested = 0;
+		fd->active = 0;
+		return NGUI_FILE_CANCELLED;
+	}
 
 	id_name = fd->id_base + FD_ID_NAME;
 	/* The name field must keep the focus for typing, but ngui_text_input
@@ -568,38 +573,15 @@ int ngui_file_dialog(struct ngui *ui, struct ngui_file_dialog *fd)
 			break;
 		}
 	}
-	pw = ui->w - 40;
-	if (pw > 720)
-		pw = 720;
-	if (pw < 320)
-		pw = ui->w - 20;
-	if (pw < 160)
-		pw = 160;
-	ph = ui->h - 40;
-	if (ph > 480)
-		ph = 480;
-	if (ph < 260)
-		ph = ui->h - 20;
-	if (ph < 160)
-		ph = 160;
-	px = (ui->w - pw) / 2;
-	py = (ui->h - ph) / 2;
-	if (px < 0)
-		px = 0;
-	if (py < 0)
-		py = 0;
-	panel = (struct ngui_rect){ px, py, pw, ph };
-
-	ngui_set_cursor(ui, CURSOR_DEFAULT);
+	/* The whole window is the dialog; its title bar says "Open file" or
+	 * "Save as", so the layout (written for an in-canvas panel with its
+	 * own title row) starts one title row above the window. */
+	pw = ui->w;
+	px = 0;
+	py = -24;
+	ph = ui->h - py;
 	ngui_fill_rect(ui, (struct ngui_rect){ 0, 0, ui->w, ui->h },
-		       NGUI_RGB(8, 10, 16));
-	ngui_fill_round_rect(ui, panel, NGUI_RADIUS, NGUI_RADIUS,
-			     NGUI_RADIUS, NGUI_RADIUS, ui->theme.panel);
-	ngui_frame_round(ui, panel, NGUI_RADIUS, NGUI_RADIUS,
-			 NGUI_RADIUS, NGUI_RADIUS, 1, ui->theme.border);
-	ngui_text(ui, px + FD_PAD, py + 14,
-		  fd->mode == NGUI_FILE_OPEN ? "Open file" : "Save as",
-		  ui->theme.text);
+		       ui->theme.bg);
 
 	x = px + FD_PAD;
 	y = py + 40;
@@ -827,12 +809,39 @@ int ngui_file_dialog(struct ngui *ui, struct ngui_file_dialog *fd)
 	return event;
 }
 
+int ngui_file_dialog(struct ngui *ui, struct ngui_file_dialog *fd)
+{
+	int event = NGUI_FILE_NONE;
+
+	if (!ui || !fd)
+		return NGUI_FILE_NONE;
+	if (!fd->active) {
+		ngui_dialog_close(&fd->win);
+		return NGUI_FILE_NONE;
+	}
+	if (!fd->win.open &&
+	    ngui_dialog_open(&fd->win, ui, 640, 440,
+			     fd->mode == NGUI_FILE_OPEN ? "Open file" :
+							  "Save as",
+			     NGUI_DIALOG_MODAL) != 0) {
+		fd->active = 0;
+		return NGUI_FILE_CANCELLED;
+	}
+	if (ngui_dialog_begin(&fd->win))
+		event = fd_frame(&fd->win.ui, fd);
+	ngui_dialog_end(&fd->win);
+	if (!fd->active)
+		ngui_dialog_close(&fd->win);
+	return event;
+}
+
 void ngui_file_dialog_close(struct ngui_file_dialog *fd)
 {
 	if (!fd)
 		return;
 	fd->active = 0;
 	fd->error[0] = '\0';
+	ngui_dialog_close(&fd->win);
 }
 
 void ngui_file_dialog_error(struct ngui_file_dialog *fd, const char *msg)
@@ -843,6 +852,7 @@ void ngui_file_dialog_error(struct ngui_file_dialog *fd, const char *msg)
 		sizeof(fd->error));
 	fd->active = 1;
 	fd->need_focus = 1;
+	ngui_invalidate(&fd->win.ui);
 }
 
 const char *ngui_file_dialog_result(const struct ngui_file_dialog *fd)

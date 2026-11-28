@@ -3,6 +3,7 @@
 #define PROCESS_H
 
 #include "sched.h"
+#include "wm_abi.h"
 
 #define PROC_STACK_SIZE 0x1000  /* 4 KB per process (= 1 page) */
 
@@ -92,7 +93,8 @@ struct process {
 /* Where a canvas window's back buffer is mapped.  The mapping is released by
  * the reaper without freeing the canvas pages: the window owns those. */
 #define USER_WIN_BASE    0x50000000
-#define USER_WIN_RANGE   0x00400000   /* one 4 MB slot */
+#define USER_WIN_SLOT    0x00400000   /* one 4 MB slot per canvas window */
+#define USER_WIN_RANGE   (USER_WIN_SLOT * WM_PROC_WINDOWS)
 /* Anonymous per-process heap (SYS_MEM_ALLOC/GROW/FREE): one growable arena
  * above the WM mappings.  Freed by the reaper. */
 #define USER_HEAP_BASE   0x60000000u

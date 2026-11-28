@@ -68,7 +68,8 @@ static struct ngui ui;
 static struct ngui_input path_in;
 static struct ngui_input new_in;
 static struct ngui_scroll list_scroll;
-static int modal;
+/* "New folder": a modal dialog window over the browser. */
+static struct ngui_dialog new_dlg;
 static int last_click_index = -1;
 static unsigned int last_click_ms;
 
@@ -551,11 +552,16 @@ static void new_folder(void)
 		set_status("Select a filesystem first", 1);
 		return;
 	}
-	modal = 1;
+	if (new_dlg.open)
+		return;
+	if (ngui_dialog_open(&new_dlg, &ui, 340, 150, "New folder",
+			     NGUI_DIALOG_MODAL) != 0) {
+		set_status("Cannot open the dialog window", 1);
+		return;
+	}
 	ngui_input_set(&new_in, "");
 	new_in.placeholder = "NAME";
-	ngui_set_focus(&ui, ID_NEW_INPUT);
-	ngui_invalidate(&ui);
+	ngui_set_focus(&new_dlg.ui, ID_NEW_INPUT);
 }
 
 static void create_folder(void)
@@ -588,7 +594,7 @@ static void create_folder(void)
 		return;
 	}
 	s_copy(made, new_in.text, sizeof(made));
-	modal = 0;
+	ngui_dialog_close(&new_dlg);
 	ngui_set_focus(&ui, 0);
 	refresh();
 	select_by_name(made);
@@ -619,11 +625,11 @@ static void do_action(unsigned int action)
 		open_selected();
 	if (action & ACT_CREATE) {
 		create_folder();
-		if (modal)
-			ngui_set_focus(&ui, ID_NEW_INPUT);
+		if (new_dlg.open)
+			ngui_set_focus(&new_dlg.ui, ID_NEW_INPUT);
 	}
 	if (action & ACT_CANCEL) {
-		modal = 0;
+		ngui_dialog_close(&new_dlg);
 		ngui_set_focus(&ui, 0);
 		ngui_invalidate(&ui);
 	}
@@ -942,61 +948,27 @@ static void draw_status(struct ngui *g, struct ngui_rect r)
 	ngui_text_ellipsis(g, r, r.x + 6, r.y + (r.h - 16) / 2, buf, color);
 }
 
-static void draw_modal(struct ngui *g, unsigned int *action)
+/* The "New folder" dialog: a name field and Cancel/Create.  The error of a
+ * failed mkdir goes to the browser's status bar and the dialog stays. */
+static void draw_new_dialog(unsigned int *action)
 {
-	struct ngui_rect all = {0, 0, g->w, g->h};
-	int pw = g->w - 24;
-	int ph = g->h - 16;
-	int x, y, title_y, label_y, input_y, buttons_y;
-	int bw, bx;
-	struct ngui_rect input;
+	static const char *const btns[2] = { "Cancel", "Create" };
+	struct ngui *g = &new_dlg.ui;
+	struct ngui_rect r = ngui_dialog_body(&new_dlg);
 	int res;
 
-	if (pw > 340)
-		pw = 340;
-	if (pw < 160)
-		pw = 160;
-	if (ph > 130)
-		ph = 130;
-	if (ph < 96)
-		ph = 96;
-	x = (g->w - pw) / 2;
-	y = (g->h - ph) / 2;
-	title_y = y + (ph >= 120 ? 9 : 6);
-	label_y = y + (ph >= 120 ? 30 : 22);
-	input_y = y + (ph >= 120 ? 48 : 38);
-	buttons_y = y + ph - 34;
-	bw = (pw - 36) / 2;
-	if (bw > 80)
-		bw = 80;
-	if (bw < 50)
-		bw = 50;
-	bx = x + (pw - (bw * 2 + 8)) / 2;
-
-	ngui_fill_rect(g, all, g->theme.bg);
-	ngui_fill_rect(g, (struct ngui_rect){x + 3, y + 3, pw, ph},
-		       NGUI_RGB(8, 10, 16));
-	ngui_fill_rect(g, (struct ngui_rect){x, y, pw, ph}, g->theme.panel);
-	ngui_frame(g, (struct ngui_rect){x, y, pw, ph}, g->theme.accent);
-	ngui_text(g, x + 12, title_y, "New folder", g->theme.text);
-	ngui_text(g, x + 12, label_y, "Name", g->theme.text_dim);
-
-	input = (struct ngui_rect){x + 12, input_y, pw - 24, 22};
-	res = ngui_text_input(g, ID_NEW_INPUT, input, &new_in);
+	ngui_text(g, r.x, r.y, "Name", g->theme.text_dim);
+	res = ngui_text_input(g, ID_NEW_INPUT,
+			      (struct ngui_rect){ r.x, r.y + 22, r.w, 26 },
+			      &new_in);
 	if (res & NGUI_INPUT_SUBMIT)
 		*action |= ACT_CREATE;
-	if (res & NGUI_INPUT_CANCEL)
+	if ((res & NGUI_INPUT_CANCEL) && !(res & NGUI_INPUT_NEXT))
 		*action |= ACT_CANCEL;
-	if (buttons_y > input_y + 44)
-		ngui_text(g, x + 12, input_y + 28,
-			  "Enter creates, Esc cancels", g->theme.text_dim);
-
-	if (ngui_button(g, ID_CREATE,
-			(struct ngui_rect){bx, buttons_y, bw, 24}, "Create"))
+	res = ngui_dialog_buttons(&new_dlg, ID_CREATE, btns, 2, 1);
+	if (res == 1)
 		*action |= ACT_CREATE;
-	if (ngui_button(g, ID_CANCEL,
-			(struct ngui_rect){bx + bw + 8, buttons_y, bw, 24},
-			"Cancel"))
+	else if (res != NGUI_DIALOG_NONE)
 		*action |= ACT_CANCEL;
 }
 
@@ -1006,10 +978,6 @@ static void draw(struct ngui *g, unsigned int *action)
 	struct ngui_rect toolbar, path, status, body;
 	int side_w;
 
-	if (modal) {
-		draw_modal(g, action);
-		return;
-	}
 	toolbar = ngui_cut_top(&r, FM_TOOLBAR_H);
 	path = ngui_cut_top(&r, FM_PATH_H);
 	status = ngui_cut_bottom(&r, FM_STATUS_H);
@@ -1116,22 +1084,18 @@ void _start(const char *arg)
 			status_error = 0;
 			ngui_invalidate(&ui);
 		}
-		if (!ngui_begin(&ui)) {
-			u_sleep_ms(10);
-			continue;
-		}
-		draw(&ui, &action);
-		if (modal) {
-			int k = ngui_key_peek(&ui);
-
-			if (k == NGUI_KEY_ESC) {
-				ngui_key(&ui);
-				action |= ACT_CANCEL;
-			}
-		} else {
+		if (ngui_begin(&ui)) {
+			draw(&ui, &action);
 			handle_keys(&ui, &action);
+			ngui_end(&ui);
+		} else {
+			ngui_end_ex(&ui, 0);
 		}
-		ngui_end(&ui);
+		if (new_dlg.open) {
+			if (ngui_dialog_begin(&new_dlg))
+				draw_new_dialog(&action);
+			ngui_dialog_end(&new_dlg);
+		}
 		if (action)
 			do_action(action);
 		if (action & ACT_CLOSE)

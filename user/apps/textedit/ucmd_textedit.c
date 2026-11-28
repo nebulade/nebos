@@ -33,15 +33,7 @@ enum {
 	ID_NEW,
 	ID_OPEN,
 	ID_SAVE,
-	ID_SAVEAS,
-
-	ID_CONFIRM_DISCARD = 0x20,
-	ID_CONFIRM_CANCEL
-};
-
-enum {
-	MODAL_NONE,
-	MODAL_CONFIRM
+	ID_SAVEAS
 };
 
 enum {
@@ -58,7 +50,13 @@ static char text[TE_BUF_SIZE];
 static char doc_path[TE_PATH_MAX];
 static int dirty;
 static int quit;
-static int modal;
+/* "Discard unsaved changes?": a modal message dialog window. */
+static struct ngui_dialog confirm_dlg;
+static char confirm_text[TE_PATH_MAX + 64];
+static const char *const confirm_buttons[2] = { "Cancel", "Discard" };
+static const struct ngui_message confirm_msg = {
+	"Discard unsaved changes?", confirm_text, confirm_buttons, 2, 1, 1
+};
 static int pending_action;
 static char status_text[128];
 static unsigned int status_until;
@@ -275,7 +273,8 @@ static const char *save_file(const char *path)
 
 static void close_modal(void)
 {
-	modal = MODAL_NONE;
+	ngui_dialog_close(&confirm_dlg);
+	pending_action = 0;
 	ngui_set_focus(&ui, ID_AREA);
 	ngui_invalidate(&ui);
 }
@@ -366,10 +365,22 @@ static void request_action(int action)
 	if (action == ACT_NONE)
 		return;
 	if (dirty) {
-		modal = MODAL_CONFIRM;
+		unsigned int n = 0;
+
+		if (confirm_dlg.open)
+			return;
+		confirm_text[0] = '\0';
+		s_append(confirm_text, &n, doc_path[0] ? base_name(doc_path) :
+			 "Untitled", sizeof(confirm_text));
+		s_append(confirm_text, &n, " has changes that were not saved.",
+			 sizeof(confirm_text));
+		if (ngui_dialog_open_message(&confirm_dlg, &ui, "Textedit",
+					     &confirm_msg,
+					     NGUI_DIALOG_MODAL) != 0) {
+			set_status("Cannot open the confirmation dialog", 1);
+			return;
+		}
 		pending_action = action;
-		ngui_set_focus(&ui, 0);
-		ngui_invalidate(&ui);
 		return;
 	}
 	run_action(action);
@@ -380,7 +391,7 @@ static void discard_and_run(void)
 	int action = pending_action;
 
 	pending_action = ACT_NONE;
-	modal = MODAL_NONE;
+	ngui_dialog_close(&confirm_dlg);
 	/* Do not clear `dirty` here: an Open dialog can still be cancelled,
 	 * and the existing buffer must keep its modified state until a file
 	 * is actually loaded.  New/load/quit update it themselves. */
@@ -496,54 +507,11 @@ static void draw_status(struct ngui_rect r)
 			  ui.theme.text_dim);
 }
 
-static void draw_confirm_modal(void)
-{
-	int mw, mh, mx, my;
-	struct ngui_rect panel;
-
-	ngui_set_cursor(&ui, CURSOR_DEFAULT);
-	mw = ui.w - 40;
-	if (mw > 440)
-		mw = 440;
-	if (mw < 240)
-		mw = 240;
-	mh = 132;
-	mx = (ui.w - mw) / 2;
-	my = (ui.h - mh) / 2;
-	panel = (struct ngui_rect){ mx, my, mw, mh };
-	ngui_fill_rect(&ui, (struct ngui_rect){ 0, 0, ui.w, ui.h },
-		       NGUI_RGB(8, 10, 16));
-	ngui_fill_round_rect(&ui, panel, NGUI_RADIUS, NGUI_RADIUS,
-			     NGUI_RADIUS, NGUI_RADIUS, ui.theme.panel);
-	ngui_frame_round(&ui, panel, NGUI_RADIUS, NGUI_RADIUS,
-			 NGUI_RADIUS, NGUI_RADIUS, 1, ui.theme.border);
-	ngui_text(&ui, mx + 18, my + 18, "Discard unsaved changes?",
-		  ui.theme.text);
-	ngui_text_ellipsis(&ui,
-		(struct ngui_rect){ mx + 18, my + 42, mw - 36, 18 },
-		mx + 18, my + 42,
-		doc_path[0] ? base_name(doc_path) : "Untitled",
-		ui.theme.text_dim);
-	if (ngui_button(&ui, ID_CONFIRM_CANCEL,
-			(struct ngui_rect){ mx + mw - 188, my + mh - 44,
-					    84, 28 }, "Cancel"))
-		close_modal();
-	if (ngui_button(&ui, ID_CONFIRM_DISCARD,
-			(struct ngui_rect){ mx + mw - 96, my + mh - 44,
-					    78, 28 }, "Discard"))
-		discard_and_run();
-}
-
 static void draw(void)
 {
 	struct ngui_rect all = { 0, 0, ui.w, ui.h };
 	struct ngui_rect toolbar, status, edit;
 	int res;
-
-	if (file_dlg.active) {
-		handle_file_dialog_result(ngui_file_dialog(&ui, &file_dlg));
-		return;
-	}
 
 	ngui_fill_rect(&ui, all, ui.theme.bg);
 	toolbar = ngui_cut_top(&all, TE_TOOLBAR_H);
@@ -551,49 +519,45 @@ static void draw(void)
 	ngui_inset(&all, TE_MARGIN);
 	edit = all;
 	draw_toolbar(toolbar);
-	/* A toolbar action may have opened the file dialog. */
-	if (file_dlg.active) {
-		handle_file_dialog_result(ngui_file_dialog(&ui, &file_dlg));
-		return;
-	}
-	if (modal == MODAL_NONE) {
-		if (edit.w < 1)
-			edit.w = 1;
-		if (edit.h < 1)
-			edit.h = 1;
-		area.scroll.hide_bar = 0;
-		res = ngui_text_area(&ui, ID_AREA, edit, &area);
-		if (res & NGUI_TEXTAREA_CHANGED)
-			dirty = 1;
-	} else {
-		res = 0;
-	}
+	if (edit.w < 1)
+		edit.w = 1;
+	if (edit.h < 1)
+		edit.h = 1;
+	area.scroll.hide_bar = 0;
+	res = ngui_text_area(&ui, ID_AREA, edit, &area);
+	if (res & NGUI_TEXTAREA_CHANGED)
+		dirty = 1;
 	draw_status(status);
 	if (res & NGUI_TEXTAREA_CANCEL)
 		request_action(ACT_QUIT);
-	if (modal != MODAL_NONE)
-		draw_confirm_modal();
+}
+
+/* The file and confirmation dialogs are windows of their own: service them
+ * on every loop pass, whether or not the editor window redraws.  Both are
+ * modal, so the editor gets no input while one is open. */
+static void run_dialogs(void)
+{
+	int r;
+
+	if (file_dlg.active)
+		handle_file_dialog_result(ngui_file_dialog(&ui, &file_dlg));
+	if (confirm_dlg.open) {
+		r = ngui_dialog_message(&confirm_dlg, &confirm_msg);
+		if (r == 1)
+			discard_and_run();
+		else if (r != NGUI_DIALOG_NONE)
+			close_modal();
+	}
 }
 
 static void handle_keys(void)
 {
 	int k;
 
-	if (file_dlg.active) {
-		/* The dialog has already handled its keys; discard any app
-		 * shortcut it deliberately left alone. */
-		while (ngui_key(&ui) != 0)
-			;
-		return;
-	}
 	while ((k = ngui_key(&ui)) != 0) {
-		if (modal == MODAL_CONFIRM) {
-			if (k == NGUI_KEY_ESC)
-				close_modal();
-			else if (k == '\r' || k == '\n')
-				discard_and_run();
+		/* Keys typed before a dialog opened in this frame. */
+		if (file_dlg.active || confirm_dlg.open)
 			continue;
-		}
 		switch (k) {
 		case NGUI_KEY_ESC:
 			request_action(ACT_QUIT);
@@ -640,7 +604,6 @@ void _start(const char *arg)
 	text[0] = '\0';
 	doc_path[0] = '\0';
 	dirty = 0;
-	modal = MODAL_NONE;
 	pending_action = ACT_NONE;
 	file_dlg.active = 0;
 
@@ -668,16 +631,16 @@ void _start(const char *arg)
 		want = ngui_begin(&ui);
 		if (quit)
 			break;
-		if (!want) {
-			ngui_end_ex(&ui, 0);
-			u_sleep_ms(10);
-			continue;
+		if (want) {
+			draw();
+			handle_keys();
 		}
-		draw();
-		handle_keys();
 		if (quit)
 			break;
-		ngui_end(&ui);
+		ngui_end_ex(&ui, want);
+		run_dialogs();
+		if (quit)
+			break;
 		u_sleep_ms(10);
 	}
 	u_win_close();

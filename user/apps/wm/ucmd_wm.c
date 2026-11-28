@@ -972,24 +972,77 @@ static void draw_window_clip(unsigned int idx, int cx, int cy,
 	}
 }
 
+/* A dialog (WIN_F_DIALOG) whose parent is gone counts as top-level. */
+static int win_is_dialog_of(unsigned int i, int parent)
+{
+	return wins[i].info.used && (wins[i].info.flags & WIN_F_DIALOG) &&
+	       wins[i].info.parent == parent;
+}
+
+static int win_is_root(unsigned int i)
+{
+	int p = wins[i].info.parent;
+
+	return !(wins[i].info.flags & WIN_F_DIALOG) || p < 0 ||
+	       p >= WM_MAX_WINDOWS || !wins[p].info.used;
+}
+
+static unsigned int order_emit(int idx, int *order, unsigned int n,
+			       const unsigned char *onpath, int depth)
+{
+	unsigned int i;
+
+	if (depth < 4) {
+		for (i = 0; i < WM_MAX_WINDOWS; i++)
+			if (win_is_dialog_of(i, idx) && onpath[i])
+				n = order_emit((int)i, order, n, onpath,
+					       depth + 1);
+		for (i = WM_MAX_WINDOWS; i-- > 0;)
+			if (win_is_dialog_of(i, idx) && !onpath[i])
+				n = order_emit((int)i, order, n, onpath,
+					       depth + 1);
+	}
+	if (n < WM_MAX_WINDOWS)
+		order[n++] = idx;
+	return n;
+}
+
 /* Front-to-back window order: popovers float above everything, then the
- * focused window, then the others in descending slot order.  Painting and
- * hit-testing share it. */
+ * top-level window whose branch has the focus, then the others in
+ * descending slot order; every window is preceded by its dialogs (the
+ * focused branch first), so a dialog always stays above its parent.
+ * Painting and hit-testing share it, and kernel/wm.c's wm_order() is the
+ * same rule. */
 static unsigned int build_order(int *order)
 {
-	unsigned int i, n = 0;
+	unsigned char onpath[WM_MAX_WINDOWS];
+	unsigned int i, n = 0, d;
+	int f = -1;
 
-	for (i = 0; i < WM_MAX_WINDOWS; i++)
-		if (wins[i].info.used && wins[i].info.popover)
-			order[n++] = (int)i;
-	for (i = 0; i < WM_MAX_WINDOWS; i++)
+	for (i = 0; i < WM_MAX_WINDOWS; i++) {
+		onpath[i] = 0;
 		if (wins[i].info.used && wins[i].info.focused &&
 		    !wins[i].info.popover)
+			f = (int)i;
+	}
+	for (d = 0; f >= 0 && d < WM_MAX_WINDOWS && !onpath[f]; d++) {
+		onpath[f] = 1;
+		if (win_is_root((unsigned int)f))
+			break;
+		f = wins[f].info.parent;
+	}
+	for (i = 0; i < WM_MAX_WINDOWS; i++)
+		if (wins[i].info.used && wins[i].info.popover &&
+		    n < WM_MAX_WINDOWS)
 			order[n++] = (int)i;
+	for (i = 0; i < WM_MAX_WINDOWS; i++)
+		if (wins[i].info.used && !wins[i].info.popover &&
+		    win_is_root(i) && onpath[i])
+			n = order_emit((int)i, order, n, onpath, 0);
 	for (i = WM_MAX_WINDOWS; i-- > 0;)
-		if (wins[i].info.used && !wins[i].info.focused &&
-		    !wins[i].info.popover)
-			order[n++] = (int)i;
+		if (wins[i].info.used && !wins[i].info.popover &&
+		    win_is_root(i) && !onpath[i])
+			n = order_emit((int)i, order, n, onpath, 0);
 	return n;
 }
 
@@ -1227,32 +1280,19 @@ static void wall_draw(int x, int y, unsigned int w, unsigned int h)
 /* Back-to-front repaint, used only if the visible-region list overflows. */
 static void draw_rect_naive(int x, int y, unsigned int w, unsigned int h)
 {
-	unsigned int i;
+	int order[WM_MAX_WINDOWS];
+	unsigned int n = build_order(order), j;
 
 	wall_draw(x, y, w, h);
-	for (i = 0; i < WM_MAX_WINDOWS; i++)
-		if (wins[i].info.used && !wins[i].info.focused &&
-		    !wins[i].info.popover &&
-		    x < wins[i].info.x + (int)wins[i].info.w &&
+	for (j = n; j-- > 0;) {
+		unsigned int i = (unsigned int)order[j];
+
+		if (x < wins[i].info.x + (int)wins[i].info.w &&
 		    x + (int)w > wins[i].info.x &&
 		    y < wins[i].info.y + (int)wins[i].info.h &&
 		    y + (int)h > wins[i].info.y)
 			draw_window_clip(i, x, y, w, h);
-	for (i = 0; i < WM_MAX_WINDOWS; i++)
-		if (wins[i].info.used && wins[i].info.focused &&
-		    !wins[i].info.popover &&
-		    x < wins[i].info.x + (int)wins[i].info.w &&
-		    x + (int)w > wins[i].info.x &&
-		    y < wins[i].info.y + (int)wins[i].info.h &&
-		    y + (int)h > wins[i].info.y)
-			draw_window_clip(i, x, y, w, h);
-	for (i = 0; i < WM_MAX_WINDOWS; i++)
-		if (wins[i].info.used && wins[i].info.popover &&
-		    x < wins[i].info.x + (int)wins[i].info.w &&
-		    x + (int)w > wins[i].info.x &&
-		    y < wins[i].info.y + (int)wins[i].info.h &&
-		    y + (int)h > wins[i].info.y)
-			draw_window_clip(i, x, y, w, h);
+	}
 }
 
 static void draw_rect(int x, int y, unsigned int w, unsigned int h)
@@ -1344,7 +1384,8 @@ static int resize_edges_at(const struct uwin *u, int mx, int my)
 	int r = l + (int)w->w, b = t + (int)w->h;
 	int near_x, near_y, e = 0;
 
-	if (w->popover)
+	/* Popovers and dialogs keep the size their app gave them. */
+	if (w->popover || (w->flags & WIN_F_DIALOG))
 		return 0;
 	/* Corners win over the thin edge bands so the diagonal grab is easy. */
 	if (mx >= l - WM_RESIZE_OUT && mx < l + WM_CORNER_IN &&
@@ -1799,6 +1840,8 @@ static int place_window(struct uwin *u, unsigned int idx, int state)
  * maximizes (keeping its pre-snap restore geometry). */
 static int toggle_maximize(struct uwin *u, unsigned int idx)
 {
+	if (u->info.flags & WIN_F_DIALOG)
+		return 0;
 	if (u->state == WIN_MAXIMIZED)
 		return restore_window(u, idx);
 	return place_window(u, idx, WIN_MAXIMIZED);
@@ -1962,10 +2005,13 @@ static void sm_tile(int x, int y, int size, unsigned int rgb, char letter)
 static unsigned int sw_cell;
 static unsigned int sw_icon;
 
+/* Alt+Tab lists application windows; dialogs travel with their parent
+ * (focusing a parent with a modal dialog focuses the dialog). */
 static int sw_slot_usable(unsigned int idx)
 {
 	return idx < WM_MAX_WINDOWS && wins[idx].info.used &&
-	       !wins[idx].info.popover;
+	       !wins[idx].info.popover &&
+	       !(wins[idx].info.flags & WIN_F_DIALOG);
 }
 
 static void sw_mru_remove(unsigned int idx)
@@ -2009,6 +2055,10 @@ static void sw_track_focus(void)
 			f = (int)i;
 			break;
 		}
+	/* A focused dialog counts as its top-level window. */
+	for (i = 0; f >= 0 && i < WM_MAX_WINDOWS && !win_is_root((unsigned int)f);
+	     i++)
+		f = wins[f].info.parent;
 	if (f != sw_last_focus) {
 		sw_last_focus = f;
 		if (f >= 0)
@@ -4353,6 +4403,7 @@ static void handle_mouse(struct wm_status *st)
 		 * double-click maximize gesture alone. */
 		if (prefs.snap && drag_id >= 0 && drag_moved &&
 		    wins[drag_id].info.used &&
+		    !(wins[drag_id].info.flags & WIN_F_DIALOG) &&
 		    wins[drag_id].state == WIN_NORMAL) {
 			struct uwin *u = &wins[drag_id];
 			int st = WIN_NORMAL;

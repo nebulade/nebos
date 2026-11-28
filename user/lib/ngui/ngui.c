@@ -101,6 +101,8 @@ void ngui_init(struct ngui *ui, unsigned short *fb, int w, int h)
 	ui->motion_ms = ui->last_blink;
 	ui->last_mouse_x = -1;
 	ui->last_mouse_y = -1;
+	ui->win_id = -1;
+	ui->win_select = -1;
 }
 
 void ngui_font_attach(struct ngui *ui)
@@ -215,7 +217,13 @@ int ngui_begin(struct ngui *ui)
 	ui->focus_claimed = 0;
 	ui->hot = 0;
 
+	/* A dialog's ngui talks to its own window; every other caller of the
+	 * implicit-window syscalls keeps the primary window. */
+	if (ui->win_select >= 0 && u_win_select(ui->win_select) != 0)
+		return 0;   /* the window is gone: never poll the primary's input */
+
 	if (u_win_info(&wi) == 0) {
+		ui->win_id = (int)wi.id;
 		if (wi.width != (unsigned int)ui->w ||
 		    wi.height != (unsigned int)ui->h) {
 			if (u_win_ack_resize() == 0) {
@@ -270,6 +278,9 @@ int ngui_begin(struct ngui *ui)
 				ui->right_press_x = ev.x;
 				ui->right_press_y = ev.y;
 			}
+		} else if (ev.type == WIN_EV_CLOSE) {
+			ui->close_requested = 1;
+			want = 1;
 		} else if (ev.type == WIN_EV_POINTER_UP) {
 			unsigned int b = ev.button ? ev.button :
 				(~ev.buttons & 3);
@@ -294,6 +305,8 @@ int ngui_begin(struct ngui *ui)
 		key_push(ui, k);
 		want = 1;
 	}
+	if (ui->win_select >= 0)
+		u_win_select(-1);
 
 	now = u_ticks_ms();
 	if (ui->focus) {
@@ -380,12 +393,16 @@ int ngui_cursor_rect(struct ngui *ui, struct ngui_rect r, int shape)
 
 void ngui_end_ex(struct ngui *ui, int present)
 {
+	if (ui->win_select >= 0 && u_win_select(ui->win_select) != 0)
+		present = 0, ui->cursor_frame = 0;
 	if (present && u_win_present() != 0)
 		ui->dirty = 1;
 	/* Only a redrawn frame has evaluated every widget's hover state. */
 	if (ui->cursor_frame && ui->cursor != ui->cursor_sent &&
 	    u_win_set_cursor(ui->cursor) == 0)
 		ui->cursor_sent = ui->cursor;
+	if (ui->win_select >= 0)
+		u_win_select(-1);
 	ui->cursor_frame = 0;
 
 	if (ui->clicked && !ui->focus_claimed)

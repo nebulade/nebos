@@ -17,6 +17,16 @@
 struct window {
 	int used;
 	int popover;             /* WIN_F_POPOVER: no chrome, anchored by the WM */
+	/* Dialogs (WIN_F_DIALOG): transient for `parent`, a window of the same
+	 * process; a modal one blocks the parent's input. */
+	int dialog;
+	int modal;
+	int parent;              /* window index, -1 for a top-level window */
+	/* The owner closed it while the WM was mid-frame: hidden from the WM,
+	 * hit tests and focus; wm_server_supervise() frees it at a safe point. */
+	int closing;
+	int selected;            /* SYS_WIN_SELECT target of its owner */
+	unsigned int vslot;      /* back buffer at USER_WIN_BASE + vslot * 4 MB */
 	int x, y;                /* title bar top-left; may be negative */
 	unsigned int pw, ph;     /* pixel size */
 	char title[16];
@@ -94,6 +104,8 @@ int  wm_server_win_event(struct win_event *out);
 int  wm_server_win_scroll(struct win_scroll *out);
 int  wm_server_win_resize_self(unsigned int cw, unsigned int ch);
 int  wm_server_win_set_cursor(int shape);
+int  wm_server_win_select(int id);
+void wm_tables_init(void);
 int  wm_server_set_cursor(int shape);
 int  wm_server_set_pointer_capture(int on);
 void wm_server_wallpaper_changed(void);

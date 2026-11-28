@@ -57,6 +57,7 @@
 			<li><a href="#blit">Blit backends</a></li>
 			<li><a href="#wm">Window manager</a></li>
 			<li><a href="#canvas">Canvas ABI</a></li>
+			<li><a href="#dialogs">Dialog windows</a></li>
 			<li><a href="#ngui">ngui toolkit</a></li>
 			<li><a href="#apps">Applications</a></li>
 			<li><a href="#images">Image library</a></li>
@@ -423,7 +424,10 @@
 		<h2>Canvas ABI</h2>
 		<p>
 			<code>SYS_WIN_CREATE</code> maps the calling command's window canvas
-			read/write at <code>0x50000000</code>. The process draws RGB565
+			read/write at <code>0x50000000</code> (a process may own up to
+			<code>WM_PROC_WINDOWS</code> = 4 windows, its main window plus
+			dialogs, each in its own 4 MB slot above that; see
+			<a href="#dialogs">Dialog windows</a>). The process draws RGB565
 			pixels and publishes a finished frame with
 			<code>SYS_WIN_PRESENT</code>, optionally passing a content-relative
 			rectangle (<code>struct wm_win_present</code>) for the changed
@@ -521,10 +525,63 @@
 		</div>
 		<p>
 			When a process exits or crashes, the reaper releases its window
-			mappings and the window server frees the canvas. Closing a window
-			kills its owner. Keys go through the window key queue
+			mappings and the window server frees the canvas. Closing a normal
+			window kills its owner, and its dialogs go with it; a dialog's
+			close button only queues <code>WIN_EV_CLOSE</code>. Keys go through the window key queue
 			(<code>SYS_WIN_KEY_WAIT</code>) or the generic
 			<code>SYS_KEY_POLL</code>; Ctrl+C still reaches the terminal.
+		</p>
+	</section>
+
+	<section id="dialogs">
+		<h2>Dialog windows</h2>
+		<p>
+			A dialog is a separate canvas window of the same process, created
+			with <code>WIN_F_DIALOG</code> and a <code>struct
+			win_create.parent</code> (another window of the caller, by the id
+			from <code>struct win_info.id</code>). <code>WIN_F_MODAL</code>
+			implies a dialog that also blocks its parent. Up to
+			<code>WM_MAX_WINDOWS</code> (12) windows exist at once; the kernel
+			window table is page-allocated by <code>wm_tables_init()</code>
+			right after paging, not BSS. Each window of a process has its own
+			back-buffer slot at <code>USER_WIN_BASE + n × 4 MB</code>
+			(<code>USER_WIN_RANGE</code> is 16 MB, released by the reaper as a
+			whole).
+		</p>
+		<div class="table-wrap">
+			<table>
+				<thead><tr><th>Rule</th><th>Where</th><th>Behaviour</th></tr></thead>
+				<tbody>
+					<tr><td>Current window</td><td><code>SYS_WIN_SELECT</code> (130)</td><td>The implicit-window calls (present, info, pointer, event, scroll, close, ack/resize-self, cursor, key wait/poll) act on the selected window, else the primary (first non-dialog) one. ngui's dialog <code>struct ngui</code> selects its window around <code>ngui_begin()</code>/<code>ngui_end_ex()</code> and falls back to the primary afterwards, so single-window code is unchanged.</td></tr>
+					<tr><td>Placement</td><td><code>wm_server_win_create()</code></td><td>Centred on the parent, a third of the free height below its title bar, clamped to the screen.</td></tr>
+					<tr><td>Stacking</td><td><code>wm_order()</code> / <code>build_order()</code></td><td>Popovers, then top-level windows (the focused branch first, then descending slot), each preceded by its dialogs: a dialog always stays above its parent, also when the parent has the focus.</td></tr>
+					<tr><td>Modal block</td><td><code>wm_focus_index()</code>, routing</td><td>Focusing a window with a modal dialog focuses the end of the modal chain instead (click, Alt+Tab, dock); the blocked window gets no presses, hover (<code>inside</code> 0), scroll or keys and shows the arrow cursor. Its own redraws keep working.</td></tr>
+					<tr><td>Chrome</td><td>ring-3 WM</td><td>Title bar and close button, no resize band, double-click maximize or edge snap; dialogs are left out of Alt+Tab (a focused dialog counts as its top-level window).</td></tr>
+					<tr><td>Close button</td><td><code>wm_server_close()</code></td><td>Queues <code>WIN_EV_CLOSE</code> in the dialog's event queue (ngui: <code>close_requested</code>); the app decides, usually like Cancel. Closing a normal window still kills the owner and frees all its windows.</td></tr>
+					<tr><td>Owner close</td><td><code>SYS_WIN_CLOSE</code></td><td>Closes the selected window and its dialogs. The owner's mapping goes at once; if the WM is mid-frame the canvas is hidden (<code>closing</code>) and <code>wm_server_supervise()</code> frees it at the next safe point. Focus returns to the dialog's parent.</td></tr>
+				</tbody>
+			</table>
+		</div>
+		<p>
+			In ngui, <span class="file">ngui_dialog.c</span> wraps this:
+			<code>ngui_dialog_open(d, parent_ui, w, h, title, NGUI_DIALOG_MODAL)</code>
+			creates the window and a <code>struct ngui</code> sharing the
+			parent's theme and font faces; the app calls
+			<code>ngui_dialog_begin()</code>/<code>ngui_dialog_end()</code> on
+			every main-loop pass (the dialog has its own input and redraws),
+			<code>ngui_dialog_body()</code> paints the background and returns the
+			content area, and <code>ngui_dialog_buttons()</code> lays out a
+			right-aligned button row (Enter picks the default, Esc or the close
+			button returns <code>NGUI_DIALOG_CANCEL</code>, leftover keys are
+			drained). <code>ngui_dialog_open_message()</code> +
+			<code>ngui_dialog_message()</code> are a sized-to-text message box
+			with an optional destructive (red) button. The file dialog,
+			Textedit's discard prompt, the Disks format/install/progress
+			dialogs, the Files <em>New folder</em> prompt, the Tasks
+			<em>End task</em> confirmation and the Chat channel/DM picker all
+			use it; the gallery's <em>Dialogs</em> section shows a modal
+			message box, a modal form, a non-modal tool window that drives the
+			gallery live, and a confirm that is modal for the tool only.
 		</p>
 	</section>
 
@@ -546,7 +603,8 @@
 		<ul>
 			<li><strong>Text fields</strong> support drag-selection, double-click select-all, Ctrl+Left/Right word jumps, Ctrl+Delete/Backspace word deletion and Ctrl+A. They use the proportional face with measured caret, selection and horizontal scrolling; a field marked <code>disabled</code> ignores pointer and keyboard input, drops the focus and paints its value dimmed in the same proportional face. A field marked <code>secret</code> is measured and painted from a <code>*</code> mask (caret, selection and click positions follow the mask, Ctrl+Left/Right jump to the ends), and Tab returns <code>NGUI_INPUT_NEXT</code> together with <code>NGUI_INPUT_CANCEL</code> so forms can move the focus. Fields hold up to 511 characters (<code>NGUI_INPUT_MAX</code> 512). The terminal and the old <code>edit</code> command keep the 8×16 cell grid; the multi-line text area uses the mono face.</li>
 			<li><strong>Multi-line text area</strong> (<code>ngui_text_area</code>) is the Notepad-like editor used by <code>textedit</code> and shown in the gallery. It edits a caller-owned byte buffer in place with soft wrapping at word boundaries, a blinking caret, mouse drag and double-click word selection, Ctrl+A, arrow/Home/End/PageUp/PageDown and word-jump movement, Backspace/Delete and Ctrl+Backspace/Delete word deletion, Tab insertion and the same overlay vertical scrollbar. It maintains the caret's 1-based line/column, keeps only visible text drawn, and leaves app-level Ctrl shortcuts in the key queue so the window can handle Ctrl+S/O/N/Q. Esc clears the focus and returns <code>NGUI_TEXTAREA_CANCEL</code>.</li>
-			<li><strong>File dialog</strong> (<code>ngui_file_dialog</code>) is a modal Open/Save browser drawn inside the app canvas: a dark backdrop and rounded panel, Up/Home/Refresh, the current folder with the VFS mount table at <code>/</code>, a scrollable list of folders/files with sizes, a file-name field that also accepts a path, and Cancel plus Open/Save. Clicking a folder enters it, clicking a file selects it, double-click or Enter accepts, and Esc cancels. On accept it returns an absolute path but keeps the dialog active so the caller can close it or display an I/O error and stay open. <code>textedit</code> uses it for Open and Save As; the gallery's Inputs section has a live example.</li>
+			<li><strong>Dialogs</strong> (<code>ngui_dialog</code>) are separate modal or non-modal windows with their own <code>struct ngui</code>, a body/button-row layout and a message-box helper; see <a href="#dialogs">Dialog windows</a>.</li>
+			<li><strong>File dialog</strong> (<code>ngui_file_dialog</code>) is a modal Open/Save browser in its own dialog window (the app calls it on every loop pass): Up/Home/Refresh, the current folder with the VFS mount table at <code>/</code>, a scrollable list of folders/files with sizes, a file-name field that also accepts a path, and Cancel plus Open/Save. Clicking a folder enters it, clicking a file selects it, double-click or Enter accepts, and Esc or the title-bar close button cancels. On accept it returns an absolute path but keeps the dialog active so the caller can close it or display an I/O error and stay open. <code>textedit</code> uses it for Open and Save As; the gallery's Inputs section has a live example.</li>
 			<li><strong>Popover components</strong> give a menu panel its surface: <code>ngui_popover_begin()</code> fills the canvas and returns the body and footer rectangles (no title bar or close button); <code>ngui_section()</code> draws a captioned section header with an optional right-aligned action button; <code>ngui_list_row()</code> is a two-line hover/selected row with optional signal bars and trailing text; <code>ngui_tile()</code> is a rounded quick-settings tile and <code>ngui_slider()</code> a draggable horizontal slider. The WM draws no outer chrome, so the app paints the whole window.</li>
 			<li><strong>Scroll panes</strong> keep the wheel and page keys, and draw a Firefox-style overlay pill instead of a permanent track. It is hidden by default, animates in from the pane's right edge while the pointer is over the pane, brightens over the hit strip and turns accent-coloured while dragged. Presses in the strip start a drag (or jump the thumb) and do not reach the rows or buttons beneath it; content uses the full pane width in every app.</li>
 			<li><strong>Clip stack</strong> keeps nested panes and popups inside their parents.</li>
@@ -598,7 +656,7 @@
 			</div>
 			<div class="card">
 				<h3>process</h3>
-				<p>Graphical task manager (the start menu's <em>Tasks</em> entry or <code>process</code>, the ngui counterpart of <code>top</code>): 60 s CPU, physical-memory and NIC-throughput graphs fed by one sample per second, and a process tree (PID, state, CPU%, memory, CPU time, name) whose rows are indented under their <code>parent_pid</code>; sibling groups sort by clicking a header. A selected row shows its pid/ppid and details and <em>End task</em> terminates the subtree after a second confirming click; kernel threads, the monitor itself and init are protected. PgUp/PgDn and the wheel scroll, Esc closes.</p>
+				<p>Graphical task manager (the start menu's <em>Tasks</em> entry or <code>process</code>, the ngui counterpart of <code>top</code>): 60 s CPU, physical-memory and NIC-throughput graphs fed by one sample per second, and a process tree (PID, state, CPU%, memory, CPU time, name) whose rows are indented under their <code>parent_pid</code>; sibling groups sort by clicking a header. A selected row shows its pid/ppid and details and <em>End task...</em> terminates the subtree after a modal confirmation dialog; kernel threads, the monitor itself and init are protected. PgUp/PgDn and the wheel scroll, Esc closes.</p>
 			</div>
 			<div class="card">
 				<h3>service</h3>
@@ -606,7 +664,7 @@
 			</div>
 			<div class="card">
 				<h3>gallery</h3>
-				<p>Live showcase of every ngui control and primitive, including the live tab strip (<code>ngui_tabs</code>), the multi-line editor and a working file-dialog example. Ships in the pack as <code>bin/gallery.app</code>; a launcher prefers <code>/share/GALLERY</code> for development.</p>
+				<p>Live showcase of every ngui control and primitive, including the live tab strip (<code>ngui_tabs</code>), the multi-line editor, a working file-dialog example and the <em>Dialogs</em> section (modal message box and form, a non-modal tool window, a nested confirm that blocks only the tool). Ships in the pack as <code>bin/gallery.app</code>; a launcher prefers <code>/share/GALLERY</code> for development.</p>
 			</div>
 			<div class="card">
 				<h3>chat</h3>
@@ -783,7 +841,7 @@
 			<li><code>kernel/gfx.c</code>, <code>kernel/gfx.h</code> — RGB565 window canvases</li>
 			<li><code>kernel/sys_wm.c</code>, <code>kernel/sys_wm.h</code> — WM/window ABI</li>
 			<li><code>user/apps/browser/browser.c</code>, <code>user/apps/browser/browser_html.c</code> — HTML/CSS renderer and inline SVG</li>
-			<li><code>user/lib/ngui/ngui.c</code>, <code>user/lib/ngui/ngui_file.c</code>, <code>user/lib/ngui/ngui.h</code> — toolkit and file dialog</li>
+			<li><code>user/lib/ngui/ngui.c</code>, <code>user/lib/ngui/ngui_file.c</code>, <code>user/lib/ngui/ngui_dialog.c</code>, <code>user/lib/ngui/ngui.h</code> — toolkit, file dialog and dialog windows</li>
 			<li><code>user/lib/ufont/ufont.c</code>, <code>user/lib/ufont/ufont_ttf.c</code>, <code>user/lib/ufont/ufont_draw.c</code> — fixed-point TrueType text</li>
 			<li><code>user/lib/ufont/ufont_woff.c</code> — WOFF 1.0 to sfnt (browser only)</li>
 			<li><code>fonts/*.ttf</code> — Arimo / Liberation Mono / Noto Emoji subsets in the pack</li>

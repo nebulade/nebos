@@ -4,7 +4,13 @@
 #ifndef WM_ABI_H
 #define WM_ABI_H
 
-#define WM_MAX_WINDOWS 8
+/* Windows on screen at once, dialogs included.  The kernel table is
+ * page-allocated (not BSS) and the WM content slots below stay under
+ * USER_HEAP_BASE. */
+#define WM_MAX_WINDOWS 12
+/* Canvas windows one process may own: its main window plus dialogs.  Each
+ * gets its own back-buffer slot at USER_WIN_BASE + n * 4 MB. */
+#define WM_PROC_WINDOWS 4
 
 /* Shared chrome layout (the WM draws it, the kernel only stores geometry). */
 #define WM_BAR_H   30
@@ -80,8 +86,19 @@ struct wm_prefs_file {
 
 /* Canvas-window flags (struct win_create.flags).  A popover is chromeless,
  * always on top and anchored by the WM under the top-bar network icon; its
- * canvas fills the whole window rectangle. */
+ * canvas fills the whole window rectangle.
+ *
+ * A dialog is a normal titled window of the same process that is transient
+ * for `struct win_create.parent` (another window of the caller): the kernel
+ * centres it on the parent, the WM always stacks it above the parent, does
+ * not offer resize/maximize/snap for it and leaves it out of Alt+Tab, and
+ * its title-bar close button queues WIN_EV_CLOSE instead of killing the
+ * process.  A modal dialog (WIN_F_MODAL, implies WIN_F_DIALOG) also blocks
+ * the parent: focus requests for the parent go to the dialog, and the
+ * parent gets no pointer presses, hover, scroll or keys while it is open. */
 #define WIN_F_POPOVER   0x1u
+#define WIN_F_DIALOG    0x2u
+#define WIN_F_MODAL     0x4u
 
 struct wm_screen_info {
 	unsigned int width;
@@ -189,6 +206,9 @@ struct wm_window_info {
 	unsigned int dmg_x, dmg_y, dmg_w, dmg_h; /* content-relative pixels */
 	unsigned int content_gen;
 	char title[16];
+	unsigned int flags;        /* WIN_F_DIALOG / WIN_F_MODAL */
+	int parent;                /* dialog's parent window index, -1 */
+	unsigned int blocked;      /* a modal dialog is open on this window */
 };
 
 /* SYS_WIN_PRESENT argument: the content-relative part of the canvas that
@@ -235,6 +255,7 @@ struct win_create {
 	unsigned int w, h;
 	unsigned int flags;        /* WIN_F_* */
 	char title[16];
+	unsigned int parent;       /* WIN_F_DIALOG: parent window id */
 };
 
 struct win_info {
@@ -260,6 +281,9 @@ struct win_scroll {
 
 #define WIN_EV_POINTER_DOWN 1
 #define WIN_EV_POINTER_UP   2
+/* The title-bar close button of a dialog was pressed: the app decides
+ * (usually the same as Cancel) and closes the window itself. */
+#define WIN_EV_CLOSE        3
 
 struct win_event {
 	unsigned int type;         /* WIN_EV_POINTER_* */

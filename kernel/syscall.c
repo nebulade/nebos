@@ -358,6 +358,8 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 		return sys_win_resize_self((unsigned int)a1, (unsigned int)a2);
 	case SYS_WIN_SET_CURSOR:
 		return sys_win_set_cursor((int)a1);
+	case SYS_WIN_SELECT:
+		return sys_win_select((int)a1);
 	case SYS_WM_SET_CURSOR:
 		return sys_wm_set_cursor((int)a1);
 	case SYS_WM_MOUSE_CAPTURE:

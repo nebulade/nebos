@@ -598,7 +598,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   missing `/ramfs/bin/wm` leaves the kernel boot log on screen and
   the supervisor retries.  `wm_server_present` flushes the damage rects;
   `wm_server_key_wait/poll` provide keys.  The WM keeps a front-to-back order
-  (focused first, then descending slot); every damage rectangle is painted
+  (popovers; then the top-level window whose dialog branch has the focus,
+  then the others in descending slot; every window preceded by its dialogs,
+  so a dialog always stays above its parent -- `build_order()` in the WM and
+  the identical `wm_order()` the kernel hit tests use); every damage rectangle is painted
   by subtracting the windows in front, so an occluded window is never
   repainted and the stack is not drawn back-to-front.  A focused-window drag
   copies its shadow block (`usurf_copy`) and repaints only the old strips the
@@ -792,7 +795,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   but the kernel terminal entry/shell and the cell-window ABI are gone.
 - **Window canvas API**: `gfx.c/h` allocates the RGB565 front/back canvases;
   `sys_wm.c` is the ABI bridge.  `SYS_WIN_CREATE` gives a command its window
-  canvas mapped RW at `USER_WIN_BASE` (`0x50000000`); the WM maps each front
+  canvas mapped RW at `USER_WIN_BASE` (`0x50000000`; a process owns up to
+  `WM_PROC_WINDOWS` (4) windows, each with its own 4 MB back-buffer slot at
+  `USER_WIN_BASE + vslot * 4 MB`, `USER_WIN_RANGE` 16 MB); the WM maps each front
   canvas in its own 4 MB `WM_CONTENT_SLOT`, which covers a full-screen
   1920x1080 RGB565 canvas (4.15 MB) minus the chrome.  `SYS_WIN_PRESENT`
   optionally takes a content-relative `struct wm_win_present`; the kernel
@@ -832,8 +837,31 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   before opening a frame and revalidates each content generation again after
   `u_wm_begin()` (`remap_window_contents()`): a client self-resize between
   the pre-frame refresh and the frame begin used to unmap the canvas under
-  the draw and kill the WM with a #PF.  Closing a window kills its owner;
-  the reaper frees the canvas.  `clock`, `colors`, `settime`,
+  the draw and kill the WM with a #PF.  Closing a normal window kills its
+  owner (and frees all of its windows); the reaper frees the canvas.
+  **Dialog windows**: only one top-level window per process, but up to three
+  more with `WIN_F_DIALOG` (`WIN_F_MODAL` implies it) and
+  `struct win_create.parent` = another of the caller's window ids.  The
+  kernel centres a dialog on its parent; the WM stacks it above the parent,
+  gives it no resize band, maximize or snap and leaves it out of Alt+Tab.
+  `SYS_WIN_SELECT` (130, id or -1 for the primary = first non-dialog window)
+  picks the window every implicit-window call (`SYS_WIN_PRESENT/INFO/
+  POINTER/EVENT/SCROLL/CLOSE/ACK_RESIZE/RESIZE_SELF/SET_CURSOR/KEY_WAIT`,
+  `SYS_KEY_POLL`) acts on, so single-window code is unchanged.  A modal
+  dialog blocks its parent: `wm_focus_index()` hands a focus request for the
+  parent to the end of the modal chain (clicks, Alt+Tab, dock), and the
+  parent gets no presses, hover (`inside` 0), scroll or keys and the arrow
+  cursor; it can still redraw.  The WM's close button on a dialog queues
+  `WIN_EV_CLOSE` (3) in its event queue instead of killing the owner.
+  `SYS_WIN_CLOSE` closes the selected window and its dialogs: the owner's
+  mapping goes at once and, if the WM is mid-frame, the canvas is hidden
+  (`closing`) and freed by `wm_server_supervise()` at the next safe point
+  (before, a close during a WM frame failed with -1).  Focus returns to a
+  dialog's parent.  Every queue event (key, pointer, scroll, resize) wakes all
+  of the owner's windows, so an app parked in `SYS_WIN_KEY_WAIT` on one
+  window wakes for another.  `WM_MAX_WINDOWS` is 12 and the kernel window
+  table is page-allocated by `wm_tables_init()` right after `paging_init()`
+  (it was 3 KB of BSS).  `clock`, `colors`, `settime`,
   `term`, `files`, `textedit` and the other apps are canvas clients.  The old
   `SYS_GFX_BEGIN/PRESENT/END` terminal-takeover service and the kernel
   text-canvas renderer are removed.  Pointer input: `SYS_WIN_POINTER` reports
@@ -880,11 +908,26 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   is 512 (511 characters).  `ngui_text_area` is the multi-line editor built
   on the same event model: soft wrap at word boundaries, caret/selection,
   Ctrl+A, word and page movement, and the scrolling pane above; `textedit`
-  is its user and the gallery shows it.  `ngui_file_dialog` is the modal
-  Open/Save browser: it lists the VFS (the root shows the mount table), with
+  is its user and the gallery shows it.  `ngui_dialog.c` is the dialog
+  component: `ngui_dialog_open(d, parent_ui, w, h, title, NGUI_DIALOG_MODAL
+  or 0)` creates the window and a `struct ngui` (`d->ui`) bound to it through
+  `ngui.win_select` (begin/end select it and fall back to the primary) that
+  shares the parent's theme and font faces; `ngui_dialog_begin/end()` run on
+  every main-loop pass, not only on the parent's redraw frames;
+  `ngui_dialog_body()` paints the background and returns the content area,
+  `ngui_dialog_buttons(_ex)()` draws a right-aligned button row (Enter = the
+  default, Esc or the close button = `NGUI_DIALOG_CANCEL`, an optional red
+  destructive button) and drains leftover keys, and
+  `ngui_dialog_open_message()`/`ngui_dialog_message()` are a message box
+  sized to its wrapped text (`ngui_text_wrap()`).  Textedit's discard
+  prompt, Disks' format/install/progress dialogs, the Files New folder
+  prompt, the Tasks End task confirmation and the Chat channel/DM picker use
+  it.  `ngui_file_dialog` is the modal
+  Open/Save browser in its own dialog window (the app calls it on every loop
+  pass; the first call opens the window): it lists the VFS (the root shows the mount table), with
   Up/Home/Refresh, a scrollable row list, a file-name field and
   Cancel/Open|Save.  Clicking a folder enters it, clicking a file selects
-  it, double-click or Enter accepts, and Esc cancels; the file-name field
+  it, double-click or Enter accepts, and Esc or the close button cancels; the file-name field
   also takes a path.  On accept it returns an absolute result path and stays
   active so the app can close it or show an I/O error for another try.
   Textedit uses it for Open/Save As and the gallery's Inputs section has a
@@ -1877,8 +1920,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   frees it with the rest of the process and `top` counts its pages.  Ring-3
   commands use `user/lib/libc/malloc.c` (malloc/free/heap_reset), which owns this
   arena; the `SYS_MEM_*` calls are the libc backend (`user/lib/libc/ucmd_mem.c`) and
-  are not called by application code.  The canvas mapping at
-  `USER_GFX_BASE` (`0x50000000`) and the WM mappings are separate.
+  are not called by application code.  The canvas mappings at
+  `USER_WIN_BASE` (`0x50000000`, one 4 MB slot per window of the process)
+  and the WM mappings are separate.
 - **Ring-3 libc**: `user/lib/libc/include/` (stddef/stdint/stdarg/stdlib/string/ctype/
   assert/ucmd_heap, setjmp/errno/stdio/math/time/sys/time/sys/types, float/
   limits/inttypes/alloca), `user/lib/libc/malloc.c`, `user/lib/libc/string.c`, `user/lib/libc/strdup.c`,
@@ -1936,12 +1980,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   syscalls resolve relative paths against it, so commands keep working after
   `cd` (the shell passes arguments verbatim).  The one argument is passed as a
   C string on the top of the user stack (`process_create_user(..., arg)`), so
-  `_start(const char *arg)` needs no crt0.  `ngui.c/h` and `ngui_file.c`
-  are the shared userland GUI toolkit linked into `ucmd_files.c`,
+  `_start(const char *arg)` needs no crt0.  `ngui.c/h`, `ngui_file.c` and
+  `ngui_dialog.c` are the shared userland GUI toolkit linked into `ucmd_files.c`,
   `ucmd_textedit.c`,
   `ucmd_mines.c`, `ucmd_solitaire.c`, `ucmd_process.c` and the external
   `gallery.elf` (buttons, menu items, text fields with a disabled state, the
-  multi-line `ngui_text_area`, the modal `ngui_file_dialog`, icons, layout
+  multi-line `ngui_text_area`, the modal `ngui_file_dialog`, dialog windows, icons, layout
   cuts and scroll panes);
   `files` opens the selected text file through
   `/ramfs/bin/textedit`, image files through `/ramfs/bin/view`, and `.htm`/`.html`
@@ -1963,8 +2007,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   normalized to LF on load; files are capped at 256 KB.  The status bar shows
   the 1-based line/column, byte count and the file name with `(modified)`.
   Ctrl+N/O/S work anywhere in the window, Ctrl+Q/W or Esc quit, and a modified
-  buffer asks before it is discarded by New/Open/quit.  The title-bar X still
-  closes without a prompt (the canvas ABI has no close-request event).  The
+  buffer asks in a modal message dialog before it is discarded by
+  New/Open/quit.  The main window's title-bar X still closes without a
+  prompt (only dialog windows get `WIN_EV_CLOSE`).  The
   old `edit` command remains the 8x16 terminal-canvas editor for shell-only
   use.
 - **Gallery**: `gallery.c` is the ngui widget gallery: typography and
@@ -1972,7 +2017,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   icon in `ICON_LIST`, live buttons/icon buttons, a live `ngui_tabs` strip,
   text fields (including a disabled,
   read-only field) with event feedback, the multi-line text area, a live
-  `ngui_file_dialog` example, a nested draggable scroll pane and the
+  `ngui_file_dialog` example, the *Dialogs* section (a modal message box, a
+  modal form, a non-modal tool window whose slider drives the gallery live,
+  and a Reset confirm that is modal for the tool only, so the gallery stays
+  usable), a nested draggable scroll pane and the
   `ngui_cut_*` layout helpers.  The real
   ELF ships in the pack as `bin/gallery.app`; `ucmd_gallery.c` is the tiny
   `bin/gallery` launcher, which prefers `/share/GALLERY` (development upload
@@ -2018,8 +2066,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   their `parent_pid`, while each sibling group stays sortable by PID, state,
   CPU, memory, time or name (click a header).  PgUp/PgDn or the wheel
   scrolls.
-  Selecting a row shows its pid/ppid and details; `End task` asks for a second
-  click, then
+  Selecting a row shows its pid/ppid and details; `End task...` asks in a
+  modal confirmation dialog (closed again if the process disappears), then
   calls `SYS_KILL`, which also kills the process's descendants.  Kernel
   threads and the monitor itself are protected (`sys_procinfo.kernel_thread`,
   `SYS_GETPID`); init is protected in the kernel.  Esc closes the window.
@@ -3689,6 +3737,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     early BSP LAPIC/EOI, the boot-stage markers, the Synaptics touchpad, the
     HID report-descriptor mouse layout and the three-source boot log
     (Boot/Serial/Scan) it is ~0x8fda0, ~0.6 KB below the `0x90000` wall.
+    Moving the 3 KB window table to the frame allocator (dialog windows)
+    left `_end` at 0x8fdc0: the space went into the alignment gap before the
+    4 KB-aligned `ohci_dma_page`, so ~3 KB of BSS can grow there first.
     The WM and `sys_wm.o` build with `-Os` because their extra settings code
     otherwise pushed the `.data` end across a page boundary and moved the
     4 KB-aligned BSS by a whole page; `bootcon.o` builds with `-Os` for the
@@ -4274,3 +4325,16 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     error.  The text area scans the buffer to wrap and find the caret each
     frame, so a 256 KB document is noticeably more CPU-hungry than a small
     one.
+
+45. Dialog-window limits: one top-level window plus at most three dialogs
+    per process (`WM_PROC_WINDOWS`, one 4 MB back-buffer slot each) and 12
+    windows on screen in total (`WM_MAX_WINDOWS`); a dialog closed while the
+    WM is mid-frame keeps its slot until the next safe point.  A dialog is
+    placed once, centred on its parent: it does not move with the parent,
+    cannot be resized by the user (the app may `SYS_WIN_RESIZE_SELF`), and
+    its title is fixed at creation.  Modal blocks only the parent chain:
+    other windows of the same app (another dialog of a different parent)
+    stay usable, and closing a blocked parent through the WM still kills the
+    whole app.  Stacking/modal chains are followed four levels deep.  A
+    dialog's `struct ngui` borrows the parent's font faces, so an app that
+    calls `ngui_font_detach()` (the browser) must close its dialogs first.

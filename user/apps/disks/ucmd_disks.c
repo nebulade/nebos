@@ -40,10 +40,7 @@ enum {
 	ID_RESET,
 	ID_OPEN,
 	ID_DLG_SIZE,
-	ID_DLG_CANCEL,
-	ID_DLG_OK,
-	ID_DLG_OK2,
-	ID_DLG_CLOSE,
+	ID_DLG_BTN = 50,               /* + button index */
 	ID_DISK_BASE = 100,
 	ID_PART_BASE = 200,
 	ID_MOUNT_BASE = 300,
@@ -93,7 +90,11 @@ static char status[128];
 static int status_err;
 static unsigned int status_until;
 
+/* `dialog` is the dialog the app wants; `dlg` is its modal window, reopened
+ * (with another size) when `dialog` changes, e.g. Format -> its job log. */
 static enum dialog dialog;
+static enum dialog dlg_kind;
+static struct ngui_dialog dlg;
 static int rescan_pending;
 static struct ngui_input size_in;
 static int dlg_disk;
@@ -544,36 +545,13 @@ static void job_poll(void)
 		load_all();
 		any = 1;
 	}
-	if (any)
+	if (any) {
 		ngui_invalidate(&ui);
+		ngui_invalidate(&dlg.ui);
+	}
 }
 
 /* ---- drawing ---- */
-
-/* Widgets drawn under a dialog must not react: hide the pointer edges. */
-struct input_save {
-	unsigned int pressed, released;
-	int inside, scroll_y;
-};
-
-static void input_mute(struct input_save *s)
-{
-	s->pressed = ui.pressed;
-	s->released = ui.released;
-	s->inside = ui.inside;
-	s->scroll_y = ui.scroll_y;
-	ui.pressed = ui.released = 0;
-	ui.inside = 0;
-	ui.scroll_y = 0;
-}
-
-static void input_restore(const struct input_save *s)
-{
-	ui.pressed = s->pressed;
-	ui.released = s->released;
-	ui.inside = s->inside;
-	ui.scroll_y = s->scroll_y;
-}
 
 static int visible(struct ngui_rect r, struct ngui_rect area)
 {
@@ -968,7 +946,6 @@ static int draw_disk(struct ngui_rect area, int y, struct disk *d)
 		dialog = DLG_FORMAT;
 		dlg_disk = sel_disk;
 		ngui_input_set(&size_in, "");
-		ngui_set_focus(&ui, ID_DLG_SIZE);
 	}
 	b.x += 128;
 	b.w = 150;
@@ -1004,39 +981,25 @@ static void draw_details(struct ngui_rect area)
 	ngui_scroll_end(&ui, area, &detail_scroll);
 }
 
-/* ---- dialogs ---- */
+/* ---- dialogs ----
+ *
+ * Format, Install and the job log are modal dialog windows over the Disks
+ * window (ngui_dialog), so the device list cannot change under them. */
 
-static struct ngui_rect dialog_rect(int w, int h)
+static void dialog_title(struct ngui *g, struct ngui_rect *r, const char *s)
 {
-	struct ngui_rect r;
+	struct ngui_rect t = ngui_cut_top(r, 30);
 
-	r.w = w < ui.w - 20 ? w : ui.w - 20;
-	r.h = h < ui.h - 20 ? h : ui.h - 20;
-	r.x = (ui.w - r.w) / 2;
-	r.y = (ui.h - r.h) / 2;
-	ngui_fill_round_rect(&ui, (struct ngui_rect){ r.x - 1, r.y - 1,
-				  r.w + 2, r.h + 2 },
-			     NGUI_RADIUS + 1, NGUI_RADIUS + 1,
-			     NGUI_RADIUS + 1, NGUI_RADIUS + 1,
-			     ui.theme.border);
-	ngui_fill_round_rect(&ui, r, NGUI_RADIUS, NGUI_RADIUS,
-			     NGUI_RADIUS, NGUI_RADIUS, ui.theme.panel);
-	return r;
+	ngui_text_px(g, t.x, t.y + 2, s, (unsigned int)strlen(s),
+		     g->theme.text, 16, 1, 0, 0);
 }
 
-static void dialog_title(struct ngui_rect *r, const char *s)
-{
-	struct ngui_rect t = ngui_cut_top(r, 34);
-
-	ngui_text_px(&ui, t.x, t.y + 6, s, (unsigned int)strlen(s),
-		     ui.theme.text, 16, 1, 0, 0);
-}
-
-static void dialog_line(struct ngui_rect *r, const char *s, unsigned short c)
+static void dialog_line(struct ngui *g, struct ngui_rect *r, const char *s,
+			unsigned short c)
 {
 	struct ngui_rect t = ngui_cut_top(r, 20);
 
-	ngui_text_ellipsis(&ui, t, t.x, t.y, s, c);
+	ngui_text_ellipsis(g, t, t.x, t.y, s, c);
 }
 
 static int key_pressed(int key)
@@ -1050,45 +1013,46 @@ static int key_pressed(int key)
 
 static void draw_format_dialog(void)
 {
+	static const char *const btns[2] = { "Cancel", "Erase disk" };
+	struct ngui *g = &dlg.ui;
 	const struct disk *d = &disks[dlg_disk];
-	struct ngui_rect r = dialog_rect(460, 260), b;
+	struct ngui_rect r = ngui_dialog_body(&dlg), b;
 	char line[96], size[16], arg[48], val[24];
-	int floppy = d->bd.kind == KIND_FLOPPY, go = 0, i;
+	int floppy = d->bd.kind == KIND_FLOPPY, go = 0, i, res;
 
-	ngui_inset(&r, 18);
 	snprintf(line, sizeof(line), "Format %s", d->bd.name);
-	dialog_title(&r, line);
+	dialog_title(g, &r, line);
 	fmt_size(size, sizeof(size), d->bd.total_sectors);
 	snprintf(line, sizeof(line), "%s%s%s, %s", kind_name(d->bd.kind),
 		 d->bd.model[0] ? " " : "", d->bd.model,
 		 floppy ? "1.4 MB" : size);
-	dialog_line(&r, line, ui.theme.text_dim);
-	dialog_line(&r, "Every file and partition on this device is erased.",
-		    ui.theme.warning);
+	dialog_line(g, &r, line, g->theme.text_dim);
+	dialog_line(g, &r, "Every file and partition on this device is erased.",
+		    g->theme.warning);
 	if (d->nebos)
-		dialog_line(&r, "This removes the NebOS installation as well.",
-			    ui.theme.warning);
+		dialog_line(g, &r, "This removes the NebOS installation as well.",
+			    g->theme.warning);
 	ngui_cut_top(&r, 8);
 	if (!floppy) {
 		b = ngui_cut_top(&r, 30);
-		text_dim(b.x, b.y + 6, "Size");
+		ngui_text(g, b.x, b.y + 6, "Size", g->theme.text_dim);
 		b.x += 60;
 		b.w = 140;
 		size_in.placeholder = "whole disk";
-		if (ngui_text_input(&ui, ID_DLG_SIZE, b, &size_in) &
-		    NGUI_INPUT_SUBMIT)
+		res = ngui_text_input(g, ID_DLG_SIZE, b, &size_in);
+		if (res & NGUI_INPUT_SUBMIT)
 			go = 1;
-		text_dim(b.x + b.w + 10, b.y + 6, "e.g. 100mb, 2gb");
+		if ((res & NGUI_INPUT_CANCEL) && !(res & NGUI_INPUT_NEXT)) {
+			dialog = DLG_NONE;
+			return;
+		}
+		ngui_text(g, b.x + b.w + 10, b.y + 6, "e.g. 100mb, 2gb",
+			  g->theme.text_dim);
 	}
-	b = ngui_cut_bottom(&r, 30);
-	b.x = r.x + r.w - 110;
-	b.w = 110;
-	if (ngui_button(&ui, ID_DLG_OK, b, "Erase disk"))
+	res = ngui_dialog_buttons_ex(&dlg, ID_DLG_BTN, btns, 2, -1, 1);
+	if (res == 1)
 		go = 1;
-	b.x -= 100;
-	b.w = 92;
-	if (ngui_button(&ui, ID_DLG_CANCEL, b, "Cancel") ||
-	    key_pressed(NGUI_KEY_ESC)) {
+	else if (res != NGUI_DIALOG_NONE) {
 		dialog = DLG_NONE;
 		return;
 	}
@@ -1101,55 +1065,55 @@ static void draw_format_dialog(void)
 	snprintf(arg, sizeof(arg), "-y %s%s%s", d->bd.name,
 		 (!floppy && val[0]) ? " " : "", floppy ? "" : val);
 	snprintf(line, sizeof(line), "Formatting %s", d->bd.name);
-	ngui_set_focus(&ui, 0);
+	ngui_set_focus(g, 0);
 	start_job("format", arg, line);
 }
 
 static void draw_install_dialog(void)
 {
+	static const char *const btns_new[2] = { "Cancel", "Install" };
+	static const char *const btns_upd[3] = {
+		"Cancel", "Reinstall", "Update"
+	};
+	struct ngui *g = &dlg.ui;
 	const struct disk *d = &disks[dlg_disk];
-	struct ngui_rect r = dialog_rect(520, d->nebos ? 290 : 250), b;
+	struct ngui_rect r = ngui_dialog_body(&dlg);
 	char line[96], arg[48], size[16];
-	int mode = 0;
+	int mode = 0, res;
 
-	ngui_inset(&r, 18);
 	snprintf(line, sizeof(line), "Install NebOS on %s", d->bd.name);
-	dialog_title(&r, line);
+	dialog_title(g, &r, line);
 	fmt_size(size, sizeof(size), d->bd.total_sectors);
 	snprintf(line, sizeof(line), "%s%s%s, %s", kind_name(d->bd.kind),
 		 d->bd.model[0] ? " " : "", d->bd.model, size);
-	dialog_line(&r, line, ui.theme.text_dim);
+	dialog_line(g, &r, line, g->theme.text_dim);
 	if (d->nebos) {
-		dialog_line(&r, "NebOS is already installed here.", ui.theme.text);
-		dialog_line(&r, "Update writes the running kernel and rootfs to "
-			    "partitions 1-2.", ui.theme.text_dim);
-		dialog_line(&r, "Reinstall clones the live image (partitions 1-3).",
-			    ui.theme.text_dim);
-		dialog_line(&r, "Both keep the /data partition.",
-			    ui.theme.success);
+		dialog_line(g, &r, "NebOS is already installed here.",
+			    g->theme.text);
+		dialog_line(g, &r, "Update writes the running kernel and rootfs "
+			    "to partitions 1-2.", g->theme.text_dim);
+		dialog_line(g, &r, "Reinstall clones the live image "
+			    "(partitions 1-3).", g->theme.text_dim);
+		dialog_line(g, &r, "Both keep the /data partition.",
+			    g->theme.success);
+		res = ngui_dialog_buttons(&dlg, ID_DLG_BTN, btns_upd, 3, 2);
+		if (res == 1)
+			mode = 1;
+		else if (res == 2)
+			mode = 2;
 	} else {
-		dialog_line(&r, "Clones the live NebOS image (boot, rootfs, EFI) and",
-			    ui.theme.text_dim);
-		dialog_line(&r, "creates a /data partition on the rest of the disk.",
-			    ui.theme.text_dim);
-		dialog_line(&r, "Everything else on this device is erased.",
-			    ui.theme.warning);
-	}
-	b = ngui_cut_bottom(&r, 30);
-	b.x = r.x + r.w - 110;
-	b.w = 110;
-	if (ngui_button(&ui, ID_DLG_OK, b, d->nebos ? "Update" : "Install"))
-		mode = d->nebos ? 2 : 1;
-	if (d->nebos) {
-		b.x -= 118;
-		b.w = 110;
-		if (ngui_button(&ui, ID_DLG_OK2, b, "Reinstall"))
+		dialog_line(g, &r, "Clones the live NebOS image (boot, rootfs, "
+			    "EFI) and", g->theme.text_dim);
+		dialog_line(g, &r, "creates a /data partition on the rest of the "
+			    "disk.", g->theme.text_dim);
+		dialog_line(g, &r, "Everything else on this device is erased.",
+			    g->theme.warning);
+		res = ngui_dialog_buttons_ex(&dlg, ID_DLG_BTN, btns_new, 2, -1,
+					     1);
+		if (res == 1)
 			mode = 1;
 	}
-	b.x -= 100;
-	b.w = 92;
-	if (ngui_button(&ui, ID_DLG_CANCEL, b, "Cancel") ||
-	    key_pressed(NGUI_KEY_ESC)) {
+	if (res == 0 || res == NGUI_DIALOG_CANCEL) {
 		dialog = DLG_NONE;
 		return;
 	}
@@ -1164,25 +1128,25 @@ static void draw_install_dialog(void)
 
 static void draw_job_dialog(void)
 {
-	struct ngui_rect r = dialog_rect(600, 380), b, log;
+	static const char *const btns[1] = { "Close" };
+	struct ngui *g = &dlg.ui;
+	struct ngui_rect r = ngui_dialog_body(&dlg), log;
 	int lh = 16, lines, n, i, start;
 	const char *p;
 
-	ngui_inset(&r, 18);
-	dialog_title(&r, job_title);
+	dialog_title(g, &r, job_title);
 	if (!job_done)
-		dialog_line(&r, "Running... keep the devices connected.",
-			    ui.theme.warning);
+		dialog_line(g, &r, "Running... keep the devices connected.",
+			    g->theme.warning);
 	else
-		dialog_line(&r, job_ok ? "Finished." : "Failed; see the output below.",
-			    job_ok ? ui.theme.success : ui.theme.error);
+		dialog_line(g, &r, job_ok ? "Finished." :
+			    "Failed; see the output below.",
+			    job_ok ? g->theme.success : g->theme.error);
 	ngui_cut_top(&r, 6);
-	b = ngui_cut_bottom(&r, 30);
-	ngui_cut_bottom(&r, 10);
 	log = r;
-	ngui_fill_rect(&ui, log, ui.theme.bg);
+	ngui_fill_rect(g, log, g->theme.panel);
 	ngui_inset(&log, 6);
-	ngui_push_clip(&ui, log);
+	ngui_push_clip(g, log);
 	/* Show the newest lines that fit. */
 	lines = log.h / lh;
 	n = 0;
@@ -1198,33 +1162,78 @@ static void draw_job_dialog(void)
 			i++;
 	for (i = 0; *p && i < lines; i++) {
 		const char *e = strchr(p, '\n');
-		unsigned int len = e ? (unsigned int)(e - p) : (unsigned int)strlen(p);
+		unsigned int len = e ? (unsigned int)(e - p) :
+				       (unsigned int)strlen(p);
 
-		ngui_text_px(&ui, log.x, log.y + i * lh, p, len, ui.theme.text,
+		ngui_text_px(g, log.x, log.y + i * lh, p, len, g->theme.text,
 			     13, 0, 0, 1);
 		p += len;
 		if (*p == '\n')
 			p++;
 	}
-	ngui_pop_clip(&ui);
+	ngui_pop_clip(g);
 	if (job_done) {
-		b.x = r.x + r.w - 92;
-		b.w = 92;
-		if (ngui_button(&ui, ID_DLG_CLOSE, b, "Close") ||
-		    key_pressed(NGUI_KEY_ESC) || key_pressed('\n'))
+		if (ngui_dialog_buttons(&dlg, ID_DLG_BTN, btns, 1, 0) !=
+		    NGUI_DIALOG_NONE)
 			dialog = DLG_NONE;
+	} else {
+		/* A running format/install cannot be cancelled: closing the
+		 * window would kill it half-way. */
+		dlg.close_requested = 0;
+		if (ngui_key_peek(g) == NGUI_KEY_ESC)
+			ngui_key(g);
 	}
+}
+
+/* Open, reopen or close the dialog window to match `dialog`, then run its
+ * frame.  Called on every loop pass. */
+static void run_dialog(void)
+{
+	if (dlg.open && dlg_kind != dialog)
+		ngui_dialog_close(&dlg);
+	if (dialog == DLG_NONE)
+		return;
+	if (!dlg.open) {
+		int w = 460;
+		int h = disks[dlg_disk].bd.kind == KIND_FLOPPY ? 190 : 250;
+		const char *title = "Format";
+
+		if (dialog == DLG_INSTALL) {
+			w = 520;
+			h = disks[dlg_disk].nebos ? 270 : 240;
+			title = "Install NebOS";
+		} else if (dialog == DLG_JOB) {
+			w = 600;
+			h = 380;
+			title = "Progress";
+		}
+		if (ngui_dialog_open(&dlg, &ui, w, h, title,
+				     NGUI_DIALOG_MODAL) != 0) {
+			set_status("Cannot open the dialog window", 1);
+			dialog = DLG_NONE;
+			return;
+		}
+		dlg_kind = dialog;
+		if (dialog == DLG_FORMAT)
+			ngui_set_focus(&dlg.ui, ID_DLG_SIZE);
+	}
+	if (ngui_dialog_begin(&dlg)) {
+		if (dialog == DLG_FORMAT)
+			draw_format_dialog();
+		else if (dialog == DLG_INSTALL)
+			draw_install_dialog();
+		else if (dialog == DLG_JOB)
+			draw_job_dialog();
+	}
+	ngui_dialog_end(&dlg);
+	if (dialog != dlg_kind)
+		ngui_dialog_close(&dlg);
 }
 
 static void draw(void)
 {
 	struct ngui_rect all = { 0, 0, ui.w, ui.h }, body, list;
-	struct input_save save;
 
-	int muted = dialog != DLG_NONE;
-
-	if (muted)
-		input_mute(&save);
 	ngui_fill_rect(&ui, all, ui.theme.bg);
 	body = all;
 	draw_toolbar(ngui_cut_top(&body, TOOLBAR_H));
@@ -1232,16 +1241,6 @@ static void draw(void)
 	draw_device_list(list);
 	ngui_fill_rect(&ui, ngui_cut_left(&body, 1), ui.theme.border);
 	draw_details(body);
-	if (dialog == DLG_NONE)
-		return;
-	if (muted)
-		input_restore(&save);
-	if (dialog == DLG_FORMAT)
-		draw_format_dialog();
-	else if (dialog == DLG_INSTALL)
-		draw_install_dialog();
-	else if (dialog == DLG_JOB)
-		draw_job_dialog();
 }
 
 void _start(const char *arg)
@@ -1281,14 +1280,16 @@ void _start(const char *arg)
 			status_until = 0;
 			ngui_invalidate(&ui);
 		}
-		if (!ngui_begin(&ui)) {
-			u_sleep_ms(dialog == DLG_JOB ? 20 : 10);
-			continue;
+		if (ngui_begin(&ui)) {
+			draw();
+			if (dialog == DLG_NONE && !ui.focus &&
+			    key_pressed(NGUI_KEY_ESC))
+				quit = 1;
+			ngui_end(&ui);
+		} else {
+			ngui_end_ex(&ui, 0);
 		}
-		draw();
-		if (dialog == DLG_NONE && !ui.focus && key_pressed(NGUI_KEY_ESC))
-			quit = 1;
-		ngui_end(&ui);
+		run_dialog();
 		if (quit)
 			break;
 		if (rescan_pending) {

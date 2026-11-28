@@ -2,7 +2,8 @@
  *
  * One scrolling page holds a section per part of the toolkit: typography,
  * the drawing primitives, the theme palette, every procedural icon, buttons,
- * text fields, the scroll pane and the ngui_cut_* layout helpers.  The
+ * text fields, dialog windows (modal and non-modal), the scroll pane and the
+ * ngui_cut_* layout helpers.  The
  * controls are live, so all the input paths the toolkit offers are exercised.
  * ESC closes the window after a focused field has cancelled its edit. */
 
@@ -29,6 +30,7 @@
 #define BUTTONS_H       140
 #define TABS_H          166
 #define INPUTS_H        440
+#define DIALOGS_H       214
 #define SCROLL_H        220
 #define LAYOUT_H        190
 #define CURSORS_H       230
@@ -44,6 +46,7 @@ enum section {
 	SEC_BUTTONS,
 	SEC_TABS,
 	SEC_INPUTS,
+	SEC_DIALOGS,
 	SEC_SCROLL,
 	SEC_LAYOUT,
 	SEC_CURSORS,
@@ -70,6 +73,17 @@ enum {
 	ID_BTN_RESET_FIELDS,
 	ID_BTN_FILE_DIALOG,
 	ID_BTN_TAB_FRESH,
+	ID_BTN_DLG_MESSAGE,
+	ID_BTN_DLG_FORM,
+	ID_BTN_DLG_TOOL,
+
+	/* Widgets inside the dialog windows (each window has its own ids). */
+	ID_DLG_FORM_NAME,
+	ID_DLG_FORM_SIZE,
+	ID_DLG_TOOL_SLIDER,
+	ID_DLG_TOOL_RESET,
+	ID_DLG_TOOL_RANDOM,
+	ID_DLG_BUTTONS = 0x80,
 
 	ID_NAV_BASE = 0x100,
 	ID_ICON_BASE = 0x200
@@ -77,12 +91,12 @@ enum {
 
 static const int sec_card_h[SEC_COUNT] = {
 	TYPO_H, SHAPES_H, THEME_H, ICONS_H,
-	BUTTONS_H, TABS_H, INPUTS_H, SCROLL_H, LAYOUT_H, CURSORS_H
+	BUTTONS_H, TABS_H, INPUTS_H, DIALOGS_H, SCROLL_H, LAYOUT_H, CURSORS_H
 };
 
 static const char *const sec_titles[SEC_COUNT] = {
 	"Text", "Shapes", "Theme", "Icons",
-	"Buttons", "Tabs", "Inputs", "Scroll", "Layout", "Cursors"
+	"Buttons", "Tabs", "Inputs", "Dialogs", "Scroll", "Layout", "Cursors"
 };
 
 static const char *const sec_descs[SEC_COUNT] = {
@@ -93,6 +107,7 @@ static const char *const sec_descs[SEC_COUNT] = {
 	"buttons and icon buttons",
 	"horizontal tab strips and fresh-output dots",
 	"single-line fields, the text area and file dialog",
+	"dialog windows: modal, non-modal and nested",
 	"a nested draggable scroll pane",
 	"ngui_cut_* layout helpers",
 	"every mouse cursor shape"
@@ -123,6 +138,33 @@ static struct ngui_input disabled_in;
 static struct ngui_text_area area_in;
 static char area_text[512];
 static struct ngui_file_dialog file_dlg;
+
+/* Dialogs demo.  msg_dlg and form_dlg are modal over the gallery; tool_dlg
+ * is non-modal (the gallery stays usable and follows its slider live);
+ * reset_dlg is modal over the tool window only, so it blocks the tool but
+ * not the gallery. */
+static struct ngui_dialog msg_dlg, form_dlg, tool_dlg, reset_dlg;
+static struct ngui_input form_name;
+static int form_size = 1;
+static struct ngui_slider tool_slider;
+static int tool_level = 40;
+static int tool_hue;
+static char dialog_feedback[96];
+static const char *const msg_buttons[3] = { "Cancel", "No", "Yes" };
+static const struct ngui_message msg_box = {
+	"Save the changes to Untitled?",
+	"A message box is ngui_dialog_open_message() + ngui_dialog_message(): "
+	"a modal window sized to its wrapped text. The gallery below gets no "
+	"clicks or keys until you answer. Enter picks Yes, Esc cancels.",
+	msg_buttons, 3, 2, -1
+};
+static const char *const reset_buttons[2] = { "Keep", "Reset" };
+static const struct ngui_message reset_box = {
+	"Reset the tool?",
+	"This dialog is modal for the tool window only: the tool is blocked, "
+	"the gallery is not.",
+	reset_buttons, 2, 1, 1
+};
 
 static int sec_y[SEC_COUNT];
 static int sec_content_h;
@@ -1002,7 +1044,7 @@ static void draw_inputs(struct ngui *g, struct ngui_rect card)
 	}
 	if (help_w >= 150)
 		ngui_text(g, x + 250, top + 192,
-			  "ngui_file_dialog() opens a modal browser.",
+			  "ngui_file_dialog() opens a modal window.",
 			  g->theme.border);
 
 	{
@@ -1044,6 +1086,251 @@ static void draw_inputs(struct ngui *g, struct ngui_rect card)
 			}
 		}
 	}
+}
+
+static unsigned short tool_colour(void)
+{
+	static const unsigned short hues[4] = {
+		NGUI_RGB(84, 132, 224), NGUI_RGB(110, 210, 130),
+		NGUI_RGB(238, 198, 88), NGUI_RGB(238, 116, 116)
+	};
+
+	return hues[tool_hue & 3];
+}
+
+static void dialog_note(const char *s)
+{
+	s_copy(dialog_feedback, s, sizeof(dialog_feedback));
+	event_set(s);
+	ngui_invalidate(&ui);
+}
+
+static void draw_dialogs(struct ngui *g, struct ngui_rect card)
+{
+	int x = card.x + CARD_PAD;
+	int top = card.y + CARD_PAD;
+	int bw = 150, gap = 10, bar_w;
+	struct ngui_rect bar;
+
+	ngui_fill_round_rect(g, card, NGUI_RADIUS, NGUI_RADIUS, NGUI_RADIUS,
+			     NGUI_RADIUS, g->theme.panel);
+	ngui_text(g, x, top, "ngui_dialog opens a separate window of this "
+		  "process, centred on and stacked above its parent.",
+		  g->theme.text_dim);
+	ngui_text(g, x, top + 20, "Modal dialogs block the parent window; "
+		  "non-modal ones leave it usable.", g->theme.text_dim);
+
+	if (gallery_button(g, ID_BTN_DLG_MESSAGE,
+			   rect_make(x, top + 52, bw, 28), "Message box...") &&
+	    !msg_dlg.open) {
+		if (ngui_dialog_open_message(&msg_dlg, g, "Message box",
+					     &msg_box, NGUI_DIALOG_MODAL) == 0)
+			dialog_note("opened a modal message box");
+		else
+			dialog_note("could not open the dialog window");
+	}
+	if (gallery_button(g, ID_BTN_DLG_FORM,
+			   rect_make(x + bw + gap, top + 52, bw, 28),
+			   "Modal form...") && !form_dlg.open) {
+		if (ngui_dialog_open(&form_dlg, g, 380, 230, "New project",
+				     NGUI_DIALOG_MODAL) == 0) {
+			ngui_input_set(&form_name, "");
+			ngui_set_focus(&form_dlg.ui, ID_DLG_FORM_NAME);
+			dialog_note("opened a modal form");
+		} else {
+			dialog_note("could not open the dialog window");
+		}
+	}
+	if (gallery_button(g, ID_BTN_DLG_TOOL,
+			   rect_make(x + 2 * (bw + gap), top + 52, bw, 28),
+			   tool_dlg.open ? "Close tool" : "Tool window...")) {
+		if (tool_dlg.open) {
+			ngui_dialog_close(&reset_dlg);
+			ngui_dialog_close(&tool_dlg);
+			dialog_note("closed the non-modal tool");
+		} else if (ngui_dialog_open(&tool_dlg, g, 300, 190, "Tool",
+					    0) == 0) {
+			dialog_note("opened a non-modal tool window");
+		} else {
+			dialog_note("could not open the dialog window");
+		}
+	}
+
+	/* The tool window drives this bar live, so both windows visibly work
+	 * at the same time. */
+	ngui_text(g, x, top + 98, "Tool level", g->theme.text_dim);
+	bar = rect_make(x + 90, top + 96, card.w - 2 * CARD_PAD - 90, 20);
+	ngui_fill_round_rect(g, bar, 4, 4, 4, 4, g->theme.bg);
+	bar_w = bar.w * tool_level / 100;
+	if (bar_w > 0)
+		ngui_fill_round_rect(g, rect_make(bar.x, bar.y, bar_w, bar.h),
+				     4, 4, 4, 4, tool_colour());
+	ngui_text(g, x, top + 132, dialog_feedback[0] ? dialog_feedback :
+		  "No dialog yet.", g->theme.accent);
+	ngui_text(g, x, top + 156, msg_dlg.open || form_dlg.open ?
+		  "A modal dialog is open: this window ignores input." :
+		  tool_dlg.open ? "The tool window is open and non-modal." :
+		  "Open a dialog above.", g->theme.text_dim);
+}
+
+static void run_message_dialog(void)
+{
+	int r;
+
+	if (!msg_dlg.open)
+		return;
+	r = ngui_dialog_message(&msg_dlg, &msg_box);
+	if (r == NGUI_DIALOG_NONE)
+		return;
+	ngui_dialog_close(&msg_dlg);
+	dialog_note(r == 2 ? "message box: Yes" : r == 1 ? "message box: No" :
+		    "message box: cancelled");
+}
+
+static void run_form_dialog(void)
+{
+	static const char *const btns[2] = { "Cancel", "Create" };
+	static const char *const sizes[3] = { "Small", "Medium", "Large" };
+	struct ngui *g = &form_dlg.ui;
+	int r = NGUI_DIALOG_NONE, i, res;
+
+	if (!form_dlg.open)
+		return;
+	if (ngui_dialog_begin(&form_dlg)) {
+		struct ngui_rect b = ngui_dialog_body(&form_dlg);
+
+		ngui_text(g, b.x, b.y, "Name", g->theme.text_dim);
+		res = ngui_text_input(g, ID_DLG_FORM_NAME,
+				      rect_make(b.x, b.y + 20, b.w, 26),
+				      &form_name);
+		if (res & NGUI_INPUT_SUBMIT)
+			r = 1;
+		/* Esc in the field cancels the dialog, like Esc anywhere. */
+		if ((res & NGUI_INPUT_CANCEL) && !(res & NGUI_INPUT_NEXT))
+			r = NGUI_DIALOG_CANCEL;
+		ngui_text(g, b.x, b.y + 58, "Size", g->theme.text_dim);
+		for (i = 0; i < 3; i++)
+			if (ngui_menu_item(g, ID_DLG_FORM_SIZE + 0x10 + i,
+					   rect_make(b.x + 50 + i * 96,
+						     b.y + 54, 90, 24),
+					   sizes[i], 0, form_size == i))
+				form_size = i;
+		if (r == NGUI_DIALOG_NONE)
+			r = ngui_dialog_buttons(&form_dlg, ID_DLG_BUTTONS,
+						btns, 2, 1);
+	}
+	ngui_dialog_end(&form_dlg);
+	if (r == NGUI_DIALOG_NONE || r == 1) {
+		if (r == 1) {
+			char b[96];
+			unsigned int n = 0;
+
+			if (!form_name.text[0]) {
+				ngui_set_focus(g, ID_DLG_FORM_NAME);
+				ngui_invalidate(g);
+				return;
+			}
+			s_append(b, &n, "form: created ", sizeof(b));
+			s_append(b, &n, form_name.text, sizeof(b));
+			s_append(b, &n, " (", sizeof(b));
+			s_append(b, &n, sizes[form_size], sizeof(b));
+			s_append(b, &n, ")", sizeof(b));
+			ngui_dialog_close(&form_dlg);
+			dialog_note(b);
+		}
+		return;
+	}
+	ngui_dialog_close(&form_dlg);
+	dialog_note("form: cancelled");
+}
+
+static void run_tool_dialog(void)
+{
+	static const char *const btns[1] = { "Close" };
+	struct ngui *g = &tool_dlg.ui;
+	int r = NGUI_DIALOG_NONE, rr;
+
+	if (!tool_dlg.open)
+		return;
+	if (ngui_dialog_begin(&tool_dlg)) {
+		struct ngui_rect b = ngui_dialog_body(&tool_dlg);
+		char t[32];
+		unsigned int n = 0;
+
+
+		s_append(t, &n, "Level ", sizeof(t));
+		s_append_uint(t, &n, (unsigned int)tool_level, sizeof(t));
+		s_append(t, &n, "%", sizeof(t));
+		ngui_text(g, b.x, b.y, t, g->theme.text);
+		if (ngui_slider(g, ID_DLG_TOOL_SLIDER, &tool_slider,
+				rect_make(b.x, b.y + 24, b.w, 22),
+				&tool_level, 0, 100))
+			ngui_invalidate(&ui);
+		if (ngui_button(g, ID_DLG_TOOL_RANDOM,
+				rect_make(b.x, b.y + 60, 110, 26), "Colour")) {
+			tool_hue++;
+			ngui_invalidate(&ui);
+		}
+		if (ngui_button(g, ID_DLG_TOOL_RESET,
+				rect_make(b.x + 120, b.y + 60, 110, 26),
+				"Reset...") && !reset_dlg.open)
+			ngui_dialog_open_message(&reset_dlg, g, "Reset",
+						 &reset_box,
+						 NGUI_DIALOG_MODAL);
+		r = ngui_dialog_buttons(&tool_dlg, ID_DLG_BUTTONS, btns, 1, 0);
+	}
+	ngui_dialog_end(&tool_dlg);
+
+	if (reset_dlg.open) {
+		rr = ngui_dialog_message(&reset_dlg, &reset_box);
+		if (rr != NGUI_DIALOG_NONE) {
+			ngui_dialog_close(&reset_dlg);
+			if (rr == 1) {
+				tool_level = 40;
+				tool_hue = 0;
+				dialog_note("tool: reset");
+			}
+			ngui_invalidate(g);
+		}
+	}
+	if (r != NGUI_DIALOG_NONE) {
+		ngui_dialog_close(&reset_dlg);
+		ngui_dialog_close(&tool_dlg);
+		dialog_note("closed the non-modal tool");
+	}
+}
+
+/* Every dialog window is serviced on each loop pass, whether or not the
+ * gallery window itself redraws. */
+static void run_dialogs(void)
+{
+	int r;
+
+	if (file_dlg.active) {
+		r = ngui_file_dialog(&ui, &file_dlg);
+		if (r == NGUI_FILE_ACCEPTED) {
+			char b[160];
+			unsigned int n = 0;
+
+			s_append(b, &n, "file dialog: ", sizeof(b));
+			s_append(b, &n, ngui_file_dialog_result(&file_dlg),
+				 sizeof(b));
+			s_copy(input_feedback, b, sizeof(input_feedback));
+			feedback_error = 0;
+			event_set("file dialog accepted");
+			ngui_file_dialog_close(&file_dlg);
+			ngui_invalidate(&ui);
+		} else if (r == NGUI_FILE_CANCELLED) {
+			s_copy(input_feedback, "File dialog cancelled.",
+				sizeof(input_feedback));
+			feedback_error = 0;
+			event_set("file dialog cancelled");
+			ngui_invalidate(&ui);
+		}
+	}
+	run_message_dialog();
+	run_form_dialog();
+	run_tool_dialog();
 }
 
 static void draw_scroll(struct ngui *g, struct ngui_rect card)
@@ -1322,6 +1609,9 @@ static void draw_body(struct ngui *g, struct ngui_rect body)
 		case SEC_INPUTS:
 			draw_inputs(g, card);
 			break;
+		case SEC_DIALOGS:
+			draw_dialogs(g, card);
+			break;
 		case SEC_SCROLL:
 			draw_scroll(g, card);
 			break;
@@ -1388,29 +1678,6 @@ static void draw(struct ngui *g)
 {
 	struct ngui_rect all = {0, 0, g->w, g->h};
 	struct ngui_rect header, nav, status, body;
-	int r;
-
-	if (file_dlg.active) {
-		r = ngui_file_dialog(g, &file_dlg);
-		if (r == NGUI_FILE_ACCEPTED) {
-			char b[160];
-			unsigned int n = 0;
-
-			s_append(b, &n, "file dialog: ", sizeof(b));
-			s_append(b, &n, ngui_file_dialog_result(&file_dlg),
-				 sizeof(b));
-			s_copy(input_feedback, b, sizeof(input_feedback));
-			feedback_error = 0;
-			event_set("file dialog accepted");
-			ngui_file_dialog_close(&file_dlg);
-		} else if (r == NGUI_FILE_CANCELLED) {
-			s_copy(input_feedback, "File dialog cancelled.",
-				sizeof(input_feedback));
-			feedback_error = 0;
-			event_set("file dialog cancelled");
-		}
-		return;
-	}
 
 	if (g->w < 420 || g->h < 300) {
 		ngui_fill_rect(g, all, g->theme.bg);
@@ -1436,11 +1703,6 @@ static void handle_keys(struct ngui *g)
 {
 	int k;
 
-	if (file_dlg.active) {
-		while (ngui_key(g) != 0)
-			;
-		return;
-	}
 	if (ngui_focus(g)) {
 		/* A focused field consumed its keys; Ctrl+C is never consumed. */
 		while ((k = ngui_key(g)) != 0)
@@ -1531,16 +1793,14 @@ void _start(const char *arg)
 
 		if (quit)
 			break;
-		if (!want) {
-			ngui_end_ex(&ui, 0);
-			u_sleep_ms(10);
-			continue;
+		if (want) {
+			draw(&ui);
+			handle_keys(&ui);
 		}
-		draw(&ui);
-		handle_keys(&ui);
 		if (quit)
 			break;
-		ngui_end(&ui);
+		ngui_end_ex(&ui, want);
+		run_dialogs();
 		u_sleep_ms(10);
 	}
 	u_win_close();

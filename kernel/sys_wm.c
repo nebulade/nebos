@@ -301,6 +301,11 @@ int sys_win_set_cursor(int shape)
 	return wm_server_win_set_cursor(shape);
 }
 
+int sys_win_select(int id)
+{
+	return wm_server_win_select(id);
+}
+
 int sys_wm_set_cursor(int shape)
 {
 	return wm_server_set_cursor(shape);

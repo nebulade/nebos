@@ -30,6 +30,7 @@ int sys_wm_resize(unsigned int index, const struct wm_size *in);
 int sys_win_key_wait(unsigned int timeout_ms);
 int sys_win_resize_self(unsigned int w, unsigned int h);
 int sys_win_set_cursor(int shape);
+int sys_win_select(int id);
 int sys_wm_set_cursor(int shape);
 int sys_wm_mouse_capture(int on);
 int sys_wm_wallpaper(int op);

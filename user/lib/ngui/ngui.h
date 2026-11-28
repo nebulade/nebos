@@ -140,54 +140,6 @@ struct ngui_text_area {
 #define NGUI_TEXTAREA_CHANGED 1
 #define NGUI_TEXTAREA_CANCEL  2
 
-/* A modal file Open/Save dialog.  The caller owns the state; open it with a
- * directory or file path (and optionally a suggested file name), then call
- * ngui_file_dialog() every frame.  It fills the canvas with a dark modal
- * backdrop and lists the current directory (the VFS root shows the mount
- * table), with Up/Home/Refresh, a scrollable list, a file-name field and
- * Cancel/Open|Save buttons.  Click a folder to enter it, click a file to
- * select it, double-click a file (or press Enter) to accept, Esc to cancel.
- *
- * The returned result path is absolute and shorter than NGUI_FILE_PATH_MAX.
- * NGUI_FILE_ACCEPTED leaves the dialog active so the app can perform the I/O
- * and then either ngui_file_dialog_close() it or ngui_file_dialog_error() it
- * (which keeps it open for another try).  NGUI_FILE_CANCELLED closes it. */
-#define NGUI_FILE_OPEN       0
-#define NGUI_FILE_SAVE       1
-
-#define NGUI_FILE_NONE       0
-#define NGUI_FILE_ACCEPTED   1
-#define NGUI_FILE_CANCELLED  2
-
-#define NGUI_FILE_PATH_MAX   64
-#define NGUI_FILE_NAME_MAX   64
-#define NGUI_FILE_MAX_ENTRIES 128
-
-struct ngui_file_entry {
-	char name[NGUI_FILE_NAME_MAX];
-	unsigned int size;
-	unsigned char is_dir;
-	unsigned char is_mount;
-};
-
-struct ngui_file_dialog {
-	int active;
-	int mode;
-	unsigned int id_base;
-	char path[NGUI_FILE_PATH_MAX];
-	struct ngui_file_entry entries[NGUI_FILE_MAX_ENTRIES];
-	unsigned int count;
-	int selected;
-	int truncated;
-	struct ngui_scroll scroll;
-	struct ngui_input name;
-	char error[96];
-	char result[NGUI_FILE_PATH_MAX];
-	int last_click;
-	unsigned int last_click_ms;
-	int need_focus;
-};
-
 struct ngui_slider {
 	int dragging;
 };
@@ -297,6 +249,118 @@ struct ngui {
 	int cursor;
 	int cursor_sent;
 	int cursor_frame;      /* this frame was redrawn (begin returned 1) */
+
+	/* Window binding.  win_id is the window's id (struct win_info.id),
+	 * refreshed by ngui_begin(); -1 until then.  win_select >= 0 makes
+	 * begin/end select that window first and fall back to the primary
+	 * window afterwards (dialogs use it; the main window keeps -1). */
+	int win_id;
+	int win_select;
+	/* The title-bar close button of a dialog window was pressed. */
+	int close_requested;
+};
+
+/* Dialog windows.  A dialog is a separate canvas window of this process,
+ * transient for a parent window: the WM centres it on the parent, always
+ * stacks it above the parent, gives it a title bar and a close button but
+ * no resize/maximize, and leaves it out of Alt+Tab.  With NGUI_DIALOG_MODAL
+ * the parent is blocked while the dialog is open: the WM focuses the dialog
+ * instead and the parent receives no presses, hover, scroll or keys (its
+ * ngui_begin() keeps working, so it can still redraw).  Without it both
+ * windows stay usable and the user can work in the parent meanwhile.
+ *
+ * The dialog has its own struct ngui (d->ui) sharing the parent's theme and
+ * font faces, so every widget and primitive draws in it.  Service it on
+ * every pass of the app's main loop, next to the parent's begin/end:
+ *
+ *	if (ngui_dialog_begin(&d)) {
+ *		struct ngui_rect body = ngui_dialog_body(&d);
+ *		... widgets in &d.ui ...
+ *		r = ngui_dialog_buttons(&d, ID_BASE, labels, 2, 1);
+ *	}
+ *	ngui_dialog_end(&d);
+ *
+ * begin returns 1 when the dialog must redraw (0 also when it is closed);
+ * ngui_dialog_end() is a no-op for a closed dialog.  The title-bar close
+ * button sets close_requested; ngui_dialog_buttons() turns it, and Esc, into
+ * NGUI_DIALOG_CANCEL.  Close the window with ngui_dialog_close().  A process
+ * owns at most WM_PROC_WINDOWS windows, so up to three dialogs at a time. */
+#define NGUI_DIALOG_MODAL  1
+
+#define NGUI_DIALOG_NONE   (-1)  /* nothing happened this frame */
+#define NGUI_DIALOG_CANCEL (-2)  /* Esc or the title-bar close button */
+
+struct ngui_dialog {
+	struct ngui ui;
+	int open;
+	int modal;
+	int win;                 /* kernel window id */
+	int drawing;             /* begin returned 1: end presents */
+	int close_requested;     /* WIN_EV_CLOSE seen, not consumed yet */
+};
+
+/* A message box: an optional bold heading, wrapped text ('\n' starts a
+ * paragraph) and a right-aligned row of buttons.  `def` is the Enter
+ * button, `destructive` (or -1) is painted in the error colour. */
+struct ngui_message {
+	const char *heading;
+	const char *text;
+	const char *const *buttons;
+	int nbuttons;
+	int def;
+	int destructive;
+};
+
+/* A modal file Open/Save dialog in its own window.  The caller owns the
+ * state; open it with a directory or file path (and optionally a suggested
+ * file name), then call ngui_file_dialog(parent_ui, fd) on every pass of
+ * the main loop (not only on redraw frames: the dialog window has its own
+ * input and redraws).  The first call opens a modal dialog window over the
+ * parent; it lists the current directory (the VFS root shows the mount
+ * table), with Up/Home/Refresh, a scrollable list, a file-name field and
+ * Cancel/Open|Save buttons.  Click a folder to enter it, click a file to
+ * select it, double-click a file (or press Enter) to accept, Esc or the
+ * title-bar close button to cancel.
+ *
+ * The returned result path is absolute and shorter than NGUI_FILE_PATH_MAX.
+ * NGUI_FILE_ACCEPTED leaves the dialog active so the app can perform the I/O
+ * and then either ngui_file_dialog_close() it or ngui_file_dialog_error() it
+ * (which keeps it open for another try).  NGUI_FILE_CANCELLED closes it. */
+#define NGUI_FILE_OPEN       0
+#define NGUI_FILE_SAVE       1
+
+#define NGUI_FILE_NONE       0
+#define NGUI_FILE_ACCEPTED   1
+#define NGUI_FILE_CANCELLED  2
+
+#define NGUI_FILE_PATH_MAX   64
+#define NGUI_FILE_NAME_MAX   64
+#define NGUI_FILE_MAX_ENTRIES 128
+
+struct ngui_file_entry {
+	char name[NGUI_FILE_NAME_MAX];
+	unsigned int size;
+	unsigned char is_dir;
+	unsigned char is_mount;
+};
+
+struct ngui_file_dialog {
+	int active;
+	int mode;
+	unsigned int id_base;
+	char path[NGUI_FILE_PATH_MAX];
+	struct ngui_file_entry entries[NGUI_FILE_MAX_ENTRIES];
+	unsigned int count;
+	int selected;
+	int truncated;
+	struct ngui_scroll scroll;
+	struct ngui_input name;
+	char error[96];
+	char result[NGUI_FILE_PATH_MAX];
+	int last_click;
+	unsigned int last_click_ms;
+	int need_focus;
+	struct ngui_dialog win;       /* the dialog window (internal) */
 };
 
 void ngui_init(struct ngui *ui, unsigned short *fb, int w, int h);
@@ -428,6 +492,37 @@ int  ngui_file_dialog(struct ngui *ui, struct ngui_file_dialog *fd);
 void ngui_file_dialog_close(struct ngui_file_dialog *fd);
 void ngui_file_dialog_error(struct ngui_file_dialog *fd, const char *msg);
 const char *ngui_file_dialog_result(const struct ngui_file_dialog *fd);
+
+/* Dialog windows (see struct ngui_dialog). */
+int  ngui_dialog_open(struct ngui_dialog *d, struct ngui *parent, int w,
+		      int h, const char *title, int flags);
+void ngui_dialog_close(struct ngui_dialog *d);
+int  ngui_dialog_begin(struct ngui_dialog *d);
+void ngui_dialog_end(struct ngui_dialog *d);
+/* Fill the dialog background and return the padded content area above the
+ * button row. */
+struct ngui_rect ngui_dialog_body(struct ngui_dialog *d);
+/* Right-aligned button row at the bottom; ids are id_base + index.  Returns
+ * the index clicked (or `def` on Enter), NGUI_DIALOG_CANCEL on Esc or the
+ * close button, else NGUI_DIALOG_NONE.  Call it after the body widgets, so a
+ * focused text field gets its keys first. */
+int  ngui_dialog_buttons(struct ngui_dialog *d, unsigned int id_base,
+			 const char *const *labels, int n, int def);
+/* Same, with an index painted as a destructive (error-coloured) action. */
+int  ngui_dialog_buttons_ex(struct ngui_dialog *d, unsigned int id_base,
+			    const char *const *labels, int n, int def,
+			    int destructive);
+/* Draw wrapped text in r ('\n' separates paragraphs) and return its height;
+ * with draw == 0 only measure. */
+int  ngui_text_wrap(struct ngui *ui, struct ngui_rect r, const char *s,
+		    unsigned short color, int draw);
+/* Message box: open sizes the window to the text (about 420 px wide);
+ * ngui_dialog_message() runs the dialog's whole frame (begin..end) and
+ * returns like ngui_dialog_buttons().  It does not close the window. */
+int  ngui_dialog_open_message(struct ngui_dialog *d, struct ngui *parent,
+			      const char *title, const struct ngui_message *m,
+			      int flags);
+int  ngui_dialog_message(struct ngui_dialog *d, const struct ngui_message *m);
 /* Ask for `shape` (enum cursor_shape) while the pointer is in `r` (and in
  * the current clip); returns 1 when it is.  ngui_set_cursor() sets it
  * unconditionally for the current frame. */

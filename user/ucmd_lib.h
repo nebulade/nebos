@@ -295,9 +295,9 @@ static inline int u_wm_sync(void)
 
 /* Generic canvas window (gfx commands own a window instead of replacing a
  * terminal's content). */
-static inline int u_win_create_flags(unsigned int w, unsigned int h,
-				     const char *title, unsigned int flags,
-				     struct win_info *out)
+static inline int u_win_create_full(unsigned int w, unsigned int h,
+				    const char *title, unsigned int flags,
+				    unsigned int parent, struct win_info *out)
 {
 	struct win_create in;
 	unsigned int i = 0;
@@ -305,12 +305,39 @@ static inline int u_win_create_flags(unsigned int w, unsigned int h,
 	in.w = w;
 	in.h = h;
 	in.flags = flags;
+	in.parent = parent;
 	while (title && title[i] && i < sizeof(in.title) - 1) {
 		in.title[i] = title[i];
 		i++;
 	}
 	in.title[i] = '\0';
 	return u_syscall2(SYS_WIN_CREATE, (int)&in, (int)out);
+}
+
+static inline int u_win_create_flags(unsigned int w, unsigned int h,
+				     const char *title, unsigned int flags,
+				     struct win_info *out)
+{
+	return u_win_create_full(w, h, title, flags, 0, out);
+}
+
+/* A dialog: another window of this process, transient for `parent` (a
+ * struct win_info.id).  WIN_F_MODAL blocks the parent while it is open.
+ * The implicit-window calls keep targeting the primary window until
+ * u_win_select() picks the dialog. */
+static inline int u_win_create_dialog(unsigned int w, unsigned int h,
+				      const char *title, unsigned int flags,
+				      unsigned int parent, struct win_info *out)
+{
+	return u_win_create_full(w, h, title, flags | WIN_F_DIALOG, parent,
+				 out);
+}
+
+/* Pick the window the implicit-window calls act on: an id, or -1 for the
+ * primary window. */
+static inline int u_win_select(int id)
+{
+	return u_syscall1(SYS_WIN_SELECT, id);
 }
 
 static inline int u_win_create(unsigned int w, unsigned int h, const char *title,

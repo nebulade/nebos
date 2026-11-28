@@ -21,8 +21,15 @@
 #include "vfs.h"
 #include "fatformat.h"
 
-static struct window windows[MAX_WINDOWS];
+/* Page-allocated by wm_tables_init() right after paging (not BSS: the
+ * kernel image has to stay below its 0x90000 wall). */
+static struct window *windows;
 static int wm_full_redraw;
+
+_Static_assert(USER_WIN_BASE + USER_WIN_RANGE <= WM_SHADOW_VA,
+	       "per-process canvas slots overlap the WM shadow mapping");
+_Static_assert(WM_CONTENT_VA_BASE + WM_CONTENT_SLOT * WM_MAX_WINDOWS <=
+	       USER_HEAP_BASE, "WM content slots overlap the user heap");
 static unsigned int wm_content_seq;
 
 static unsigned int wm_next_content_gen(void)
@@ -127,6 +134,172 @@ static int wm_resize_target(int px, int py, int *edges);
 /* Content origin: a normal window has no visible frame, so its content
  * starts one title bar below the window origin; a popover is a flat
  * chromeless panel whose canvas fills the window. */
+void wm_tables_init(void)
+{
+	unsigned int bytes = sizeof(struct window) * MAX_WINDOWS;
+	unsigned int pages = (bytes + PAGE_SIZE - 1) / PAGE_SIZE, i;
+	unsigned char *p;
+
+	if (windows)
+		return;
+	p = (unsigned char *)mm_alloc_pages(pages);
+	if (!p) {
+		serial_puts(SERIAL_COM1, "wm: no memory for the window table\n");
+		return;
+	}
+	for (i = 0; i < pages * PAGE_SIZE; i++)
+		p[i] = 0;
+	windows = (struct window *)p;
+	for (i = 0; i < MAX_WINDOWS; i++)
+		windows[i].parent = -1;
+}
+
+/* A window that is on screen: not a free slot and not waiting for its
+ * deferred free. */
+static int wm_live(unsigned int i)
+{
+	return windows[i].used && !windows[i].closing;
+}
+
+static unsigned int win_va(const struct window *w)
+{
+	return USER_WIN_BASE + w->vslot * USER_WIN_SLOT;
+}
+
+/* The caller's current window for the implicit-window syscalls: the one it
+ * selected with SYS_WIN_SELECT, else its primary (first top-level) window,
+ * else any of its windows. */
+static int wm_cur_window(void)
+{
+	unsigned int pid, i;
+	int prim = -1, any = -1;
+
+	if (!windows || !current_proc())
+		return -1;
+	pid = current_proc()->pid;
+	if (!pid)
+		return -1;
+	for (i = 0; i < MAX_WINDOWS; i++) {
+		if (!wm_live(i) || windows[i].pid != pid)
+			continue;
+		if (windows[i].selected)
+			return (int)i;
+		if (!windows[i].dialog && prim < 0)
+			prim = (int)i;
+		if (any < 0)
+			any = (int)i;
+	}
+	return prim >= 0 ? prim : any;
+}
+
+/* The modal dialog open on window idx, or -1. */
+static int wm_modal_child(int idx)
+{
+	unsigned int i;
+
+	for (i = 0; i < MAX_WINDOWS; i++)
+		if (wm_live(i) && windows[i].modal && windows[i].parent == idx)
+			return (int)i;
+	return -1;
+}
+
+static int wm_blocked(int idx)
+{
+	return idx >= 0 && wm_modal_child(idx) >= 0;
+}
+
+/* Follow a chain of modal dialogs: the window that takes focus (and input)
+ * in place of idx. */
+static int wm_modal_top(int idx)
+{
+	unsigned int n;
+
+	for (n = 0; n < MAX_WINDOWS; n++) {
+		int m = wm_modal_child(idx);
+
+		if (m < 0)
+			break;
+		idx = m;
+	}
+	return idx;
+}
+
+/* Wake every window of w's owner: an app with dialogs may be parked in
+ * SYS_WIN_KEY_WAIT on another of its windows. */
+static void wm_wake_owner(struct window *w)
+{
+	unsigned int i;
+
+	for (i = 0; i < MAX_WINDOWS; i++)
+		if (windows[i].used && windows[i].pid == w->pid)
+			wait_wake_one(&windows[i].key_wq);
+}
+
+/* Front-to-back stacking, the same as the ring-3 WM's build_order():
+ * popovers, then the top-level windows (the one whose dialog branch has the
+ * focus first, the rest in descending slot order), every window preceded by
+ * its own dialogs (again the focused branch first).  A dialog whose parent
+ * is gone counts as top-level. */
+static int wm_is_root(unsigned int i)
+{
+	int p = windows[i].parent;
+
+	return !windows[i].dialog || p < 0 || p >= (int)MAX_WINDOWS ||
+	       !wm_live((unsigned int)p);
+}
+
+static unsigned int wm_emit(int idx, int *order, unsigned int n,
+			    const unsigned char *onpath, int depth)
+{
+	unsigned int i;
+
+	if (depth < 4) {
+		for (i = 0; i < MAX_WINDOWS; i++)
+			if (wm_live(i) && windows[i].dialog &&
+			    windows[i].parent == idx && onpath[i])
+				n = wm_emit((int)i, order, n, onpath, depth + 1);
+		for (i = MAX_WINDOWS; i-- > 0;)
+			if (wm_live(i) && windows[i].dialog &&
+			    windows[i].parent == idx && !onpath[i])
+				n = wm_emit((int)i, order, n, onpath, depth + 1);
+	}
+	if (n < MAX_WINDOWS)
+		order[n++] = idx;
+	return n;
+}
+
+static unsigned int wm_order(int *order)
+{
+	unsigned char onpath[MAX_WINDOWS];
+	unsigned int i, n = 0, d;
+	int f = -1;
+
+	for (i = 0; i < MAX_WINDOWS; i++) {
+		onpath[i] = 0;
+		if (wm_live(i) && windows[i].focused && !windows[i].popover)
+			f = (int)i;
+	}
+	/* Mark the focused window and its ancestors. */
+	for (d = 0; f >= 0 && d < MAX_WINDOWS && !onpath[f]; d++) {
+		onpath[f] = 1;
+		if (wm_is_root((unsigned int)f))
+			break;
+		f = windows[f].parent;
+	}
+	for (i = 0; i < MAX_WINDOWS; i++)
+		if (wm_live(i) && windows[i].popover && n < MAX_WINDOWS)
+			order[n++] = (int)i;
+	for (i = 0; i < MAX_WINDOWS; i++)
+		if (wm_live(i) && !windows[i].popover && wm_is_root(i) &&
+		    onpath[i])
+			n = wm_emit((int)i, order, n, onpath, 0);
+	for (i = MAX_WINDOWS; i-- > 0;)
+		if (wm_live(i) && !windows[i].popover && wm_is_root(i) &&
+		    !onpath[i])
+			n = wm_emit((int)i, order, n, onpath, 0);
+	return n;
+}
+
 static int win_content_x(const struct window *w)
 {
 	return w->x + (w->popover ? 0 : WM_BORDER_W);
@@ -145,6 +318,9 @@ void wm_request_redraw(void)
 struct window *wm_focused_window(void)
 {
 	unsigned int i;
+
+	if (!windows)
+		return (void *)0;
 	for (i = 0; i < MAX_WINDOWS; i++)
 		if (windows[i].used && windows[i].focused)
 			return &windows[i];
@@ -181,10 +357,10 @@ int wm_server_composed(void)
 {
 	unsigned int i;
 
-	if (!wm_attached || !wm_first_frame || wm_frame_active)
+	if (!windows || !wm_attached || !wm_first_frame || wm_frame_active)
 		return 0;
 	for (i = 0; i < MAX_WINDOWS; i++)
-		if (windows[i].used && windows[i].canvas_window &&
+		if (wm_live(i) && windows[i].canvas_window &&
 		    windows[i].canvas.seq != windows[i].canvas.drawn)
 			return 0;
 	return 1;
@@ -243,25 +419,15 @@ static void wm_server_unmap_index(unsigned int idx)
  * old canvas is freed later).  Only drop the WM mapping when it still points
  * at *this* canvas, so collecting the old session cannot unmap the new one. */
 
-static int wm_window_for_pid(unsigned int pid)
-{
-	unsigned int i;
-
-	for (i = 0; i < MAX_WINDOWS; i++)
-		if (windows[i].used && windows[i].pid == pid)
-			return (int)i;
-	return -1;
-}
-
 static void wm_unmap_back(struct window *w, unsigned int pages)
 {
 	unsigned int i;
 
 	if (w->owner_cr3 && pages) {
-		paging_release_user_range(w->owner_cr3, USER_WIN_BASE,
+		paging_release_user_range(w->owner_cr3, win_va(w),
 					  pages * PAGE_SIZE, 0);
 		for (i = 0; i < pages; i++)
-			invlpg_va(USER_WIN_BASE + i * PAGE_SIZE);
+			invlpg_va(win_va(w) + i * PAGE_SIZE);
 	}
 	w->owner_cr3 = 0;
 }
@@ -298,21 +464,45 @@ int wm_server_win_create(const struct win_create *in, struct win_info *out)
 	struct gfx_canvas *c;
 	unsigned short *back;
 	unsigned int i, j, pages, cw, ch, base;
-	unsigned int flags;
+	unsigned int flags, pid, slots = 0, owned = 0, vslot;
 	int popover = (in && (in->flags & WIN_F_POPOVER)) ? 1 : 0;
+	int modal = (in && (in->flags & WIN_F_MODAL)) ? 1 : 0;
+	int dialog = (in && (in->flags & (WIN_F_DIALOG | WIN_F_MODAL))) ? 1 : 0;
+	int parent = -1;
 	unsigned int pad = popover ? 0 : WM_BORDER_W;
 	unsigned int top = popover ? 0 : WM_TITLE_H + WM_BORDER_W;
 
-	if (!in || !out)
+	if (!in || !out || !windows)
 		return -1;
-	if (current_proc()->pid == 0 ||
-	    wm_window_for_pid(current_proc()->pid) >= 0)
+	pid = current_proc()->pid;
+	if (pid == 0 || (popover && dialog))
 		return -1;
+	/* A process owns up to WM_PROC_WINDOWS windows, each with its own
+	 * back-buffer slot; only dialogs may be added to an existing one. */
+	for (i = 0; i < MAX_WINDOWS; i++)
+		if (windows[i].used && windows[i].pid == pid) {
+			if (!windows[i].closing)
+				owned++;
+			slots |= 1u << windows[i].vslot;
+		}
+	if (owned && !dialog)
+		return -1;
+	for (vslot = 0; vslot < WM_PROC_WINDOWS; vslot++)
+		if (!(slots & (1u << vslot)))
+			break;
+	if (vslot == WM_PROC_WINDOWS)
+		return -1;
+	if (dialog) {
+		parent = (int)in->parent;
+		if (in->parent >= MAX_WINDOWS || !wm_live(in->parent) ||
+		    windows[parent].pid != pid || windows[parent].popover)
+			return -1;
+	}
 	cw = in->w;
 	ch = in->h;
 	if (cw == 0 || ch == 0 || cw > WM_WIN_MAX_W || ch > WM_WIN_MAX_H)
 		return -1;
-	if (cw * ch * 2 > WM_CONTENT_SLOT || cw * ch * 2 > USER_WIN_RANGE)
+	if (cw * ch * 2 > WM_CONTENT_SLOT || cw * ch * 2 > USER_WIN_SLOT)
 		return -1;
 	if (cw + pad * 2 > vga_fb_width() ||
 	    ch + top + pad > vga_fb_height())
@@ -340,23 +530,31 @@ int wm_server_win_create(const struct win_create *in, struct win_info *out)
 	flags = irq_save_disable();
 	base = current_proc()->cr3;
 	for (j = 0; j < pages; j++) {
-		if (!paging_map_page(base, USER_WIN_BASE + j * PAGE_SIZE,
+		unsigned int va = USER_WIN_BASE + vslot * USER_WIN_SLOT;
+
+		if (!paging_map_page(base, va + j * PAGE_SIZE,
 				     (unsigned int)back + j * PAGE_SIZE,
 				     PTE_USER | PTE_WRITABLE | PTE_PRESENT)) {
 			irq_restore(flags);
-			paging_release_user_range(base, USER_WIN_BASE,
+			paging_release_user_range(base, va,
 						  (j ? j : 1) * PAGE_SIZE, 0);
 			for (i = 0; i < pages; i++)
 				mm_free_page((unsigned int)back + i * PAGE_SIZE);
 			gfx_free(c);
 			return -1;
 		}
-		invlpg_va(USER_WIN_BASE + j * PAGE_SIZE);
+		invlpg_va(va + j * PAGE_SIZE);
 	}
 	irq_restore(flags);
 
 	w->used = 1;
 	w->popover = popover;
+	w->dialog = dialog;
+	w->modal = modal;
+	w->parent = parent;
+	w->closing = 0;
+	w->selected = 0;
+	w->vslot = vslot;
 	w->canvas_window = 1;
 	w->pid = current_proc()->pid;
 	w->owner_cr3 = base;
@@ -376,6 +574,19 @@ int wm_server_win_create(const struct win_create *in, struct win_info *out)
 	if (popover) {
 		w->x = (int)vga_fb_width() - (int)w->pw;
 		w->y = WM_BAR_H;
+	} else if (dialog) {
+		/* Centred on the parent window, a little above the middle. */
+		const struct window *pw = &windows[parent];
+
+		w->x = pw->x + ((int)pw->pw - (int)w->pw) / 2;
+		w->y = pw->y + WM_TITLE_H +
+		       ((int)pw->ph - WM_TITLE_H - (int)w->ph) / 3;
+		if (w->y + (int)w->ph > (int)vga_fb_height())
+			w->y = (int)vga_fb_height() - (int)w->ph;
+		if (w->x + (int)w->pw > (int)vga_fb_width())
+			w->x = (int)vga_fb_width() - (int)w->pw;
+		if (w->x < 0)
+			w->x = 0;
 	} else {
 		w->x = 24 + (int)i * 32;
 		w->y = WM_BAR_H + 12 + (int)i * 28;
@@ -401,7 +612,7 @@ int wm_server_win_create(const struct win_create *in, struct win_info *out)
 
 	wm_focus_index(i);
 
-	out->fb = (void *)USER_WIN_BASE;
+	out->fb = (void *)win_va(w);
 	out->width = cw;
 	out->height = ch;
 	out->id = i;
@@ -410,7 +621,7 @@ int wm_server_win_create(const struct win_create *in, struct win_info *out)
 
 int wm_server_win_present(const struct wm_win_present *in)
 {
-	int idx = wm_window_for_pid(current_proc()->pid);
+	int idx = wm_cur_window();
 	struct window *w;
 	const unsigned short *src;
 	unsigned int x = 0, y = 0, rw, rh, row;
@@ -436,7 +647,7 @@ int wm_server_win_present(const struct wm_win_present *in)
 			rh = w->canvas.h - y;
 	}
 
-	src = (const unsigned short *)USER_WIN_BASE;
+	src = (const unsigned short *)win_va(w);
 	for (row = 0; row < rh; row++) {
 		const unsigned short *s = src + (unsigned long)(y + row) *
 					       w->canvas.w + x;
@@ -474,29 +685,99 @@ int wm_server_win_present(const struct wm_win_present *in)
 	return 0;
 }
 
+/* Free a window slot's canvas and bookkeeping.  Only at a safe point: the
+ * WM must not be between SYS_WM_INFO/MAP and PRESENT. */
+static void wm_release_slot(unsigned int idx)
+{
+	struct window *w = &windows[idx];
+
+	if (wm_ptr_capture == (int)idx)
+		wm_ptr_capture = -1;
+	wait_wake_all(&w->key_wq);
+	wm_server_unmap_index(idx);
+	wm_free_canvas_window(idx);
+	w->used = 0;
+	w->pid = 0;
+	w->focused = 0;
+	w->closing = 0;
+	w->selected = 0;
+	w->dialog = w->modal = 0;
+	w->parent = -1;
+	w->content_gen++;
+	w->mapped_kind = WM_KIND_NONE;
+	w->mapped_gen = 0;
+	w->mapped_pages = 0;
+	w->mapped_src = 0;
+}
+
+/* The owner closes one of its windows (and the dialogs that belong to it).
+ * The owner's back-buffer mapping goes away at once, so the process can
+ * reuse the slot; the canvas itself is freed now if the WM is at a safe
+ * point, otherwise the window is hidden and wm_server_supervise() frees
+ * it.  Focus moves to the dialog's parent, else to the topmost window. */
+static void wm_owner_close(unsigned int idx, int depth)
+{
+	struct window *w = &windows[idx];
+	unsigned int i;
+
+	if (depth < 4)
+		for (i = 0; i < MAX_WINDOWS; i++)
+			if (wm_live(i) && windows[i].dialog &&
+			    windows[i].parent == (int)idx)
+				wm_owner_close(i, depth + 1);
+	if (wm_server_can_reap()) {
+		wm_release_slot(idx);
+		return;
+	}
+	wm_unmap_back(w, w->back_pages);
+	w->closing = 1;
+	w->focused = 0;
+	w->selected = 0;
+	if (wm_ptr_capture == (int)idx)
+		wm_ptr_capture = -1;
+	wait_wake_all(&w->key_wq);
+}
+
 int wm_server_win_close(void)
 {
-	int idx = wm_window_for_pid(current_proc()->pid);
-	int was_focused;
+	int idx = wm_cur_window();
+	int was_focused, parent, dialog;
 
-	if (idx < 0 || !wm_server_can_reap())
+	if (idx < 0)
 		return -1;
 	was_focused = windows[idx].focused;
-	wm_server_unmap_index((unsigned int)idx);
-	wm_free_canvas_window((unsigned int)idx);
-	windows[idx].used = 0;
-	windows[idx].pid = 0;
-	windows[idx].focused = 0;
-	windows[idx].content_gen++;
-	if (was_focused)
-		wm_focus_top();
+	parent = windows[idx].parent;
+	dialog = windows[idx].dialog;
+	wm_owner_close((unsigned int)idx, 0);
+	if (was_focused || !wm_focused_window()) {
+		if (dialog && parent >= 0 && wm_live((unsigned int)parent))
+			wm_focus_index((unsigned int)parent);
+		else
+			wm_focus_top();
+	}
 	wm_request_redraw();
+	return 0;
+}
+
+int wm_server_win_select(int id)
+{
+	unsigned int pid, i;
+
+	if (!windows || !current_proc() || !current_proc()->pid)
+		return -1;
+	pid = current_proc()->pid;
+	if (id >= 0 && (id >= (int)MAX_WINDOWS || !wm_live((unsigned int)id) ||
+			windows[id].pid != pid))
+		return -1;
+	for (i = 0; i < MAX_WINDOWS; i++)
+		if (windows[i].used && windows[i].pid == pid)
+			windows[i].selected = ((int)i == id);
 	return 0;
 }
 
 int wm_server_win_info(struct win_info *out)
 {
-	int idx = wm_window_for_pid(current_proc()->pid);
+	int idx = wm_cur_window();
 	struct window *w;
 
 	if (!out || idx < 0)
@@ -504,7 +785,7 @@ int wm_server_win_info(struct win_info *out)
 	w = &windows[idx];
 	if (!w->canvas_window)
 		return -1;
-	out->fb = (void *)USER_WIN_BASE;
+	out->fb = (void *)win_va(w);
 	out->width = w->canvas.w;
 	out->height = w->canvas.h;
 	out->id = (unsigned int)idx;
@@ -513,9 +794,9 @@ int wm_server_win_info(struct win_info *out)
 
 int wm_server_win_ack_resize(void)
 {
-	int idx = wm_window_for_pid(current_proc()->pid);
+	int idx = wm_cur_window();
 	struct window *w;
-	unsigned int i, old_pages;
+	unsigned int i, old_pages, va;
 
 	if (idx < 0)
 		return -1;
@@ -524,21 +805,21 @@ int wm_server_win_ack_resize(void)
 		return -1;
 
 	old_pages = w->back_pages;
+	va = win_va(w);
 	if (w->owner_cr3)
-		paging_release_user_range(w->owner_cr3, USER_WIN_BASE,
+		paging_release_user_range(w->owner_cr3, va,
 					  old_pages * PAGE_SIZE, 0);
 	for (i = 0; i < w->pending_pages; i++) {
 		if (!paging_map_page(current_proc()->cr3,
-				     USER_WIN_BASE + i * PAGE_SIZE,
+				     va + i * PAGE_SIZE,
 				     (unsigned int)w->pending_back + i * PAGE_SIZE,
 				     PTE_USER | PTE_WRITABLE | PTE_PRESENT)) {
 			/* Put the old mapping back; this is a last-resort path. */
 			paging_release_user_range(current_proc()->cr3,
-						  USER_WIN_BASE,
-						  i * PAGE_SIZE, 0);
+						  va, i * PAGE_SIZE, 0);
 			for (i = 0; i < old_pages; i++)
 				paging_map_page(current_proc()->cr3,
-					USER_WIN_BASE + i * PAGE_SIZE,
+					va + i * PAGE_SIZE,
 					(unsigned int)w->back + i * PAGE_SIZE,
 					PTE_USER | PTE_WRITABLE | PTE_PRESENT);
 			for (i = 0; i < w->pending_pages; i++)
@@ -549,7 +830,7 @@ int wm_server_win_ack_resize(void)
 			w->resize_pending = 0;
 			return -1;
 		}
-		invlpg_va(USER_WIN_BASE + i * PAGE_SIZE);
+		invlpg_va(va + i * PAGE_SIZE);
 	}
 	for (i = 0; i < old_pages; i++)
 		mm_free_page((unsigned int)w->back + i * PAGE_SIZE);
@@ -564,7 +845,7 @@ int wm_server_win_ack_resize(void)
 
 int wm_server_win_pointer(struct win_pointer *out)
 {
-	int idx = wm_window_for_pid(current_proc()->pid);
+	int idx = wm_cur_window();
 	struct window *w;
 	unsigned int mx, my;
 	int cx, cy;
@@ -578,7 +859,8 @@ int wm_server_win_pointer(struct win_pointer *out)
 	cy = (int)my - win_content_y(w);
 	out->x = cx;
 	out->y = cy;
-	if (wm_pointer_owned) {
+	if (wm_pointer_owned || wm_blocked(idx)) {
+		/* A modal dialog owns the input of its parent. */
 		out->buttons = 0;
 		out->inside = 0;
 	} else {
@@ -595,7 +877,7 @@ int wm_server_win_pointer(struct win_pointer *out)
 
 int wm_server_win_event(struct win_event *out)
 {
-	int idx = wm_window_for_pid(current_proc()->pid);
+	int idx = wm_cur_window();
 	struct window *w;
 
 	if (!out || idx < 0 || !windows[idx].canvas_window)
@@ -610,7 +892,7 @@ int wm_server_win_event(struct win_event *out)
 
 int wm_server_win_scroll(struct win_scroll *out)
 {
-	int idx = wm_window_for_pid(current_proc()->pid);
+	int idx = wm_cur_window();
 	struct window *w;
 
 	if (!out || idx < 0 || !windows[idx].canvas_window)
@@ -671,7 +953,7 @@ static int wm_resize_window(unsigned int index, unsigned int cw,
 	unsigned short *nb;
 	unsigned int i, pages, pad, top;
 
-	if (index >= MAX_WINDOWS || !windows[index].used)
+	if (index >= MAX_WINDOWS || !wm_live(index))
 		return -1;
 	w = &windows[index];
 	if (!w->canvas_window || !process_is_alive(w->pid))
@@ -680,7 +962,7 @@ static int wm_resize_window(unsigned int index, unsigned int cw,
 	top = w->popover ? 0 : WM_TITLE_H + WM_BORDER_W;
 	if (cw < 160 || ch < 80 || cw > WM_WIN_MAX_W || ch > WM_WIN_MAX_H)
 		return -1;
-	if (cw * ch * 2 > WM_CONTENT_SLOT || cw * ch * 2 > USER_WIN_RANGE)
+	if (cw * ch * 2 > WM_CONTENT_SLOT || cw * ch * 2 > USER_WIN_SLOT)
 		return -1;
 	if (cw + pad * 2 > vga_fb_width() || ch + top + pad > vga_fb_height())
 		return -1;
@@ -715,7 +997,7 @@ static int wm_resize_window(unsigned int index, unsigned int cw,
 	w->content_gen = wm_next_content_gen();
 	/* The owner is probably parked in SYS_WIN_KEY_WAIT; wake it so it
 	 * acknowledges the resize (and reflows its content) immediately. */
-	wait_wake_one(&w->key_wq);
+	wm_wake_owner(w);
 	return 0;
 }
 
@@ -732,7 +1014,7 @@ int wm_server_resize(unsigned int index, unsigned int cw, unsigned int ch,
  * old front canvas.  The app retries on its next loop. */
 int wm_server_win_resize_self(unsigned int cw, unsigned int ch)
 {
-	int idx = wm_window_for_pid(current_proc()->pid);
+	int idx = wm_cur_window();
 
 	if (idx < 0 || wm_frame_active)
 		return -1;
@@ -741,7 +1023,7 @@ int wm_server_win_resize_self(unsigned int cw, unsigned int ch)
 
 int wm_server_win_set_cursor(int shape)
 {
-	int idx = wm_window_for_pid(current_proc()->pid);
+	int idx = wm_cur_window();
 
 	if (idx < 0 || shape < 0 || shape >= CURSOR_COUNT)
 		return -1;
@@ -803,11 +1085,11 @@ static int wm_cursor_at(unsigned int mx, unsigned int my)
 
 	if (wm_cursor_override != CURSOR_NO_OVERRIDE)
 		return wm_cursor_override;
-	if (wm_ptr_capture >= 0 && windows[wm_ptr_capture].used &&
+	if (wm_ptr_capture >= 0 && wm_live((unsigned int)wm_ptr_capture) &&
 	    windows[wm_ptr_capture].canvas_window)
 		return windows[wm_ptr_capture].cursor;
 	idx = wm_resize_target((int)mx, (int)my, &edges);
-	if (idx < 0 || edges)
+	if (idx < 0 || edges || wm_blocked(idx))
 		return CURSOR_DEFAULT;
 	w = &windows[idx];
 	if (!w->canvas_window)
@@ -824,7 +1106,7 @@ static int wm_cursor_at(unsigned int mx, unsigned int my)
 
 int wm_server_key_poll(void)
 {
-	int idx = wm_window_for_pid(current_proc()->pid);
+	int idx = wm_cur_window();
 	struct window *w;
 	int k;
 
@@ -843,7 +1125,7 @@ int wm_server_key_poll(void)
  * has no window. */
 int wm_server_key_wait(unsigned int timeout_ms)
 {
-	int idx = wm_window_for_pid(current_proc()->pid);
+	int idx = wm_cur_window();
 	struct window *w;
 	int k;
 
@@ -950,10 +1232,14 @@ int wm_server_info(unsigned int index, struct wm_window_info *out)
 	if (!wm_server_is_wm() || !out || index >= MAX_WINDOWS)
 		return -1;
 	w = &windows[index];
-	if (!w->used)
+	if (!w->used || w->closing)
 		return 0;
 
 	out->used = 1;
+	out->flags = (w->dialog ? WIN_F_DIALOG : 0) |
+		     (w->modal ? WIN_F_MODAL : 0);
+	out->parent = w->dialog ? w->parent : -1;
+	out->blocked = wm_blocked((int)index) ? 1 : 0;
 	out->focused = w->focused ? 1 : 0;
 	out->pid = w->pid;
 	out->popover = w->popover ? 1 : 0;
@@ -998,7 +1284,7 @@ int wm_server_map(unsigned int index, struct wm_map_info *out)
 	if (!wm_server_is_wm() || !out || index >= MAX_WINDOWS || !wm_cr3)
 		return -1;
 	w = &windows[index];
-	if (!w->used || !w->canvas_window)
+	if (!wm_live(index) || !w->canvas_window)
 		return -1;
 	g = &w->canvas;
 	src = (const void *)g->px;
@@ -1064,8 +1350,7 @@ int wm_server_ack(unsigned int index, unsigned int seq)
 
 int wm_server_focus(unsigned int index)
 {
-	if (!wm_server_is_wm() || index >= MAX_WINDOWS ||
-	    !windows[index].used)
+	if (!wm_server_is_wm() || index >= MAX_WINDOWS || !wm_live(index))
 		return -1;
 	wm_focus_index(index);
 	return 0;
@@ -1073,8 +1358,7 @@ int wm_server_focus(unsigned int index)
 
 int wm_server_set_geom(unsigned int index, int x, int y)
 {
-	if (!wm_server_is_wm() || index >= MAX_WINDOWS ||
-	    !windows[index].used)
+	if (!wm_server_is_wm() || index >= MAX_WINDOWS || !wm_live(index))
 		return -1;
 	wm_clamp_window(&windows[index], x, y);
 	return 0;
@@ -1111,11 +1395,23 @@ int wm_server_create_term(void)
 	return wm_spawn_terminal();
 }
 
+static void wm_queue_ptr_event(struct window *w, unsigned int type,
+			       int x, int y, unsigned int buttons,
+			       unsigned int button);
+
+/* The WM's close button.  A dialog only gets a WIN_EV_CLOSE event (its app
+ * decides, like for Cancel); any other window kills its owner. */
 int wm_server_close(unsigned int index)
 {
 	if (!wm_server_is_wm() || wm_frame_active ||
-	    index >= MAX_WINDOWS || !windows[index].used)
+	    index >= MAX_WINDOWS || !wm_live(index))
 		return -1;
+	if (windows[index].dialog && windows[index].canvas_window &&
+	    process_is_alive(windows[index].pid)) {
+		wm_queue_ptr_event(&windows[index], WIN_EV_CLOSE, 0, 0,
+				   mouse_buttons_state(), 0);
+		return 0;
+	}
 	wm_close_window(index);
 	return 0;
 }
@@ -1136,7 +1432,7 @@ static void wm_queue_ptr_event(struct window *w, unsigned int type,
 	w->ptr_head = next;
 	/* Wake a window blocked in SYS_WIN_KEY_WAIT so a click (e.g. on the
 	 * terminal's scrollbar) is handled now, not on the next poll timeout. */
-	wait_wake_one(&w->key_wq);
+	wm_wake_owner(w);
 }
 
 /* Turn the sampled button state into content-relative press/release events for
@@ -1160,8 +1456,8 @@ static void wm_route_pointer(unsigned int mx, unsigned int my,
 			int edges = 0;
 
 			idx = wm_resize_target((int)mx, (int)my, &edges);
-			if (edges)
-				idx = -1;
+			if (edges || wm_blocked(idx))
+				idx = -1;   /* a modal dialog owns the parent */
 		}
 		if (idx >= 0 && idx < (int)MAX_WINDOWS) {
 			struct window *w = &windows[idx];
@@ -1171,7 +1467,7 @@ static void wm_route_pointer(unsigned int mx, unsigned int my,
 			/* A second button pressed after a capture may leave the
 			 * content, but still belongs to the window that owns the
 			 * pointer. */
-			if (w->used && w->canvas_window &&
+			if (wm_live((unsigned int)idx) && w->canvas_window &&
 			    (wm_ptr_capture == idx ||
 			     (cx >= 0 && cy >= 0 && cx < (int)w->canvas.w &&
 			      cy < (int)w->canvas.h &&
@@ -1211,7 +1507,7 @@ static void wm_route_scroll(unsigned int mx, unsigned int my)
 	mouse_scroll_take(&sdx, &sdy);
 	if (wm_pointer_owned)
 		return;
-	if (edges || (!sdx && !sdy) || idx < 0)
+	if (edges || (!sdx && !sdy) || idx < 0 || wm_blocked(idx))
 		return;
 	w = &windows[idx];
 	if (!w->canvas_window)
@@ -1232,7 +1528,7 @@ static void wm_route_scroll(unsigned int mx, unsigned int my)
 	else if (w->scroll_y < -100000)
 		w->scroll_y = -100000;
 	/* Wake clients blocked in SYS_WIN_KEY_WAIT so they drain the scroll. */
-	wait_wake_one(&w->key_wq);
+	wm_wake_owner(w);
 }
 
 int wm_server_poll(struct wm_status *out)
@@ -1436,10 +1732,20 @@ void wm_server_supervise(void)
 
 	/* Owner processes that exited close their windows.  Only at a safe
 	 * point: the WM may still be between INFO/MAP and PRESENT. */
+	if (!windows)
+		return;
 	if (wm_server_can_reap()) {
 		for (i = 0; i < MAX_WINDOWS; i++) {
 			struct window *w = &windows[i];
 
+			/* Deferred owner closes: the back mapping is already
+			 * gone, free the canvas now. */
+			if (w->used && w->closing) {
+				w->owner_cr3 = 0;
+				wm_release_slot(i);
+				wm_request_redraw();
+				continue;
+			}
 			if (!w->used || !w->pid || process_is_alive(w->pid))
 				continue;
 			if (w->canvas_window)
@@ -1453,8 +1759,12 @@ void wm_server_init(void)
 {
 	unsigned int i;
 
-	for (i = 0; i < MAX_WINDOWS; i++) {
+	if (!windows)
+		wm_tables_init();
+	for (i = 0; windows && i < MAX_WINDOWS; i++) {
 		windows[i].used = 0;
+		windows[i].closing = 0;
+		windows[i].parent = -1;
 		windows[i].mapped_kind = WM_KIND_NONE;
 		windows[i].mapped_gen = 0;
 		windows[i].mapped_pages = 0;
@@ -1483,13 +1793,19 @@ static int wm_point_in_rect(int px, int py,
 	       py >= ry && py < ry + (int)rh;
 }
 
+/* Focus idx; a window with a modal dialog hands the focus to the dialog
+ * (the end of the modal chain), so clicks, Alt+Tab and the dock can never
+ * leave the keyboard on a blocked window. */
 static void wm_focus_index(unsigned int idx)
 {
 	unsigned int i;
-	if (windows[idx].used && windows[idx].focused)
+
+	if (idx < MAX_WINDOWS && wm_live(idx))
+		idx = (unsigned int)wm_modal_top((int)idx);
+	if (idx < MAX_WINDOWS && wm_live(idx) && windows[idx].focused)
 		return;
 	for (i = 0; i < MAX_WINDOWS; i++) {
-		int now = windows[i].used && (i == idx);
+		int now = wm_live(i) && (i == idx);
 
 		if (!windows[i].used || windows[i].focused == now)
 			continue;
@@ -1500,42 +1816,40 @@ static void wm_focus_index(unsigned int idx)
 
 static void wm_focus_top(void)
 {
-	unsigned int i;
-	/* With no explicit z-order the highest used slot is painted last, so
-	 * it is the topmost window left after a close. */
-	for (i = MAX_WINDOWS; i-- > 0; )
-		if (windows[i].used) {
-			wm_focus_index(i);
+	int order[MAX_WINDOWS];
+	unsigned int n = wm_order(order), i;
+
+	/* The first normal window in stacking order (popovers never take the
+	 * focus back from a closed window). */
+	for (i = 0; i < n; i++)
+		if (!windows[order[i]].popover) {
+			wm_focus_index((unsigned int)order[i]);
 			return;
 		}
 }
 
+/* Close a window by killing its owner (the WM's close button, or an owner
+ * that died).  The owner's other windows (its dialogs) go with it, while
+ * their page tables are still valid. */
 static void wm_close_window(unsigned int idx)
 {
 	struct window *w = &windows[idx];
+	unsigned int pid = w->pid, i;
 	int was_focused = w->focused;
+	/* wm_server_supervise() clears owner_cr3 for a reaped owner. */
+	int owner_gone = w->canvas_window && !w->owner_cr3;
 
-	if (wm_ptr_capture == (int)idx)
-		wm_ptr_capture = -1;
-	wait_wake_all(&w->key_wq);
-	if (w->canvas_window) {
-		if (w->pid)
-			process_kill(w->pid);
-		wm_server_unmap_index(idx);
-		wm_free_canvas_window(idx);
-	} else if (w->pid) {
-		process_kill(w->pid);
-	}
-	wm_server_unmap_index(idx);
-	w->used = 0;
-	w->pid = 0;
-	w->focused = 0;
-	w->content_gen++;
-	w->mapped_kind = WM_KIND_NONE;
-	w->mapped_gen = 0;
-	w->mapped_pages = 0;
-	w->mapped_src = 0;
-	if (was_focused)
+	if (pid)
+		process_kill(pid);
+	for (i = 0; i < MAX_WINDOWS; i++)
+		if (windows[i].used && (i == idx || (pid && windows[i].pid == pid))) {
+			if (windows[i].focused)
+				was_focused = 1;
+			if (owner_gone)
+				windows[i].owner_cr3 = 0;
+			wm_release_slot(i);
+		}
+	if (was_focused || !wm_focused_window())
 		wm_focus_top();
 	wm_request_redraw();
 }
@@ -1544,24 +1858,15 @@ static void wm_close_window(unsigned int idx)
  * focus/slot order: it is an overlay panel and always receives the click. */
 static int wm_window_at(int px, int py)
 {
-	unsigned int i;
-	for (i = 0; i < MAX_WINDOWS; i++)
-		if (windows[i].used && windows[i].popover &&
-		    wm_point_in_rect(px, py, windows[i].x, windows[i].y,
-				     windows[i].pw, windows[i].ph))
-			return (int)i;
-	for (i = 0; i < MAX_WINDOWS; i++)
-		if (windows[i].used && windows[i].focused &&
-		    wm_point_in_rect(px, py, windows[i].x, windows[i].y,
-		    	windows[i].pw, windows[i].ph))
-			return (int)i;
-	/* Inactive windows are painted in slot order, so the highest slot is
-	 * the topmost one under the cursor. */
-	for (i = MAX_WINDOWS; i-- > 0; )
-		if (windows[i].used && !windows[i].focused &&
-		    wm_point_in_rect(px, py, windows[i].x, windows[i].y,
-		    	windows[i].pw, windows[i].ph))
-			return (int)i;
+	int order[MAX_WINDOWS];
+	unsigned int n = wm_order(order), i;
+
+	for (i = 0; i < n; i++) {
+		const struct window *w = &windows[order[i]];
+
+		if (wm_point_in_rect(px, py, w->x, w->y, w->pw, w->ph))
+			return order[i];
+	}
 	return -1;
 }
 
@@ -1575,7 +1880,7 @@ static int wm_in_resize_band(const struct window *w, int mx, int my)
 	unsigned int xl, xr, yt, yb;
 	int near_x, near_y;
 
-	if (w->popover || my < WM_BAR_H)
+	if (w->popover || w->dialog || my < WM_BAR_H)
 		return 0;
 	/* Corner squares as unsigned range tests: [edge-OUT, edge+CORNER_IN)
 	 * on one axis, intersected across the two axes. */
@@ -1600,7 +1905,7 @@ static int wm_in_resize_band(const struct window *w, int mx, int my)
 static int wm_hit_one(struct window *w, int mx, int my, int *edges)
 {
 	*edges = 0;
-	if (!w->used)
+	if (!w->used || w->closing)
 		return 0;
 	if (wm_in_resize_band(w, mx, my)) {
 		*edges = 1;
@@ -1614,21 +1919,16 @@ static int wm_hit_one(struct window *w, int mx, int my, int *edges)
  * band is not stolen by a window behind it.  *edges is 1 for a band hit. */
 static int wm_resize_target(int px, int py, int *edges)
 {
-	unsigned int i;
+	int order[MAX_WINDOWS];
+	unsigned int n, i;
 
 	*edges = 0;
-	for (i = 0; i < MAX_WINDOWS; i++)
-		if (windows[i].popover &&
-		    wm_hit_one(&windows[i], px, py, edges))
-			return (int)i;
-	for (i = 0; i < MAX_WINDOWS; i++)
-		if (windows[i].focused && !windows[i].popover &&
-		    wm_hit_one(&windows[i], px, py, edges))
-			return (int)i;
-	for (i = MAX_WINDOWS; i-- > 0;)
-		if (!windows[i].focused && !windows[i].popover &&
-		    wm_hit_one(&windows[i], px, py, edges))
-			return (int)i;
+	if (!windows)
+		return -1;
+	n = wm_order(order);
+	for (i = 0; i < n; i++)
+		if (wm_hit_one(&windows[order[i]], px, py, edges))
+			return order[i];
 	return -1;
 }
 
@@ -1706,7 +2006,7 @@ void wm_pump_keyboard(void)
 	unsigned int now = get_ticks_ms();
 	int n;
 
-	if (io_keyboard_raw())
+	if (!windows || io_keyboard_raw())
 		return;   /* an inline command is polling for keys itself */
 	if (!fw && !wm_runner_active)
 		return;
@@ -1754,7 +2054,7 @@ void wm_pump_keyboard(void)
 				fw->keys[fw->key_head] = k;
 				fw->key_head = next;
 			}
-			wait_wake_one(&fw->key_wq);
+			wm_wake_owner(fw);
 		}
 	}
 }

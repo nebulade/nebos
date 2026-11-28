@@ -306,6 +306,11 @@ struct sys_spawn {
 #define SYS_WM_PREFS_GET   0
 #define SYS_WM_PREFS_SET   1
 #define SYS_WM_OPEN_SETTINGS 129 /* (int WM_SETTINGS_* section) -> 0/-1 */
+/* Select which of the caller's windows the implicit-window calls
+ * (SYS_WIN_PRESENT/INFO/POINTER/EVENT/SCROLL/CLOSE/ACK_RESIZE/RESIZE_SELF/
+ * SET_CURSOR/KEY_WAIT, SYS_KEY_POLL) act on: a window id from
+ * struct win_info.id, or -1 for the primary (first non-dialog) window. */
+#define SYS_WIN_SELECT    130 /* (int id) -> 0/-1 */
 
 struct sys_netinfo {
 	unsigned int present;

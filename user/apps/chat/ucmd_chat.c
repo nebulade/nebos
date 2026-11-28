@@ -140,7 +140,10 @@ static char *resp;
 static unsigned int resp_len;
 
 static enum screen screen = SCR_SERVER;
+/* The channel browser / new-DM picker: a modal dialog window (pick_dlg)
+ * that is open exactly while `modal` is not MODAL_NONE. */
 static enum modal modal = MODAL_NONE;
+static struct ngui_dialog pick_dlg;
 static int action, action_arg;
 static char preview_press_id[48];  /* card held down, by message id */
 
@@ -1537,8 +1540,8 @@ static void chat_preview_draw(struct msg *m, int x, int y, int tw)
 	ngui_pop_clip(&ui);
 }
 
-static int chat_avatar_draw(const char *url, int x, int y, int size,
-			    unsigned short fallback)
+static int chat_avatar_draw(struct ngui *g, const char *url, int x, int y,
+			    int size, unsigned short fallback)
 {
 	struct chat_pic *p;
 
@@ -1548,13 +1551,14 @@ static int chat_avatar_draw(const char *url, int x, int y, int size,
 	if (!p)
 		p = chat_avatar_slot(url);
 	if (p && p->state == CHAT_PIC_READY) {
-		struct ngui_rect clip = chat_clip_rect();
+		struct ngui_rect clip = g->nclip > 0 ? g->clip[g->nclip - 1] :
+					(struct ngui_rect){ 0, 0, g->w, g->h };
 		struct img_blit blit;
 
 		memset(&blit, 0, sizeof(blit));
-		blit.dst = ui.px;
-		blit.dst_w = ui.w;
-		blit.dst_h = ui.h;
+		blit.dst = g->px;
+		blit.dst_w = g->w;
+		blit.dst_h = g->h;
 		blit.clip_x = clip.x;
 		blit.clip_y = clip.y;
 		blit.clip_w = clip.w;
@@ -2326,10 +2330,16 @@ static void load_picks(int dms)
 		}
 		npick++;
 	}
-	modal = dms ? MODAL_NEWDM : MODAL_BROWSE;
 	modal_scroll.offset = 0;
 	modal_sel = 0;
-	ngui_set_focus(&ui, ID_FILTER);
+	if (ngui_dialog_open(&pick_dlg, &ui, ui.w * 7 / 10, ui.h * 8 / 10,
+			     dms ? "New message" : "Channels",
+			     NGUI_DIALOG_MODAL) != 0) {
+		set_status("Cannot open the dialog window", 0, 1);
+		return;
+	}
+	modal = dms ? MODAL_NEWDM : MODAL_BROWSE;
+	ngui_set_focus(&pick_dlg.ui, ID_FILTER);
 }
 
 static void pick_action(int idx)
@@ -2806,24 +2816,24 @@ static unsigned short avatar_color(const char *id)
 	return pal[h % (sizeof(pal) / sizeof(pal[0]))];
 }
 
-static void draw_avatar(int x, int y, int size, const char *name,
-			const char *id, const char *pic)
+static void draw_avatar(struct ngui *g, int x, int y, int size,
+			const char *name, const char *id, const char *pic)
 {
 	struct ngui_rect r = { x, y, size, size };
 	char ini[2];
 	int tw;
 
-	ngui_fill_round_rect(&ui, r, size / 2, size / 2, size / 2, size / 2,
+	ngui_fill_round_rect(g, r, size / 2, size / 2, size / 2, size / 2,
 			     avatar_color(id));
-	if (chat_avatar_draw(pic, x, y, size, avatar_color(id)))
+	if (chat_avatar_draw(g, pic, x, y, size, avatar_color(id)))
 		return;
 	ini[0] = name[0] ? name[0] : '?';
 	if (ini[0] >= 'a' && ini[0] <= 'z')
 		ini[0] = (char)(ini[0] - 'a' + 'A');
 	ini[1] = '\0';
 	tw = text_w(ini, 1, 1);
-	ngui_text_px(&ui, x + (size - tw) / 2, y + (size - line_h()) / 2, ini, 1,
-		     NGUI_RGB(0xff, 0xff, 0xff), ui.font_px, 1, 0, 0);
+	ngui_text_px(g, x + (size - tw) / 2, y + (size - line_h()) / 2, ini, 1,
+		     NGUI_RGB(0xff, 0xff, 0xff), g->font_px, 1, 0, 0);
 }
 
 static void draw_dot(int x, int y, int d, unsigned short color, int filled)
@@ -3141,7 +3151,7 @@ static void draw_message(struct msg *m, int x, int y, int width)
 		int aw;
 
 		y += PAD_TOP;
-		draw_avatar(x + 10, y, AVATAR, m->author, m->user_id,
+		draw_avatar(&ui, x + 10, y, AVATAR, m->author, m->user_id,
 			    m->author_pic);
 		ngui_text_px(&ui, tx, y, m->author, (unsigned int)strlen(m->author),
 			     ui.theme.text, ui.font_px, 1, 0, 0);
@@ -3314,32 +3324,22 @@ static int total_unread(void)
 
 static void draw_modal(void)
 {
-	struct ngui_rect all = { 0, 0, ui.w, ui.h };
-	struct ngui_rect card, body, r, list;
-	int w = ui.w * 7 / 10, h = ui.h * 8 / 10, i, y, shown = 0, vis;
+	struct ngui *g = &pick_dlg.ui;
+	struct ngui_rect body = { 0, 0, g->w, g->h }, r, list;
+	int i, y, shown = 0, vis;
 	int lh = line_h();
 
-	(void)all;
-	if (w < 320)
-		w = ui.w - 20;
-	if (h < 240)
-		h = ui.h - 20;
-	card.w = w;
-	card.h = h;
-	card.x = (ui.w - w) / 2;
-	card.y = (ui.h - h) / 2;
-	ngui_fill_rect(&ui, card, ui.theme.panel);
-	ngui_frame(&ui, card, ui.theme.accent);
-	body = card;
+	ngui_fill_rect(g, body, g->theme.panel);
 	ngui_inset(&body, 14);
 	r = ngui_cut_top(&body, 28);
-	ngui_text_px(&ui, r.x, r.y, modal == MODAL_BROWSE ?
+	ngui_text_px(g, r.x, r.y, modal == MODAL_BROWSE ?
 		     "Browse public channels" : "New direct message",
-		     modal == MODAL_BROWSE ? 22 : 18, ui.theme.text, 18, 1, 0, 0);
-	if (ngui_button(&ui, ID_MODAL_CLOSE,
+		     modal == MODAL_BROWSE ? 22 : 18, g->theme.text, 18, 1, 0, 0);
+	if (ngui_button(g, ID_MODAL_CLOSE,
 			(struct ngui_rect){ r.x + r.w - 80, r.y, 80, 26 },
-			"Close"))
+			"Close") || pick_dlg.close_requested)
 		modal = MODAL_NONE;
+	pick_dlg.close_requested = 0;
 	ngui_cut_top(&body, 6);
 	filter_in.placeholder = "Filter... (Up/Down, Enter)";
 	for (i = 0; i < npick; i++)
@@ -3347,13 +3347,13 @@ static void draw_modal(void)
 		    strstr(picks[i].sub, filter_in.text))
 			shown++;
 	{
-		int k = ngui_key_peek(&ui), fr;
+		int k = ngui_key_peek(g), fr;
 
 		if (k == NGUI_KEY_UP || k == NGUI_KEY_DOWN) {
-			ngui_key(&ui);
+			ngui_key(g);
 			modal_sel += k == NGUI_KEY_UP ? -1 : 1;
 		}
-		fr = ngui_text_input(&ui, ID_FILTER, ngui_cut_top(&body, 30),
+		fr = ngui_text_input(g, ID_FILTER, ngui_cut_top(&body, 30),
 				     &filter_in);
 		if (fr & NGUI_INPUT_CHANGED) {
 			modal_scroll.offset = 0;
@@ -3378,17 +3378,17 @@ static void draw_modal(void)
 					break;
 				}
 			}
-			ngui_set_focus(&ui, ID_FILTER);
+			ngui_set_focus(g, ID_FILTER);
 		}
 		if ((fr & NGUI_INPUT_CANCEL) && !(fr & NGUI_INPUT_NEXT))
 			modal = MODAL_NONE;
 	}
 	ngui_cut_top(&body, 8);
 	list = body;
-	ngui_fill_rect(&ui, list, ui.theme.bg);
+	ngui_fill_rect(g, list, g->theme.bg);
 	modal_scroll.content_h = shown * 44;
-	ngui_scroll_begin(&ui, list, &modal_scroll);
-	ngui_scroll_wheel(&ui, list, &modal_scroll);
+	ngui_scroll_begin(g, list, &modal_scroll);
+	ngui_scroll_wheel(g, list, &modal_scroll);
 	y = list.y - modal_scroll.offset;
 	vis = 0;
 	for (i = 0; i < npick; i++) {
@@ -3404,39 +3404,39 @@ static void draw_modal(void)
 			else if (y + 44 > list.y + list.h)
 				modal_scroll.offset += y + 44 - list.y - list.h;
 			y = list.y + (vis - 1) * 44 - modal_scroll.offset;
-			ngui_fill_rect(&ui, (struct ngui_rect){ list.x, y,
+			ngui_fill_rect(g, (struct ngui_rect){ list.x, y,
 						list.w - 16, 43 },
-				       ui.theme.selection);
+				       g->theme.selection);
 		}
 		row.x = list.x;
 		row.y = y;
 		row.w = list.w - 16;
 		row.h = 42;
 		if (y + 44 > list.y && y < list.y + list.h) {
-			ngui_fill_rect(&ui, (struct ngui_rect){ row.x, y + 43,
-						row.w, 1 }, ui.theme.border);
+			ngui_fill_rect(g, (struct ngui_rect){ row.x, y + 43,
+						row.w, 1 }, g->theme.border);
 			if (modal == MODAL_NEWDM)
-				draw_avatar(row.x + 8, y + 6, 30, p->name, p->id,
+				draw_avatar(g, row.x + 8, y + 6, 30, p->name, p->id,
 					    p->pic);
-			ngui_text_ellipsis(&ui, (struct ngui_rect){ row.x + 48, y,
+			ngui_text_ellipsis(g, (struct ngui_rect){ row.x + 48, y,
 						 row.w - 160, lh + 4 },
 					   row.x + 48, y + 4,
 					   p->name,
-					   ui.theme.text);
-			ngui_text_ellipsis(&ui, (struct ngui_rect){ row.x + 48,
+					   g->theme.text);
+			ngui_text_ellipsis(g, (struct ngui_rect){ row.x + 48,
 						 y + 4 + lh, row.w - 160, lh },
 					   row.x + 48, y + 4 + lh, p->sub,
-					   ui.theme.text_dim);
+					   g->theme.text_dim);
 			if (modal == MODAL_BROWSE)
-				ngui_text(&ui, row.x + 14, y + 12, "#",
-					  ui.theme.text_dim);
+				ngui_text(g, row.x + 14, y + 12, "#",
+					  g->theme.text_dim);
 			b.x = row.x + row.w - 100;
 			b.y = y + 8;
 			b.w = 92;
 			b.h = 26;
-			if ((!ui.pressed ||
-			     ngui_rect_contains(&list, ui.press_x, ui.press_y)) &&
-			    ngui_button(&ui, ID_MODAL_ROW + (unsigned int)i, b,
+			if ((!g->pressed ||
+			     ngui_rect_contains(&list, g->press_x, g->press_y)) &&
+			    ngui_button(g, ID_MODAL_ROW + (unsigned int)i, b,
 					modal == MODAL_BROWSE ? "Join" : "Message")) {
 				action = modal == MODAL_BROWSE ? ACT_JOIN :
 					 ACT_OPEN_DM;
@@ -3446,12 +3446,12 @@ static void draw_modal(void)
 		y += 44;
 	}
 	if (!shown)
-		ngui_text(&ui, list.x + 12, list.y + 12,
+		ngui_text(g, list.x + 12, list.y + 12,
 			  npick ? "Nothing matches the filter" :
 			  modal == MODAL_BROWSE ?
 			  "You are in every public channel" : "Nobody else here",
-			  ui.theme.text_dim);
-	ngui_scroll_end(&ui, list, &modal_scroll);
+			  g->theme.text_dim);
+	ngui_scroll_end(g, list, &modal_scroll);
 }
 
 /* Keyboard shortcuts, handled before the composer swallows the keys:
@@ -3520,11 +3520,7 @@ static void draw_main(void)
 	struct ngui_rect top, side, bottom, comp, stat, b, tl;
 	int side_w = ui.w / 4;
 	char t[200];
-	unsigned int saved_pressed = ui.pressed;
 
-	/* Nothing under an open modal reacts to the pointer. */
-	if (modal != MODAL_NONE)
-		ui.pressed = 0;
 	if (side_w < 150)
 		side_w = 150;
 	if (side_w > 260)
@@ -3637,15 +3633,23 @@ static void draw_main(void)
 				side.h }, ui.theme.border);
 	side.w -= 1;
 	tl = all;
+	draw_sidebar(side);
+	draw_timeline(tl);
+}
+
+/* The picker dialog runs on every loop pass, beside the main window. */
+static void run_pick_dialog(void)
+{
+	if (!pick_dlg.open)
+		return;
+	if (modal != MODAL_NONE) {
+		if (ngui_dialog_begin(&pick_dlg))
+			draw_modal();
+		ngui_dialog_end(&pick_dlg);
+	}
 	if (modal == MODAL_NONE) {
-		draw_sidebar(side);
-		draw_timeline(tl);
-	} else {
-		draw_sidebar(side);
-		draw_timeline(tl);
-		action = ACT_NONE;
-		ui.pressed = saved_pressed;
-		draw_modal();
+		ngui_dialog_close(&pick_dlg);
+		ngui_invalidate(&ui);
 	}
 }
 
@@ -3850,6 +3854,7 @@ void _start(const char *arg)
 		} else {
 			ngui_end_ex(&ui, 0);
 		}
+		run_pick_dialog();
 		if (action != ACT_NONE)
 			run_action();
 		else

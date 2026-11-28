@@ -101,8 +101,17 @@ static unsigned int own_pid;
 static int sort_mode = SORT_CPU;
 static int sort_desc = 1;
 
+/* "End task?": a modal confirmation dialog window for kill_confirm_pid. */
 static unsigned int kill_confirm_pid;
-static unsigned int kill_confirm_until;
+static struct ngui_dialog kill_dlg;
+static char kill_heading[64];
+static const char *const kill_buttons[2] = { "Cancel", "End task" };
+static const struct ngui_message kill_msg = {
+	kill_heading,
+	"The process and every process it started are stopped at once. "
+	"Unsaved work in them is lost.",
+	kill_buttons, 2, 1, 1
+};
 static char status_msg[128];
 static unsigned int status_until;
 static int status_error;
@@ -1100,7 +1109,6 @@ static void draw_table(struct ngui *u, struct ngui_rect list)
 	if (pressed_row >= 0) {
 		if (selected_pid != rows[pressed_row].pid) {
 			selected_pid = rows[pressed_row].pid;
-			kill_confirm_pid = 0;
 			ngui_invalidate(u);
 		}
 	}
@@ -1153,46 +1161,70 @@ static void draw_kill_button(struct ngui *u, struct ngui_rect r)
 		return;
 	}
 
-	if (kill_confirm_pid == sel->pid &&
-	    (int)(now - kill_confirm_until) < 0) {
-		s_copy(label, sizeof(label), "Confirm end task");
-	} else {
-		s_copy(label, sizeof(label), "End task");
-	}
-	if (ngui_button(u, ID_KILL, br, label) == 1) {
-		if (kill_confirm_pid == sel->pid &&
-		    (int)(now - kill_confirm_until) < 0) {
-			if (u_kill(sel->pid) == 0) {
-				char sb[64];
-				unsigned int sn = 0;
+	(void)now;
+	s_copy(label, sizeof(label), "End task...");
+	if (ngui_button(u, ID_KILL, br, label) == 1 && !kill_dlg.open) {
+		unsigned int hn = 0;
 
-				sb[0] = '\0';
-				s_append(sb, &sn, "Ended ", sizeof(sb));
-				s_append(sb, &sn, sel->name, sizeof(sb));
-				s_append(sb, &sn, " (pid ", sizeof(sb));
-				s_append_uint(sb, &sn, sel->pid, sizeof(sb));
-				s_append_ch(sb, &sn, ')', sizeof(sb));
-				s_copy(status_msg, sizeof(status_msg), sb);
-				status_error = 0;
-				status_until = now + 4000u;
-				selected_pid = 0;
-			} else {
-				s_copy(status_msg, sizeof(status_msg),
-				       "Could not end that process");
-				status_error = 1;
-				status_until = now + 4000u;
-			}
-			kill_confirm_pid = 0;
-		} else {
+		kill_heading[0] = '\0';
+		s_append(kill_heading, &hn, "End ", sizeof(kill_heading));
+		s_append(kill_heading, &hn, sel->name, sizeof(kill_heading));
+		s_append(kill_heading, &hn, " (pid ", sizeof(kill_heading));
+		s_append_uint(kill_heading, &hn, sel->pid, sizeof(kill_heading));
+		s_append(kill_heading, &hn, ")?", sizeof(kill_heading));
+		if (ngui_dialog_open_message(&kill_dlg, u, "End task",
+					     &kill_msg,
+					     NGUI_DIALOG_MODAL) == 0)
 			kill_confirm_pid = sel->pid;
-			kill_confirm_until = now + 3000u;
-			s_copy(status_msg, sizeof(status_msg),
-			       "Press End task again to confirm");
-			status_error = 1;
-			status_until = now + 3000u;
-		}
 		ngui_invalidate(u);
 	}
+}
+
+/* Run the confirmation dialog; it goes away when its process does. */
+static void run_kill_dialog(void)
+{
+	unsigned int now = u_ticks_ms();
+	unsigned int i;
+	const char *name = "";
+	int r;
+
+	if (!kill_dlg.open)
+		return;
+	if (!kill_confirm_pid) {
+		ngui_dialog_close(&kill_dlg);
+		return;
+	}
+	r = ngui_dialog_message(&kill_dlg, &kill_msg);
+	if (r == NGUI_DIALOG_NONE)
+		return;
+	ngui_dialog_close(&kill_dlg);
+	if (r == 1) {
+		for (i = 0; i < nrows; i++)
+			if (rows[i].pid == kill_confirm_pid)
+				name = rows[i].name;
+		if (u_kill(kill_confirm_pid) == 0) {
+			char sb[64];
+			unsigned int sn = 0;
+
+			sb[0] = '\0';
+			s_append(sb, &sn, "Ended ", sizeof(sb));
+			s_append(sb, &sn, name, sizeof(sb));
+			s_append(sb, &sn, " (pid ", sizeof(sb));
+			s_append_uint(sb, &sn, kill_confirm_pid, sizeof(sb));
+			s_append_ch(sb, &sn, ')', sizeof(sb));
+			s_copy(status_msg, sizeof(status_msg), sb);
+			status_error = 0;
+			if (selected_pid == kill_confirm_pid)
+				selected_pid = 0;
+		} else {
+			s_copy(status_msg, sizeof(status_msg),
+			       "Could not end that process");
+			status_error = 1;
+		}
+		status_until = now + 4000u;
+	}
+	kill_confirm_pid = 0;
+	ngui_invalidate(&ui);
 }
 
 static void draw_footer(struct ngui *u, struct ngui_rect r)
@@ -1356,19 +1388,12 @@ static void clear_status(void)
 	status_msg[0] = '\0';
 	status_until = 0;
 	status_error = 0;
-	kill_confirm_pid = 0;
 }
 
 static void tick_timers(void)
 {
 	unsigned int now = u_ticks_ms();
 
-	if (kill_confirm_pid && (int)(now - kill_confirm_until) >= 0) {
-		kill_confirm_pid = 0;
-		if (status_until && (int)(now - status_until) < 0)
-			clear_status();
-		ngui_invalidate(&ui);
-	}
 	if (status_until && (int)(now - status_until) >= 0) {
 		clear_status();
 		ngui_invalidate(&ui);
@@ -1395,7 +1420,6 @@ static void move_selection(int step)
 	if (!nrows)
 		return;
 	selected_pid = rows[sel].pid;
-	kill_confirm_pid = 0;
 	ngui_scroll_ensure_visible(&table_scroll, sel * ROW_H, ROW_H);
 	ngui_invalidate(&ui);
 }
@@ -1476,6 +1500,7 @@ void _start(const char *arg)
 		}
 		if (!ngui_begin(&ui)) {
 			ngui_end_ex(&ui, 0);
+			run_kill_dialog();
 			u_sleep_ms(LOOP_MS);
 			continue;
 		}
@@ -1501,6 +1526,7 @@ void _start(const char *arg)
 		}
 		draw();
 		ngui_end(&ui);
+		run_kill_dialog();
 		if (quit)
 			break;
 		u_sleep_ms(LOOP_MS);
