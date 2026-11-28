@@ -243,7 +243,9 @@ and `make net-dev`/`kernel-net-dev` reload over the network.  `bootlog save
    (Elan on Airmont, Synaptics on Sunrise Point-LP) → VGA shadow buffer → ramfs inflate →
    `wm_server_init()` → start `/ramfs/bin/init` as PID 1 → init spawns the
    WM → publish `vfs_scan_busy` → `wm_server_boot_ready()` → wait (idle `hlt`,
-   1 s cap) until the first terminal has presented → USB bring-up and scan
+   1.5 s cap) until the first terminal has presented and the WM has
+   composited every window (`wm_server_composed()`) →
+   `wm_server_boot_release()` → USB bring-up and scan
    (non-preemptible, as before the WM existed: reset/SOF timing) → NIC probe
    → kworker → the `bootscan` kernel thread (non-USB storage scan + FAT
    mounts, then the deferred USB mounts, then the `/data` WiFi autoconnect
@@ -252,6 +254,15 @@ and `make net-dev`/`kernel-net-dev` reload over the network.  `bootlog save
    input, USB NICs and USB disks attach right after.  The WM's
    `SYS_NET_INFO` does not trigger the NIC probe (it reports "no NIC" until
    `kernel_main` probed), so the first frame never waits for a PHY reset.
+   From `wm_server_init()` until that release the display is held
+   (`wm_boot_hold`): WM presents only queue damage in the shadow and the
+   boot console stays on the LFB; the release copies the whole composed
+   desktop (bar, dock, bootscan window, terminal) in one unbudgeted pass.
+   Before, the first frame was flushed with the 1 MB budget (the top 1/8
+   to 1/4 of the screen) and the rest waited behind the non-preemptible USB
+   bring-up, because the kworker does not exist yet.  Outside the boot hold
+   a WM's first present (a restarted WM too) is likewise copied whole and
+   only then turns the boot console off.
    COM1 prints `wm: first window frame (term) at N ms` (uptime) when the
    first terminal presents (the bootscan window is not counted): the end
    point of a boot-time measurement
@@ -545,8 +556,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   there is no in-kernel WM or terminal fallback.  Init is the only WM
   creator (`SYS_SPAWN("/ramfs/bin/wm")`); the kernel never starts one.
   `wm_server_attach` admits only a process named `wm` whose `parent_pid` is
-  the current init pid, cleans up a dead previous WM, maps the shadow and
-  disables the boot console.  If init or `/ramfs/bin/wm` is absent the boot
+  the current init pid, cleans up a dead previous WM and maps the shadow;
+  the boot console is turned off by the WM's first full present (or by
+  `wm_server_boot_release()` during boot).  If init or `/ramfs/bin/wm` is absent the boot
   console stays; there is no fallback.  The WM watchdog still kills a wedged
   WM (`wm_last_seen` > 15 s) and init respawns it.  The WM paints the desktop,
   spawns the `/ramfs/bin/bootscan` live-log window first and only then the
@@ -564,8 +576,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   grab area; corner squares reach `WM_CORNER_IN` (12 px) along both edges.
   The focused title bar uses
   the toolkit highlight `ngui_theme_dark.selection`.  The boot
-  console stays visible until the WM attaches (`wm_server_attach` disables
-  it), so a missing `/ramfs/bin/wm` leaves the kernel boot log on screen and
+  console stays visible until the WM's first frame reaches the screen, so a
+  missing `/ramfs/bin/wm` leaves the kernel boot log on screen and
   the supervisor retries.  `wm_server_present` flushes the damage rects;
   `wm_server_key_wait/poll` provide keys.  The WM keeps a front-to-back order
   (focused first, then descending slot); every damage rectangle is painted
@@ -649,7 +661,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   while dragging.  A missing or invalid file falls back to the configured
   colour.  The file survives a reboot on an installed board because it lives
   on the `NEBOSDATA` volume; Settings can remove it, which unlinks both
-  copies and signals the WM.
+  copies and signals the WM.  The boot-time wallpaper and settings reads
+  wait for `wm_status.storage_busy` (`vfs_scan_busy || format_busy`) to be
+  clear: `/data` is a disk path, and a read during the storage scan sleeps
+  until the scan ends, which used to block the WM loop -- and with it the
+  bootscan window, the first terminal and the rest of the first frame --
+  for the whole scan (~2 s in QEMU).
   The NebOS banner in the top-left corner is the start button.  Clicking it
   opens the WM's Windows-like start menu, a flat overlay panel drawn by the
   WM (not a window, so it does not consume a `WM_MAX_WINDOWS` slot).  It is

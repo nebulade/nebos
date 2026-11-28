@@ -282,7 +282,7 @@ static void system_housekeeping(void)
 	wm_handle_kexec();
 	init_server_supervise();
 	wm_server_supervise();
-	if (!wm_server_frame_active())
+	if (!wm_server_frame_active() && !wm_server_display_held())
 		vga_fb_flush_budget(VGA_FLUSH_BUDGET_BYTES);
 #else
 	/* Diagnostic build: keep the direct-LFB boot console visible and do
@@ -652,16 +652,21 @@ void kernel_main(void)
 #endif
 
 #ifndef NOWM
-	/* Let the WM put the bootscan log window and the first terminal on
-	 * screen before the USB bring-up below: kernel_main is the idle
-	 * context, so halting here hands the CPU to the WM and those windows.
-	 * Bounded, in case no terminal ever presents. */
+	/* Let the WM compose the bootscan log window and the first terminal
+	 * before the USB bring-up below: kernel_main is the idle context, so
+	 * halting here hands the CPU to the WM and those windows.  Until the
+	 * release the WM's presents stay in the shadow (the boot console is
+	 * still on screen); the release then copies the finished desktop in
+	 * one pass, so the non-preemptible USB scan cannot freeze a
+	 * half-flushed first frame.  Bounded, in case no terminal ever
+	 * presents. */
 	{
 		unsigned int t0 = get_ticks_ms();
 
-		while (!wm_first_window_presented &&
-		       get_ticks_ms() - t0 < 1000)
+		while (!(wm_first_window_presented && wm_server_composed()) &&
+		       get_ticks_ms() - t0 < 1500)
 			__asm__ volatile ("sti; hlt");
+		wm_server_boot_release();
 	}
 	boot_trace("terminal shown");
 #endif

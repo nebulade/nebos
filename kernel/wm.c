@@ -19,6 +19,7 @@
 #include "timer.h"
 #include "vga.h"
 #include "vfs.h"
+#include "fatformat.h"
 
 static struct window windows[MAX_WINDOWS];
 static int wm_full_redraw;
@@ -51,6 +52,15 @@ static int wm_attached;
 static int wm_frame_active;
 static int wm_first_frame;
 static int wm_boot_ready;
+/* Boot-time display hold: from wm_server_init() until kernel_main calls
+ * wm_server_boot_release(), WM presents only queue damage in the shadow and
+ * the boot console stays on the LFB.  The release copies the composed
+ * desktop (bar, bootscan window, first terminal) in one pass, so the screen
+ * never shows a half-flushed first frame while kernel_main runs the
+ * non-preemptible USB bring-up. */
+static int wm_boot_hold;
+/* The current WM's output has replaced the boot console on the LFB. */
+static int wm_shown;
 static unsigned int wm_wallpaper_seq;
 /* Settings live here so they survive a WM restart; the Settings app and the
  * WM exchange them through SYS_WM_PREFS.  Defaults match the old hardcoded
@@ -156,6 +166,49 @@ int wm_server_is_wm(void)
 int wm_server_frame_active(void)
 {
 	return wm_frame_active;
+}
+
+int wm_server_display_held(void)
+{
+	return wm_boot_hold;
+}
+
+/* The WM has composited every window's latest frame into the shadow and
+ * queued it: no frame is open and no canvas has unacknowledged content (the
+ * WM acks a window inside the frame that draws it, or right after the
+ * present of a full redraw). */
+int wm_server_composed(void)
+{
+	unsigned int i;
+
+	if (!wm_attached || !wm_first_frame || wm_frame_active)
+		return 0;
+	for (i = 0; i < MAX_WINDOWS; i++)
+		if (windows[i].used && windows[i].canvas_window &&
+		    windows[i].canvas.seq != windows[i].canvas.drawn)
+			return 0;
+	return 1;
+}
+
+/* Copy the whole shadow at once and retire the boot console: the first
+ * picture of a WM is complete, never the top part of a budgeted flush. */
+static void wm_show_display(void)
+{
+	wm_shown = 1;
+	bootcon_set_enabled(0);
+	vga_fb_mark_dirty_rect(0, vga_fb_height());
+	vga_fb_flush();
+}
+
+void wm_server_boot_release(void)
+{
+	if (!wm_boot_hold)
+		return;
+	wm_boot_hold = 0;
+	/* A WM that has not drawn yet keeps the console until its first
+	 * present (see wm_server_present). */
+	if (wm_attached && wm_first_frame)
+		wm_show_display();
 }
 
 /* Safe point for freeing another window's canvas: the WM is not between
@@ -874,9 +927,9 @@ int wm_server_attach(struct wm_screen_info *out)
 	wm_last_seen = get_ticks_ms();
 	mouse_set_auto_draw(1);
 	wm_full_redraw = 1;
-	/* The WM owns the display from its first frame on; stop the boot
-	 * console before a later boot line can draw over the desktop. */
-	bootcon_set_enabled(0);
+	/* The boot console stays until the WM's first frame reaches the LFB
+	 * (wm_server_present / wm_server_boot_release turn it off then). */
+	wm_shown = 0;
 
 	out->width = s->w;
 	out->height = s->h;
@@ -1217,6 +1270,7 @@ int wm_server_poll(struct wm_status *out)
 	for (i = 0; i < WM_CHORD_QUEUE; i++)
 		out->chord_keys[i] = wm_chord_keys[i];
 	out->runner_active = wm_runner_active ? 1 : 0;
+	out->storage_busy = (vfs_scan_busy || format_busy) ? 1 : 0;
 	wm_full_redraw = 0;
 	return 0;
 }
@@ -1313,7 +1367,11 @@ int wm_server_present(const struct wm_present_info *in)
 	/* The copy can be long; let IRQs run.  vga_present_shadow() keeps the
 	 * scheduler from switching away while it owns the damage list. */
 	__asm__ volatile ("sti" ::: "memory");
-	if (in->immediate)
+	if (wm_boot_hold)
+		;	/* queued; wm_server_boot_release() shows it */
+	else if (!wm_shown)
+		wm_show_display();
+	else if (in->immediate)
 		vga_fb_flush();
 	else
 		vga_fb_flush_budget(VGA_FLUSH_BUDGET_BYTES);
@@ -1412,6 +1470,8 @@ void wm_server_init(void)
 	wm_frame_active = 0;
 	wm_first_frame = 0;
 	wm_runner_active = 0;
+	wm_boot_hold = 1;
+	wm_shown = 0;
 	/* The ring-3 WM spawns the first terminal once wm_server_boot_ready()
 	 * says the storage scan is done. */
 }

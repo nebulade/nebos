@@ -120,7 +120,7 @@ struct wm_mouse_info {
 struct wm_status {
 	struct wm_mouse_info mouse;
 	unsigned int full_redraw;
-	unsigned int boot_ready;   /* storage is mounted; spawn the first terminal */
+	unsigned int boot_ready;   /* userland may start; spawn the first terminal */
 	unsigned int kexec_busy;
 	unsigned int kexec_progress;
 	unsigned int kexec_total;
@@ -152,6 +152,11 @@ struct wm_status {
 	 * Win/Super key toggles it; the WM mirrors this flag and draws the
 	 * centered input panel.  Enter/Esc also release the grab. */
 	unsigned int runner_active;
+	/* 1 while a storage scan (boot, deferred USB, `storage`) or a format
+	 * owns the disks: a disk-path file call would sleep until it ends.
+	 * The WM defers its /data wallpaper and settings reads until 0, so
+	 * its loop never blocks behind the boot scan. */
+	unsigned int storage_busy;
 };
 
 /* Wallpaper file: one header followed by tightly packed RGB565 pixels,

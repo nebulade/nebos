@@ -296,10 +296,19 @@
 			per-window canvases, input routing, the cursor, kexec detection and
 			the boot-console handoff. <code>SYS_WM_ATTACH</code> admits only a
 			process named <code>wm</code> whose parent is the current init pid;
-			it maps the shadow, resets the window mapping state and disables
-			the boot console. If init or the WM binary is missing the console
-			stays visible. The WM starts the first terminal after the storage
-			mount (<code>wm_server_boot_ready</code>); the console uses the same
+			it maps the shadow and resets the window mapping state. The boot
+			console stays until the WM's first frame is on screen: during boot
+			the display is held (<code>wm_boot_hold</code>) and the WM's frames
+			only fill the shadow until <code>kernel_main</code> sees the first
+			terminal composited and calls <code>wm_server_boot_release()</code>,
+			which copies the whole desktop at once; a later (restarted) WM's
+			first present is likewise copied whole instead of through the 1 MB
+			flush budget. If init or the WM binary is missing the console
+			stays visible. The WM starts the bootscan window and the first
+			terminal once <code>wm_server_boot_ready</code> is set, before the
+			storage scan; its <code>/data</code> wallpaper and settings reads
+			wait for <code>wm_status.storage_busy</code> to clear so its loop
+			never sleeps behind the scan. The console uses the same
 			8×16 face and top-left origin as the terminal, so the first frame
 			replaces it without a size or position jump. A wedged WM is killed
 			by the kernel watchdog and init respawns it; its terminal, bootscan

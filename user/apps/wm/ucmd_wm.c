@@ -4433,7 +4433,9 @@ void _start(const char *arg)
 	usurf_font_attach(&screen, "/ramfs/fonts/sans.ttf", 14);
 	fbw = si.width;
 	fbh = si.height;
-	wall_load();
+	/* No wall_load() here: /data is a disk path, and during boot the read
+	 * would sleep until the storage scan ends.  The boot_ready branch
+	 * below loads it as soon as the disks are free. */
 	for (i = 0; i < WM_MAX_WINDOWS; i++) {
 		wins[i].info.used = 0;
 		wins[i].mapped = 0;
@@ -4474,16 +4476,20 @@ void _start(const char *arg)
 			wall_load();
 			full_redraw = 1;
 		}
-		/* The WM starts before the storage scan, so the first load may not
-		 * see /data yet.  Reload when boot_ready says the mounts are up,
-		 * and retry for ten seconds for the deferred USB /data volume. */
-		if (st.boot_ready && !wall_boot_seen) {
+		/* The WM starts before the storage scan, and a disk-path read
+		 * sleeps until the scan ends, which used to freeze the WM (and the
+		 * half-flushed first frame) for the whole scan.  Load only while
+		 * storage_busy is clear, and retry for ten seconds for the
+		 * deferred USB /data volume. */
+		if (st.boot_ready && !st.storage_busy && !wall_boot_seen) {
 			wall_boot_seen = 1;
 			wall_retries = 0;
 			wall_retry_ms = u_ticks_ms() + 1000;
 			wall_load();
-			full_redraw = 1;
+			if (wall_ready)
+				full_redraw = 1;
 		} else if (wall_boot_seen && !wall_ready && wall_retries < 10 &&
+			   !st.storage_busy &&
 			   (int)(u_ticks_ms() - wall_retry_ms) >= 0) {
 			wall_retries++;
 			wall_retry_ms += 1000;
@@ -4494,14 +4500,14 @@ void _start(const char *arg)
 		/* Preferences live on /data like the wallpaper, so the same
 		 * boot-order retry applies.  A missing file keeps the kernel's
 		 * defaults (and any values a previous WM set). */
-		if (st.boot_ready && !prefs_boot_seen) {
+		if (st.boot_ready && !st.storage_busy && !prefs_boot_seen) {
 			prefs_boot_seen = 1;
 			prefs_retries = 0;
 			prefs_retry_ms = u_ticks_ms() + 1000;
 			if (prefs_load() == 0)
 				prefs_loaded = 1;
 		} else if (prefs_boot_seen && !prefs_loaded &&
-			   prefs_retries < 10 &&
+			   prefs_retries < 10 && !st.storage_busy &&
 			   (int)(u_ticks_ms() - prefs_retry_ms) >= 0) {
 			prefs_retries++;
 			prefs_retry_ms += 1000;
