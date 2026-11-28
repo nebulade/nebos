@@ -98,7 +98,9 @@ static struct ngui_dialog dlg;
 static int rescan_pending;
 static struct ngui_input size_in;
 static int dlg_disk;
-static int fmt_ext4;           /* format dialog: ext4 instead of FAT */
+static int fmt_ext4;           /* format dialog: 0 = FAT, 1 = ext4 */
+static struct ngui_dropdown fmt_dd;
+static const char *const fmt_items[2] = { "FAT", "ext4 (Linux)" };
 
 /* The running format/install. */
 static int job_tty = -1, job_pid = -1;
@@ -1005,6 +1007,8 @@ static int draw_disk(struct ngui_rect area, int y, struct disk *d)
 		dialog = DLG_FORMAT;
 		dlg_disk = sel_disk;
 		fmt_ext4 = 0;
+		fmt_dd.open = 0;
+		fmt_dd.press = 0;
 		ngui_input_set(&size_in, "");
 	}
 	b.x += 128;
@@ -1017,7 +1021,7 @@ static int draw_disk(struct ngui_rect area, int y, struct disk *d)
 	y += 36;
 	text_dim(area.x, y, d->bd.kind == KIND_FLOPPY ?
 		 "Format writes a fresh FAT12 filesystem." :
-		 "Format writes one FAT partition (MBR) over the whole disk.");
+		 "Format writes one MBR partition over the whole disk (FAT or ext4).");
 	return y + 26;
 }
 
@@ -1109,14 +1113,18 @@ static void draw_format_dialog(void)
 		ngui_text(g, b.x + b.w + 10, b.y + 6, "e.g. 100mb, 2gb",
 			  g->theme.text_dim);
 		ngui_cut_top(&r, 6);
-		b = ngui_cut_top(&r, 30);
+		b = ngui_cut_top(&r, NGUI_BUTTON_H);
+		ngui_text(g, b.x, b.y + 6, "Filesystem", g->theme.text_dim);
+		b.x += 90;
 		b.w = 230;
-		if (ngui_button(g, ID_DLG_FS, b,
-				fmt_ext4 ? "Filesystem: ext4 (Linux)"
-					 : "Filesystem: FAT")) {
-			fmt_ext4 = !fmt_ext4;
-			ngui_invalidate(&ui);
-		}
+		if (ngui_dropdown(g, ID_DLG_FS, &fmt_dd, b, fmt_items, 2,
+				  &fmt_ext4))
+			ngui_invalidate(g);
+		ngui_text_ellipsis(g, (struct ngui_rect){ r.x, r.y + 4,
+					   r.w, 18 },
+				   r.x, r.y + 6,
+				   "FAT is the portable default; ext4 is Linux-only.",
+				   g->theme.text_dim);
 	}
 	res = ngui_dialog_buttons_ex(&dlg, ID_DLG_BTN, btns, 2, -1, 1);
 	if (res == 1)

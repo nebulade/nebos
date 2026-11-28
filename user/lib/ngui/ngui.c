@@ -168,6 +168,9 @@ static void ngui_anim_at(struct ngui *ui, unsigned int at)
 		ui->anim_at = at;
 }
 
+/* The open dropdown popup is painted by ngui_end_ex(), after every widget. */
+static void dropdown_paint(struct ngui *ui, struct ngui_dropdown *d);
+
 void ngui_set_focus(struct ngui *ui, unsigned int id)
 {
 	if (ui->focus != id) {
@@ -226,6 +229,7 @@ int ngui_begin(struct ngui *ui)
 	ui->clicked = 0;
 	ui->focus_claimed = 0;
 	ui->hot = 0;
+	ui->dropdown = 0;
 
 	/* A dialog's ngui talks to its own window; every other caller of the
 	 * implicit-window syscalls keeps the primary window. */
@@ -409,6 +413,11 @@ void ngui_end_ex(struct ngui *ui, int present)
 {
 	if (ui->win_select >= 0 && u_win_select(ui->win_select) != 0)
 		present = 0, ui->cursor_frame = 0;
+	/* The open dropdown popup belongs above every widget, so it is
+	 * painted now rather than where the control sits in the draw order. */
+	if (ui->dropdown && ui->dropdown->open)
+		dropdown_paint(ui, ui->dropdown);
+	ui->dropdown = 0;
 	if (present && u_win_present() != 0)
 		ui->dirty = 1;
 	/* Only a redrawn frame has evaluated every widget's hover state. */
@@ -1889,6 +1898,206 @@ int ngui_tabs(struct ngui *ui, struct ngui_tabs *t, struct ngui_rect r,
 	}
 	ngui_pop_clip(ui);
 	return changed;
+}
+
+/* ---- dropdown ---------------------------------------------------------- */
+
+#define DROPDOWN_ROW_H 26
+#define DROPDOWN_PAD   3
+
+static int dropdown_row_at(const struct ngui_rect *list, int count,
+			   int x, int y)
+{
+	int row;
+
+	if (!ngui_rect_contains(list, x, y))
+		return -1;
+	row = (y - list->y - DROPDOWN_PAD) / DROPDOWN_ROW_H;
+	return row >= 0 && row < count ? row : -1;
+}
+
+static void dropdown_arrow(struct ngui *ui, struct ngui_rect r,
+			   unsigned short color, int up)
+{
+	int cx = r.x + r.w - 14;
+	int cy = r.y + r.h / 2;
+	int i;
+
+	/* A small filled triangle; pointing up while the list is open. */
+	for (i = 0; i < 5; i++) {
+		int y = up ? cy + 2 - i : cy - 2 + i;
+		int half = 4 - i;
+
+		ngui_line(ui, cx - half, y, cx + half, y, color);
+	}
+}
+
+int ngui_dropdown(struct ngui *ui, unsigned int id, struct ngui_dropdown *d,
+		  struct ngui_rect r, const char *const *items, int count,
+		  int *selected)
+{
+	int i, tw, changed = 0, hot;
+	int lh, ty;
+	unsigned short bg;
+	struct ngui_rect list;
+
+	if (!ui || !d || !items || !selected || count <= 0 || r.w < 20 ||
+	    r.h < 12)
+		return 0;
+	if (*selected < 0 || *selected >= count)
+		*selected = 0;
+	d->items = items;
+	d->count = count;
+
+	/* The popup is at least as wide as the closed box and wide enough for
+	 * its longest item; it opens below the box, or above it when the
+	 * bottom of the window would clip it. */
+	list.w = r.w;
+	for (i = 0; i < count; i++) {
+		tw = (int)ngui_text_width_ui(ui,
+					     items[i] ? items[i] : "") + 26;
+		if (tw > list.w)
+			list.w = tw;
+	}
+	if (list.w > ui->w - 8)
+		list.w = ui->w - 8;
+	if (list.w < 40)
+		list.w = 40;
+	list.x = r.x;
+	if (list.x + list.w > ui->w - 4)
+		list.x = ui->w - 4 - list.w;
+	if (list.x < 4)
+		list.x = 4;
+	list.h = count * DROPDOWN_ROW_H + 2 * DROPDOWN_PAD;
+	list.y = r.y + r.h + 3;
+	if (list.y + list.h > ui->h - 4)
+		list.y = r.y - 3 - list.h;
+	if (list.y < 4)
+		list.y = 4;
+	d->list = list;
+
+	hot = ui->inside && ngui_rect_contains(&r, ui->mouse_x, ui->mouse_y);
+
+	/* A press on the open list is consumed here, before the widgets drawn
+	 * after this control see it; the popup itself is painted at end. */
+	if (ui->pressed) {
+		int in_box = ngui_rect_contains(&r, ui->press_x, ui->press_y);
+		int row = d->open ? dropdown_row_at(&list, count, ui->press_x,
+						    ui->press_y) : -1;
+
+		if (row >= 0) {
+			d->press = row + 1;
+			ui->pressed = 0;
+			ui->active = 0;
+		} else if (in_box) {
+			d->open = !d->open;
+			d->press = 0;
+			ui->pressed = 0;
+			ui->active = 0;
+		} else if (d->open) {
+			/* The first press outside only dismisses the list, so
+			 * a menu cannot activate the button beneath it. */
+			d->open = 0;
+			d->press = 0;
+			ui->pressed = 0;
+			ui->active = 0;
+		}
+	}
+	if (ui->released && d->press) {
+		int row = dropdown_row_at(&list, count, ui->release_x,
+					  ui->release_y);
+
+		if (row >= 0 && row + 1 == d->press) {
+			if (*selected != row) {
+				*selected = row;
+				changed = 1;
+			}
+		}
+		/* A press that started on the list always ends the popup, even
+		 * when the release landed outside (a cancelled pick). */
+		d->open = 0;
+		d->press = 0;
+		ui->released = 0;
+		ui->active = 0;
+	}
+
+	d->sel = *selected;
+	if (d->open)
+		ui->dropdown = d;
+	if (hot)
+		ui->hot = id;
+
+	bg = d->open ? ui->theme.button_down :
+	     (hot ? ui->theme.button_hot : ui->theme.button);
+	ngui_fill_rect(ui, r, bg);
+	button_bevel(ui, r, bg, hot, d->open);
+	lh = ngui_text_line_height(ui, ui->font_px, 0);
+	ty = r.y + (r.h - lh) / 2;
+	if (ty < r.y)
+		ty = r.y;
+	ngui_push_clip(ui, rect_make(r.x + 1, r.y + 1, r.w - 2, r.h - 2));
+	ngui_text_ellipsis(ui, rect_make(r.x + 10, r.y, r.w - 34, r.h),
+			   r.x + 10, ty,
+			   items[*selected] ? items[*selected] : "",
+			   ui->theme.text);
+	ngui_pop_clip(ui);
+	dropdown_arrow(ui, r,
+		       d->open || hot ? ui->theme.text :
+					ui->theme.text_dim,
+		       d->open);
+	return changed;
+}
+
+static void dropdown_paint(struct ngui *ui, struct ngui_dropdown *d)
+{
+	struct ngui_rect list, row;
+	int i, lh, ty, hot_row = -1;
+	int saved_nclip;
+	unsigned short bg, fg;
+
+	if (!ui || !d || !d->items || d->count <= 0)
+		return;
+	list = d->list;
+	if (list.w <= 0 || list.h <= 0)
+		return;
+	/* The popup belongs over every widget of the frame, whatever clip the
+	 * app left open while drawing them. */
+	saved_nclip = ui->nclip;
+	ui->nclip = 0;
+
+	if (ui->inside && ngui_rect_contains(&list, ui->mouse_x, ui->mouse_y))
+		hot_row = dropdown_row_at(&list, d->count, ui->mouse_x,
+					  ui->mouse_y);
+
+	ngui_fill_rect(ui, list, ui->theme.panel_alt);
+	ngui_frame(ui, list, ui->theme.border);
+
+	lh = ngui_text_line_height(ui, ui->font_px, 0);
+	for (i = 0; i < d->count; i++) {
+		row = rect_make(list.x + 1,
+				list.y + DROPDOWN_PAD + i * DROPDOWN_ROW_H,
+				list.w - 2, DROPDOWN_ROW_H);
+		if (i == d->sel) {
+			bg = ui->theme.selection;
+			fg = NGUI_RGB(255, 255, 255);
+		} else if (i == hot_row) {
+			bg = ui->theme.button_hot;
+			fg = ui->theme.text;
+		} else {
+			bg = 0;
+			fg = ui->theme.text;
+		}
+		if (bg)
+			ngui_fill_rect(ui, row, bg);
+		ty = row.y + (row.h - lh) / 2;
+		if (ty < row.y)
+			ty = row.y;
+		ngui_text_ellipsis(ui, rect_make(row.x + 8, row.y,
+						 row.w - 16, row.h),
+				   row.x + 8, ty,
+				   d->items[i] ? d->items[i] : "", fg);
+	}
+	ui->nclip = saved_nclip;
 }
 
 /* Sidebar row geometry: a fixed row height keeps the hit test and the

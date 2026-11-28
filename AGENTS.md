@@ -915,10 +915,21 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   fill with even padding around the two lines, fresh dots,
   its own overlay scrollbar and wheel scrolling, and the same press/release
   selection contract (it scrolls a changed active row into view and returns
-  1 on a pick).  `ngui_progress_bar` draws a plain capsule track and accent
-  fill from `value`/`max`; while the bar is incomplete a soft highlight
-  band (rounded caps included) sweeps left to right across the filled part
-  at a fixed speed -- a full bar takes ~1.3 s, a shorter fill less -- and
+  1 on a pick).  `ngui_dropdown` is the select box: the closed control is a
+  square button with the same fill and raised bevel as `ngui_button` (pressed
+  while the list is open, `NGUI_BUTTON_H` = 28 px like the default button),
+  showing the selected item and a dropdown arrow; a click opens a popup list
+  over every other widget (ngui_end_ex paints it after the frame) and selects
+  a row on release, and an outside click closes it (the dismissing click is
+  swallowed so it cannot also press the widget under the list); the popup
+  opens above the control when the window bottom would clip it, and a click
+  on the open list is consumed before the widgets drawn after the control see
+  it.  The caller owns the selected index, keeps the state struct and must
+  call the widget on every frame that draws it.  `ngui_progress_bar` draws a
+  plain capsule track and accent fill from `value`/`max`; while the bar is
+  incomplete a soft highlight band (rounded caps included) sweeps left to
+  right across the filled part at a fixed speed -- a full bar takes ~1.3 s,
+  a shorter fill less -- and
   repeats every ~3.4 s.  The widget arms `struct ngui.anim_at` so an idle
   window redraws at 25 fps only during a sweep and stays quiet in the
   pause.  The Disks job dialog drives it from the `format: N%` lines (an
@@ -1263,7 +1274,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   confirms in its own dialog) through `SYS_SPAWN_KCMD` on a private tty and
   show the output; success is read from the command's own `done` marker line
   (`format` prints exactly `done`, `install` prints `install: done; ...`;
-  `install`'s trailing `/data` status line comes after it).  The job dialog
+  `install`'s trailing `/data` status line comes after it).  The format
+  dialog's `ngui_dropdown` selects the filesystem (FAT or ext4) and appends
+  `ext4` to the command.  The job dialog
   draws an `ngui_progress_bar` from the `format: N%` lines; `install` has no
   numeric progress, so its bar appears only when a successful job finishes.
   A warning that happens to contain "failed" (a cache flush) is not a
@@ -2114,6 +2127,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
 - **Gallery**: `gallery.c` is the ngui widget gallery: typography and
   truncation, the drawing primitives and clip stack, the theme palette, every
   icon in `ICON_LIST`, live buttons/icon buttons, a live `ngui_tabs` strip,
+  a live `ngui_dropdown` whose selection is reported in the status line,
   a left `ngui_sidebar` that groups the sections under *Foundations* and
   *Components* captions (two-line rows with title and description,
   jump-to-section and an active-row fill that follows the scroll position),

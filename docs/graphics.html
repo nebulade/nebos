@@ -597,7 +597,8 @@
 			clipped RGB565 primitives, buttons, menu items, horizontal tab
 			strips (<code>ngui_tabs</code>, with an active underline and
 			fresh-output dots), a vertical navigation sidebar
-			(<code>ngui_sidebar</code>), a progress bar with a busy
+			(<code>ngui_sidebar</code>), a dropdown select
+			(<code>ngui_dropdown</code>), a progress bar with a busy
 			shimmer (<code>ngui_progress_bar</code>), text fields, the
 			multi-line text area, the modal file dialog, the Adwaita symbolic
 			icons (see <a href="#icons">UI icons</a>), a theme palette, layout
@@ -613,6 +614,7 @@
 			<li><strong>File dialog</strong> (<code>ngui_file_dialog</code>) is a modal Open/Save browser in its own dialog window (the app calls it on every loop pass): Up/Home/Refresh, the current folder with the VFS mount table at <code>/</code>, a scrollable list of folders/files with sizes, a file-name field that also accepts a path, and Cancel plus Open/Save. Clicking a folder enters it, clicking a file selects it, double-click or Enter accepts, and Esc or the title-bar close button cancels. On accept it returns an absolute path but keeps the dialog active so the caller can close it or display an I/O error and stay open. <code>textedit</code> uses it for Open and Save As; the gallery's Inputs section has a live example.</li>
 			<li><strong>Popover components</strong> give a menu panel its surface: <code>ngui_popover_begin()</code> fills the canvas and returns the body and footer rectangles (no title bar or close button); <code>ngui_section()</code> draws a captioned section header with an optional right-aligned action button; <code>ngui_list_row()</code> is a two-line hover/selected row with optional signal bars and trailing text; <code>ngui_tile()</code> is a rounded quick-settings tile and <code>ngui_slider()</code> a draggable horizontal slider. The WM draws no outer chrome, so the app paints the whole window.</li>
 			<li><strong>Navigation sidebar</strong> (<code>ngui_sidebar</code>) is the vertical counterpart of the tab strip: a panel surface with one two-line row per item, an optional 16 px icon, optional dim section captions (<code>header</code> rows that are not selectable) and fresh-output dots. Rows keep even vertical padding around the title and subtitle, with a rounded selection and hover fill; the component keeps its own overlay scrollbar and wheel handling. The caller owns the active index (an item-array index); the component handles press/release selection, scrolls a changed active row into view and returns 1 when the user picks a row. The gallery uses it for its grouped section list.</li>
+			<li><strong>Dropdown</strong> (<code>ngui_dropdown</code>) is a select box: the closed control is a square button (the same fill and raised bevel as <code>ngui_button</code>, at the conventional <code>NGUI_BUTTON_H</code> height) showing the selected item and a dropdown arrow, clicking it opens a popup list of the caller's string array, and clicking a row selects it. The popup is painted by <code>ngui_end_ex()</code> after every other widget, so nothing can cover it, and a click on an open list is consumed before later widgets see it; it opens above the box when the window bottom would clip it, and an outside click dismisses it (that first click is swallowed). The caller owns the selected index and may leave the state struct zeroed. The Disks format dialog uses it for FAT versus ext4; the gallery has a live section.</li>
 			<li><strong>Progress bar</strong> (<code>ngui_progress_bar</code>) is a plain capsule track and opaque accent fill driven by <code>value</code>/<code>max</code>. While the bar is incomplete a soft highlight sweeps left to right across the filled part, rounded caps included, at a fixed speed (a full bar takes about 1.3 s), repeated every 3.4 s at 25 fps; a complete bar is static. The widget arms <code>struct ngui.anim_at</code>, the toolkit's animation deadline, so an otherwise idle window still redraws for each sweep and stays quiet during the pause. The Disks job dialog drives it from the <code>format: N%</code> lines, and the browser's download button and download panel rows show the live download percentage with it.</li>
 			<li><strong>Scroll panes</strong> keep the wheel and page keys, and draw a Firefox-style overlay pill instead of a permanent track. It is hidden by default, animates in from the pane's right edge while the pointer is over the pane, brightens over the hit strip and turns accent-coloured while dragged. Presses in the strip start a drag (or jump the thumb) and do not reach the rows or buttons beneath it; content uses the full pane width in every app.</li>
 			<li><strong>Clip stack</strong> keeps nested panes and popups inside their parents.</li>
@@ -672,7 +674,7 @@
 			</div>
 			<div class="card">
 				<h3>gallery</h3>
-				<p>Live showcase of every ngui control and primitive, including the live tab strip (<code>ngui_tabs</code>), the section sidebar (<code>ngui_sidebar</code>), a progress bar with the busy shimmer (<code>ngui_progress_bar</code>), the multi-line editor, a working file-dialog example and the <em>Dialogs</em> section (modal message box and form, a non-modal tool window, a nested confirm that blocks only the tool). Ships in the pack as <code>bin/gallery.app</code>; a launcher prefers <code>/share/GALLERY</code> for development.</p>
+				<p>Live showcase of every ngui control and primitive, including the live tab strip (<code>ngui_tabs</code>), the section sidebar (<code>ngui_sidebar</code>), the dropdown select (<code>ngui_dropdown</code>), a progress bar with the busy shimmer (<code>ngui_progress_bar</code>), the multi-line editor, a working file-dialog example and the <em>Dialogs</em> section (modal message box and form, a non-modal tool window, a nested confirm that blocks only the tool). Ships in the pack as <code>bin/gallery.app</code>; a launcher prefers <code>/share/GALLERY</code> for development.</p>
 			</div>
 			<div class="card">
 				<h3>chat</h3>
@@ -680,7 +682,7 @@
 			</div>
 			<div class="card">
 				<h3>disks</h3>
-				<p>Storage manager: devices, MBR partitions and mounts, per-volume mount name, read-only and automount, and Format / Install NebOS dialogs that show the kernel command's output, with a live progress bar for a format. The start menu's <em>Disks</em> entry and the <em>Disks</em> button in <code>files</code> launch it.</p>
+				<p>Storage manager: devices, MBR partitions and mounts, per-volume mount name, read-only and automount, and Format / Install NebOS dialogs that show the kernel command's output, with a live progress bar for a format. The Format dialog's filesystem dropdown (<code>ngui_dropdown</code>) selects FAT or ext4. The start menu's <em>Disks</em> entry and the <em>Disks</em> button in <code>files</code> launch it.</p>
 			</div>
 			<div class="card">
 				<h3>solitaire</h3>

@@ -17,6 +17,11 @@
 /* Corner radius shared by cards, tiles, list rows and dialogs. */
 #define NGUI_RADIUS 6
 
+/* Conventional height of a toolbar or dialog button.  ngui_button() itself
+ * draws whatever rect the caller passes; use this for buttons and for
+ * controls that should line up with them (the dropdown, for example). */
+#define NGUI_BUTTON_H 28
+
 #define NGUI_INPUT_CHANGED 1
 #define NGUI_INPUT_SUBMIT  2
 #define NGUI_INPUT_CANCEL  4
@@ -196,6 +201,26 @@ struct ngui_popover {
 	struct ngui_rect footer;
 };
 
+/* A dropdown / select: the closed control is a square button showing the
+ * selected item and a dropdown arrow; clicking it opens a popup list, clicking
+ * an item selects it and closes the list, and a click anywhere else closes it
+ * (that first click is swallowed, so it cannot activate a button beneath the
+ * list).  The caller owns `selected` (an item index) and keeps the state
+ * struct, which may be left zeroed.  `items` must stay valid for the call.
+ * The popup is painted by ngui_end_ex() after every other widget, so it is
+ * never covered by another widget; a click on the open list is consumed
+ * before the widgets drawn after it see it.  Returns 1 when the selection
+ * changed.  The widget must be called on every frame that draws the control
+ * (an open list follows its box). */
+struct ngui_dropdown {
+	int open;                 /* the popup list is shown */
+	int press;                /* internal: pressed row + 1, 0 = none */
+	int sel;                  /* internal: selection at draw time */
+	struct ngui_rect list;    /* internal: popup geometry */
+	const char *const *items; /* internal: caller's item array */
+	int count;                /* internal: item count */
+};
+
 /* A two-line list row with optional signal bars and right-aligned text. */
 struct ngui_row {
 	const char *title;
@@ -290,6 +315,9 @@ struct ngui {
 	 * window afterwards (dialogs use it; the main window keeps -1). */
 	int win_id;
 	int win_select;
+	/* The dropdown whose popup is open in this frame: ngui_dropdown()
+	 * sets it and ngui_end_ex() paints the list after every widget. */
+	struct ngui_dropdown *dropdown;
 	/* The title-bar close button of a dialog window was pressed. */
 	int close_requested;
 };
@@ -525,6 +553,11 @@ void ngui_progress_bar(struct ngui *ui, struct ngui_rect r, int value,
  * t->active and returns 1 when the user clicked another tab. */
 int  ngui_tabs(struct ngui *ui, struct ngui_tabs *t, struct ngui_rect r,
 	       const struct ngui_tab *tabs, int count);
+/* Dropdown / select box (see struct ngui_dropdown).  `r` is the closed box;
+ * the popup list is placed below it, or above when there is no room. */
+int  ngui_dropdown(struct ngui *ui, unsigned int id, struct ngui_dropdown *d,
+		   struct ngui_rect r, const char *const *items, int count,
+		   int *selected);
 /* Vertical navigation sidebar (see struct ngui_sidebar). */
 int  ngui_sidebar(struct ngui *ui, struct ngui_sidebar *s, struct ngui_rect r,
 		  const struct ngui_side_item *items, int count);

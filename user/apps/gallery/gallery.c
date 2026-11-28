@@ -2,8 +2,9 @@
  *
  * One scrolling page holds a section per part of the toolkit, with the
  * section list in a reusable ngui_sidebar: typography, the drawing
- * primitives, the theme palette, every procedural icon, buttons, progress
- * bars, text fields, dialog windows (modal and non-modal), the scroll pane
+ * primitives, the theme palette, every procedural icon, buttons, tabs,
+ * dropdown selects, progress bars, text fields, dialog windows (modal and
+ * non-modal), the scroll pane
  * and the ngui_cut_* layout helpers.  The
  * controls are live, so all the input paths the toolkit offers are exercised.
  * ESC closes the window after a focused field has cancelled its edit. */
@@ -32,6 +33,7 @@
 #define ICONS_H         100
 #define BUTTONS_H       140
 #define TABS_H          166
+#define DROPDOWN_H      196
 #define PROGRESS_H      160
 #define INPUTS_H        440
 #define DIALOGS_H       214
@@ -49,6 +51,7 @@ enum section {
 	SEC_ICONS,
 	SEC_BUTTONS,
 	SEC_TABS,
+	SEC_DROPDOWN,
 	SEC_PROGRESS,
 	SEC_INPUTS,
 	SEC_DIALOGS,
@@ -78,6 +81,7 @@ enum {
 	ID_BTN_RESET_FIELDS,
 	ID_BTN_FILE_DIALOG,
 	ID_BTN_TAB_FRESH,
+	ID_DROPDOWN_FS,
 	ID_PROGRESS_SLIDER,
 	ID_BTN_DLG_MESSAGE,
 	ID_BTN_DLG_FORM,
@@ -96,14 +100,14 @@ enum {
 
 static const int sec_card_h[SEC_COUNT] = {
 	TYPO_H, SHAPES_H, THEME_H, ICONS_H,
-	BUTTONS_H, TABS_H, PROGRESS_H, INPUTS_H, DIALOGS_H, SCROLL_H,
-	LAYOUT_H, CURSORS_H
+	BUTTONS_H, TABS_H, DROPDOWN_H, PROGRESS_H, INPUTS_H, DIALOGS_H,
+	SCROLL_H, LAYOUT_H, CURSORS_H
 };
 
 static const char *const sec_titles[SEC_COUNT] = {
 	"Text", "Shapes", "Theme", "Icons",
-	"Buttons", "Tabs", "Progress", "Inputs", "Dialogs", "Scroll",
-	"Layout", "Cursors"
+	"Buttons", "Tabs", "Dropdown", "Progress", "Inputs", "Dialogs",
+	"Scroll", "Layout", "Cursors"
 };
 
 static const char *const sec_descs[SEC_COUNT] = {
@@ -113,6 +117,7 @@ static const char *const sec_descs[SEC_COUNT] = {
 	"every Adwaita symbolic icon",
 	"buttons and icon buttons",
 	"horizontal tab strips and fresh-output dots",
+	"a select box with a popup list",
 	"a plain bar with a soft busy highlight",
 	"single-line fields, the text area and file dialog",
 	"dialog windows: modal, non-modal and nested",
@@ -129,6 +134,7 @@ static const char *const sec_subs[SEC_COUNT] = {
 	"Adwaita symbols",
 	"buttons and icon buttons",
 	"tabs and fresh dots",
+	"select and popup list",
 	"track, fill and shimmer",
 	"fields, editor, files",
 	"modal and non-modal",
@@ -223,6 +229,14 @@ static const char *const demo_tab_bodies[4] = {
 	"The dot marks a hidden tab that received new output; clicking clears it.",
 	"ngui_tabs() returns 1 when the user clicks a different tab.",
 	"The caller owns the selection, content and fresh flags.",
+};
+
+/* Live ngui_dropdown demo: the caller owns the selected index. */
+static struct ngui_dropdown demo_dd;
+static int demo_dd_selected = 1;
+static int demo_dd_drawn;
+static const char *const demo_dd_items[4] = {
+	"FAT", "ext4 (Linux)", "exFAT", "NTFS"
 };
 
 /* ---- tiny freestanding string helpers ---- */
@@ -402,6 +416,9 @@ static void reset_demo(struct ngui *g)
 	list_selected = 2;
 	progress_value = 38;
 	progress_slider.dragging = 0;
+	demo_dd.open = 0;
+	demo_dd.press = 0;
+	demo_dd_selected = 1;
 	ngui_input_set(&name_in, "");
 	ngui_input_set(&email_in, "ada@nebos.org");
 	ngui_input_set(&events_in, "");
@@ -840,8 +857,8 @@ static void draw_buttons(struct ngui *g, struct ngui_rect card)
 	char buf[32];
 	unsigned int n;
 
-	if (gallery_button(g, ID_BTN_CLICK, rect_make(x, y, 96, 28),
-			   "Click me")) {
+	if (gallery_button(g, ID_BTN_CLICK,
+			   rect_make(x, y, 96, NGUI_BUTTON_H), "Click me")) {
 		char b[64];
 		unsigned int m = 0;
 
@@ -850,13 +867,14 @@ static void draw_buttons(struct ngui *g, struct ngui_rect card)
 		s_append_uint(b, &m, (unsigned int)button_clicks, sizeof(b));
 		event_set(b);
 	}
-	if (gallery_button(g, ID_BTN_RESET, rect_make(x + 104, y, 80, 28),
+	if (gallery_button(g, ID_BTN_RESET,
+			   rect_make(x + 104, y, 80, NGUI_BUTTON_H),
 			   "Reset")) {
 		button_clicks = 0;
 		event_set("button counter reset");
 	}
 	if (gallery_icon_button(g, ID_ICON_PLUS,
-				rect_make(x + 192, y, 30, 28),
+				rect_make(x + 192, y, 30, NGUI_BUTTON_H),
 				NGUI_ICON_PLUS)) {
 		char b[64];
 		unsigned int m = 0;
@@ -867,17 +885,17 @@ static void draw_buttons(struct ngui *g, struct ngui_rect card)
 		event_set(b);
 	}
 	if (gallery_icon_button(g, ID_ICON_REFRESH,
-				rect_make(x + 228, y, 30, 28),
+				rect_make(x + 228, y, 30, NGUI_BUTTON_H),
 				NGUI_ICON_REFRESH)) {
 		button_clicks = 0;
 		event_set("button counter reset");
 	}
 	if (gallery_icon_button(g, ID_ICON_PREV,
-				rect_make(x + 264, y, 30, 28),
+				rect_make(x + 264, y, 30, NGUI_BUTTON_H),
 				NGUI_ICON_CHEVRON_LEFT))
 		event_set("chevron left pressed");
 	if (gallery_icon_button(g, ID_ICON_NEXT,
-				rect_make(x + 300, y, 30, 28),
+				rect_make(x + 300, y, 30, NGUI_BUTTON_H),
 				NGUI_ICON_CHEVRON_RIGHT))
 		event_set("chevron right pressed");
 
@@ -972,6 +990,55 @@ static void draw_tabs_demo(struct ngui *g, struct ngui_rect card)
 				   x + 182, y + 5,
 				   "ngui_tabs() handles press/release and returns 1 on a change.",
 				   g->theme.text_dim);
+}
+
+static void draw_dropdown_demo(struct ngui *g, struct ngui_rect card)
+{
+	int x = card.x + CARD_PAD;
+	int y = card.y + 12;
+	int w = card.w - 2 * CARD_PAD;
+	struct ngui_rect box;
+	char b[96];
+	unsigned int n = 0;
+
+	ngui_text_ellipsis(g, rect_make(x, y, w, 16), x, y,
+			   "ngui_dropdown - click the button, then an item in the list.",
+			   g->theme.text_dim);
+	y += 24;
+
+	ngui_text(g, x, y + 6, "Filesystem", g->theme.text);
+	box = rect_make(x + 100, y, 220, NGUI_BUTTON_H);
+	if (rect_visible(g, box)) {
+		/* Mark the call: a section scrolled out of view closes its
+		 * popup. */
+		demo_dd_drawn = 1;
+		if (ngui_dropdown(g, ID_DROPDOWN_FS, &demo_dd, box,
+				  demo_dd_items, 4, &demo_dd_selected)) {
+			s_append(b, &n, "dropdown: selected ", sizeof(b));
+			s_append(b, &n, demo_dd_items[demo_dd_selected],
+				 sizeof(b));
+			event_set(b);
+		}
+	}
+	y += 38;
+
+	n = 0;
+	s_append(b, &n, "Selected: ", sizeof(b));
+	s_append(b, &n, demo_dd_items[demo_dd_selected], sizeof(b));
+	ngui_text(g, x, y, b, g->theme.accent);
+	y += 24;
+
+	ngui_text_ellipsis(g, rect_make(x, y, w, 16), x, y,
+			   "The list is painted over every other widget, so nothing can cover it.",
+			   g->theme.text_dim);
+	y += 20;
+	ngui_text_ellipsis(g, rect_make(x, y, w, 16), x, y,
+			   "It opens upward near the window bottom; an outside click closes it.",
+			   g->theme.text_dim);
+	y += 22;
+	ngui_text_ellipsis(g, rect_make(x, y, w, 16), x, y,
+			   "ngui_dropdown(ui, id, &state, rect, items, count, &selected)",
+			   g->theme.border);
 }
 
 static void draw_progress(struct ngui *g, struct ngui_rect card)
@@ -1693,6 +1760,7 @@ static void draw_body(struct ngui *g, struct ngui_rect body)
 	      ngui_rect_contains(&scroll_pane_rect, g->mouse_x, g->mouse_y)))
 		ngui_scroll_wheel(g, body, &page);
 	scroll_pane_valid = 0;
+	demo_dd_drawn = 0;
 
 	for (i = 0; i < SEC_COUNT; i++) {
 		int sy = body.y - page.offset + sec_y[i];
@@ -1722,6 +1790,9 @@ static void draw_body(struct ngui *g, struct ngui_rect body)
 		case SEC_TABS:
 			draw_tabs_demo(g, card);
 			break;
+		case SEC_DROPDOWN:
+			draw_dropdown_demo(g, card);
+			break;
 		case SEC_PROGRESS:
 			draw_progress(g, card);
 			break;
@@ -1745,6 +1816,10 @@ static void draw_body(struct ngui *g, struct ngui_rect body)
 		}
 	}
 	ngui_scroll_end(g, body, &page);
+	if (!demo_dd_drawn) {
+		demo_dd.open = 0;
+		demo_dd.press = 0;
+	}
 }
 
 static void draw_status(struct ngui *g, struct ngui_rect r)

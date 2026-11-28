@@ -11,7 +11,7 @@
 #include "ucmd_lib.h"
 
 #define DLG_PAD      18
-#define DLG_BTN_H    28
+#define DLG_BTN_H    NGUI_BUTTON_H
 #define DLG_BTN_W    84
 #define DLG_BTN_GAP  8
 #define DLG_MSG_W    420
