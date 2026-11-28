@@ -36,13 +36,25 @@ void usb_poll_relax(unsigned int t0);
 /* Claim the controllers for the calling process (nests).  Returns -1 when
  * another context owns them.  Every USB transaction that may sleep in a
  * wait loop must run inside a claim, so no other context can touch the
- * controller while the owner sleeps. */
+ * controller while the owner sleeps.  `scan` says a bus scan owns the
+ * controllers (port resets, freed slots): HID polling is blocked then.
+ * A mass-storage I/O claim passes 0; when its owner is a kernel-thread
+ * command (format, install) HID polling stays enabled, so input survives a
+ * long format. */
 int usb_bus_claim(void);
+int usb_bus_claim_kind(int scan);
+/* Claim, waiting up to `ms` milliseconds for a short foreign transfer to
+ * finish (a NIC frame).  A sleepable caller only; returns -1 when the bus
+ * stays owned (a scan) or the caller cannot sleep. */
+int usb_bus_claim_wait(unsigned int ms);
 void usb_bus_release(void);
-/* 1 while another context owns the controllers (a scan, or a claimed
- * mass-storage command, possibly sleeping).  The transfer wrappers then
- * refuse access; pollers such as usbhid skip their tick. */
-int usb_scan_foreign(void);
+/* 1 while another context is doing a bus scan, or owns a mass-storage
+ * command from a ring-3 process.  A kernel-thread storage command (format,
+ * install) runs on the BSP and may keep the HID interrupt endpoints polled,
+ * so a long format does not freeze mouse/keyboard input; a scan (which
+ * resets ports and frees slots) and a ring-3 command (which can run on an AP
+ * while the kworker polls on the BSP) still block it. */
+int usb_hid_foreign(void);
 
 /* Cheap periodic watcher: enumerates devices on root ports whose connect
    state changed since the last call (internally throttled).  Returns the
@@ -51,6 +63,8 @@ int usb_hotplug_poll(usb_probe_fn probe);
 
 /* Incremented by every scan; consumers re-init when it changes. */
 unsigned int usb_generation(void);
+/* Force every consumer to re-enumerate (a host controller reset). */
+void usb_generation_bump(void);
 
 /* Root-port query (used to watch the port the mouse hangs off). */
 int usb_port_connected(unsigned int ctrl, unsigned int port);
@@ -73,7 +87,7 @@ int usb_control_out_data(unsigned int ctrl, unsigned int addr,
 /* Bulk transfers: bulk_in is start-or-poll (see usb_hcd.h). */
 int usb_bulk_out(unsigned int ctrl, unsigned int addr, unsigned int ep,
 		 unsigned int mps, const unsigned char *buf,
-		 unsigned int len);
+		 unsigned int len, int zero_packet);
 int usb_bulk_in(unsigned int ctrl, unsigned int addr, unsigned int ep,
 		unsigned int mps, unsigned char *buf, unsigned int len);
 /* Cancel a bulk transfer and reset the endpoint's host-side state (toggle,

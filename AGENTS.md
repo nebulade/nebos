@@ -1091,7 +1091,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   interrupts on for the floppy's IRQ 6) because the FAT driver has static
   state; `vfs_scan_busy` and `format_busy` make it sleep first when a mount
   scan or a destructive format owns the disks.  A format releases the BKL for
-  its raw-sector loop, so the WM and terminals keep running; `sys_fs_begin()`
+  its raw-sector loop, the final cache flush and the remount, so the WM and
+  terminals keep running (a stalled USB read after the format must not freeze
+  every syscall); `sys_fs_begin()`
   applies the `format_busy` wait only to disk-backed mounts, so `/ramfs` and
   `/share` stay usable during a format.  Expect a brief stall (not ticks —
   the PIT keeps running) while a command reads or writes a disk.  A raw
@@ -1118,8 +1120,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   owning process, with interrupts on and preemption enabled, and only once
   a wait passes 2 ms; at boot in the idle context and in normal I/O they
   are no-ops.  A USB disk read by the rescan claims the USB bus
-  (`usb_bus_claim()` in `usbmsc_read/write/flush`), so its HCD waits yield
-  as well (see the USB bullet).  So `storage` no longer freezes the WM.  `disk_probe()` skips
+  (`usb_bus_claim_wait()` in `usbmsc_read/write/flush`), so its HCD waits yield
+  as well (see the USB bullet).  A mass-storage claim from a kernel-thread
+  command (format/install, which run on the BSP) lets HID interrupt polling
+  (mouse/keyboard) continue, so a long format or install cannot freeze the
+  pointer and keyboard.  A bus scan still blocks HID polling (it resets ports
+  and frees slots), and so does a ring-3 storage operation (it can run on an
+  AP while the kworker polls on the BSP and the EHCI driver has no lock).  So
+  `storage` no longer freezes the WM.  `disk_probe()` skips
   a floppy whose CMOS drive type (register `0x10`) is 0.  `mount_device()`
   recognises the NebOS MBR layout (`mbr_is_nebos_layout()`: active type-0x06
   P1 at LBA 63 of 1024 sectors and P2 at LBA 1088) and skips P1 without
@@ -1181,7 +1189,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   from the app (it stores the file).  Format and install run the kernel
   commands with `-y` (which skips their raw-keyboard y/n prompt; the app
   confirms in its own dialog) through `SYS_SPAWN_KCMD` on a private tty and
-  show the output; success is read from the `done` line.
+  show the output; success is read from the command's own `done` marker line
+  (`format` prints exactly `done`, `install` prints `install: done; ...`;
+  `install`'s trailing `/data` status line comes after it).  A warning that
+  happens to contain "failed" (a cache flush) is not a failure.
 - **`/share`**: `share.c/h` — writable, page-backed in-memory filesystem for
   network uploads (the netbooted board may have no writable disk).  Entries
   are full relative paths (like the pack ramfs) plus explicit directory
@@ -1736,7 +1747,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `lsusb.c` — the `lsusb` command (lists every controller and its tree).
   A scan (`usb_scan`/`usb_hotplug_poll`) and every `usbmsc` command claim
   the controllers for the calling process (`usb_bus_claim()`/
-  `usb_bus_release()`, nesting).  Every HCD delay, and the ASIX/RNDIS/
+  `usb_bus_release()`, nesting); the control/bulk wrappers also claim each
+  individual transfer, so a NIC frame cannot reconfigure the shared host
+  endpoint in the middle of a mass-storage command.  `usbmsc_read/write/flush`
+  use `usb_bus_claim_wait(500)` to let a short foreign transfer (a NIC frame)
+  finish; a scan that holds the bus longer makes the command fail with
+  `USB bus busy`.  Every HCD delay, and the ASIX/RNDIS/
   usbmsc probe delays, go through `usb_delay_ms()`, and every HCD
   completion/port-reset poll loop calls `usb_poll_relax(t0)` outside its
   spinlock.  When the claim belongs to a sleepable scan — `lsusb`, the
@@ -1749,12 +1765,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   tick, which made each slow transfer cost ~10 ms.  So `lsusb` no longer
   freezes the WM (in QEMU the longest BKL hold dropped from ~105 ms in
   xHCI `port_reset` to under the 50 ms sampling threshold; on hardware
-  the ASIX probe alone used to spin ~450 ms).  While another context owns
-  the bus, `usb_scan_foreign()` makes the `usb.c` wrappers refuse access
-  (control/bulk transfers fail, interrupt polls return 0,
-  `usb_port_connected` reports 1), `usb_hotplug_poll` skips its pass and
-  `usbhid_poll` skips its tick; USB NICs, the RTL8821AU and USB disks see
-  a transient error.
+  the ASIX probe alone used to spin ~450 ms).  `usb_hid_foreign()` decides
+  whether the kworker may poll the HID interrupt endpoints: a bus scan and a
+  ring-3 storage command block it (the latter can run on an AP while the
+  kworker polls on the BSP and the EHCI driver has no lock), while a
+  kernel-thread format/install command on the BSP allows it.  USB NICs, the
+  RTL8821AU and USB disks see a transient error when the bus is owned; a
+  dropped network frame is preferred to a corrupted shared endpoint.
   `usbmsc.c/h` — USB mass-storage class driver (BOT/SCSI) exposed as
   `usb0..`; its device probe is registered next to ASIX and `blk_scan()`
   registers the devices in the block registry.
@@ -3204,15 +3221,34 @@ briefly reporting disconnected.
   with nothing attached the controller stops fetching QHs and qTDs, which
   keeps package C-states reachable (the port watcher only reads PORTSC).
   Disabling clears ASE and acknowledges `STS_IAA`; leaving the IAA doorbell
-  status set stalls the next enable.  Bulk `in`/`out` use one qTD per call
-  (up to five 4 KB buffer pages), which is enough for the ASIX AX88772 RX/TX
-  path.  A bulk-IN qTD is armed with exactly the length of the call that
+  status set stalls the next enable.  Bulk `out` splits a transfer into
+  chained qTDs of at most 16 KiB (`EHCI_TX_CHUNK`) because one qTD can name
+  only five 4 KB buffers: a 62-sector (31 KiB) mass-storage data stage in one
+  qTD overran the list and halted the whole controller.  Bulk `in` uses one
+  qTD per call with the same five-page limit (the 2 KB bounce buffer fits).
+  A bulk-OUT transfer that ends on a max-packet boundary appends a
+  zero-length packet only when the caller asks (`zero_packet`): USB Ethernet
+  delimits messages by a short packet, while Bulk-Only Transport carries the
+  exact length in its CBW and a real device NAKs an unexpected ZLP forever
+  (the mass-storage data stage therefore passes 0).  A NAKing OUT qTD waits
+  `EHCI_TX_TIMEOUT_MS` (5 s) so a flash flush can finish; a qTD error or a
+  halted controller ends the wait at once.
+  A bulk-IN qTD is armed with exactly the length of the call that
   starts it and is not pre-armed for a later, possibly shorter chunk: a
   device that ends a transfer on a max-packet boundary without a zero-length
   packet (a USB stick's 512-byte READ(10) data stage) would otherwise leave a
-  larger qTD ACTIVE forever.  The HCD vtable's optional `bulk_reset` disarms
+  larger qTD ACTIVE forever.  The two bulk QHs are shared by every device, so
+  the data toggle travels with the address (`bin_toggle`/`bout_toggle`,
+  page-allocated, 128 bytes each): resetting it to DATA0 on a device switch
+  made real hardware discard the first CBW/data packet (QEMU ignores
+  toggles).  A halted controller (`USBSTS.HALT`, typically a host-system
+  error) is detected before transfers and in their wait loops: the driver
+  restarts it, drops the bulk/int state, bumps the USB generation so the HID
+  watcher re-enumerates, and fails the transfer at once instead of burning
+  the 2 s qTD deadline per retry.  The HCD vtable's optional `bulk_reset` disarms
   the endpoint's qTD,
-  clears its data toggle and drops the bulk state, so a timed-out bulk-IN
+  clears its data toggle and the per-address toggle entries and drops the
+  bulk state, so a timed-out bulk-IN
   transfer cannot leave the endpoint permanently armed; xHCI stops the
   endpoint before dropping its ring.  After an async-transfer gap of 100 ms
   (and before cancelling a stuck bulk transfer) the EHCI driver rings the
@@ -3334,12 +3370,33 @@ briefly reporting disconnected.
   subclass 6 / protocol 0x50 (SCSI transparent, bulk-only) interface, parses
   its bulk IN/OUT endpoints, sets the configuration and identifies the disk
   with SCSI INQUIRY + READ CAPACITY.  Commands use BOT CBW/CSW with LUN 0,
-  512-byte blocks and at most 62 sectors per data stage; READ(10), WRITE(10),
+  512-byte blocks and at most 32 sectors (16 KiB, one EHCI qTD) per data
+  stage; the 31 KiB stage made a cheap stick NAK the second qTD for seconds
+  while it flushed the first 16 KiB.  READ(10), WRITE(10),
   SYNCHRONIZE CACHE, a BOT reset and endpoint-halt clear are implemented.
   Short bulk-IN chunks are accumulated within a BOT data stage; a READ(10)
   that completed with a non-zero CSW status gets REQUEST SENSE (a transport
   timeout goes straight to the reset), then three retries and a 1-sector
-  fallback.  A timed-out bulk-IN transfer is cancelled through the HCD's
+  fallback.  WRITE(10) has the same recovery now (sense, BOT reset,
+  SET_CONFIGURATION once, three retries, a 1-sector fallback only after a
+  SCSI status error, never after a transport timeout) and uses a 10 s
+  CBW/CSW deadline (`MSC_WRITE_MS`) so a flash flush does not force a BOT
+  reset mid-write.  Because the HCD keeps
+  one bulk endpoint state per direction for every device, the driver resets
+  the target's endpoint toggles (BOT reset + CLEAR_FEATURE on both endpoints)
+  before the first command after switching devices; without it the first CBW
+  or data stage was discarded and the command timed out for 3 s, then failed
+  on the retry.  The first WRITE(10) after enumeration (or a full scan) also
+  starts with such a reset, because the boot probe is read-only and leaves the
+  write toggles at a parity the shared endpoint state need not carry.  BOT
+  data stages pass `zero_packet = 0` to `usb_bulk_out()`:
+  the CBW carries the exact length and real devices NAK an unexpected
+  zero-length packet forever, which used to fail the first 512-byte write
+  after a 2 s qTD deadline (QEMU accepts it, so only hardware showed it).
+  A failed command logs the operation, LBA/count, HCD, ctrl/
+  addr, BOT stage, CSW status/residue and sense key (transport failures say
+  `transport`), so `format`/`install` output names the real cause.
+  A timed-out bulk-IN transfer is cancelled through the HCD's
   `bulk_reset` and the BOT reset clears both host-side data toggles after
   the CLEAR_FEATURE requests, matching the device's DATA0 state (QEMU
   tolerates the mismatch, real EHCI hardware does not; without this a single
@@ -3738,8 +3795,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     HID report-descriptor mouse layout and the three-source boot log
     (Boot/Serial/Scan) it is ~0x8fda0, ~0.6 KB below the `0x90000` wall.
     Moving the 3 KB window table to the frame allocator (dialog windows)
-    left `_end` at 0x8fdc0: the space went into the alignment gap before the
-    4 KB-aligned `ohci_dma_page`, so ~3 KB of BSS can grow there first.
+    left `_end` at 0x8fdc0; the EHCI bulk qTD chain, per-address toggle
+    state and the USB mass-storage diagnostics bring it to 0x8fe60,
+    ~0.4 KB below the wall.
     The WM and `sys_wm.o` build with `-Os` because their extra settings code
     otherwise pushed the `.data` end across a page boundary and moved the
     4 KB-aligned BSS by a whole page; `bootcon.o` builds with `-Os` for the

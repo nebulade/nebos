@@ -322,7 +322,7 @@ static int net_tx(const unsigned char *buf, unsigned int len)
 			tx_buf[4 + i] = buf[i];
 	}
 	return usb_bulk_out(dev.ctrl, dev.addr, dev.ep_out,
-			    dev.ep_out_mps, tx_buf, len + 4) == 0 ? 0 : -1;
+			    dev.ep_out_mps, tx_buf, len + 4, 1) == 0 ? 0 : -1;
 }
 
 static void net_print_info(void)

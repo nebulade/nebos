@@ -1493,13 +1493,17 @@ static void xhci_bulk_reset(unsigned int ctrl, unsigned int addr,
 
 static int xhci_bulk_out(unsigned int ctrl, unsigned int addr, unsigned int ep,
 		    unsigned int mps, const unsigned char *buf,
-		    unsigned int len)
+		    unsigned int len, int zero_packet)
 {
 	struct xhci_slot *s;
 	struct xhci_bulk *b;
 	unsigned int ep_index, ep_id, ring, flags, t0, done, status;
 	int rc;
 
+	/* The xHC sends exactly the TRB's transfer length; there is no
+	 * separate zero-length packet.  (USB Ethernet and BOT both work with
+	 * the TRB length alone on this controller.) */
+	(void)zero_packet;
 	if (!xhci_use(ctrl))
 		return -1;
 	b = &bulk_out;

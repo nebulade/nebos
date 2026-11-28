@@ -846,7 +846,7 @@ static int net_tx(const unsigned char *buf, unsigned int len)
 		dev.tx_buf[44 + i] = buf[i];
 
 	if (usb_bulk_out(dev.ctrl, dev.addr, dev.ep_out, dev.ep_out_mps,
-			 dev.tx_buf, 44 + len) != 0) {
+			 dev.tx_buf, 44 + len, 1) != 0) {
 		dev.tx_errors++;
 		return -1;
 	}

@@ -290,7 +290,7 @@
 				<tbody>
 					<tr><td>UHCI</td><td>PCI I/O ports</td><td>1</td><td>Frame list at <code>0x3000</code>; control QH plus one QH per interrupt slot.</td></tr>
 					<tr><td>OHCI</td><td>PCI MMIO</td><td>up to 4</td><td>HCCA from the page allocator, static ED/TD sets in the uncacheable <code>ohci_dma_page</code>, TDs start at <code>CC = NotAccessed</code>. Before reset it requests SMM ownership (<code>HcCommandStatus.OCR</code>, clear <code>HcControl.IR</code>) and disables the AMD southbridge USB SMI on <code>1002:4385</code>.</td></tr>
-					<tr><td>EHCI</td><td>PCI MMIO</td><td>up to 4</td><td>Async QH/qTD schedule, page-allocated descriptors, polling only, no periodic list. The async-advance doorbell (<code>IAAD</code>) is rung after an idle gap and before cancelling a stuck transfer; the MCP79 can otherwise keep a halted QH's old qTD cached and never fetch a USB disk's first read after enumeration. A bulk-IN qTD is armed with exactly the starting call's length and is not pre-armed for a later chunk, so a device that ends a 512-byte sector transfer without a zero-length packet still completes.</td></tr>
+					<tr><td>EHCI</td><td>PCI MMIO</td><td>up to 4</td><td>Async QH/qTD schedule, page-allocated descriptors, polling only, no periodic list. The async-advance doorbell (<code>IAAD</code>) is rung after an idle gap and before cancelling a stuck transfer; the MCP79 can otherwise keep a halted QH's old qTD cached and never fetch a USB disk's first read after enumeration. Bulk OUT chains qTDs of at most 16&nbsp;KiB (<code>EHCI_TX_CHUNK</code>) because one qTD can name only five 4&nbsp;KiB buffers; mass storage now caps its data stage at 32 sectors (16&nbsp;KiB, one qTD) because a cheap stick NAKed the second qTD of a 31&nbsp;KiB burst while it flushed the first 16&nbsp;KiB. Bulk IN uses one qTD per call with the same five-page limit (its 2&nbsp;KiB bounce buffer fits) and is armed with exactly the starting call's length, not pre-armed for a later chunk, so a device that ends a 512-byte sector transfer without a zero-length packet still completes. A bulk-OUT transfer on a max-packet boundary appends a zero-length packet only when the caller passes <code>zero_packet</code>: Ethernet needs it, BOT does not (its CBW carries the length; a real device NAKs an unexpected ZLP). A NAKing OUT qTD waits <code>EHCI_TX_TIMEOUT_MS</code> (5&nbsp;s) for a flash flush; a qTD error or a halted controller ends the wait at once. The two bulk QHs are shared by every device, so the data toggle travels with the address (page-allocated 128-byte tables); a halted controller is detected and restarted, its state dropped and the USB generation bumped for re-enumeration.</td></tr>
 					<tr><td>xHCI</td><td>PCI MMIO</td><td>up to 2</td><td>USB2 and USB3 root ports, and USB2 hubs via the xHCI route string; the slot context also carries the parent hub's TT slot/port for a low/full-speed device behind a high-speed hub (the <code>tt_info</code> dword) and the device's own speed (the root port runs at the hub's upstream speed). A hub slot is moved to Configured with a slot-only Configure Endpoint after Address Device; <code>SET_CONFIGURATION</code> alone leaves the xHC slot Addressed and a downstream TT Address Device fails with Parameter Error. The Yoga's Lenovo hub is on the Alpine Ridge USB-C/Thunderbolt controller (PCI <code>3e:00.0</code>), which is the second instance. Direct SuperSpeed devices use a 512-byte EP0 and the port speed in the slot context (USB3 hub port-status decoding is not implemented). Each instance has its own page-allocated state; halts and waits for <code>HCH</code> around <code>HCRST</code>; EP0 max packet is the speed's fixed value (8/64/512), and a full-speed EP0 is corrected with Evaluate Context after the first descriptor read (the VIA VL805 on the 970A-DS3P babbled on a high-speed stick otherwise); a SuperSpeed port is not PED-disabled before its reset; failed control transfers are always logged with their completion code; EP0 stages are encoded as one TD per stage (EDK2 style) because chained control TDs stall on Braswell.</td></tr>
 				</tbody>
 			</table>
@@ -331,6 +331,13 @@
 			<code>usbhid</code> re-attaches).  A scan and every mass-storage
 			command claim the controllers for the calling process
 			(<code>usb_bus_claim()</code>/<code>usb_bus_release()</code>, nesting).
+			The claim records whether it is a bus scan or a storage command:
+			a scan resets ports and frees slots, so HID polling is blocked;
+			a kernel-thread storage command (format/install, on the BSP) keeps
+			the mouse and keyboard polled during a long write.  A ring-3
+			storage operation still blocks HID polling: it can run on an AP
+			while the kworker polls on the BSP, and the EHCI driver has no
+			lock.
 			Every HCD delay and the ASIX/RNDIS/usbmsc probe delays go through
 			<code>usb_delay_ms()</code>, and every HCD completion and port-reset
 			poll loop calls <code>usb_poll_relax(t0)</code> outside its spinlock.
@@ -341,14 +348,21 @@
 			devices and settle times no longer freeze the WM; everywhere else
 			they busy-wait as before.  The poll yields instead of sleeping
 			because a 1&nbsp;ms sleep on an idle CPU wakes on the 100&nbsp;Hz idle
-			tick.  While another context owns the bus, the
-			<span class="file">usb.c</span> wrappers refuse controller access
-			(<code>usb_scan_foreign()</code>: control and bulk transfers fail,
-			interrupt polls return no data, ports read as connected),
-			<code>usb_hotplug_poll</code> skips its pass and
-			<code>usbhid_poll</code> skips its tick.  A USB NIC, the RTL8821AU or
-			a USB disk therefore sees a transient error during a bus scan; the
-			scan re-enumerates those devices anyway.
+			tick.  The control/bulk wrappers claim each transfer, so a
+			NIC frame cannot reconfigure the shared host endpoint in the
+			middle of a mass-storage command; <code>usbmsc_read/write/flush</code>
+			wait up to 500&nbsp;ms (<code>usb_bus_claim_wait</code>) for a
+			short foreign transfer and report <code>USB bus busy</code> when a
+			scan keeps the bus longer.  <code>usb_hotplug_poll</code> skips its
+			pass while any claim is held.  The HID wrappers
+			(<code>usb_hid_foreign()</code>) refuse only while the owner is a
+			bus scan or a ring-3 storage command (which can run on an AP while
+			the kworker polls on the BSP); a kernel-thread
+			format/install on the BSP keeps interrupt polls returning
+			mouse/keyboard data.  A USB NIC, the RTL8821AU or
+			a USB disk therefore sees a transient error while the bus is
+			owned; a dropped network frame is preferred to a corrupted shared
+			endpoint, and the scan re-enumerates those devices anyway.
 		</p>
 
 		<h3>Mass storage</h3>
@@ -357,12 +371,37 @@
 			the ASIX Ethernet driver. It claims an interface with class 8,
 			subclass 6 and protocol 0x50, parses its bulk IN/OUT endpoints and
 			identifies the disk with SCSI INQUIRY + READ CAPACITY. Commands use
-			Bulk-Only Transport with LUN 0 and 512-byte blocks: READ(10),
+			Bulk-Only Transport with LUN 0 and 512-byte blocks, at most
+			32 sectors (16&nbsp;KiB, one EHCI qTD) per data stage: a
+			31&nbsp;KiB stage made a cheap stick NAK the second qTD for
+			seconds while it flushed the first 16&nbsp;KiB.  READ(10),
 			WRITE(10), SYNCHRONIZE CACHE and a BOT reset/endpoint-halt recovery.
 			Short bulk-IN chunks are accumulated within a BOT data stage; a
 			READ(10) that completed with a non-zero CSW status gets REQUEST
 			SENSE, retries and a 1-sector fallback, while a transport timeout
-			goes straight to the reset.  A timed-out bulk-IN transfer is
+			goes straight to the reset.  WRITE(10) uses the same recovery now
+			(sense, BOT reset, SET_CONFIGURATION once, three retries, and a
+			1-sector fallback only after a SCSI status error — never after a
+			transport timeout) and a 10&nbsp;s CBW/CSW deadline
+			(<code>MSC_WRITE_MS</code>) so a flash flush does not force a BOT
+			reset mid-write.  Because the HCD keeps one bulk endpoint state
+			per direction for every device, the driver resets the target's
+			endpoint toggles (BOT reset + CLEAR_FEATURE on both endpoints)
+			before the first command after switching to another mass-storage
+			device; without it the first CBW or data stage was discarded and
+			the command sat in two 3&nbsp;s CSW timeouts before failing.
+			The first WRITE(10) after enumeration (or a full scan) also
+			starts with such a reset, because the boot probe is read-only and
+			leaves the write toggles at a parity the shared endpoint state
+			need not carry.
+			A failed command logs its operation, LBA/count, HCD, ctrl/addr,
+			BOT stage, CSW status/residue and sense key (or
+			<code>transport</code>), which the <code>format</code>/<code>install</code>
+			output shows.  BOT data stages pass <code>zero_packet = 0</code>
+			to the bulk writer: the CBW carries the exact length and a real
+			device NAKs an unexpected zero-length packet forever (QEMU
+			accepts it, so this only failed on hardware, on the first
+			512-byte write).  A timed-out bulk-IN transfer is
 			cancelled through the HCD's <code>bulk_reset</code> (EHCI disarms
 			the qTD and clears the data toggle; xHCI stops the endpoint before
 			dropping its ring), and the BOT reset clears both host-side toggles

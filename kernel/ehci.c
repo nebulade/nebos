@@ -117,6 +117,19 @@
 #define EHCI_QH_STRIDE		128
 #define EHCI_QTD_STRIDE		64
 
+/* One qTD can describe five 4 KB buffers, so a larger bulk-OUT transfer
+ * must be split over several chained qTDs.  A 16 KiB chunk (a multiple of
+ * every bulk max-packet size) always fits the five buffer pointers, even
+ * when the buffer starts in the middle of a page.  Mass storage sends a
+ * 62-sector (31 KiB) data stage per WRITE(10); four qTDs cover the 0x7FFF
+ * byte bulk limit with room to spare. */
+#define EHCI_TX_QTD		4
+#define EHCI_TX_CHUNK		0x4000u
+/* A cheap flash stick can NAK a data stage for seconds while it flushes its
+ * internal buffer.  Waiting is better than a BOT reset mid-write; a qTD
+ * error or a halted controller still ends the wait immediately. */
+#define EHCI_TX_TIMEOUT_MS	5000u
+
 struct ehci_qh {
 	volatile unsigned int next;
 	volatile unsigned int info1;
@@ -190,7 +203,7 @@ struct ehci_ctrl {
 
 	struct ehci_qtd *ctl_qtd[3];
 	struct ehci_qtd *bin_qtd;
-	struct ehci_qtd *bout_qtd;
+	struct ehci_qtd *bout_qtd[EHCI_TX_QTD];
 	struct ehci_qtd *bout_zqtd;
 	struct ehci_qtd *int_qtd[USB_HCD_INT_SLOTS];
 
@@ -206,7 +219,16 @@ struct ehci_ctrl {
 	int recovering;
 	int sched_on;
 	int sched_refs;
+	int halt_logged;		/* a halted controller was already reported */
 	unsigned int last_async_ms;	/* last async transfer, for idle IAA */
+	/* The bulk QH is shared by every device, so the data toggle of the
+	 * device it last served must travel with the address; resetting it to
+	 * DATA0 on a switch makes real hardware discard the first packet.
+	 * Both 128-byte tables live in one page-allocated block (the kernel
+	 * BSS budget is below the 0x90000 wall). */
+	unsigned int toggle_page;
+	unsigned char *bin_toggle;
+	unsigned char *bout_toggle;
 	unsigned char addr_port[128];
 };
 
@@ -239,6 +261,13 @@ static void wr32(unsigned int addr, unsigned int val)
 static unsigned int op_reg(struct ehci_ctrl *c, unsigned int off)
 {
 	return c->base + c->cap_len + off;
+}
+
+/* A halted controller ignores every transfer; a bulk data buffer error (for
+ * example an over-long qTD buffer list) leaves it in exactly that state. */
+static int ehci_halted(struct ehci_ctrl *c)
+{
+	return (rd32(op_reg(c, EHCI_OP_USBSTS)) & STS_HALT) != 0;
 }
 
 /* The asynchronous schedule is only enabled while a transfer or an armed
@@ -383,10 +412,14 @@ static void qtd_fill(struct ehci_qtd *qtd, const void *buf, unsigned int len,
 		     ((pid & 3u) << 8) | QTD_CERR_3 | QTD_ACTIVE |
 		     (toggle ? QTD_TOGGLE : 0);
 
+	/* Keep the caller's buffer pointer even for a zero-length qTD: the
+	 * bulk-OUT zero-length packet points one past the data, and some
+	 * controllers fault on a null buffer (a control status stage passes
+	 * NULL and does not use it). */
+	qtd->buf[0] = addr;
 	if (!len)
 		return;
 
-	qtd->buf[0] = addr;
 	left = len;
 	chunk = 0x1000u - (addr & 0xFFFu);
 	if (chunk > left)
@@ -457,21 +490,69 @@ static void bulk_reset(struct ehci_bulk *b)
 
 static void bulk_configure(struct ehci_bulk *b, unsigned int addr,
 			   unsigned int ep, unsigned int mps,
-			   unsigned int buf_len)
+			   unsigned int buf_len, int dir_in)
 {
+	struct ehci_ctrl *c = b->owner;
+
 	if (b->addr == addr && b->ep == ep && b->mps == mps)
 		return;
 	bulk_stop(b);
+	/* A QH carries the endpoint data toggle, and this one is reused for
+	 * every device.  Save the outgoing device's toggle and restore the
+	 * incoming one, or the first packet after a switch is DATA0 while
+	 * the device still expects DATA1 (and silently discards it). */
+	if (b->addr < 128) {
+		if (dir_in)
+			c->bin_toggle[b->addr] = (unsigned char)b->toggle;
+		else
+			c->bout_toggle[b->addr] = (unsigned char)b->toggle;
+	}
 	b->addr = addr;
 	b->ep = ep;
 	b->mps = mps;
 	b->buf_len = buf_len;
 	b->armed_len = 0;
 	b->toggle = 0;                  /* first packet is DATA0 */
+	if (addr < 128)
+		b->toggle = dir_in ? c->bin_toggle[addr] :
+				     c->bout_toggle[addr];
 	qh_init(b->qh);                 /* keeps the link pointer out of it */
 	qh_configure(b->qh, addr, ep, mps, 0);
 	b->qh->token = 0;               /* DATA0, not halted */
 	b->armed = 0;
+}
+
+/* Restart a halted controller.  A Host System Error stops it completely:
+ * every later qTD stays ACTIVE until the 2 s deadline.  The device addresses
+ * are not guaranteed to survive a host controller reset, so bump the USB
+ * generation: the kworker's HID watcher then runs a full bus scan (and the
+ * mass-storage probes re-enumerate) once the caller releases the bus. */
+static int ehci_recover(struct ehci_ctrl *c)
+{
+	unsigned int i;
+
+	if (!ehci_halted(c))
+		return 0;
+	if (!c->halt_logged) {
+		c->halt_logged = 1;
+		serial_puts(SERIAL_COM1, "ehci: controller halted, restarting\n");
+	}
+	if (ehci_start(c) < 0)
+		return -1;
+	bulk_reset(&c->bin);
+	bulk_reset(&c->bout);
+	for (i = 0; i < 128; i++) {
+		c->bin_toggle[i] = 0;
+		c->bout_toggle[i] = 0;
+	}
+	for (i = 0; i < USB_HCD_INT_SLOTS; i++) {
+		c->ints[i].active = 0;
+		qh_disarm(c->ints[i].qh);
+	}
+	c->ctl_busy = 0;
+	c->last_async_ms = 0;
+	usb_generation_bump();
+	return 1;
 }
 
 /* Ask the controller to release the async-schedule state it has cached.
@@ -525,15 +606,18 @@ static void bulk_arm(struct ehci_bulk *b)
 
 static int ehci_bulk_out(unsigned int ctrl, unsigned int addr,
 			 unsigned int ep, unsigned int mps,
-			 const unsigned char *buf, unsigned int len)
+			 const unsigned char *buf, unsigned int len,
+			 int zero_packet)
 {
 	struct ehci_ctrl *c;
 	struct ehci_bulk *b;
-	struct ehci_qtd *qtd, *zqtd, *last;
-	unsigned int token, ztoken = 0;
-	int zlp;
+	struct ehci_qtd *q[EHCI_TX_QTD + 1];
+	unsigned int nqtd = 0, off = 0, left, t0, token, i;
+	unsigned int fail_token = 0;
+	int zlp, err = 0;
 
-	if (ctrl >= n_ctrls || !buf || !len || len > 0x7FFFu)
+	if (ctrl >= n_ctrls || !buf || !len ||
+	    len > EHCI_TX_QTD * EHCI_TX_CHUNK)
 		return -1;
 	c = &ctrls[ctrl];
 	b = &c->bout;
@@ -544,37 +628,98 @@ static int ehci_bulk_out(unsigned int ctrl, unsigned int addr,
 	if (mps > 1024)
 		mps = 1024;
 
-	bulk_configure(b, addr, ep, mps, 0);
-	bulk_stop(b);
-	qtd = b->qtd;
-	zqtd = b->zqtd;
-	qtd_fill(qtd, buf, len, QTD_PID_OUT, 0);
-
-	/* A bulk transfer that ends on a max-packet boundary needs a
-	   zero-length packet to mark the end (USB 2.0 5.8.3). */
-	zlp = (len % mps) == 0;
-	if (zlp) {
-		qtd_fill(zqtd, 0, 0, QTD_PID_OUT, 0);
-		qtd->next = (unsigned int)zqtd;
-		last = zqtd;
-	} else {
-		last = qtd;
-	}
-	bulk_arm(b);
-
-	if (qtd_wait(last, qtd, 2000) < 0) {
-		bulk_reset(b);
+	if (ehci_halted(c)) {
+		ehci_recover(c);
 		return -1;
 	}
 
-	token = qtd->token;
-	if (zlp)
-		ztoken = last->token;
+	bulk_configure(b, addr, ep, mps, 0, 0);
 	bulk_stop(b);
-	if ((token & QTD_ACTIVE) || qtd_error(token) ||
-	    (zlp && ((ztoken & QTD_ACTIVE) || qtd_error(ztoken)))) {
-		/* Clear the data toggle too: a failed transfer may have
-		 * advanced it or left the endpoint out of sync. */
+	for (i = 0; i < EHCI_TX_QTD; i++)
+		c->bout_qtd[i]->token = 0;
+	b->qtd = c->bout_qtd[0];
+
+	/* Split the transfer into qTDs of at most 16 KiB.  A qTD can only
+	 * name five 4 KB buffers; sending the 62-sector mass-storage data
+	 * stage in one qTD overran that list and halted the controller.
+	 * Every chunk but the last is a multiple of the max packet size, so
+	 * a packet never spans qTDs and the device cannot mistake a chunk
+	 * boundary for the end of the data stage. */
+	left = len;
+	while (left) {
+		unsigned int n = left > EHCI_TX_CHUNK ? EHCI_TX_CHUNK : left;
+
+		q[nqtd] = c->bout_qtd[nqtd];
+		qtd_fill(q[nqtd], buf + off, n, QTD_PID_OUT, 0);
+		if (nqtd)
+			q[nqtd - 1]->next = (unsigned int)q[nqtd];
+		off += n;
+		left -= n;
+		nqtd++;
+	}
+
+	/* A bulk transfer that ends on a max-packet boundary needs a
+	   zero-length packet when its protocol delimits the message by a short
+	   packet (USB Ethernet).  Bulk-Only Transport instead puts the exact
+	   length in the CBW; an unexpected ZLP is NAKed forever by real
+	   devices, so usbmsc passes zero_packet = 0. */
+	zlp = zero_packet && (len % mps) == 0;
+	if (zlp) {
+		/* A qTD has to name a buffer even when it sends no bytes;
+		 * point it one past the data. */
+		qtd_fill(b->zqtd, buf + len, 0, QTD_PID_OUT, 0);
+		q[nqtd - 1]->next = (unsigned int)b->zqtd;
+		q[nqtd++] = b->zqtd;
+	}
+	bulk_arm(b);
+
+	/* Wait for the whole chain.  A qTD that halts (a STALL or a host
+	 * error) must stop the wait at once; waiting only on the last qTD
+	 * would spend the full 2 s deadline on a dead transfer. */
+	t0 = get_ticks_ms();
+	for (;;) {
+		unsigned int busy = 0;
+
+		for (i = 0; i < nqtd; i++) {
+			token = q[i]->token;
+			if (token & QTD_ACTIVE)
+				busy = 1;
+			else if (qtd_error(token)) {
+				err = 1;
+				if (!fail_token)
+					fail_token = token;
+			}
+		}
+		if (!busy || err)
+			break;
+		if (get_ticks_ms() - t0 >= EHCI_TX_TIMEOUT_MS)
+			break;
+		if (ehci_halted(c)) {
+			err = 1;
+			break;
+		}
+		usb_poll_relax(t0);
+		__asm__ volatile ("pause");
+	}
+
+	if (!err && (q[nqtd - 1]->token & QTD_ACTIVE)) {
+		err = 1;
+		fail_token = q[nqtd - 1]->token;
+	}
+	bulk_stop(b);
+
+	if (err) {
+		serial_puts(SERIAL_COM1, "ehci: bulk out failed len ");
+		serial_putdec(SERIAL_COM1, len);
+		serial_puts(SERIAL_COM1, " token ");
+		serial_puthex(SERIAL_COM1, fail_token);
+		serial_puts(SERIAL_COM1, " sts ");
+		serial_puthex(SERIAL_COM1, rd32(op_reg(c, EHCI_OP_USBSTS)));
+		serial_putc(SERIAL_COM1, '\n');
+		/* A failed transfer may have advanced the data toggle or
+		 * left the endpoint out of sync. */
+		if (ehci_halted(c))
+			ehci_recover(c);
 		bulk_reset(b);
 		return -1;
 	}
@@ -586,6 +731,7 @@ static int ehci_bulk_out(unsigned int ctrl, unsigned int addr,
 			packets++;
 		b->toggle ^= packets & 1u;
 	}
+	c->halt_logged = 0;
 	return 0;
 }
 
@@ -612,7 +758,12 @@ static int ehci_bulk_in(unsigned int ctrl, unsigned int addr,
 	if (mps > 1024)
 		mps = 1024;
 
-	bulk_configure(b, addr, ep, mps, EHCI_RX_MAX);
+	if (ehci_halted(c)) {
+		ehci_recover(c);
+		return -1;
+	}
+
+	bulk_configure(b, addr, ep, mps, EHCI_RX_MAX, 1);
 
 	if (!b->armed) {
 		/* Arm exactly the length this call is waiting for.  A device
@@ -638,6 +789,8 @@ static int ehci_bulk_in(unsigned int ctrl, unsigned int addr,
 		/* A qTD error also leaves the endpoint's data toggle
 		 * unreliable; drop the state so the next transfer starts at
 		 * DATA0 with a fresh QH/qTD. */
+		if (ehci_halted(c))
+			ehci_recover(c);
 		bulk_reset(b);
 		return -1;
 	}
@@ -673,6 +826,13 @@ static void ehci_bulk_reset(unsigned int ctrl, unsigned int addr,
 		return;
 	c = &ctrls[ctrl];
 	b = dir_in ? &c->bin : &c->bout;
+	/* The caller has reset this device's endpoint toggle (CLEAR_FEATURE
+	 * or SET_CONFIGURATION), even when the shared QH currently serves a
+	 * different address. */
+	if (addr < 128) {
+		c->bin_toggle[addr] = 0;
+		c->bout_toggle[addr] = 0;
+	}
 	if (b->addr == addr && b->ep == ep) {
 		unsigned int token = b->qtd->token;
 
@@ -713,6 +873,8 @@ static void ehci_bulk_reset(unsigned int ctrl, unsigned int addr,
 		if (c->sched_on && (token & QTD_ACTIVE))
 			ehci_iaa_wait(c);
 		bulk_reset(b);
+		if (ehci_halted(c))
+			ehci_recover(c);
 	}
 }
 
@@ -798,6 +960,10 @@ static int ehci_int_in_poll(unsigned int slot, unsigned char *buf,
 	in = slot_int[slot];
 	if (!in || !in->active)
 		return 0;
+	if (ehci_halted(in->owner)) {
+		ehci_recover(in->owner);
+		return 0;
+	}
 
 	token = in->qtd->token;
 	if (token & QTD_ACTIVE)
@@ -842,6 +1008,10 @@ static int ehci_control(struct ehci_ctrl *c, unsigned int addr,
 		return -1;
 	if (len && !data)
 		return -1;
+	if (ehci_halted(c)) {
+		ehci_recover(c);
+		return -1;
+	}
 
 	qh = c->ctl_qh;
 	q0 = c->ctl_qtd[0];
@@ -889,6 +1059,8 @@ static int ehci_control(struct ehci_ctrl *c, unsigned int addr,
 		delay_ms(1);
 		c->ctl_busy = 0;
 		ehci_sched_put(c);
+		if (ehci_halted(c))
+			ehci_recover(c);
 		return -1;
 	}
 	qh_disarm(qh);
@@ -897,6 +1069,8 @@ static int ehci_control(struct ehci_ctrl *c, unsigned int addr,
 	    (len && qtd_error(q1->token))) {
 		c->ctl_busy = 0;
 		ehci_sched_put(c);
+		if (ehci_halted(c))
+			ehci_recover(c);
 		return -1;
 	}
 
@@ -1193,8 +1367,13 @@ static int ehci_sched_init(struct ehci_ctrl *c)
 	c->ctl_qtd[1] = (struct ehci_qtd *)(qtd_base + 1 * EHCI_QTD_STRIDE);
 	c->ctl_qtd[2] = (struct ehci_qtd *)(qtd_base + 2 * EHCI_QTD_STRIDE);
 	c->bin_qtd = (struct ehci_qtd *)(qtd_base + 3 * EHCI_QTD_STRIDE);
-	c->bout_qtd = (struct ehci_qtd *)(qtd_base + 4 * EHCI_QTD_STRIDE);
+	/* qTD slots 4..10 are the bulk OUT head plus the six interrupt
+	 * endpoints; the rest of the 16 KiB chain lives after the ZLP. */
+	c->bout_qtd[0] = (struct ehci_qtd *)(qtd_base + 4 * EHCI_QTD_STRIDE);
 	c->bout_zqtd = (struct ehci_qtd *)(qtd_base + 11 * EHCI_QTD_STRIDE);
+	for (i = 1; i < EHCI_TX_QTD; i++)
+		c->bout_qtd[i] = (struct ehci_qtd *)(qtd_base +
+					(11 + i) * EHCI_QTD_STRIDE);
 	for (i = 0; i < USB_HCD_INT_SLOTS; i++)
 		c->int_qtd[i] = (struct ehci_qtd *)(qtd_base +
 					(5 + i) * EHCI_QTD_STRIDE);
@@ -1232,7 +1411,7 @@ static int ehci_sched_init(struct ehci_ctrl *c)
 	c->bin.zqtd = 0;
 	c->bin.addr = 0xFFFFFFFFu;
 	c->bout.qh = c->bout_qh;
-	c->bout.qtd = c->bout_qtd;
+	c->bout.qtd = c->bout_qtd[0];
 	c->bout.zqtd = c->bout_zqtd;
 	c->bout.addr = 0xFFFFFFFFu;
 	for (i = 0; i < USB_HCD_INT_SLOTS; i++) {
@@ -1395,13 +1574,18 @@ static int ehci_setup_one(unsigned int bus, unsigned int dev,
 	c->frame_list = mm_alloc_page();
 	c->desc_page = mm_alloc_page();
 	c->data_page = mm_alloc_page();
-	if (!c->frame_list || !c->desc_page || !c->data_page) {
+	c->toggle_page = mm_alloc_page();
+	if (!c->frame_list || !c->desc_page || !c->data_page ||
+	    !c->toggle_page) {
 		dbg("ehci: out of pages\n");
 		goto fail;
 	}
 	zero_region(c->frame_list, 4096);
 	zero_region(c->desc_page, 4096);
 	zero_region(c->data_page, 4096);
+	zero_region(c->toggle_page, 4096);
+	c->bin_toggle = (unsigned char *)c->toggle_page;
+	c->bout_toggle = c->bin_toggle + 128;
 
 	ehci_sched_init(c);
 	if (ehci_start(c) < 0)
@@ -1430,6 +1614,8 @@ fail:
 		mm_free_page(c->desc_page);
 	if (c->data_page)
 		mm_free_page(c->data_page);
+	if (c->toggle_page)
+		mm_free_page(c->toggle_page);
 	zero_ctrl(c);
 	return -1;
 }

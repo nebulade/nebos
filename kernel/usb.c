@@ -120,6 +120,8 @@ static int scan_busy;                   /* a usb_scan/hotplug pass runs */
  * in a wait loop, the transfer wrappers refuse every other context. */
 static unsigned int bus_depth;
 static unsigned int bus_owner_pid;
+static unsigned int bus_scan;           /* the current claim is a bus scan */
+static unsigned int bus_owner_kthread;  /* the owner is a BSP kernel thread */
 
 static unsigned int cur_pid(void)
 {
@@ -128,26 +130,70 @@ static unsigned int cur_pid(void)
 	return p ? p->pid : 0;
 }
 
-int usb_bus_claim(void)
+int usb_bus_claim_kind(int scan)
 {
 	unsigned int pid = cur_pid();
 
 	if (bus_depth && pid != bus_owner_pid)
 		return -1;
-	if (!bus_depth++)
+	if (!bus_depth) {
+		struct process *p = current_proc();
+
 		bus_owner_pid = pid;
+		bus_scan = scan ? 1u : 0u;
+		bus_owner_kthread = (p && p->kernel_thread) ? 1u : 0u;
+	}
+	bus_depth++;
 	return 0;
+}
+
+int usb_bus_claim(void)
+{
+	return usb_bus_claim_kind(0);
+}
+
+/* Storage commands must not fail just because a NIC frame or another
+ * short USB transfer owned the bus at that instant.  Wait a few ms for it
+ * (when the caller may sleep) before giving up; a scan's claim can last
+ * longer and is not worth waiting for. */
+int usb_bus_claim_wait(unsigned int ms)
+{
+	unsigned int t0;
+
+	if (usb_bus_claim() == 0)
+		return 0;
+	if (this_cpu()->preempt_count)
+		return -1;
+	t0 = get_ticks_ms();
+	while (get_ticks_ms() - t0 < ms) {
+		process_sleep_ms(1);
+		if (usb_bus_claim() == 0)
+			return 0;
+	}
+	return -1;
 }
 
 void usb_bus_release(void)
 {
-	if (bus_depth && !--bus_depth)
+	if (bus_depth && !--bus_depth) {
 		bus_owner_pid = 0;
+		bus_scan = 0;
+		bus_owner_kthread = 0;
+	}
 }
 
-int usb_scan_foreign(void)
+/* A scan resets ports and frees slots: the HID handles are invalid until it
+ * finishes.  A mass-storage command issued by a kernel thread (format,
+ * install, the bootscan pass) runs on the BSP, so the kworker's HID poll can
+ * only interleave at a tick, never execute the HCD concurrently; those keep
+ * the mouse/keyboard alive through a long format.  A ring-3 file operation
+ * can run on an AP while the kworker polls on the BSP and the EHCI driver
+ * has no lock, so it still blocks HID polling. */
+int usb_hid_foreign(void)
 {
-	return bus_depth && cur_pid() != bus_owner_pid;
+	if (!bus_depth || cur_pid() == bus_owner_pid)
+		return 0;
+	return bus_scan || !bus_owner_kthread;
 }
 
 /* 1 when the caller may sleep inside a USB wait: it owns the bus for a scan
@@ -276,8 +322,9 @@ int usb_control_in(unsigned int ctrl, unsigned int addr, unsigned int mps,
 {
 	const struct usb_hcd_ops *ops;
 	unsigned char setup[8];
+	int r;
 
-	if (ctrl >= n_usb_ctrls || usb_scan_foreign())
+	if (ctrl >= n_usb_ctrls || usb_bus_claim() != 0)
 		return -1;
 	ops = usb_ctrls[ctrl].ops;
 	setup[0] = rt;
@@ -288,8 +335,10 @@ int usb_control_in(unsigned int ctrl, unsigned int addr, unsigned int mps,
 	setup[5] = (unsigned char)((index >> 8) & 0xFF);
 	setup[6] = (unsigned char)(len & 0xFF);
 	setup[7] = (unsigned char)((len >> 8) & 0xFF);
-	return ops->control_transfer(usb_ctrls[ctrl].local, addr, mps,
-				     low_speed, setup, buf, len, 1);
+	r = ops->control_transfer(usb_ctrls[ctrl].local, addr, mps,
+				  low_speed, setup, buf, len, 1);
+	usb_bus_release();
+	return r;
 }
 
 int usb_control_out(unsigned int ctrl, unsigned int addr, unsigned int mps,
@@ -298,8 +347,9 @@ int usb_control_out(unsigned int ctrl, unsigned int addr, unsigned int mps,
 {
 	const struct usb_hcd_ops *ops;
 	unsigned char setup[8];
+	int r;
 
-	if (ctrl >= n_usb_ctrls || usb_scan_foreign())
+	if (ctrl >= n_usb_ctrls || usb_bus_claim() != 0)
 		return -1;
 	ops = usb_ctrls[ctrl].ops;
 	setup[0] = rt;
@@ -310,8 +360,10 @@ int usb_control_out(unsigned int ctrl, unsigned int addr, unsigned int mps,
 	setup[5] = (unsigned char)((index >> 8) & 0xFF);
 	setup[6] = 0;
 	setup[7] = 0;
-	return ops->control_transfer(usb_ctrls[ctrl].local, addr, mps,
-				     low_speed, setup, 0, 0, 0);
+	r = ops->control_transfer(usb_ctrls[ctrl].local, addr, mps,
+				  low_speed, setup, 0, 0, 0);
+	usb_bus_release();
+	return r;
 }
 
 int usb_control_out_data(unsigned int ctrl, unsigned int addr,
@@ -322,8 +374,9 @@ int usb_control_out_data(unsigned int ctrl, unsigned int addr,
 {
 	const struct usb_hcd_ops *ops;
 	unsigned char setup[8];
+	int r;
 
-	if (ctrl >= n_usb_ctrls || usb_scan_foreign())
+	if (ctrl >= n_usb_ctrls || usb_bus_claim() != 0)
 		return -1;
 	ops = usb_ctrls[ctrl].ops;
 	setup[0] = rt;
@@ -334,9 +387,11 @@ int usb_control_out_data(unsigned int ctrl, unsigned int addr,
 	setup[5] = (unsigned char)((index >> 8) & 0xFF);
 	setup[6] = (unsigned char)(len & 0xFF);
 	setup[7] = (unsigned char)((len >> 8) & 0xFF);
-	return ops->control_transfer(usb_ctrls[ctrl].local, addr, mps,
-				     low_speed, setup, (unsigned char *)buf,
-				     len, 0);
+	r = ops->control_transfer(usb_ctrls[ctrl].local, addr, mps,
+				  low_speed, setup, (unsigned char *)buf,
+				  len, 0);
+	usb_bus_release();
+	return r;
 }
 
 /* Always-on failure trail (COM1/netmon): a device that never enumerates
@@ -827,11 +882,19 @@ unsigned int usb_generation(void)
 	return generation;
 }
 
+/* A host controller reset invalidates every device address and endpoint
+ * handle.  Drivers call this so the HID watcher re-enumerates the bus and
+ * the mass-storage probes start from a clean generation. */
+void usb_generation_bump(void)
+{
+	generation++;
+}
+
 int usb_port_connected(unsigned int ctrl, unsigned int port)
 {
 	if (ctrl >= n_usb_ctrls)
 		return 0;
-	if (usb_scan_foreign())
+	if (usb_hid_foreign())
 		return 1;       /* do not detach anything mid-scan */
 	return usb_ctrls[ctrl].ops->port_connected(usb_ctrls[ctrl].local,
 						   port);
@@ -845,7 +908,7 @@ int usb_int_in_start(unsigned int ctrl, unsigned int slot, unsigned int addr,
 	int r;
 
 	if (ctrl >= n_usb_ctrls || slot >= USB_HCD_INT_SLOTS ||
-	    usb_scan_foreign())
+	    usb_hid_foreign())
 		return -1;
 	ops = usb_ctrls[ctrl].ops;
 	if (slot_ops[slot]) {           /* stale owner from another HCD */
@@ -860,14 +923,14 @@ int usb_int_in_start(unsigned int ctrl, unsigned int slot, unsigned int addr,
 
 int usb_int_in_poll(unsigned int slot, unsigned char *buf, unsigned int len)
 {
-	if (slot >= USB_HCD_INT_SLOTS || !slot_ops[slot] || usb_scan_foreign())
+	if (slot >= USB_HCD_INT_SLOTS || !slot_ops[slot] || usb_hid_foreign())
 		return 0;
 	return slot_ops[slot]->int_in_poll(slot, buf, len);
 }
 
 void usb_int_in_stop(unsigned int slot)
 {
-	if (slot >= USB_HCD_INT_SLOTS || !slot_ops[slot] || usb_scan_foreign())
+	if (slot >= USB_HCD_INT_SLOTS || !slot_ops[slot] || usb_hid_foreign())
 		return;
 	slot_ops[slot]->int_in_stop(slot);
 	slot_ops[slot] = 0;
@@ -888,33 +951,42 @@ void usb_register_device_probe(usb_device_probe_fn fn)
 
 int usb_bulk_out(unsigned int ctrl, unsigned int addr, unsigned int ep,
 		 unsigned int mps, const unsigned char *buf,
-		 unsigned int len)
+		 unsigned int len, int zero_packet)
 {
+	int r;
+
 	if (ctrl >= n_usb_ctrls || !usb_ctrls[ctrl].ops->bulk_out ||
-	    usb_scan_foreign())
+	    usb_bus_claim() != 0)
 		return -1;
-	return usb_ctrls[ctrl].ops->bulk_out(usb_ctrls[ctrl].local, addr, ep,
-					     mps, buf, len);
+	r = usb_ctrls[ctrl].ops->bulk_out(usb_ctrls[ctrl].local, addr, ep,
+					  mps, buf, len, zero_packet);
+	usb_bus_release();
+	return r;
 }
 
 int usb_bulk_in(unsigned int ctrl, unsigned int addr, unsigned int ep,
 		unsigned int mps, unsigned char *buf, unsigned int len)
 {
+	int r;
+
 	if (ctrl >= n_usb_ctrls || !usb_ctrls[ctrl].ops->bulk_in ||
-	    usb_scan_foreign())
+	    usb_bus_claim() != 0)
 		return -1;
-	return usb_ctrls[ctrl].ops->bulk_in(usb_ctrls[ctrl].local, addr, ep,
-					    mps, buf, len);
+	r = usb_ctrls[ctrl].ops->bulk_in(usb_ctrls[ctrl].local, addr, ep,
+					 mps, buf, len);
+	usb_bus_release();
+	return r;
 }
 
 void usb_bulk_reset(unsigned int ctrl, unsigned int addr, unsigned int ep,
 		    int dir_in)
 {
 	if (ctrl >= n_usb_ctrls || !usb_ctrls[ctrl].ops->bulk_reset ||
-	    usb_scan_foreign())
+	    usb_bus_claim() != 0)
 		return;
 	usb_ctrls[ctrl].ops->bulk_reset(usb_ctrls[ctrl].local, addr, ep,
 					dir_in);
+	usb_bus_release();
 }
 
 int usb_bulk_supported(unsigned int ctrl)
@@ -930,12 +1002,12 @@ int usb_scan(usb_probe_fn probe)
 	unsigned int c, p;
 	unsigned int seen[USB_MAX_CTRL];
 
-	if (scan_busy || usb_bus_claim() != 0)
+	if (scan_busy || usb_bus_claim_kind(1) != 0)
 		return -2;
 	/* The bus is claimed before the first controller bring-up: the boot
 	 * scan runs while the WM and the first terminal are already up, and
-	 * their USB calls must see the scan (usb_scan_foreign) rather than
-	 * half-initialized controllers. */
+	 * their USB calls must fail rather than touch half-initialized
+	 * controllers. */
 	scan_busy = 1;
 	if (usb_hcd_init() != 0) {
 		scan_busy = 0;
@@ -1043,7 +1115,8 @@ int usb_hotplug_poll(usb_probe_fn probe)
 		return 0;
 	last = now;
 
-	usb_bus_claim();
+	if (usb_bus_claim_kind(1) != 0)
+		return 0;
 	scan_busy = 1;
 	current_probe = probe;
 	for (c = 0; c < n_usb_ctrls; c++) {

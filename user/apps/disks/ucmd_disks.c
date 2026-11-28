@@ -522,6 +522,32 @@ static void job_append(const char *s, int n)
 	job_log[job_len] = '\0';
 }
 
+/* The command prints a success marker on its own line: `format` prints
+ * exactly "done", `install` prints "install: done; ..." (and
+ * "install: self done" to serial).  A warning in the middle ("cache flush
+ * failed; remount may be stale") must not turn a finished job into a
+ * failure, and install's trailing "/data" status line comes after its done
+ * marker. */
+static int job_verdict_ok(const char *log)
+{
+	const char *p = log;
+
+	while (*p) {
+		const char *e = strchr(p, '\n');
+		unsigned int n = e ? (unsigned int)(e - p) :
+				     (unsigned int)strlen(p);
+
+		if (n == 4 && !strncmp(p, "done", 4))
+			return 1;
+		if (n >= 13 && !strncmp(p, "install: done", 13))
+			return 1;
+		if (n >= 18 && !strncmp(p, "install: self done", 18))
+			return 1;
+		p = e ? e + 1 : e;
+	}
+	return 0;
+}
+
 static void job_poll(void)
 {
 	char buf[256];
@@ -540,8 +566,7 @@ static void job_poll(void)
 			job_append(buf, n);
 		job_done = 1;
 		job_pid = -1;
-		job_ok = strstr(job_log, "done") && !strstr(job_log, "failed") &&
-			 !strstr(job_log, "aborted");
+		job_ok = job_verdict_ok(job_log);
 		load_all();
 		any = 1;
 	}

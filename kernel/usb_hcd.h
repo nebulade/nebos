@@ -90,10 +90,15 @@ struct usb_hcd_ops {
 	 * size without a zero-length packet still completes; the next call
 	 * after a completion arms a new transfer with its own length.  The
 	 * delivered chunk is copied into the caller's buffer before the
-	 * return.  May be NULL. */
+	 * return.  `zero_packet` asks bulk OUT to append a zero-length
+	 * packet when len is a multiple of the max packet size (protocols
+	 * that delimit by a short packet, such as USB Ethernet); a BOT data
+	 * stage passes 0 because its CBW already carries the length and the
+	 * device NAKs an unexpected ZLP.  May be NULL. */
 	int (*bulk_out)(unsigned int ctrl, unsigned int addr,
 			unsigned int ep, unsigned int mps,
-			const unsigned char *buf, unsigned int len);
+			const unsigned char *buf, unsigned int len,
+			int zero_packet);
 	int (*bulk_in)(unsigned int ctrl, unsigned int addr,
 		       unsigned int ep, unsigned int mps,
 		       unsigned char *buf, unsigned int len);

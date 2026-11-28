@@ -251,13 +251,16 @@ confirmed:
 	 * controller).  Release the BKL for its duration: a kernel command
 	 * otherwise holds it for its whole lifetime, and a long format starves
 	 * every ring-3 process (the WM stops compositing, the terminal stops
-	 * draining) even though it prints progress.  Reacquire it before the
-	 * remount below. */
+	 * draining) even though it prints progress.  The flush and the remount
+	 * stay outside it too: they read the fresh filesystem from a USB disk
+	 * and a stalled transfer must not freeze every syscall. */
 	bkl_unlock();
 	r = fat_format_limited(d, limit);
-	bkl_lock();
 	if (r != 0) {
 		format_busy = 0;
+		/* kcmd_entry()'s kfree() and the exit path expect the kernel
+		 * thread to own the BKL again. */
+		bkl_lock();
 		io_putstr("format: failed\n");
 		return;
 	}
@@ -265,19 +268,20 @@ confirmed:
 	 * back (some IDE/SATA bridges acknowledge PIO writes before the data
 	 * reaches the medium). */
 	{
-		int fr;
+		int fr = blk_flush(d);
 
-		bkl_pause();
-		fr = blk_flush(d);
-		bkl_resume();
 		if (fr != 0)
 			io_putstr("format: cache flush failed; remount may be stale\n");
 	}
 
 	/* Remount only the formatted device; a full vfs_mount_all() would probe
-	 * every disk again and was a second large stall. */
+	 * every disk again and was a second large stall.  format_busy keeps
+	 * other filesystem users out (they sleep in fs_format_wait()). */
 	vfs_remount_device(d);
 	format_busy = 0;
 
+	/* Back to the kernel-thread convention before returning to
+	 * kcmd_entry() (kfree) and process_exit(). */
+	bkl_lock();
 	io_putstr("done\n");
 }

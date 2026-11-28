@@ -528,9 +528,10 @@ int usbhid_poll(unsigned int *buttons, int *dx, int *dy, int *scroll)
 		*scroll = 0;
 	if (!hcd_ok)
 		return 0;
-	/* Another context's scan is sleeping between port resets: the
-	 * controllers are its until it finishes. */
-	if (usb_scan_foreign())
+	/* A scan resets ports and frees slots: the handles are its until it
+	 * finishes.  A mass-storage command only owns the bulk pipes, so the
+	 * mouse/keyboard keep being polled during a long format. */
+	if (usb_hid_foreign())
 		return 0;
 
 	/* A full bus re-scan (`lsusb`) invalidates every handle. */

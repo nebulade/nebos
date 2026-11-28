@@ -1355,7 +1355,7 @@ static int tx_frame(const unsigned char *frame, unsigned int len, int mgmt,
 	put32(b + 28, w | (sum & 0xffff));
 
 	if (usb_bulk_out(R.ctrl, R.addr, R.ep_tx, R.ep_out_mps, b,
-			 TXDESC_SZ + pad + len) != 0) {
+			 TXDESC_SZ + pad + len, 1) != 0) {
 		R.tx_errs++;
 		io_fail();
 		return -1;

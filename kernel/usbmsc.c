@@ -18,9 +18,13 @@
 #include "usb.h"
 
 #define USB_MSC_MAX		4
-/* Keep one SCSI data stage below EHCI's 0x7FFF-byte bulk-OUT limit:
- * 62 sectors = 31,744 bytes. */
-#define MSC_CHUNK_SECTORS	62u
+/* Keep one WRITE(10) data stage inside a single EHCI qTD (16 KiB, the five
+ * 4 KB buffer pages) and inside what a cheap flash stick accepts in one
+ * burst: a 62-sector (31 KiB) stage made the device NAK the second qTD for
+ * seconds while it flushed the first 16 KiB.  Smaller WRITE(10)s cost one
+ * CBW/CSW per chunk but complete on hardware that chokes on the 31 KiB
+ * stage. */
+#define MSC_CHUNK_SECTORS	32u
 #define MSC_BULK_CHUNK		2048u	/* EHCI's fixed bulk-IN buffer */
 #define MSC_TIMEOUT_MS		3000u
 /* The first media access after enumeration can take seconds while the card
@@ -30,8 +34,15 @@
 /* Best-effort boot probe: one bounded attempt, then leave the device for a
  * later `storage` rescan. */
 #define MSC_PROBE_MS		5000u
+/* A write can hit a flash flush: the CSW may arrive seconds after the data
+ * stage.  The read path already gives the first access a long deadline; a
+ * write gets this one for its CBW/CSW too. */
+#define MSC_WRITE_MS		10000u
 #define MSC_CBW_SIG		0x43425355u	/* "USBC" LE */
 #define MSC_CSW_SIG		0x53425355u	/* "USBS" LE */
+
+/* The BOT stage a command failed in, for the error trail. */
+enum { MSC_STAGE_NONE, MSC_STAGE_CBW, MSC_STAGE_DATA, MSC_STAGE_CSW };
 
 struct usb_msc {
 	int present;
@@ -43,10 +54,12 @@ struct usb_msc {
 	unsigned int config;		/* configuration value, for recovery */
 	unsigned int timeout_ms;	/* bulk-IN deadline */
 	unsigned int first_read;	/* media not read since the probe */
+	unsigned int first_write;	/* no write since the probe */
 	int failed;			/* last media read failed */
 	unsigned int sectors;
 	unsigned int tag;
 	unsigned int last_status, last_residue;
+	unsigned int last_stage;
 	unsigned int sense_key, sense_asc, sense_ascq;
 	char model[41];
 };
@@ -55,6 +68,13 @@ static struct usb_msc msc[USB_MSC_MAX];
 static char msc_names[USB_MSC_MAX][6];
 static unsigned int msc_generation;
 static int msc_probe_only;
+/* The device the shared HCD bulk endpoint state was last configured for. */
+static int msc_last_unit = -1;
+
+static void msc_fail_log(struct usb_msc *m, const char *op,
+			 unsigned int lba, unsigned int count,
+			 unsigned int status, unsigned int stage,
+			 unsigned int residue);
 
 void usbmsc_set_probe_only(int on)
 {
@@ -65,9 +85,13 @@ void usbmsc_begin_full_scan(void)
 {
 	unsigned int i;
 
+	/* The next command must re-synchronise the bulk data toggles instead
+	 * of assuming the HCD's endpoint state still matches the device. */
+	msc_last_unit = -1;
 	for (i = 0; i < USB_MSC_MAX; i++)
 		if (msc[i].present) {
 			msc[i].first_read = 1;
+			msc[i].first_write = 1;
 			msc[i].failed = 0;
 		}
 }
@@ -158,7 +182,7 @@ static int msc_bulk_out(struct usb_msc *m, const unsigned char *buf,
 			unsigned int len)
 {
 	if (usb_bulk_out(m->ctrl, m->addr, m->ep_out, m->ep_out_mps,
-			 buf, len) != 0) {
+			 buf, len, 0) != 0) {
 		usb_bulk_reset(m->ctrl, m->addr, m->ep_out, 0);
 		return -1;
 	}
@@ -196,6 +220,21 @@ static void msc_reconfigure(struct usb_msc *m)
 	usb_bulk_reset(m->ctrl, m->addr, m->ep_out, 0);
 }
 
+/* The HCD keeps one bulk endpoint state per direction, shared by every
+ * mass-storage device.  Switching to another device resets the host side to
+ * DATA0, while that device's endpoint still expects the toggle left by its
+ * last command; the first CBW or data stage is then discarded and the
+ * command times out.  QEMU ignores data toggles, so this only shows on real
+ * hardware.  A BOT reset plus CLEAR_FEATURE on both endpoints puts the
+ * device back at DATA0 too. */
+static void msc_switch_guard(unsigned int unit, struct usb_msc *m)
+{
+	if (msc_last_unit == (int)unit)
+		return;
+	msc_last_unit = (int)unit;
+	msc_reset(m);
+}
+
 static int bot_cmd(struct usb_msc *m, const unsigned char *cb,
 		   unsigned int cb_len, void *data, unsigned int data_len,
 		   int dir_in)
@@ -215,19 +254,31 @@ static int bot_cmd(struct usb_msc *m, const unsigned char *cb,
 	for (unsigned int i = 0; i < cb_len && i < 16; i++)
 		cbw[15 + i] = cb[i];
 
-	if (msc_bulk_out(m, cbw, sizeof(cbw)) != 0)
+	m->last_status = 0;
+	m->last_residue = 0;
+	m->last_stage = MSC_STAGE_CBW;
+	if (msc_bulk_out(m, cbw, sizeof(cbw)) != 0) {
+		m->last_status = 0xFF;
 		return -1;
+	}
 	if (data_len) {
+		m->last_stage = MSC_STAGE_DATA;
 		if (dir_in) {
-			if (msc_bulk_in(m, (unsigned char *)data, data_len) != 0)
+			if (msc_bulk_in(m, (unsigned char *)data, data_len) != 0) {
+				m->last_status = 0xFF;
 				return -1;
+			}
 		} else if (msc_bulk_out(m, (const unsigned char *)data,
 					data_len) != 0) {
+			m->last_status = 0xFF;
 			return -1;
 		}
 	}
-	if (msc_bulk_in(m, csw, sizeof(csw)) != 0)
+	m->last_stage = MSC_STAGE_CSW;
+	if (msc_bulk_in(m, csw, sizeof(csw)) != 0) {
+		m->last_status = 0xFF;
 		return -1;
+	}
 	if (rd32le(csw) != MSC_CSW_SIG || rd32le(csw + 4) != tag) {
 		m->last_status = 0xFF;
 		return -1;
@@ -253,6 +304,7 @@ static int msc_sense(struct usb_msc *m)
 	unsigned char cb[6] = { 0x03, 0, 0, 0, 18, 0 };
 	unsigned char data[18];
 
+	m->sense_key = m->sense_asc = m->sense_ascq = 0;
 	if (bot_cmd(m, cb, sizeof(cb), data, sizeof(data), 1) != 0)
 		return -1;
 	m->sense_key = data[2] & 0x0F;
@@ -305,7 +357,9 @@ static int msc_read10_retry(struct usb_msc *m, unsigned int lba,
 			    unsigned int count, void *buf)
 {
 	unsigned int i, t0 = get_ticks_ms();
+	unsigned int status = 0, stage = MSC_STAGE_NONE, residue = 0;
 	int probe_only = msc_probe_only;
+	int last_err = -1;
 
 	for (i = 0; i < 3; i++) {
 		int r;
@@ -314,6 +368,11 @@ static int msc_read10_retry(struct usb_msc *m, unsigned int lba,
 			m->timeout_ms = probe_only ? MSC_PROBE_MS :
 						    MSC_FIRST_READ_MS;
 		r = msc_read10(m, lba, count, buf);
+		if (r != 0) {
+			status = m->last_status;
+			stage = m->last_stage;
+			residue = m->last_residue;
+		}
 		if (i == 0 && m->first_read) {
 			unsigned int elapsed = get_ticks_ms() - t0;
 
@@ -336,6 +395,8 @@ static int msc_read10_retry(struct usb_msc *m, unsigned int lba,
 			 * chain on a device that did not answer.  `storage`
 			 * will try the full path. */
 			m->timeout_ms = MSC_TIMEOUT_MS;
+			msc_fail_log(m, "read", lba, count, status, stage,
+				     residue);
 			return -1;
 		}
 		/* Only a completed command with a non-zero CSW status has
@@ -344,6 +405,7 @@ static int msc_read10_retry(struct usb_msc *m, unsigned int lba,
 		 * multi-second timeout before the reset. */
 		if (r == -2)
 			msc_sense(m);
+		last_err = r;
 		msc_reset(m);
 		/* If the BOT reset alone did not restore the pipes, reset the
 		 * device configuration once before the next retry. */
@@ -353,7 +415,8 @@ static int msc_read10_retry(struct usb_msc *m, unsigned int lba,
 	}
 	if (probe_only)
 		m->timeout_ms = MSC_TIMEOUT_MS;
-	return -1;
+	msc_fail_log(m, "read", lba, count, status, stage, residue);
+	return last_err;
 }
 
 static int msc_write10(struct usb_msc *m, unsigned int lba, unsigned int count,
@@ -364,6 +427,85 @@ static int msc_write10(struct usb_msc *m, unsigned int lba, unsigned int count,
 	put32be(cb + 2, lba);
 	put16be(cb + 7, count);
 	return bot_cmd(m, cb, sizeof(cb), (void *)buf, count * 512u, 0);
+}
+
+/* Writes need the same recovery as reads: fetch the sense data after a CSW
+ * status error, BOT reset the pipe, and re-apply the configuration once (a
+ * device that ignored CLEAR_FEATURE sometimes only resets its endpoint
+ * toggles on SET_CONFIGURATION). */
+static int msc_write10_retry(struct usb_msc *m, unsigned int lba,
+			     unsigned int count, const void *buf)
+{
+	unsigned int i, saved = m->timeout_ms;
+	unsigned int status = 0, stage = MSC_STAGE_NONE, residue = 0;
+	int last_err = -1;
+
+	m->timeout_ms = MSC_WRITE_MS;
+	for (i = 0; i < 3; i++) {
+		int r = msc_write10(m, lba, count, buf);
+
+		if (r == 0) {
+			m->timeout_ms = saved;
+			return 0;
+		}
+		status = m->last_status;
+		stage = m->last_stage;
+		residue = m->last_residue;
+		last_err = r;
+		if (r == -2)
+			msc_sense(m);
+		msc_reset(m);
+		if (i == 0)
+			msc_reconfigure(m);
+		msc_delay(10);
+	}
+	msc_fail_log(m, "write", lba, count, status, stage, residue);
+	m->timeout_ms = saved;
+	return last_err;
+}
+
+/* One line that says which controller/stage a failed command died in; the
+ * format/install commands show it to the user. */
+static void msc_fail_log(struct usb_msc *m, const char *op,
+			 unsigned int lba, unsigned int count,
+			 unsigned int status, unsigned int stage,
+			 unsigned int residue)
+{
+	io_putstr("usbmsc: ");
+	io_putstr(op);
+	io_putstr(" lba ");
+	io_puthex(lba);
+	io_putstr(" count ");
+	io_puthex(count);
+	io_putstr(" failed on ");
+	io_putstr(usb_hcd_name_ctrl(m->ctrl));
+	io_putstr(" ctrl ");
+	io_puthex(m->ctrl);
+	io_putstr(" addr ");
+	io_puthex(m->addr);
+	io_putstr(" stage ");
+	if (stage == MSC_STAGE_CBW)
+		io_putstr("cbw");
+	else if (stage == MSC_STAGE_DATA)
+		io_putstr("data");
+	else if (stage == MSC_STAGE_CSW)
+		io_putstr("csw");
+	else
+		io_putstr("-");
+	if (status == 0xFF) {
+		io_putstr(" transport");
+	} else {
+		io_putstr(" status ");
+		io_puthex(status);
+		io_putstr(" sense ");
+		io_puthex((m->sense_key << 16) | (m->sense_asc << 8) |
+			  m->sense_ascq);
+	}
+	if (residue) {
+		io_putstr(" residue ");
+		io_puthex(residue);
+	}
+	io_putchar('\n');
 }
 
 static int msc_sync_cache(struct usb_msc *m)
@@ -481,6 +623,7 @@ static int device_probe(unsigned int ctrl, unsigned int addr,
 			for (i = 0; i < USB_MSC_MAX; i++)
 				msc[i].present = 0;
 			msc_generation = gen;
+			msc_last_unit = -1;
 		}
 	}
 
@@ -511,10 +654,14 @@ static int device_probe(unsigned int ctrl, unsigned int addr,
 	m->config = 0;
 	m->timeout_ms = MSC_TIMEOUT_MS;
 	m->first_read = 0;
+	m->first_write = 0;
 	m->failed = 0;
 
 	if (msc_config(m) != 0)
 		return 0;
+	/* SET_CONFIGURATION reset this device's endpoint toggles; the shared
+	 * host endpoint state may still belong to another device. */
+	msc_last_unit = -1;
 
 	for (i = 0; i < 4; i++) {
 		if (msc_test_unit_ready(m) == 0)
@@ -546,13 +693,16 @@ static int device_probe(unsigned int ctrl, unsigned int addr,
 	m->sectors = sectors;
 	m->timeout_ms = MSC_TIMEOUT_MS;
 	m->first_read = 1;
+	m->first_write = 1;
 	m->present = 1;
 
 	serial_puts(SERIAL_COM1, "usbmsc: ");
 	serial_puts(SERIAL_COM1, m->model);
 	serial_puts(SERIAL_COM1, " ");
 	serial_putdec(SERIAL_COM1, sectors);
-	serial_puts(SERIAL_COM1, " sectors on ctrl ");
+	serial_puts(SERIAL_COM1, " sectors on ");
+	serial_puts(SERIAL_COM1, usb_hcd_name_ctrl(ctrl));
+	serial_puts(SERIAL_COM1, " ctrl ");
 	serial_putdec(SERIAL_COM1, ctrl);
 	serial_puts(SERIAL_COM1, " addr ");
 	serial_putdec(SERIAL_COM1, addr);
@@ -615,14 +765,20 @@ static int msc_read_claimed(unsigned int unit, unsigned int lba, void *buf,
 		return -1;
 	if (lba > m->sectors || count > m->sectors - lba)
 		return -1;
+	msc_switch_guard(unit, m);
 	while (count) {
 		unsigned int n = count > MSC_CHUNK_SECTORS ? MSC_CHUNK_SECTORS : count;
+		int r = msc_read10_retry(m, lba, n, p);
 
-		if (msc_read10_retry(m, lba, n, p) != 0) {
-			/* Some bridges/Sticks fail a large READ(10) but
-			 * accept the same range one sector at a time.  This
-			 * also narrows a real medium error to one LBA. */
-			if (n > 1) {
+		if (r != 0) {
+			/* A device that rejects the large READ(10) with a
+			 * SCSI status (an illegal range, for example) may
+			 * accept the same range one sector at a time; this
+			 * also narrows a real medium error to one LBA.  A
+			 * transport timeout (the pipe or controller is dead)
+			 * is not narrowed: that would just multiply the
+			 * multi-second deadlines. */
+			if (r == -2 && n > 1) {
 				unsigned int i;
 
 				io_putstr("usbmsc: lba ");
@@ -631,23 +787,10 @@ static int msc_read_claimed(unsigned int unit, unsigned int lba, void *buf,
 				for (i = 0; i < n; i++)
 					if (msc_read10_retry(m, lba + i, 1,
 							     p + i * 512u) != 0) {
-						io_putstr("usbmsc: sector ");
-						io_puthex(lba + i);
-						io_putstr(" failed, sense ");
-						io_puthex((m->sense_key << 16) |
-							  (m->sense_asc << 8) |
-							  m->sense_ascq);
-						io_putchar('\n');
 						m->failed = 1;
 						return -1;
 					}
 			} else {
-				io_putstr("usbmsc: lba ");
-				io_puthex(lba);
-				io_putstr(" failed, sense ");
-				io_puthex((m->sense_key << 16) |
-					  (m->sense_asc << 8) | m->sense_ascq);
-				io_putchar('\n');
 				m->failed = 1;
 				return -1;
 			}
@@ -670,18 +813,47 @@ static int msc_write_claimed(unsigned int unit, unsigned int lba,
 		return -1;
 	if (lba > m->sectors || count > m->sectors - lba)
 		return -1;
+	msc_switch_guard(unit, m);
+	if (m->first_write) {
+		/* No write since enumeration: force both endpoint toggles to
+		 * DATA0 before the first WRITE(10).  A read-only boot probe
+		 * can leave the device at a parity the shared HCD endpoint
+		 * state no longer carries, and a discarded data stage then
+		 * costs a full CSW timeout before the recovery even starts. */
+		m->first_write = 0;
+		msc_reset(m);
+	}
 	while (count) {
 		unsigned int n = count > MSC_CHUNK_SECTORS ? MSC_CHUNK_SECTORS : count;
+		int r = msc_write10_retry(m, lba, n, p);
 
-		if (msc_write10(m, lba, n, p) != 0) {
-			msc_reset(m);
-			if (msc_write10(m, lba, n, p) != 0)
+		if (r != 0) {
+			/* A bridge that refuses the large WRITE(10) with a
+			 * SCSI status may still accept single sectors; a
+			 * transport timeout is not retried this way (it would
+			 * just multiply the multi-second deadlines). */
+			if (r == -2 && n > 1 && m->sense_key != 0x07) {
+				unsigned int i;
+
+				io_putstr("usbmsc: lba ");
+				io_puthex(lba);
+				io_putstr(" retrying 1-sector writes\n");
+				for (i = 0; i < n; i++)
+					if (msc_write10_retry(m, lba + i, 1,
+							      p + i * 512u) != 0) {
+						m->failed = 1;
+						return -1;
+					}
+			} else {
+				m->failed = 1;
 				return -1;
+			}
 		}
 		lba += n;
 		p += n * 512u;
 		count -= n;
 	}
+	m->failed = 0;
 	return 0;
 }
 
@@ -691,6 +863,7 @@ static int msc_flush_claimed(unsigned int unit)
 
 	if (msc_get(unit, &m) != 0)
 		return -1;
+	msc_switch_guard(unit, m);
 	if (msc_sync_cache(m) != 0) {
 		msc_reset(m);
 		if (msc_sync_cache(m) != 0)
@@ -701,13 +874,25 @@ static int msc_flush_claimed(unsigned int unit)
 
 /* The block-layer entry points claim the bus for the whole command, so the
  * storage rescan may sleep in the HCD wait loops (dropping the BKL) while
- * no other context can start a transfer on the same controller. */
+ * no other context can start a transfer on the same controller.  A short
+ * foreign transfer (a NIC frame) is waited for; a scan that keeps the bus
+ * longer makes the command fail with a named reason. */
+static int msc_claim(unsigned int unit)
+{
+	if (usb_bus_claim_wait(500) == 0)
+		return 0;
+	io_putstr("usbmsc: ");
+	io_putstr(unit < USB_MSC_MAX ? msc_names[unit] : "usb?");
+	io_putstr(": USB bus busy\n");
+	return -1;
+}
+
 int usbmsc_read(unsigned int unit, unsigned int lba, void *buf,
 		unsigned int count)
 {
 	int r;
 
-	if (usb_bus_claim() != 0)
+	if (msc_claim(unit) != 0)
 		return -1;
 	r = msc_read_claimed(unit, lba, buf, count);
 	usb_bus_release();
@@ -719,7 +904,7 @@ int usbmsc_write(unsigned int unit, unsigned int lba, const void *buf,
 {
 	int r;
 
-	if (usb_bus_claim() != 0)
+	if (msc_claim(unit) != 0)
 		return -1;
 	r = msc_write_claimed(unit, lba, buf, count);
 	usb_bus_release();
@@ -730,7 +915,7 @@ int usbmsc_flush(unsigned int unit)
 {
 	int r;
 
-	if (usb_bus_claim() != 0)
+	if (msc_claim(unit) != 0)
 		return -1;
 	r = msc_flush_claimed(unit);
 	usb_bus_release();
