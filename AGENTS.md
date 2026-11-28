@@ -3718,6 +3718,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `querySelector(All)`/`getElementsByClassName`/`getElementById` called on
     an inert document (`.call(parsed, "body")`) answer for that document:
     DOMPurify used to get the page's real `<body>` and empty it.
+    IndexedDB cannot store anything (every open fails).
     Also missing: `document.implementation.createDocument`, canvas/2D/WebGL contexts
     (`<canvas>.getContext()` returns `null` for every type, like a browser
     with them disabled, so MapLibre on maps.nebulon.de reports "Failed to
@@ -3736,7 +3737,6 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     errors even though the static page renders.  CSS also lacks multiple
     background layers, `background-attachment`, 3D/perspective transforms
     and transformed text/descendants (`scale`/`rotate` paint the element box
-    IndexedDB cannot store anything (every open fails).
     and inline images; layout geometry is unchanged), border-radius clipping
     of descendant content, gradients/box-shadow (a gradient
     background falls back to its last solid colour), or CSS `color-mix`.
