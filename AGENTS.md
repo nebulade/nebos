@@ -192,7 +192,14 @@ make clean
   sees the FAT16-looking boot sector and mounts the raw kernel blob as a
   volume, writing FAT/root pages over the kernel at LBA 64.  `boot.S` and the
   BIOS never read FATSize16.  `make flash` needs the mingw toolchain because
-  it builds `usb-efi.img`.
+  it builds `usb-efi.img`.  `BOOTX64.EFI` is unsigned: Secure Boot must be
+  disabled on a UEFI target (Framework `F2 > Security > Secure Boot`,
+  ThinkPad `F1 > Security > Secure Boot`).  Insyde-based firmware can drop an
+  untrusted removable loader from the boot menu completely, so "the laptop
+  does not recognise the stick" on a Framework/T14 usually means Secure Boot
+  is still on, not a bad image.  `tools/flash.sh` prints this warning and
+  refuses a 4K-native (non-512-byte-LBA) stick, which would put every
+  partition at the wrong offset.
 
 The Gigabyte 970A-DS3P / FX-6350 / GTX 960 target is **UEFI-first** and
 serial-less: boot `usb-efi.img` from USB, use the 970A's SB950 AHCI/OHCI/EHCI,
@@ -273,7 +280,10 @@ and `make net-dev`/`kernel-net-dev` reload over the network.  `bootlog save
 4. `mbr.S` — MBR (USB/HDD boot); loads the active partition's boot sector
    (partition 1 at LBA 63).
 5. **UEFI (`boot/efi/`)** — an x86-64 PE32+ `BOOTX64.EFI` loads from the ESP. It
-   picks a GOP mode, converts `GetMemoryMap` into the E820 map at `0x1000`
+   picks the best GOP mode (preferring one that fits the kernel's 1920x1080
+   desktop; a high-DPI panel that only exposes a larger native mode is
+   clamped to the top-left 1920x1080 at its native stride), converts
+   `GetMemoryMap` into the E820 map at `0x1000`
    (all RAM below 4 GB, at most 32 runs),
    stages `kernel.bin` below 4 GB, allocates a loader-data buffer below the
    1 GB identity window (above the low 1 MB) for the embedded gz rootfs
@@ -284,6 +294,9 @@ and `make net-dev`/`kernel-net-dev` reload over the network.  `bootlog save
    LA57`), copies the kernel to `0x7E00` and jumps to `kernel_entry`.  The
    BIOS boot sector / VESA stage are not executed on this path; the legacy
    chain is separate (it loads the same gz pack from the rootfs image).
+   The loader keeps a 512-byte stage log in the P2/P3 gap (LBA 17472) and
+   draws three progress squares at the bottom-right of the logical screen,
+   so a black screen on a serial-less laptop is diagnosable.
 
 SMP is ACPI-only: RSDP → RSDT/XSDT → MADT, then `LAPIC` + `INIT-SIPI-SIPI`.
 There is deliberately no Intel MP-table parser.  If ACPI, a usable MADT, the
@@ -497,7 +510,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `boot/efi/efi.h` (minimal UEFI types and table/protocol layouts), `boot/efi/main.c`
   (GOP mode choice, `GetMemoryMap` → E820, kernel staging below 4 GB and
   rootfs pack in loader-data pages below 512 MB, boot-info/framebuffer
-  blocks, `ExitBootServices`).  The loader prefers the raw installed image:
+  blocks, `ExitBootServices`).  A mode that fits 1920x1080 is preferred; a
+  high-DPI panel that only exposes a larger native mode is used at that mode
+  and the kernel paints the top-left 1920x1080 at the native stride (the
+  shadow is packed at the logical width).  The loader writes a 512-byte
+  stage log to LBA 17472 (the P2/P3 gap) and three progress squares at the
+  bottom-right of the logical screen, for serial-less bring-up.  The loader prefers the raw installed image:
   it locates the parent whole-disk Block I/O handle from the ESP device path,
   reads the P1 boot sector (kernel_lba/kernel_sectors/pack_lba), then reads
   the kernel from P1 and the NBROOT1 gzip pack from P2.  The kernel and pack
@@ -3870,11 +3888,20 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     seconds; the layout state is deliberately static.
 
 23. UEFI boot is x86-64 firmware only (no `BOOTIA32.EFI` yet) and the loader
-    is unsigned, so Secure Boot must be off.  The loader needs a GOP mode with
-    BGRX or RGBX 32bpp, width ≤ 1920, `pitch * height` ≤ 8 MB (1920x1080
-    fits at 8.29 MB) and the framebuffer below 4 GB; otherwise the kernel
-    starts headless (serial only).  The same 2 M-pixel cap keeps a
-    full-screen RGB565 canvas inside the 4 MB window slot.
+    is unsigned, so Secure Boot must be off.  With Secure Boot on, Insyde
+    firmware (the Framework and ThinkPad T14 among others) may not even list
+    the stick in the boot menu, so that symptom alone does not mean the
+    image is bad.  Disable it in the firmware setup (Framework `F2 >
+    Security > Secure Boot`, ThinkPad `F1 > Security > Secure Boot`) before
+    booting; there is no signed loader or shim yet.  The loader needs a GOP
+    mode with BGRX or RGBX 32bpp and a framebuffer below 4 GB.  A mode that
+    fits 1920x1080 is preferred (the shadow is 8.29 MB and a full-screen
+    RGB565 canvas fits the 4 MB window slot); a high-DPI panel that only
+    offers its native mode is used at that mode and the kernel paints the
+    top-left 1920x1080 of it at the native stride, leaving the rest of the
+    panel black.  No usable mode still boots headless (serial only); the
+    loader's stage log at LBA 17472 and its three progress squares make
+    that visible on a serial-less laptop.
     xHCI drives up to two controllers (the PCH and the Yoga's Alpine Ridge
     USB-C/Thunderbolt function); USB2 hubs behind either work through the
     route string, but USB3 hub downstream ports are not decoded.  EHCI

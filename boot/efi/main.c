@@ -65,6 +65,40 @@ struct fb_saved {
 	UINT64   size;
 };
 
+/* Stage log for serial-less UEFI machines (the ThinkPad T14 has no legacy
+ * COM1).  The loader writes one 512-byte sector into the unused gap between
+ * the rootfs and the ESP (LBA 17472..18431) after every step, but only when
+ * the disk carries the NebOS MBR layout.  Read it from another machine:
+ *
+ *   dd if=/dev/sdX bs=512 skip=17472 count=1 | xxd
+ *
+ * stage 1 = entry, 2 = GOP decided, 3 = disk image, 4 = kernel staging,
+ * 5 = rootfs staging, 6 = image loaded, 7 = about to exit boot services.
+ */
+#define LOADER_LOG_LBA   17472u
+#define LOADER_LOG_MAGIC 0x444C424Eu   /* "NBLD" */
+
+typedef EFI_STATUS (*efi_write_blocks_fn)(void *This, UINT32 MediaId,
+					  EFI_LBA Lba, UINTN BufferSize,
+					  void *Buffer);
+typedef EFI_STATUS (*efi_flush_blocks_fn)(void *This);
+
+struct loader_log {
+	UINT32 magic;
+	UINT32 version;
+	UINT32 seq;
+	UINT32 stage;
+	UINT32 detail;
+	UINT32 native_w, native_h, native_pitch, native_format;
+	UINT32 fb_w, fb_h, fb_pitch, fb_bpp;
+	UINT64 fb_base, fb_size;
+	UINT32 disk_ok, kernel_size, pack_size;
+	UINT32 reserved[512 / 4 - 20];
+} __attribute__((packed));
+
+static struct loader_log loader_log;
+static int loader_log_ok;
+
 struct e820_entry_disk {
 	UINT64 base;
 	UINT64 length;
@@ -229,6 +263,38 @@ static UINT32 find_rsdp(EFI_SYSTEM_TABLE *st)
 
 /* ---- GOP --------------------------------------------------------------- */
 
+/* The kernel desktop (shadow buffer and the 4 MB window content slot) tops
+ * out at 1920x1080.  A high-DPI panel often exposes only its native mode
+ * (2256x1504, 2240x1400, 2880x1800, ...).  Use that mode and drive the
+ * top-left 1920x1080 of it instead of booting headless; the unused panel
+ * area stays black. */
+#define VGA_MAX_W 1920u
+#define VGA_MAX_H 1080u
+#define VGA_MAX_LFB_BYTES (256ull * 1024 * 1024)
+
+static UINT32 gop_native_w, gop_native_h, gop_native_pitch, gop_native_format;
+
+static int gop_mode_ok(const EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *info)
+{
+	UINT64 bytes;
+
+	if (info->PixelFormat != EFI_PIXEL_BGRX &&
+	    info->PixelFormat != EFI_PIXEL_RGBX)
+		return 0;
+	if (info->HorizontalResolution < 320 ||
+	    info->VerticalResolution < 200)
+		return 0;
+	if (info->PixelsPerScanLine < info->HorizontalResolution)
+		return 0;
+	if (info->PixelsPerScanLine > 0x3FFF)  /* pitch must fit u16 */
+		return 0;
+	bytes = (UINT64)info->PixelsPerScanLine * 4 *
+		info->VerticalResolution;
+	if (bytes > VGA_MAX_LFB_BYTES)
+		return 0;
+	return 1;
+}
+
 static int gop_init(EFI_SYSTEM_TABLE *st, EFI_GRAPHICS_OUTPUT_PROTOCOL **out_gop,
 		    EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *out_info)
 {
@@ -236,7 +302,9 @@ static int gop_init(EFI_SYSTEM_TABLE *st, EFI_GRAPHICS_OUTPUT_PROTOCOL **out_gop
 	EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *info;
 	EFI_STATUS status;
 	UINTN size;
-	UINT32 i, best = 0, best_score = 0;
+	UINT32 i, w, h;
+	UINT32 fit = 0, fit_score = 0, any = 0, any_area = 0;
+	int have_fit = 0, have_any = 0;
 	UINT64 fb_base, fb_size;
 
 	status = st->BootServices->LocateProtocol((EFI_GUID *)&efi_gop_guid,
@@ -245,64 +313,59 @@ static int gop_init(EFI_SYSTEM_TABLE *st, EFI_GRAPHICS_OUTPUT_PROTOCOL **out_gop
 		return 0;
 
 	for (i = 0; i < gop->Mode->MaxMode; i++) {
-		UINT64 bytes;
-		UINT32 score;
+		UINT32 area, score;
 
 		status = gop->QueryMode(gop, i, &size, &info);
-		if (status || !info)
+		if (status || !info || !gop_mode_ok(info))
 			continue;
-		if (info->PixelFormat != EFI_PIXEL_BGRX &&
-		    info->PixelFormat != EFI_PIXEL_RGBX)
-			continue;
-		if (info->HorizontalResolution < 320 ||
-		    info->VerticalResolution < 200)
-			continue;
-		if (info->HorizontalResolution > 1920 ||
-		    info->VerticalResolution > 65535)
-			continue;
-		if (info->PixelsPerScanLine < info->HorizontalResolution)
-			continue;
-		if (info->PixelsPerScanLine > 0x3FFF)  /* pitch must fit u16 */
-			continue;
-		bytes = (UINT64)info->PixelsPerScanLine * 4 *
-			info->VerticalResolution;
-		if (bytes > 8ull * 1024 * 1024)
-			continue;
-		score = info->HorizontalResolution * info->VerticalResolution;
+		area = info->HorizontalResolution * info->VerticalResolution;
+		score = area;
 		if (info->PixelFormat == EFI_PIXEL_BGRX)
 			score++;   /* prefer BGRX on equal area */
-		if (score > best_score) {
-			best_score = score;
-			best = i;
+		if (info->HorizontalResolution <= VGA_MAX_W &&
+		    info->VerticalResolution <= VGA_MAX_H) {
+			if (!have_fit || score > fit_score) {
+				have_fit = 1;
+				fit = i;
+				fit_score = score;
+			}
+		} else if (!have_any || area < any_area) {
+			/* Smallest oversized mode: the least unused panel. */
+			have_any = 1;
+			any = i;
+			any_area = area;
 		}
 	}
-	if (!best_score)
+
+	/* Prefer a mode the desktop can use 1:1; only clamp when the panel
+	 * offers nothing that fits. */
+	if (have_fit)
+		i = fit;
+	else if (have_any)
+		i = any;
+	else
 		return 0;
 
-	status = gop->SetMode(gop, best);
+	status = gop->SetMode(gop, i);
 	if (status)
 		return 0;
 
 	info = gop->Mode->Info;
-	if (!info)
+	if (!info || !gop_mode_ok(info))
 		return 0;
-	if (info->PixelFormat != EFI_PIXEL_BGRX &&
-	    info->PixelFormat != EFI_PIXEL_RGBX)
-		return 0;
-	if (info->HorizontalResolution < 320 ||
-	    info->HorizontalResolution > 1920 ||
-	    info->VerticalResolution < 200 ||
-	    info->VerticalResolution > 65535 ||
-	    info->PixelsPerScanLine < info->HorizontalResolution ||
-	    info->PixelsPerScanLine > 0x3FFF)
-		return 0;
-	{
-		UINT64 bytes = (UINT64)info->PixelsPerScanLine * 4 *
-			info->VerticalResolution;
 
-		if (bytes > 8ull * 1024 * 1024)
-			return 0;
-	}
+	gop_native_w = info->HorizontalResolution;
+	gop_native_h = info->VerticalResolution;
+	gop_native_pitch = info->PixelsPerScanLine;
+	gop_native_format = (UINT32)info->PixelFormat;
+
+	w = info->HorizontalResolution;
+	h = info->VerticalResolution;
+	if (w > VGA_MAX_W)
+		w = VGA_MAX_W;
+	if (h > VGA_MAX_H)
+		h = VGA_MAX_H;
+
 	fb_base = gop->Mode->FrameBufferBase;
 	fb_size = gop->Mode->FrameBufferSize;
 	if (!fb_base || fb_base > 0xFFFFFFFFull)
@@ -311,14 +374,16 @@ static int gop_init(EFI_SYSTEM_TABLE *st, EFI_GRAPHICS_OUTPUT_PROTOCOL **out_gop
 		return 0;
 
 	out_info->Version = info->Version;
-	out_info->HorizontalResolution = info->HorizontalResolution;
-	out_info->VerticalResolution = info->VerticalResolution;
+	out_info->HorizontalResolution = w;
+	out_info->VerticalResolution = h;
 	out_info->PixelFormat = info->PixelFormat;
 	out_info->PixelInformation.RedMask = info->PixelInformation.RedMask;
 	out_info->PixelInformation.GreenMask = info->PixelInformation.GreenMask;
 	out_info->PixelInformation.BlueMask = info->PixelInformation.BlueMask;
 	out_info->PixelInformation.ReservedMask =
 		info->PixelInformation.ReservedMask;
+	/* Keep the native stride: the kernel paints a 1920-wide rectangle at
+	 * this pitch and leaves the rest of each panel row alone. */
 	out_info->PixelsPerScanLine = info->PixelsPerScanLine;
 	*out_gop = gop;
 	return 1;
@@ -507,12 +572,37 @@ static void write_fbinfo(const struct fb_saved *fb)
 	{
 		/* GOP reports the mode buffer size, not total VRAM.  Round up
 		 * so the kernel's VBE-era height clamp (vram_64k * 64K /
-		 * pitch) cannot shave rows off a 1920x1080 frame. */
-		UINT64 blocks = (fb->size + 0xFFFFull) >> 16;
+		 * pitch) cannot shave rows off the logical screen.  A
+		 * high-DPI mode may report a smaller buffer than its native
+		 * pitch*height; use the larger of the two. */
+		UINT64 need = (UINT64)fb->pitch * fb->height;
+		UINT64 vram = fb->size > need ? fb->size : need;
+		UINT64 blocks = (vram + 0xFFFFull) >> 16;
 
 		info->vram_64k = (unsigned short)(blocks > 0xFFFF ? 0xFFFF :
 						  blocks);
 	}
+}
+
+/* Diagnostic progress square at the bottom-right of the logical screen.
+ * The WM paints over it once the desktop is up; if the loader stops early,
+ * the squares show how far it got. */
+static void fb_mark(const struct fb_saved *fb, unsigned int slot, UINT32 color)
+{
+	volatile UINT32 *p;
+	UINT32 x, y, pitch, px;
+
+	if (!fb->valid || fb->bpp != 32 || !fb->base)
+		return;
+	if (fb->width < 100 || fb->height < 40)
+		return;
+	pitch = fb->pitch / 4;
+	p = (volatile UINT32 *)(UINTN)fb->base;
+	px = fb->width - 20 - slot * 24;
+	for (y = 0; y < 16; y++)
+		for (x = 0; x < 16; x++)
+			p[(UINT32)(fb->height - 20 + y) * pitch + px + x] =
+				color;
 }
 
 static void copy_trampoline(void)
@@ -663,6 +753,32 @@ static int disk_sizes(EFI_BLOCK_IO_PROTOCOL *bio, UINT32 *kernel_lba,
 	return 1;
 }
 
+/* One 512-byte progress sector, see struct loader_log above.  Only called
+ * after disk_sizes() has confirmed the NebOS layout, so the gap LBA is
+ * never inside a foreign partition. */
+static void loader_log_write(EFI_BLOCK_IO_PROTOCOL *bio, UINT32 stage,
+			     UINT32 detail)
+{
+	efi_write_blocks_fn wr;
+	efi_flush_blocks_fn fl;
+
+	if (!loader_log_ok || !bio || !bio->Media || !bio->WriteBlocks)
+		return;
+	if (bio->Media->BlockSize != 512 ||
+	    bio->Media->LastBlock < LOADER_LOG_LBA)
+		return;
+	loader_log.magic = LOADER_LOG_MAGIC;
+	loader_log.version = 1;
+	loader_log.seq++;
+	loader_log.stage = stage;
+	loader_log.detail = detail;
+	wr = (efi_write_blocks_fn)bio->WriteBlocks;
+	wr(bio, bio->Media->MediaId, LOADER_LOG_LBA, 512, &loader_log);
+	fl = (efi_flush_blocks_fn)bio->FlushBlocks;
+	if (fl)
+		fl(bio);
+}
+
 /* ---- entry ------------------------------------------------------------- */
 
 EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
@@ -710,6 +826,32 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	com1_dec(embed_psize);
 	com1_puts(" bytes\n");
 
+	/* Identify the installed P1/P2 image first: the loader stage log lives
+	 * in the gap after P2, so it is only safe once this is known to be a
+	 * NebOS disk.  A missing/corrupt image falls back to the kernel and
+	 * rootfs embedded in BOOTX64.EFI. */
+	bio = disk_block_io(image, bs);
+	if (bio && disk_sizes(bio, &disk_kl, &disk_ksize, &disk_pl,
+			      &disk_psize)) {
+		disk_ok = 1;
+		loader_log_ok = 1;
+		com1_puts("nebos-efi: disk image: kernel ");
+		com1_dec(disk_ksize);
+		com1_puts(" bytes at lba ");
+		com1_dec(disk_kl);
+		com1_puts(", rootfs ");
+		com1_dec(disk_psize);
+		com1_puts(" bytes at lba ");
+		com1_dec(disk_pl);
+		com1_puts("\n");
+	} else {
+		com1_puts("nebos-efi: no usable disk image; using embedded\n");
+	}
+	loader_log.disk_ok = (UINT32)disk_ok;
+	loader_log.kernel_size = disk_ksize;
+	loader_log.pack_size = disk_psize;
+	loader_log_write(bio, 1, (UINT32)disk_ok);
+
 	/* Video: prefer BGRX (the byte order the kernel's shadow buffer uses);
 	 * RGBX is handled by a swizzling flush. */
 	fb.valid = 0;
@@ -723,7 +865,17 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		fb.bpp = 32;
 		fb.base = gop->Mode->FrameBufferBase;
 		fb.size = gop->Mode->FrameBufferSize;
-		com1_puts("nebos-efi: GOP ");
+		loader_log.fb_w = fb.width;
+		loader_log.fb_h = fb.height;
+		loader_log.fb_pitch = fb.pitch;
+		loader_log.fb_bpp = fb.bpp;
+		loader_log.fb_base = fb.base;
+		loader_log.fb_size = fb.size;
+		com1_puts("nebos-efi: GOP native ");
+		com1_dec(gop_native_w);
+		com1_puts("x");
+		com1_dec(gop_native_h);
+		com1_puts(" -> logical ");
 		com1_dec(fb.width);
 		com1_puts("x");
 		com1_dec(fb.height);
@@ -738,32 +890,18 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		conout_puts(st,
 			    "NebOS EFI loader: no usable GOP mode, booting headless\n");
 	}
+	loader_log.native_w = gop_native_w;
+	loader_log.native_h = gop_native_h;
+	loader_log.native_pitch = gop_native_pitch;
+	loader_log.native_format = gop_native_format;
+	loader_log_write(bio, 2, fb.valid ? 1u : 0u);
+	fb_mark(&fb, 0, 0x0000FF00u);   /* green: video mode is up */
 
 	rsdp = find_rsdp(st);
 	if (rsdp) {
 		com1_puts("nebos-efi: ACPI RSDP 0x");
 		com1_hex(rsdp, 8);
 		com1_puts("\n");
-	}
-
-	/* Prefer the installed P1/P2 image so persistent updates and `install`
-	 * take effect for both boot paths.  A missing/corrupt disk image falls
-	 * back to the kernel/rootfs embedded in BOOTX64.EFI. */
-	bio = disk_block_io(image, bs);
-	if (bio && disk_sizes(bio, &disk_kl, &disk_ksize, &disk_pl,
-			      &disk_psize)) {
-		disk_ok = 1;
-		com1_puts("nebos-efi: disk image: kernel ");
-		com1_dec(disk_ksize);
-		com1_puts(" bytes at lba ");
-		com1_dec(disk_kl);
-		com1_puts(", rootfs ");
-		com1_dec(disk_psize);
-		com1_puts(" bytes at lba ");
-		com1_dec(disk_pl);
-		com1_puts("\n");
-	} else {
-		com1_puts("nebos-efi: no usable disk image; using embedded\n");
 	}
 
 	alloc_ksize = disk_ok && disk_ksize > embed_ksize ?
@@ -780,6 +918,7 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	if (status || staging > 0xFFFFFFFFull || staging < 0x100000ull ||
 	    staging + alloc_ksize > 0x100000000ull)
 		fail_before(st, "cannot allocate kernel staging buffer");
+	loader_log_write(bio, 3, (UINT32)(staging >> 20));
 
 	/* Rootfs pack: allocate a writable loader-data buffer below the
 	 * kernel's 1 GB identity window (and above the low 1 MB it
@@ -793,6 +932,7 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	if (status || pack_buf < 0x100000ull ||
 	    pack_buf + alloc_psize > MAX_PHYS)
 		fail_before(st, "cannot allocate rootfs buffer");
+	loader_log_write(bio, 4, (UINT32)(pack_buf >> 20));
 
 	if (disk_ok) {
 		UINT32 pread = (disk_psize + 511u) & ~511u;
@@ -824,9 +964,12 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	com1_puts(", rootfs at 0x");
 	com1_hex(pack_buf, 8);
 	com1_puts("\n");
+	loader_log_write(bio, 5, (UINT32)from_disk);
+	fb_mark(&fb, 1, 0x000000FFu);   /* blue: kernel + rootfs in RAM */
 
 	/* GetMemoryMap + ExitBootServices.  A map-key change makes the call
 	 * fail; fetch a fresh map and retry. */
+	loader_log_write(bio, 6, 0);
 	for (tries = 0; tries < 4; tries++) {
 		map_size = sizeof(memmap_buf);
 		status = bs->GetMemoryMap(&map_size,
@@ -864,6 +1007,7 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	write_fbinfo(&fb);
 	copy_trampoline();
 
+	fb_mark(&fb, 2, 0x00FF0000u);   /* red: about to enter the kernel */
 	com1_puts("nebos-efi: jumping to kernel\n");
 	((void (*)(UINT32, UINT32, UINT32))(UINTN)TRAMP_ADDR)
 		((UINT32)staging, kernel_size, (UINT32)KERNEL_ENTRY);

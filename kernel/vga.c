@@ -674,7 +674,11 @@ void vga_shadow_init(void)
 	}
 
 	vga_shadow_buf = (unsigned char *)VGA_SHADOW_BASE;
-	vga_shadow_pitch = vga_fb_pitch_val;
+	/* The shadow holds the logical screen only.  A high-DPI GOP mode can
+	 * have a wider native stride than the 1920-pixel desktop, and using
+	 * that stride here would overflow the 8 MB reserve at 0x100000.  The
+	 * flush keeps the two pitches separate (shadow -> native LFB stride). */
+	vga_shadow_pitch = vga_fb_w * vga_pixel_bytes();
 	vga_shadow_size = vga_fb_h * vga_shadow_pitch;
 	screen_surf.px = 0;       /* re-derive from the shadow buffer */
 	damage_clear();

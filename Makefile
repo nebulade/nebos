@@ -296,7 +296,10 @@ ESP_SECTORS = 16384
 
 esp.img: BOOTX64.EFI
 	truncate -s $$(( $(ESP_SECTORS) * 512 )) $@
-	mkfs.fat -F 16 -s 2 -n NEBOSESP $@
+	# -h records the ESP's offset in the BPB hidden-sectors field.  UEFI
+	# ignores it, but some pre-boot USB stacks use a stale copy to find the
+	# volume and then see no files.
+	mkfs.fat -F 16 -s 2 -h $(ESP_LBA) -n NEBOSESP $@
 	mmd -i $@ ::/EFI
 	mmd -i $@ ::/EFI/BOOT
 	mcopy -i $@ BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
@@ -1085,8 +1088,11 @@ usb: usb.img
 # Write the dual-boot USB image (legacy BIOS + UEFI) to a stick; prompts
 # before destroying anything.
 #   make flash USB=/dev/sdX          FORCE=1 skips the removable-device check.
-#   make flash FLASH_IMG=usb.img     legacy-only image
+#   make flash FLASH_IMG=usb.img     legacy-only image (no UEFI boot)
 # The UEFI half needs the mingw toolchain (EFI_CC); the legacy half does not.
+# BOOTX64.EFI is unsigned: Secure Boot must be disabled on a UEFI target or
+# the firmware may drop the stick from the boot menu.  tools/flash.sh prints
+# the menu paths and refuses 4K-native (non-512-byte-LBA) sticks.
 FLASH_IMG ?= usb-efi.img
 flash: $(FLASH_IMG)
 	@tools/flash.sh "$(USB)" "$(FORCE)" "$(FLASH_IMG)"

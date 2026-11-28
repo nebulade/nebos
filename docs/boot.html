@@ -205,7 +205,7 @@
 			not execute any of the legacy boot chain. Instead it:
 		</p>
 		<ol>
-			<li>Selects a GOP mode with BGRX or RGBX 32bpp, width at most 1920, <code>pitch × height</code> at most 8 MB (1920×1080 fits at 8.29 MB), and a framebuffer below 4 GB. With 32bpp, that size limit also keeps a full-screen RGB565 canvas inside the 4 MB window slot; the VBE stage additionally checks 2 M pixels because a 24bpp 1920×1200 mode would otherwise pass the shadow check.</li>
+			<li>Selects a GOP mode with BGRX or RGBX 32bpp and a framebuffer below 4 GB. A mode that fits 1920×1080 is preferred (a full-screen RGB565 canvas then fits the 4 MB window slot and the 32bpp shadow fits 8 MB); a high-DPI panel that only offers a larger native mode is used at that mode and the desktop is clamped to the top-left 1920×1080 at the native stride, leaving the unused panel area black. No usable mode boots headless (serial only), and the loader writes a 512-byte stage log to the P2/P3 gap at LBA 17472 plus three progress squares for serial-less diagnosis.</li>
 			<li>Calls <code>GetMemoryMap</code> and converts the firmware map into the kernel's E820 format at <code>0x1000</code>.</li>
 			<li>Locates the parent whole-disk Block I/O handle from the ESP device path, reads the P1 boot sector and P2 <code>NBROOT1</code> header, and stages the kernel below 4 GB and the gzip pack below the 1 GB identity window, and synthesizes the E820 map for all RAM below 4 GB. The kernel/pack embedded in <code>BOOTX64.EFI</code> are a fallback only.</li>
 			<li>Writes the boot-info and framebuffer blocks, calls <code>ExitBootServices</code>, then copies a 192-byte trampoline to <code>0x800</code>.</li>
@@ -218,7 +218,9 @@
 			is valid. That makes the ESP a one-time artifact: later
 			<code>install</code>/<code>net-install</code>/<code>install self</code>
 			updates touch only P1/P2, and UEFI and legacy boots run the same
-			build. Secure Boot must be off; the loader is unsigned.
+			build. Secure Boot must be off; the loader is unsigned, and an
+			enforcing firmware may omit the stick from its boot menu entirely
+			rather than showing a security-violation error.
 		</p>
 		<div class="warn">
 			<p><strong>No GOP, no video.</strong> If the loader cannot satisfy the
@@ -359,7 +361,7 @@
 				<tbody>
 					<tr><td><code>floppy.img</code></td><td>1.44 MB</td><td>Floppy boot; boot sector + kernel + appended rootfs.</td></tr>
 					<tr><td><code>usb.img</code></td><td>9 MB</td><td>Legacy BIOS USB/IDE disk; MBR, boot partition at LBA 63, rootfs at LBA 1088.</td></tr>
-					<tr><td><code>usb-efi.img</code></td><td>17 MB</td><td>Dual boot; adds an 8 MB FAT16 ESP at LBA 18432 with <code>BOOTX64.EFI</code>.</td></tr>
+					<tr><td><code>usb-efi.img</code></td><td>17 MB</td><td>Dual boot; adds an 8 MB FAT16 ESP at LBA 18432 with <code>BOOTX64.EFI</code>. UEFI boot needs Secure Boot disabled (the loader is unsigned).</td></tr>
 					<tr><td><code>final.bin</code></td><td>Varies</td><td>Raw boot sector + kernel + rootfs, written directly to a device.</td></tr>
 					<tr><td><code>root.img</code></td><td>1.44 MB</td><td>FAT12 second floppy with the browser/gallery disk fallbacks and its test page/images.</td></tr>
 				</tbody>
@@ -452,7 +454,9 @@
 			<li><strong>No VBE mode.</strong> The legacy stage cannot produce a framebuffer; the kernel may start headless or the boot stops in the stage.</li>
 			<li><strong>Pack larger than the cap.</strong> The compressed pack is capped at 4 MB: <code>PACK_MAX</code> in <span class="file">vesa_stage.S</span>, <code>CMDS_GZ_MAX</code> in the Makefile and the embedded-pack check in <span class="file">boot/efi/main.c</span> must agree. Hot reloads stage kernel + pack, or a raw runtime pack, in at most <code>KEXEC_MAX</code> (8 MB, <span class="file">kexec.h</span>), matching the 8 MB ramfs cap. The full pack is about 3.2 MB today (7265D + 8265 firmware), inflating to about 7.3 MB and adding roughly a second to the boot.</li>
 			<li><strong>PIT not ticking.</strong> <code>kernel_main</code> prints <code>*** PIT NOT TICKING ***</code> and halts; no process scheduling is possible.</li>
-			<li><strong>UEFI Secure Boot.</strong> The unsigned <code>BOOTX64.EFI</code> is rejected before any NebOS code runs.</li>
+			<li><strong>UEFI Secure Boot.</strong> The unsigned <code>BOOTX64.EFI</code> is rejected before any NebOS code runs.  Some firmware (the Insyde-based Framework and ThinkPad T14 among them) does not even create a boot option for an untrusted removable loader, so the symptom is that the stick never appears in the one-time boot menu (F12) &mdash; not just a failed boot.  Disable it before booting: Framework <em>F2 &rarr; Security &rarr; Secure Boot</em>, ThinkPad <em>F1 &rarr; Security &rarr; Secure Boot</em>.  <code>make flash</code> prints the same warning.  There is no signed loader yet; booting with Secure Boot on needs a Microsoft-signed shim and is not implemented.</li>
+			<li><strong>Black screen after the UEFI loader.</strong> A high-DPI panel exposes a GOP mode larger than the kernel's 1920×1080 desktop; the loader now uses that mode and paints only the top-left 1920×1080, leaving the rest black.  To see how far the loader got, look at the bottom-right of the logical screen: a green square means the video mode is up, blue means the kernel and rootfs are staged, red means it is about to enter the kernel.  The loader also writes a 512-byte stage log (magic <code>NBLD</code>, stage, native and logical mode) at LBA 17472 in the gap after the rootfs: <code>dd if=/dev/sdX bs=512 skip=17472 count=1 | xxd</code>.</li>
+			<li><strong>Stick missing from the boot menu.</strong> First check Secure Boot (above) and that the image is <code>usb-efi.img</code>, not the legacy-only <code>usb.img</code>.  Framework's F12 menu also has a known firmware bug: with the stick already inserted, unplug it and plug it back in while the menu is open.  A 4K-native (non-512-byte-LBA) stick cannot be used at all; <code>tools/flash.sh</code> rejects one.</li>
 			<li><strong>Stale boot info.</strong> The checksum makes an invalid <code>0x500</code> block read as absent rather than as a bogus pack or RSDP.</li>
 		</ul>
 	</section>

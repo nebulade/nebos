@@ -76,18 +76,22 @@
 			<code>0x600</code>: LFB base, pitch, width, height, bits per pixel
 			and an RGBX flag for GOP's byte order. The legacy VESA stage chooses
 			a mode with at least 16 bpp, a linear framebuffer, it must fit the
-			card's VRAM, at most 1920 pixels wide, and its shadow (pitch ×
-			height) must fit the 8 MB reserve. 1920×1080 is the practical
-			maximum: its 8.29 MB shadow fits, and its 4.15 MB RGB565 canvas
-			fits the 4 MB window slot; 1920×1200 is rejected because its
-			canvas would need 4.6 MB. The UEFI loader applies the same GOP
-			limits.
+			card's VRAM, at most 1920 pixels wide, and its pitch × height must
+			fit the 8 MB reserve. 1920×1080 is the practical maximum: its
+			8.29 MB shadow fits, and its 4.15 MB RGB565 canvas fits the 4 MB
+			window slot; 1920×1200 is rejected because its canvas would need
+			4.6 MB. The UEFI loader prefers a GOP mode that fits 1920×1080,
+			but a high-DPI panel that only offers its native mode
+			(2256×1504, 2240×1400, 2880×1800) is used at that mode: the kernel
+			drives the top-left 1920×1080 at the native stride, so the desktop
+			is usable and the unused panel area stays black.
 		</p>
 		<p>
 			<span class="file">vga.c</span> owns the visible surface. On a
 			normal boot the render target is a RAM shadow buffer at
 			<code>0x100000</code>, not the LFB; the 8 MB reserve holds a
-			1920×1080×32 frame (8.29 MB) with about 94 KB to spare. A surface
+			1920×1080×32 frame (8.29 MB) with about 94 KB to spare. The shadow
+			is packed at the logical width even when the LFB stride is wider. A surface
 			carries width, height, pitch, format and a
 			pixel-pointer, so the same drawing code can target a window layer or
 			a canvas.
