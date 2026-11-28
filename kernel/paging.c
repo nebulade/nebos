@@ -232,16 +232,20 @@ void paging_init(void)
 		kmap_pt[i] = 0;
 	page_dir[KMAP_PDE] = (unsigned int)kmap_pt | PDE_WRITABLE | PDE_PRESENT;
 
-	/* The OHCI ED/TD/interrupt-buffer page is DMA'd by the SB950's legacy
-	 * USB controller, which does not snoop dirty CPU cache lines.  Split
-	 * the containing 4 MB page now, before paging is enabled, so every
-	 * process directory clones the uncacheable mapping. */
+	/* The OHCI ED/TD/interrupt-buffer page and the HCCA page are DMA'd by
+	 * the SB950's legacy USB controller, which does not snoop dirty CPU
+	 * cache lines.  Split the containing 4 MB page now, before paging is
+	 * enabled, so every process directory clones the uncacheable mapping. */
 	{
 		extern unsigned char ohci_dma_page[];
+		extern unsigned char ohci_hcca_page[];
 		unsigned int va = (unsigned int)ohci_dma_page;
+		unsigned int hv = (unsigned int)ohci_hcca_page;
 
 		if ((va >> 22) == 0)
 			uc_page_cr3((unsigned int)page_dir, va);
+		if ((hv >> 22) == 0)
+			uc_page_cr3((unsigned int)page_dir, hv);
 	}
 
 	/* Identity-map the framebuffer and make VRAM writes batch.  Use the

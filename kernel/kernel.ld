@@ -30,6 +30,7 @@ SECTIONS
 }
 /* The legacy stage now copies each rootfs chunk straight to PACK_HIGH_ADDR,
  * so the old 0x60000..0x9FBFF low staging gap is no longer used.  BSS and
- * the boot stack may occupy that range.  Keep the kernel end below 0x90000
- * so the top of the low-memory gap and the EBDA stay untouched. */
-ASSERT(_end <= 0x90000, "Kernel too large: would reach the top of the low-memory gap");
+ * the boot stack may occupy that range.  The OHCI uncached HCCA page and the
+ * ext2/3/4 driver need more of it; 0x9C000 still leaves the top 15 KB of
+ * conventional memory before the typical 0x9FC00 EBDA untouched. */
+ASSERT(_end <= 0x9C000, "Kernel too large: would reach the EBDA");

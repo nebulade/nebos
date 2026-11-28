@@ -321,7 +321,7 @@ a Pentium 1 (and a Pentium II board without ACPI) on the UP path.
 | `0x6C00`  | AP trampoline real-mode stack top (grows down) |
 | `0x6F00`  | AP startup info block (CR3, stack top, C entry, CPU index; +16: the AP's CR0 at wake-up, written back by the trampoline) |
 | `0x60000` | No longer a rootfs staging area: the legacy stage copies each 16 KB chunk straight to `0x900000`.  The kernel BSS/boot stack may use this range |
-| `_end`    | Kernel end (linker symbol; `kernel.ld` keeps `_end <= 0x90000` so the top of the low-memory gap and the EBDA stay untouched).  BSS and the boot stack may extend past `0x60000` |
+| `_end`    | Kernel end (linker symbol; `kernel.ld` keeps `_end <= 0x9C000`, currently about `0x90ea0`, leaving the top of the low-memory gap and the EBDA untouched).  BSS and the boot stack may extend past `0x60000` |
 | (in-image) | Bootstrap/protected-mode stack: 8 KB `.stack` NOLOAD section, `__boot_stack_top`/`__boot_stack_bottom` (travels with the kernel) |
 | `0x900000`| Legacy boot-time rootfs pack written directly by `vesa_stage.S` (reserved by `mm_init` until `ramfs_init` takes its copy, then freed); `mm_init` places the frame bitmap in the first RAM after it (the `mm: bitmap ...` boot line reports the actual address, at most `0xD00000`); process stacks and kexec staging also start here |
 | `0x100000`| VGA shadow buffer (`VGA_SHADOW_BASE`, `vga.h`) |
@@ -345,7 +345,7 @@ from the frame allocator (≥ `0x900000`), and the fallback stack pool is a
 static BSS array.  The UEFI loader's kernel staging buffer comes from
 `AllocatePages` below 4 GB and only lives until the `0x800` trampoline copies
 it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
-`0x90000`), so adding code no longer moves any address.
+`0x9C000`), so adding code no longer moves any address.
 
 ## Key files
 
@@ -3339,21 +3339,29 @@ briefly reporting disconnected.
   external USB ports.  Downstream devices are enumerated recursively; a
   full-speed device behind a USB 2.0 hub would need split transactions (not
   implemented).
-- **OHCI**: BAR0 MMIO (`ioremap()`), HCCA from the page allocator,
-  static 16-byte-aligned ED/TD sets. Control transfers run on the control
-  list (`HcControlHeadED` + CLF) and are polled via each TD's condition code
+- **OHCI**: BAR0 MMIO (`ioremap()`), static 16-byte-aligned ED/TD sets and a
+  256-byte HCCA per controller in dedicated uncached pages.  Control
+  transfers run on the control list (`HcControlHeadED` + CLF) and are polled
+  via each TD's condition code
   — a NAKed TD stays queued and is retried by the controller. Both HID EDs
   (F = 0) are chained and referenced from all 32 HCCA interrupt-table slots,
   so their TDs are serviced every frame. No IRQs: software harvests retired
   TDs and acknowledges `WDH` (`HcInterruptStatus` + HCCA DoneHead) each pass.
   The ED/TD/setup and interrupt-buffer structures live in the dedicated
-  `ohci_dma_page`, mapped uncacheable by `paging_init()` (PDE 0 is split
-  before paging is enabled).  The SB950's legacy OHCI DMA does not snoop
-  dirty CPU lines: without the uncached page the controller sometimes read
+  `ohci_dma_page`, the four HCCAs in `ohci_hcca_page`; `paging_init()` maps
+  both uncacheable (PDE 0 is split before paging is enabled), and
+  `ohci_init()` starts with `wbinvd` so stale write-back BSS lines cannot
+  land on them later.  The SB950's legacy OHCI DMA does not snoop
+  dirty CPU lines: without the uncached pages the controller sometimes read
   an empty ED, skipped the transfer and never re-armed the endpoint (the
-  mouse cursor froze with no error).  Control transfers still use `wbinvd`
+  mouse cursor froze with no error), and the DoneHead clear could stay in
+  cache so the controller kept seeing a non-zero done head.  Control
+  transfers still use `wbinvd`
   around their caller-supplied data buffers, which remain write-back.
-  **TDs must be initialized with
+  The interrupt poll also detects a persistently empty ED with a still
+  unaccessed TD (`head == tail` over two consecutive polls), re-arms it and
+  logs `ohci: int arm lost slot N`, so a lost arm cannot freeze the pointer
+  silently.  **TDs must be initialized with
   CC = NotAccessed (0xF)** — OHCI has no active bit, and a zero CC makes
   software think a fresh TD already completed. TD data toggles are explicit:
   DATA0 = `0x02000000`, DATA1 = `0x03000000` (`0` means "use the ED carry

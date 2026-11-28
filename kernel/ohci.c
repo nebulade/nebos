@@ -129,6 +129,19 @@ struct ohci_td {
 	unsigned int be;
 } __attribute__((aligned(16)));
 
+/* The HCCA is read/written by the HC every frame (interrupt table, frame
+ * number, DoneHead).  It must live in the same uncached page as the EDs/TDs:
+ * the SB950 does not snoop dirty CPU lines, so a write-back DoneHead clear
+ * can stay in the CPU cache while the controller keeps seeing a non-zero
+ * value and stops making progress. */
+struct ohci_hcca {
+	unsigned int int_table[32];
+	unsigned int frame_no;
+	unsigned int done_head;
+	unsigned char reserved[116];
+	unsigned char extra[4];
+} __attribute__((aligned(256)));
+
 struct ohci_ctrl {
 	volatile unsigned int *regs;
 	unsigned int bus, dev, func, bar;
@@ -148,6 +161,7 @@ struct ohci_ctrl {
 	unsigned int int_len[USB_HCD_INT_SLOTS];
 	unsigned int int_toggle[USB_HCD_INT_SLOTS];
 	int int_armed[USB_HCD_INT_SLOTS];
+	unsigned int int_lost[USB_HCD_INT_SLOTS];  /* empty-ED sightings */
 };
 
 static unsigned int n_ctrls;
@@ -168,6 +182,11 @@ struct ohci_dma {
 unsigned char ohci_dma_page[4096] __attribute__((aligned(4096)));
 static struct ohci_dma *const dma = (struct ohci_dma *)ohci_dma_page;
 typedef char ohci_dma_fits_page[(sizeof(struct ohci_dma) <= 4096) ? 1 : -1];
+
+/* One 256-byte HCCA per controller in its own uncached page (see the
+ * struct comment above).  paging_init() maps this together with
+ * ohci_dma_page. */
+unsigned char ohci_hcca_page[4096] __attribute__((aligned(4096)));
 
 static void ohci_int_in_stop(unsigned int slot);
 
@@ -215,14 +234,24 @@ static unsigned int port_reg(unsigned int port)
 /* Polled driver: retired TDs are harvested from their CC fields, so the
  * done list itself is discarded.  WDH must still be acknowledged, or the
  * HC stops refreshing HCCA.DoneHead and (on this SB950) occasionally
- * stops fetching a freshly filled control list. */
+ * stops fetching a freshly filled control list.  The clear has to reach
+ * the controller, so the HCCA lives in the uncached DMA page. */
 static void ohci_ack_done(struct ohci_ctrl *c)
 {
-	if (rd(c, R_INT_STATUS) & (INTR_WDH | INTR_RHSC)) {
-		if (rd(c, R_INT_STATUS) & INTR_WDH)
-			((volatile unsigned int *)c->hcca)[HCCA_DONE_HEAD / 4] = 0;
-		wr(c, R_INT_STATUS, INTR_WDH | INTR_RHSC);
+	unsigned int st = rd(c, R_INT_STATUS);
+
+	if (!(st & (INTR_WDH | INTR_RHSC)))
+		return;
+	if (st & INTR_WDH) {
+		volatile unsigned int *dh =
+			(volatile unsigned int *)c->hcca +
+			(HCCA_DONE_HEAD / 4);
+
+		(void)*dh;              /* read before clearing (OHCI 4.4.1) */
+		*dh = 0;
+		ohci_barrier();
 	}
+	wr(c, R_INT_STATUS, INTR_WDH | INTR_RHSC);
 }
 
 /* AMD SB600/SB700/SB800/SB950 SMBus device.  Its config 0x64 bit 15 gates
@@ -339,12 +368,10 @@ static int ohci_setup_one(unsigned int bus, unsigned int dev, unsigned int func)
 		}
 	}
 
-	c->hcca = mm_alloc_page();
-	if (!c->hcca) {
-		serial_puts(SERIAL_COM1, "ohci: no memory for HCCA\n");
-		return -1;
-	}
-	for (i = 0; i < 1024; i++)
+	/* The HCCA page is mapped uncacheable by paging_init(); one 256-byte
+	 * slot per controller. */
+	c->hcca = (unsigned int)ohci_hcca_page + n_ctrls * 256u;
+	for (i = 0; i < 256 / 4; i++)
 		((unsigned int *)c->hcca)[i] = 0;
 
 	/* Periodic list: the interrupt EDs are chained and referenced from
@@ -361,6 +388,7 @@ static int ohci_setup_one(unsigned int bus, unsigned int dev, unsigned int func)
 		c->int_dummy[i].next = 0;
 		c->int_dummy[i].be = 0;
 		c->int_armed[i] = 0;
+		c->int_lost[i] = 0;
 	}
 	for (i = 0; i < 32; i++)
 		((unsigned int *)c->hcca)[i] = (unsigned int)&c->int_ed[0];
@@ -460,6 +488,12 @@ static int ohci_init(void)
 
 	if (n_ctrls)
 		return (int)n_ctrls;
+
+	/* The DMA pages were written (zeroed) through the write-back BSS
+	 * mapping before paging_init() remapped them uncacheable.  Flush any
+	 * dirty lines now so a late write-back cannot overwrite the EDs/TDs/
+	 * HCCA we are about to initialize through the uncached mapping. */
+	ohci_flush();
 
 	amd_sb_usb_smi_disable();
 
@@ -793,6 +827,7 @@ static int ohci_int_in_start(unsigned int ctrl, unsigned int slot,
 	c->int_ed[slot].tail = (unsigned int)&c->int_dummy[slot];
 	c->int_ed[slot].head = (unsigned int)&c->int_dummy[slot];
 	c->int_toggle[slot] = 0;   /* first report is DATA0 */
+	c->int_lost[slot] = 0;
 	ohci_int_arm(c, slot);
 	return 0;
 }
@@ -801,7 +836,7 @@ static int ohci_int_in_poll(unsigned int slot, unsigned char *buf,
 			    unsigned int len)
 {
 	struct ohci_ctrl *c = 0;
-	unsigned int i, cc, n;
+	unsigned int i, cc, n, h;
 
 	if (slot >= USB_HCD_INT_SLOTS)
 		return 0;
@@ -816,9 +851,10 @@ static int ohci_int_in_poll(unsigned int slot, unsigned char *buf,
 
 	ohci_ack_done(c);
 	ohci_barrier();
+	h = c->int_ed[slot].head;
 	cc = (c->int_td[slot].flags & TD_CC_MASK) >> TD_CC_SHIFT;
 	if (cc == TD_NOTACCESSED) {
-		if (c->int_ed[slot].head & ED_H) {
+		if (h & ED_H) {
 			/* Halted by the controller without a CC update:
 			   clear it and stay armed. */
 			serial_puts(SERIAL_COM1, "ohci: int halt slot ");
@@ -827,8 +863,29 @@ static int ohci_int_in_poll(unsigned int slot, unsigned char *buf,
 			ohci_int_arm(c, slot);
 			return -1;
 		}
+		/* The HC retires a TD before it writes the condition code,
+		 * so head == tail can be seen for a moment with the CC still
+		 * NOTACCESSED.  If that state persists over two polls, our
+		 * arm was lost (the HC wrote its own TailP over the new
+		 * HeadP) and the ED is empty forever.  Re-arm so the mouse
+		 * cannot freeze silently; log once per episode. */
+		if ((h & ED_PTR_MASK) ==
+		    (c->int_ed[slot].tail & ED_PTR_MASK)) {
+			if (c->int_lost[slot] >= 2) {
+				ohci_int_arm(c, slot);
+			} else if (++c->int_lost[slot] == 2) {
+				serial_puts(SERIAL_COM1,
+					    "ohci: int arm lost slot ");
+				serial_putdec(SERIAL_COM1, slot);
+				serial_puts(SERIAL_COM1, "\n");
+				ohci_int_arm(c, slot);
+			}
+		} else {
+			c->int_lost[slot] = 0;
+		}
 		return 0;   /* still queued; the controller retries NAKs */
 	}
+	c->int_lost[slot] = 0;
 	if (cc != 0) {
 		/* Report the error but stay armed (toggle preserved). */
 		serial_puts(SERIAL_COM1, "ohci: int err slot ");
@@ -865,6 +922,7 @@ static void ohci_int_in_stop(unsigned int slot)
 		if (!c->int_armed[slot])
 			continue;
 		c->int_armed[slot] = 0;
+		c->int_lost[slot] = 0;
 		c->int_ed[slot].head = (unsigned int)&c->int_dummy[slot];
 		c->int_ed[slot].tail = (unsigned int)&c->int_dummy[slot];
 		ohci_barrier();
