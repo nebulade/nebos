@@ -935,7 +935,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   pause.  The Disks job dialog drives it from the `format: N%` lines (an
   install has no numeric progress, so its bar appears once a successful job
   finishes) and the browser's download button and panel rows use it for the
-  live download percentage.  The WM draws no outer chrome,
+  live download percentage.  `ngui_slider` is the horizontal value control:
+  a 4 px track with an accent fill and a 14 px round knob; a press anywhere
+  in its rectangle jumps the knob there, the drag follows the pointer outside
+  the window, `*value` is clamped to `min..max` and the call returns 1 on a
+  change.  Settings and netmenu use it for brightness, and the gallery has a
+  live section.  The WM draws no outer chrome,
   so a popover fills its whole window.  Text fields use the proportional font with
   measured caret,
   selection and horizontal scrolling, and support mouse drag-selection,
@@ -2132,7 +2137,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   *Components* captions (two-line rows with title and description,
   jump-to-section and an active-row fill that follows the scroll position),
   a live `ngui_progress_bar` (a slider drives the partial bar, next to a
-  complete one that does not shimmer),
+  complete one that does not shimmer), a live `ngui_slider` section with a
+  percentage and a 1..8 zoom value,
   text fields (including a disabled,
   read-only field) with event feedback, the multi-line text area, a live
   `ngui_file_dialog` example, the *Dialogs* section (a modal message box, a

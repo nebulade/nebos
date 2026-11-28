@@ -3,8 +3,8 @@
  * One scrolling page holds a section per part of the toolkit, with the
  * section list in a reusable ngui_sidebar: typography, the drawing
  * primitives, the theme palette, every procedural icon, buttons, tabs,
- * dropdown selects, progress bars, text fields, dialog windows (modal and
- * non-modal), the scroll pane
+ * dropdown selects, progress bars, sliders, text fields, dialog windows
+ * (modal and non-modal), the scroll pane
  * and the ngui_cut_* layout helpers.  The
  * controls are live, so all the input paths the toolkit offers are exercised.
  * ESC closes the window after a focused field has cancelled its edit. */
@@ -35,6 +35,7 @@
 #define TABS_H          166
 #define DROPDOWN_H      196
 #define PROGRESS_H      160
+#define SLIDER_H        176
 #define INPUTS_H        440
 #define DIALOGS_H       214
 #define SCROLL_H        220
@@ -53,6 +54,7 @@ enum section {
 	SEC_TABS,
 	SEC_DROPDOWN,
 	SEC_PROGRESS,
+	SEC_SLIDER,
 	SEC_INPUTS,
 	SEC_DIALOGS,
 	SEC_SCROLL,
@@ -83,6 +85,8 @@ enum {
 	ID_BTN_TAB_FRESH,
 	ID_DROPDOWN_FS,
 	ID_PROGRESS_SLIDER,
+	ID_SLIDER_VOLUME,
+	ID_SLIDER_ZOOM,
 	ID_BTN_DLG_MESSAGE,
 	ID_BTN_DLG_FORM,
 	ID_BTN_DLG_TOOL,
@@ -100,13 +104,13 @@ enum {
 
 static const int sec_card_h[SEC_COUNT] = {
 	TYPO_H, SHAPES_H, THEME_H, ICONS_H,
-	BUTTONS_H, TABS_H, DROPDOWN_H, PROGRESS_H, INPUTS_H, DIALOGS_H,
+	BUTTONS_H, TABS_H, DROPDOWN_H, PROGRESS_H, SLIDER_H, INPUTS_H, DIALOGS_H,
 	SCROLL_H, LAYOUT_H, CURSORS_H
 };
 
 static const char *const sec_titles[SEC_COUNT] = {
 	"Text", "Shapes", "Theme", "Icons",
-	"Buttons", "Tabs", "Dropdown", "Progress", "Inputs", "Dialogs",
+	"Buttons", "Tabs", "Dropdown", "Progress", "Slider", "Inputs", "Dialogs",
 	"Scroll", "Layout", "Cursors"
 };
 
@@ -119,6 +123,7 @@ static const char *const sec_descs[SEC_COUNT] = {
 	"horizontal tab strips and fresh-output dots",
 	"a select box with a popup list",
 	"a plain bar with a soft busy highlight",
+	"a draggable value control",
 	"single-line fields, the text area and file dialog",
 	"dialog windows: modal, non-modal and nested",
 	"a nested draggable scroll pane",
@@ -136,6 +141,7 @@ static const char *const sec_subs[SEC_COUNT] = {
 	"tabs and fresh dots",
 	"select and popup list",
 	"track, fill and shimmer",
+	"drag a value",
 	"fields, editor, files",
 	"modal and non-modal",
 	"nested scroll panes",
@@ -223,6 +229,12 @@ static struct ngui_tab demo_tab_list[4] = {
  * second one is complete and therefore does not shimmer. */
 static struct ngui_slider progress_slider;
 static int progress_value = 38;
+
+/* Live ngui_slider section: two independent sliders with their own ranges. */
+static struct ngui_slider demo_slider_volume;
+static struct ngui_slider demo_slider_zoom;
+static int demo_volume = 42;
+static int demo_zoom = 4;
 
 static const char *const demo_tab_bodies[4] = {
 	"The active tab fills its background and underlines in the accent colour.",
@@ -416,6 +428,10 @@ static void reset_demo(struct ngui *g)
 	list_selected = 2;
 	progress_value = 38;
 	progress_slider.dragging = 0;
+	demo_volume = 42;
+	demo_zoom = 4;
+	demo_slider_volume.dragging = 0;
+	demo_slider_zoom.dragging = 0;
 	demo_dd.open = 0;
 	demo_dd.press = 0;
 	demo_dd_selected = 1;
@@ -1081,6 +1097,59 @@ static void draw_progress(struct ngui *g, struct ngui_rect card)
 
 	ngui_text_ellipsis(g, rect_make(x, y, w, 16), x, y,
 			   "The highlight crosses at a constant speed every ~3.4 s while the value is below max.",
+			   g->theme.border);
+}
+
+static void draw_slider_demo(struct ngui *g, struct ngui_rect card)
+{
+	int x = card.x + CARD_PAD;
+	int w = card.w - 2 * CARD_PAD;
+	int label_w = 96;
+	int value_w = 54;
+	int track_w = w - label_w - value_w;
+	int y = card.y + 12;
+	char buf[24];
+	unsigned int n;
+
+	if (track_w < 40)
+		track_w = 40;
+	ngui_text_ellipsis(g, rect_make(x, y, w, 16), x, y,
+			   "ngui_slider - click or drag the knob; the caller owns the value.",
+			   g->theme.text_dim);
+	y += 26;
+
+	ngui_text(g, x, y + 2, "Volume", g->theme.text);
+	if (rect_visible(g, rect_make(x + label_w, y, track_w, 20)) &&
+	    ngui_slider(g, ID_SLIDER_VOLUME, &demo_slider_volume,
+			rect_make(x + label_w, y, track_w, 20),
+			&demo_volume, 0, 100))
+		event_set("slider: volume changed");
+	n = 0;
+	s_append_uint(buf, &n, (unsigned int)demo_volume, sizeof(buf));
+	s_append(buf, &n, "%", sizeof(buf));
+	ngui_text(g, x + w - (int)ngui_text_width_ui(g, buf), y + 2, buf,
+		  g->theme.text);
+	y += 34;
+
+	ngui_text(g, x, y + 2, "Zoom", g->theme.text);
+	if (rect_visible(g, rect_make(x + label_w, y, track_w, 20)) &&
+	    ngui_slider(g, ID_SLIDER_ZOOM, &demo_slider_zoom,
+			rect_make(x + label_w, y, track_w, 20),
+			&demo_zoom, 1, 8))
+		event_set("slider: zoom changed");
+	n = 0;
+	s_append_uint(buf, &n, (unsigned int)demo_zoom, sizeof(buf));
+	s_append(buf, &n, "x", sizeof(buf));
+	ngui_text(g, x + w - (int)ngui_text_width_ui(g, buf), y + 2, buf,
+		  g->theme.text);
+	y += 34;
+
+	ngui_text_ellipsis(g, rect_make(x, y, w, 16), x, y,
+			   "A press anywhere jumps the knob there; the drag keeps following",
+			   g->theme.border);
+	y += 18;
+	ngui_text_ellipsis(g, rect_make(x, y, w, 16), x, y,
+			   "outside the window, and ngui_slider() returns 1 on a change.",
 			   g->theme.border);
 }
 
@@ -1795,6 +1864,9 @@ static void draw_body(struct ngui *g, struct ngui_rect body)
 			break;
 		case SEC_PROGRESS:
 			draw_progress(g, card);
+			break;
+		case SEC_SLIDER:
+			draw_slider_demo(g, card);
 			break;
 		case SEC_INPUTS:
 			draw_inputs(g, card);

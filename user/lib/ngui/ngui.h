@@ -146,6 +146,13 @@ struct ngui_text_area {
 #define NGUI_TEXTAREA_CHANGED 1
 #define NGUI_TEXTAREA_CANCEL  2
 
+/* A horizontal slider.  The caller owns the value and its range; `r` is the
+ * whole hit area, with a 4 px track centred in it and a 14 px knob.  A press
+ * anywhere in r jumps the knob there and starts a drag, which follows the
+ * pointer (also outside the window) until the button is released.
+ * ngui_slider() clamps *value to min..max, writes it while dragging and
+ * returns 1 on the frame the value changed.  `dragging` is component state
+ * and may be left zero. */
 struct ngui_slider {
 	int dragging;
 };
@@ -537,7 +544,8 @@ void ngui_signal_bars(struct ngui *ui, struct ngui_rect r, int bars,
 /* A two-line quick-settings tile (rounded, active when `on`). */
 int  ngui_tile(struct ngui *ui, unsigned int id, struct ngui_rect r,
 	       const char *title, const char *subtitle, int on);
-/* Horizontal slider; writes *value and returns 1 when it changed. */
+/* Horizontal slider (see struct ngui_slider): writes *value and returns 1
+ * when it changed. */
 int  ngui_slider(struct ngui *ui, unsigned int id, struct ngui_slider *s,
 		 struct ngui_rect r, int *value, int min, int max);
 /* Plain horizontal progress bar: a capsule track and an accent fill set by

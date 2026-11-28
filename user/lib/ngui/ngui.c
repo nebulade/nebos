@@ -2459,6 +2459,10 @@ int ngui_slider(struct ngui *ui, unsigned int id, struct ngui_slider *s,
 		*value = min;
 	if (*value > max)
 		*value = max;
+	/* A release outside a frame (the caller stopped drawing the slider)
+	 * must not leave a phantom drag armed for the next press. */
+	if (!ui->pressed && !ui->released && !(ui->buttons & 1))
+		s->dragging = 0;
 
 	if (press_hot) {
 		s->dragging = 1;
@@ -2485,6 +2489,8 @@ int ngui_slider(struct ngui *ui, unsigned int id, struct ngui_slider *s,
 	}
 	if (hot)
 		ui->hot = id;
+	if (hot || s->dragging)
+		ngui_set_cursor(ui, CURSOR_POINTER);
 
 	ngui_fill_rect(ui, rect_make(r.x, track_y, r.w, 4),
 		       ui->theme.button);
