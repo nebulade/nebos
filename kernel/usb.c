@@ -627,6 +627,12 @@ static void enumerate_hub(unsigned int ctrl, unsigned int addr, unsigned int mps
 			   sizeof(hub_desc)) < 0)
 		return;
 
+	/* Let the HCD record the hub in its slot context (xHCI needs it for
+	 * the TT before a low/full-speed child can use its endpoint). */
+	if (hub_desc[2] && usb_ctrls[ctrl].ops->set_hub)
+		usb_ctrls[ctrl].ops->set_hub(usb_ctrls[ctrl].local, addr,
+					     hub_desc[2]);
+
 	nports = hub_desc[2];
 	if (nports > 8)
 		nports = 8;
@@ -903,7 +909,7 @@ int usb_port_connected(unsigned int ctrl, unsigned int port)
 
 int usb_int_in_start(unsigned int ctrl, unsigned int slot, unsigned int addr,
 		     unsigned int ep, unsigned int mps, unsigned int len,
-		     int low_speed)
+		     int low_speed, unsigned int interval)
 {
 	const struct usb_hcd_ops *ops;
 	int r;
@@ -917,7 +923,7 @@ int usb_int_in_start(unsigned int ctrl, unsigned int slot, unsigned int addr,
 		slot_ops[slot] = 0;
 	}
 	r = ops->int_in_start(usb_ctrls[ctrl].local, slot, addr, ep, mps,
-			      len, low_speed);
+			      len, low_speed, interval);
 	slot_ops[slot] = r == 0 ? ops : 0;
 	return r;
 }

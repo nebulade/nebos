@@ -148,6 +148,7 @@ struct xhci_slot {
 	unsigned int route;	/* xHCI route string (0 for a root-port device) */
 	unsigned int tt_slot;	/* parent high-speed hub slot (TT) */
 	unsigned int tt_port;	/* downstream port on that hub */
+	unsigned int nports;	/* hub: Number of Ports / Hub bit in slot ctx */
 	unsigned int speed;
 	unsigned int dc;	/* device context page */
 	unsigned int ep0;	/* EP0 transfer ring page */
@@ -169,6 +170,8 @@ struct xhci_int {
 	unsigned int pending_len;
 	int pending;
 	int error;
+	unsigned int error_code;
+	int error_logged;
 	unsigned char buf[USB_INT_MAX] __attribute__((aligned(16)));
 };
 
@@ -490,6 +493,7 @@ static void xhci_int_event(unsigned int slot, unsigned int ep,
 			} else {
 				ints[i].pending = 1;
 				ints[i].error = 1;
+				ints[i].error_code = code;
 			}
 		}
 		break;
@@ -649,12 +653,18 @@ static int xhci_cmd(unsigned int p0, unsigned int p1, unsigned int control,
 static void fill_slot_ctx(unsigned int addr, unsigned int port,
 			  unsigned int route, unsigned int tt_slot,
 			  unsigned int tt_port, unsigned int speed,
-			  unsigned int last_ctx)
+			  unsigned int nports, unsigned int last_ctx)
 {
 	unsigned int *p = (unsigned int *)(input_ctx + ctx_size);
 
-	p[0] = (route & 0xFFFFFu) | (speed << 20) | (last_ctx << 27);
-	p[1] = (port + 1) << 16;       /* root hub port, max exit latency 0 */
+	/* A hub slot needs the Hub bit and its Number of Ports: the xHC
+	 * uses them to validate the TT when a low/full-speed child behind
+	 * the hub configures a periodic endpoint.  Without them the child's
+	 * Configure Endpoint is rejected with Parameter Error (cc 0x11). */
+	p[0] = (route & 0xFFFFFu) | (speed << 20) |
+	       (nports ? (1u << 26) : 0) | (last_ctx << 27);
+	p[1] = (((port + 1) << 16) & 0x00FF0000u) |
+	       ((nports & 0xFFu) << 24);   /* root port, number of ports */
 	p[2] = (tt_slot & 0xFFu) | ((tt_port & 0xFFu) << 8);  /* tt_info */
 	p[3] = addr;
 }
@@ -782,7 +792,7 @@ static int xhci_config_ep(struct xhci_slot *s, unsigned int ep_index,
 	*(unsigned int *)input_ctx = 0;
 	*(unsigned int *)(input_ctx + 4) = SLOT_FLAG | ep_flag;
 	fill_slot_ctx(s->dev_addr, s->port, s->route, s->tt_slot,
-		      s->tt_port, s->speed, last);
+		      s->tt_port, s->speed, s->nports, last);
 	fill_ep_ctx(ep_index, type, mps, interval, ring);
 	spin_unlock_irqrestore(&xhci_lock, flags);
 
@@ -840,7 +850,7 @@ static int xhci_configure_slot(struct xhci_slot *s)
 	*(unsigned int *)input_ctx = 0;
 	*(unsigned int *)(input_ctx + 4) = SLOT_FLAG;
 	fill_slot_ctx(s->dev_addr, s->port, s->route, s->tt_slot,
-		      s->tt_port, s->speed, 1);
+		      s->tt_port, s->speed, s->nports, 1);
 	spin_unlock_irqrestore(&xhci_lock, flags);
 
 	rc = xhci_cmd(input_ctx, 0,
@@ -853,6 +863,26 @@ static int xhci_configure_slot(struct xhci_slot *s)
 		return -1;
 	}
 	return 0;
+}
+
+/* The core read the hub descriptor and knows its port count.  Update the
+ * hub's slot context (Hub bit + Number of Ports) before enumerating its
+ * downstream ports; a low/full-speed child's periodic endpoint otherwise
+ * fails Configure Endpoint with Parameter Error. */
+static int xhci_set_hub(unsigned int ctrl, unsigned int addr,
+			unsigned int nports)
+{
+	struct xhci_slot *s;
+
+	if (!xhci_use(ctrl))
+		return -1;
+	s = slot_by_addr(addr);
+	if (!s)
+		return -1;
+	if (nports > 255)
+		nports = 255;
+	s->nports = nports;
+	return xhci_configure_slot(s);
 }
 
 /* Create a slot.  bsr=1: Address Device with Block Set Address Request,
@@ -928,7 +958,7 @@ static struct xhci_slot *new_slot_common(unsigned int target_addr,
 	*(unsigned int *)input_ctx = 0;
 	*(unsigned int *)(input_ctx + 4) = SLOT_FLAG | EP0_FLAG;
 	fill_slot_ctx(0, s->port, s->route, s->tt_slot, s->tt_port,
-		      s->speed, 1);
+		      s->speed, 0, 1);
 	fill_ep0_ctx(mps, ep0, s->ep0_enq, s->ep0_cycle);
 	spin_unlock_irqrestore(&xhci_lock, flags);
 
@@ -1034,7 +1064,7 @@ static int set_address(unsigned int new_addr, unsigned int mps)
 	*(unsigned int *)input_ctx = 0;
 	*(unsigned int *)(input_ctx + 4) = SLOT_FLAG | EP0_FLAG;
 	fill_slot_ctx(0, s->port, s->route, s->tt_slot, s->tt_port,
-		      s->speed, 1);
+		      s->speed, 0, 1);
 	fill_ep0_ctx(mps, s->ep0, s->ep0_enq, s->ep0_cycle);
 	spin_unlock_irqrestore(&xhci_lock, flags);
 
@@ -1233,13 +1263,45 @@ static int control_transfer(unsigned int ctrl, unsigned int addr,
 }
 
 /* ---- HID interrupt endpoint -------------------------------------------- */
+/* bInterval -> the endpoint context's Interval field.  A low/full-speed
+ * interrupt endpoint's bInterval is in 1 ms frames; xHCI counts
+ * 2^Interval microframes, so Interval = floor(log2(bInterval)) + 3,
+ * clamped to the legal 3..11.  A high/SuperSpeed bInterval is already an
+ * exponent (1 = every microframe).  Sending 1 for a low-speed keyboard
+ * makes Configure Endpoint fail with Parameter Error (cc 0x11). */
+static unsigned int int_interval(unsigned int bInterval, unsigned int speed)
+{
+	unsigned int n = 0, v;
+
+	if (!bInterval)
+		bInterval = 1;
+	if (speed <= 2) {          /* full (1) or low (2) speed */
+		v = bInterval;
+		while (v > 1) {
+			v >>= 1;
+			n++;
+		}
+		n += 3;
+		if (n > 11)
+			n = 11;
+		if (n < 3)
+			n = 3;
+		return n;
+	}
+	n = bInterval - 1;
+	if (n > 15)
+		n = 15;
+	return n;
+}
+
 static int int_in_start(unsigned int ctrl, unsigned int slot,
 			unsigned int addr, unsigned int ep,
-			unsigned int mps, unsigned int len, int low_speed)
+			unsigned int mps, unsigned int len, int low_speed,
+			unsigned int interval)
 {
 	struct xhci_slot *s;
 	struct xhci_int *in;
-	unsigned int ep_index, ep_id, ring, flags;
+	unsigned int ep_index, ep_id, ring, old_ring, flags;
 	int rc;
 
 	(void)low_speed;
@@ -1259,7 +1321,9 @@ static int int_in_start(unsigned int ctrl, unsigned int slot,
 	if (len > USB_INT_MAX)
 		len = USB_INT_MAX;
 
-	if (ints[slot].active)
+	in = &ints[slot];
+	old_ring = in->ring;
+	if (in->active)
 		stop_int(slot);
 
 	ep_index = (ep - 1) * 2 + 2;	/* EP index 2 for EP1 IN, 4 for EP2 IN */
@@ -1269,7 +1333,6 @@ static int int_in_start(unsigned int ctrl, unsigned int slot,
 		return -1;
 	zero_page(ring, 4096);
 
-	in = &ints[slot];
 	in->slot = s->slot_id;
 	in->ep_id = ep_id;
 	in->mps = mps;
@@ -1279,16 +1342,21 @@ static int int_in_start(unsigned int ctrl, unsigned int slot,
 	in->trb_len = len;
 	in->pending = 0;
 	in->error = 0;
+	in->error_code = 0;
+	in->error_logged = 0;
 	in->active = 0;
 	ring_init(ring, XHCI_INT_TRBS, &in->enq, &in->cycle);
 
-	rc = xhci_config_ep(s, ep_index, EP_INT_IN, mps, 1, ring);
+	interval = int_interval(interval, s->speed);
+	rc = xhci_config_ep(s, ep_index, EP_INT_IN, mps, interval, ring);
 	if (rc != 0) {
 		dbg_hex("xhci: configure int ep failed ", ep_index);
 		mm_free_page(ring);
-		in->ring = 0;
+		in->ring = old_ring;
 		return -1;
 	}
+	if (old_ring)
+		mm_free_page(old_ring);
 
 	in->active = 1;
 	spin_lock_irqsave(&xhci_lock, &flags);
@@ -1305,7 +1373,7 @@ static int int_in_start(unsigned int ctrl, unsigned int slot,
 static int int_in_poll(unsigned int slot, unsigned char *buf, unsigned int len)
 {
 	struct xhci_int *in;
-	unsigned int flags, n, i;
+	unsigned int flags, n, i, sts;
 
 	if (!xhci_use_slot(slot))
 		return 0;
@@ -1313,6 +1381,22 @@ static int int_in_poll(unsigned int slot, unsigned char *buf, unsigned int len)
 	in = &ints[slot];
 	if (!in->active)
 		return 0;
+
+	/* A halted controller posts no transfer events, so the endpoint would
+	 * look idle forever.  Report an error so usbhid detaches and runs a
+	 * full rescan (port reset) instead of leaving the keyboard dead. */
+	sts = mmio_rd(op(XHCI_OP_USBSTS));
+	if (sts & (XHCI_STS_HCH | XHCI_STS_HCE)) {
+		if (!in->error_logged) {
+			serial_puts(SERIAL_COM1, "xhci: controller halt ");
+			serial_puthex(SERIAL_COM1, sts);
+			serial_puts(SERIAL_COM1, " slot ");
+			serial_putdec(SERIAL_COM1, in->slot);
+			serial_puts(SERIAL_COM1, " (rescan)\n");
+			in->error_logged = 1;
+		}
+		return -1;
+	}
 
 	spin_lock_irqsave(&xhci_lock, &flags);
 	xhci_poll_locked();
@@ -1322,7 +1406,22 @@ static int int_in_poll(unsigned int slot, unsigned char *buf, unsigned int len)
 		return 0;
 	if (in->error) {
 		in->pending = 0;
-		in->error = 0;
+		/* Keep the error sticky and return -1 on every poll.  usbhid's
+		 * consecutive-error counter then detaches the device and the
+		 * watcher runs a full rescan, which resets the port and
+		 * reprograms this endpoint.  Re-arming here used to succeed
+		 * but left no pending TRB on a Stall/transaction error, so
+		 * the endpoint silently never delivered another report. */
+		if (!in->error_logged) {
+			serial_puts(SERIAL_COM1, "xhci: int transfer error slot ");
+			serial_putdec(SERIAL_COM1, in->slot);
+			serial_puts(SERIAL_COM1, " ep ");
+			serial_putdec(SERIAL_COM1, in->ep_id);
+			serial_puts(SERIAL_COM1, " cc ");
+			serial_putdec(SERIAL_COM1, in->error_code);
+			serial_puts(SERIAL_COM1, " (rescan)\n");
+			in->error_logged = 1;
+		}
 		return -1;
 	}
 
@@ -2139,4 +2238,5 @@ const struct usb_hcd_ops usb_xhci_ops = {
 	xhci_bulk_reset,
 	0,
 	set_route,
+	xhci_set_hub,
 };

@@ -56,6 +56,7 @@ struct hid_dev {
 	int present;              /* endpoint armed */
 	int claimed;              /* claimed by the scan in progress */
 	unsigned int ctrl, addr, ep, mps, port;
+	unsigned int interval;    /* endpoint descriptor bInterval */
 	unsigned int xfer;        /* report buffer size for int_in_start */
 	int low;
 	unsigned int err;         /* consecutive transfer errors */
@@ -280,6 +281,20 @@ static int hid_probe(const struct usb_iface_info *in)
 		return 0;
 	}
 
+	/* Always-on identity line (COM1/netmon): which controller and port a
+	 * HID device came from is the first thing a dead-keyboard report needs. */
+	serial_puts(SERIAL_COM1, "usbhid: iface ");
+	serial_putdec(SERIAL_COM1, in->iface_num);
+	serial_puts(SERIAL_COM1, " vendor ");
+	serial_puthex(SERIAL_COM1, in->vendor);
+	serial_puts(SERIAL_COM1, " product ");
+	serial_puthex(SERIAL_COM1, in->product);
+	serial_puts(SERIAL_COM1, " port ");
+	serial_putdec(SERIAL_COM1, in->port);
+	serial_puts(SERIAL_COM1, " kind ");
+	serial_putdec(SERIAL_COM1, kind);
+	serial_putc(SERIAL_COM1, '\n');
+
 	for (i = 0; i < USB_HCD_INT_SLOTS; i++) {
 		if (!devs[i].present && !devs[i].claimed) {
 			d = &devs[i];
@@ -333,6 +348,7 @@ static int hid_probe(const struct usb_iface_info *in)
 		d->xfer = USB_INT_MAX;
 	d->port = in->port;
 	d->low = in->low_speed;
+	d->interval = in->ep_interval ? in->ep_interval : 1;
 	if (layout_ok)
 		d->layout = layout;
 	d->claimed = 1;
@@ -344,7 +360,7 @@ static void dev_attach(struct hid_dev *d, unsigned int slot)
 	unsigned int i;
 
 	if (usb_int_in_start(d->ctrl, slot, d->addr, d->ep, d->mps,
-			     d->xfer, d->low) != 0)
+			     d->xfer, d->low, d->interval) != 0)
 		return;
 	d->err = 0;
 	d->disc = 0;
@@ -366,6 +382,8 @@ static void dev_attach(struct hid_dev *d, unsigned int slot)
 	serial_putdec(SERIAL_COM1, d->addr);
 	serial_puts(SERIAL_COM1, " ep ");
 	serial_putdec(SERIAL_COM1, 0x80u | d->ep);
+	serial_puts(SERIAL_COM1, " port ");
+	serial_putdec(SERIAL_COM1, d->port);
 	if (d->report_mode)
 		serial_puts(SERIAL_COM1, ", report protocol + wheel");
 	serial_puts(SERIAL_COM1, ")\n");

@@ -911,11 +911,13 @@ static void ehci_int_in_stop(unsigned int slot)
 
 static int ehci_int_in_start(unsigned int ctrl, unsigned int slot,
 			     unsigned int addr, unsigned int ep,
-			     unsigned int mps, unsigned int len, int low_speed)
+			     unsigned int mps, unsigned int len, int low_speed,
+			     unsigned int interval)
 {
 	struct ehci_ctrl *c;
 	struct ehci_int *in;
 
+	(void)interval;   /* the async QH list is serviced every frame */
 	if (ctrl >= n_ctrls || slot >= USB_HCD_INT_SLOTS || low_speed)
 		return -1;
 	c = &ctrls[ctrl];
@@ -1746,5 +1748,6 @@ const struct usb_hcd_ops usb_ehci_ops = {
 	ehci_bulk_in,
 	ehci_bulk_reset,
 	ehci_print_ports,
+	0,
 	0,
 };

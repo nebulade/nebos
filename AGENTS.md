@@ -3365,7 +3365,18 @@ briefly reporting disconnected.
   Address Device: the xHC does not change the slot state from the USB
   `SET_CONFIGURATION` request, and a high-speed hub must be Configured
   before a downstream TT Address Device (otherwise the child gets
-  Parameter Error `cc=0x11`).  USB3 hub port-status decoding is not implemented.  `xhci_init()` waits for `CNR=0`,
+  Parameter Error `cc=0x11`).  A hub slot must also carry the **Hub** bit
+  and its **Number of Ports** (the core calls the HCD's `set_hub` after
+  reading the hub descriptor); without them a low/full-speed child's
+  periodic `Configure Endpoint` is rejected with the same Parameter Error.
+  A low/full-speed interrupt endpoint also encodes the descriptor's
+  `bInterval` as xHCI Interval `floor(log2(bInterval)) + 3` (legal 3..11),
+  not a fixed 1 (`int_interval()`), or the VL805 returns Parameter Error.
+  An interrupt-transfer error is sticky: `int_in_poll` returns -1 until
+  `usbhid`'s consecutive-error threshold detaches the device and the
+  watcher rescans.  Re-arming after an error left no pending TRB on a
+  Stall/transaction error, so the endpoint silently never delivered another
+  report.  USB3 hub port-status decoding is not implemented.  `xhci_init()` waits for `CNR=0`,
   clears `RS` and waits for `USBSTS.HCH` **before** `HCRST` (the xHC may
   ignore the reset while running), waits 1-2 ms after the HCRST write before
   touching any other register (Intel CherryView/Braswell requires this, or
@@ -3848,13 +3859,16 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     (Boot/Serial/Scan) it is ~0x8fda0, ~0.6 KB below the `0x90000` wall.
     Moving the 3 KB window table to the frame allocator (dialog windows)
     left `_end` at 0x8fdc0; the EHCI bulk qTD chain, per-address toggle
-    state and the USB mass-storage diagnostics bring it to 0x8fe60,
-    ~0.4 KB below the wall.
+    state and the USB mass-storage diagnostics bring it to 0x8fe60.
+    The xHCI hub-slot/interval diagnostics and endpoint recovery bring it
+    to 0x8fea0, ~0.34 KB below the wall.
     The WM and `sys_wm.o` build with `-Os` because their extra settings code
     otherwise pushed the `.data` end across a page boundary and moved the
     4 KB-aligned BSS by a whole page; `bootcon.o` builds with `-Os` for the
-    same reason (its unified log reader at `-O2` crossed that boundary).  The
-    remaining limit is kernel code/buffers only.
+    same reason (its unified log reader at `-O2` crossed that boundary), and
+    `xhci.o` builds with `-Oz` because its hub/TT and recovery code otherwise
+    pushed `.data` across 0x6C000 and moved the page-aligned BSS up 4 KB.
+    The remaining limit is kernel code/buffers only.
 
 22. Browser limits: JavaScript runs inline and external classic scripts on
     QuickJS (ES2025) with the DOM surface described above (creation/mutation/selectors/

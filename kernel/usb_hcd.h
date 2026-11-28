@@ -77,7 +77,8 @@ struct usb_hcd_ops {
 #define USB_INT_MAX 32
 	int (*int_in_start)(unsigned int ctrl, unsigned int slot,
 			    unsigned int addr, unsigned int ep,
-			    unsigned int mps, unsigned int len, int low_speed);
+			    unsigned int mps, unsigned int len, int low_speed,
+			    unsigned int interval);
 	int (*int_in_poll)(unsigned int slot, unsigned char *buf,
 			   unsigned int len);
 	void (*int_in_stop)(unsigned int slot);
@@ -124,6 +125,14 @@ struct usb_hcd_ops {
 	void (*set_route)(unsigned int ctrl, unsigned int port,
 			  unsigned int route, unsigned int parent_addr,
 			  unsigned int speed_hint);
+
+	/* Optional: the core read a hub descriptor and knows the hub's port
+	 * count.  xHCI needs the Hub bit and Number of Ports in the hub's
+	 * slot context before a low/full-speed device behind it can have its
+	 * periodic endpoint configured (the TT is otherwise invalid and
+	 * Configure Endpoint returns Parameter Error).  May be NULL. */
+	int (*set_hub)(unsigned int ctrl, unsigned int addr,
+		       unsigned int nports);
 };
 
 extern const struct usb_hcd_ops usb_uhci_ops;

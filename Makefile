@@ -132,6 +132,9 @@ KERNEL_OS = terminal disk fat nvidia nv50 uhci ohci ehci xhci asix rndis \
 	peek ne2000 r8168 blkdev fatdetect fatformat format install usbmsc dbg vfs \
 	wm sys_wm ideapad i2c touchpad hid_report usbhid
 $(addprefix $(B)/kernel/,$(addsuffix .o,$(KERNEL_OS))): OPT = -Os
+# xHCI's hub/TT and endpoint-recovery paths keep the .data end just below
+# the 4 KB BSS alignment; -Oz avoids moving the whole BSS up a page.
+$(B)/kernel/xhci.o: OPT = -Oz
 # bootcon.c carries the unified boot/serial/scan log reader; at -O2 its extra
 # text moved the .data end across a page boundary and shifted the 4 KB-aligned
 # BSS by a whole page, which the 0x90000 wall cannot afford.

@@ -769,10 +769,12 @@ static void ohci_int_arm(struct ohci_ctrl *c, unsigned int slot)
 
 static int ohci_int_in_start(unsigned int ctrl, unsigned int slot,
 			     unsigned int addr, unsigned int ep,
-			     unsigned int mps, unsigned int len, int low_speed)
+			     unsigned int mps, unsigned int len, int low_speed,
+			     unsigned int interval)
 {
 	struct ohci_ctrl *c;
 
+	(void)interval;   /* OHCI polls every frame; the ED has no interval */
 	if (ctrl >= n_ctrls || slot >= USB_HCD_INT_SLOTS)
 		return -1;
 	c = &dma->ctrls[ctrl];
@@ -883,6 +885,7 @@ const struct usb_hcd_ops usb_ohci_ops = {
 	ohci_int_in_start,
 	ohci_int_in_poll,
 	ohci_int_in_stop,
+	0,
 	0,
 	0,
 	0,

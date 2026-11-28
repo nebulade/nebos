@@ -460,12 +460,14 @@ static void int_rearm(struct uhci_int_ep *ep)
 
 static int uhci_int_in_start(unsigned int ctrl, unsigned int slot,
 			     unsigned int addr, unsigned int ep_num,
-			     unsigned int mps, unsigned int len, int low_speed)
+			     unsigned int mps, unsigned int len, int low_speed,
+			     unsigned int interval)
 {
 	struct uhci_int_ep *ep;
 
 	(void)ctrl;
 	(void)len;   /* UHCI transfers one packet per TD; boot HID reports only */
+	(void)interval;   /* UHCI polls every frame */
 	if (!found || slot >= USB_HCD_INT_SLOTS)
 		return -1;
 	ep = &int_eps[slot];
@@ -549,6 +551,7 @@ const struct usb_hcd_ops usb_uhci_ops = {
 	uhci_int_in_start,
 	uhci_int_in_poll,
 	uhci_int_in_stop,
+	0,
 	0,
 	0,
 	0,
