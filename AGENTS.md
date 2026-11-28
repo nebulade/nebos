@@ -1150,13 +1150,19 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `extformat.c/h` creates the matching 1K-block layout (`format <dev> [size]
   ext4`; MBR + one Linux partition at LBA 2048, 8 MiB minimum, full groups
   plus a usable tail group, 512 inodes/group (one per 16 KiB, mke2fs's
-  default density), 256-byte inodes, sparse-super backups, lost+found).
+  default density), 256-byte inodes, sparse-super slots, lost+found).
   It enables `GDT_CSUM` and lazy group init: group 0 is zeroed, every
   other group is `INODE_UNINIT | BLOCK_UNINIT`, and the driver initialises a
   group's inode table, inode bitmap and block bitmap on first use.  A format
   therefore writes only group 0's bitmaps/table, the GDT and the last
   group's block bitmap (about 1 MB on a 16 GiB volume) instead of 1.6% of the
-  volume in inode-table zeros, which made USB formats take minutes.
+  volume in inode-table zeros, which made USB formats take minutes.  The
+  primary GDT is written in 16 KiB chunks, not one 1 KiB block per USB
+  command, and 100% is printed only after the final primary superblock.
+  Sparse backup superblock/GDT copies are deliberately not written: each
+  one costs a full GDT copy (tens of MB on a large stick) and made the
+  format hang at 99%; e2fsck accepts the reserved but empty slots and
+  recovery relies on the primary copy.
   `gpt.c/h` reads a GPT header and up to 16 entries so Linux GPT data disks
   (and the UEFI ESP) are visible; NebOS install/boot remains MBR.  Mount
   names are `<dev>pN`; policies/`ro` apply as for FAT.  Host test:
@@ -3545,7 +3551,13 @@ briefly reporting disconnected.
   SET_CONFIGURATION once, three retries, a 1-sector fallback only after a
   SCSI status error, never after a transport timeout) and uses a 10 s
   CBW/CSW deadline (`MSC_WRITE_MS`) so a flash flush does not force a BOT
-  reset mid-write.  Because the HCD keeps
+  reset mid-write.  SYNCHRONIZE CACHE gets a 60 s deadline (`MSC_FLUSH_MS`):
+  a stick can spend tens of seconds committing its whole write cache, and
+  the old 3 s timeout turned that into a failed flush plus reset/retry.  A
+  flush rejected with ILLEGAL REQUEST / invalid operation code is reported
+  as unsupported and treated as success (the stick has no cache command);
+  other statuses log the stage/sense instead of resetting and repeating.
+  Because the HCD keeps
   one bulk endpoint state per direction for every device, the driver resets
   the target's endpoint toggles (BOT reset + CLEAR_FEATURE on both endpoints)
   before the first command after switching devices; without it the first CBW
@@ -4590,9 +4602,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     initialised on its first allocation.  A formatter-created
     `BLOCK_UNINIT` group has its bitmap rebuilt on first allocation; a Linux
     flex_bg `BLOCK_UNINIT` group is skipped by the block allocator until
-    Linux has initialised its bitmap.  Creating or renaming an entry in a
-    hash-indexed directory returns `ENOSPC` (no dx hash/insert); unlinking and
-    overwriting there work.  No JBD2 replay or journaled writes,
+    Linux has initialised its bitmap.  The in-tree formatter writes no
+    sparse backup superblock/GDT copies (primary only), so a damaged primary
+    superblock cannot be recovered from a backup.  Creating or renaming an
+    entry in a hash-indexed directory returns `ENOSPC` (no dx hash/insert);
+    unlinking and overwriting there work.  No JBD2 replay or journaled writes,
     no LUKS/LVM/RAID/meta_bg/MMP/encryption/casefold/inline data/64K blocks,
     and the 32-bit block layer caps volumes at 2 TiB.  GPT is parsed for
     mounting only (up to 16 entries); NebOS install/boot stay MBR.  A crash

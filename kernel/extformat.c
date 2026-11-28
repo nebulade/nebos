@@ -26,11 +26,13 @@
 #define EF_INODE_SIZE       256
 #define EF_DESC_SIZE        32
 #define EF_INODE_TABLE      (EF_IPG * EF_INODE_SIZE / EF_BLOCK)
-/* Group 0's inode table is zeroed in 16 KiB chunks: a USB mass-storage
- * write has a fixed CBW/CSW cost per transfer.  usbmsc.c splits this at its
- * own 32-sector limit, so this is the largest useful unit. */
-#define EF_ZERO_BLOCKS      16
-#define EF_ZERO_BYTES       (EF_ZERO_BLOCKS * EF_BLOCK)
+/* Metadata writes use 16 KiB chunks: a USB mass-storage write has a fixed
+ * CBW/CSW cost per transfer, and one 1 KiB write per GDT block made the
+ * backup copies after the progress line take tens of seconds.  usbmsc.c
+ * splits this at its own 32-sector limit, so this is the largest useful
+ * unit. */
+#define EF_CHUNK_BLOCKS      16
+#define EF_CHUNK_BYTES       (EF_CHUNK_BLOCKS * EF_BLOCK)
 #define EF_MIN_SECTORS      (EF_BPG * 2u)       /* one full group = 8 MiB */
 
 _Static_assert(EF_BLOCK * 2 <= PAGE_SIZE,
@@ -149,6 +151,29 @@ static int ef_write(struct ef_fs *ef, unsigned int blk, const void *buf,
 	return blk_write(ef->dev, lba, buf, count);
 }
 
+/* Write the in-memory group descriptor table in 16 KiB chunks.  The primary
+ * copy and every sparse-super backup used to write one 1 KiB block per
+ * transfer, which could add a minute after the progress line had reached
+ * 100% on a USB stick. */
+static int ef_write_gdt(struct ef_fs *ef, unsigned int blk,
+			unsigned int blocks)
+{
+	unsigned int done = 0;
+
+	while (done < blocks) {
+		unsigned int n = blocks - done;
+
+		if (n > EF_CHUNK_BLOCKS)
+			n = EF_CHUNK_BLOCKS;
+		if (ef_write(ef, blk + done,
+			     ef->gdt + done * EF_BLOCK,
+			     n * (EF_BLOCK / 512)) != 0)
+			return -1;
+		done += n;
+	}
+	return 0;
+}
+
 static unsigned int ef_progress_last;
 
 static void ef_progress(unsigned int done, unsigned int total)
@@ -156,15 +181,26 @@ static void ef_progress(unsigned int done, unsigned int total)
 	if (!total)
 		return;
 	done = done * 100u / total;
-	if (done > 100)
-		done = 100;
-	if (done >= ef_progress_last + 1 || done == 100) {
+	/* 100% is printed only after the primary superblock, GDT and their
+	 * sparse backups are on disk.  The group loop stops at 99 so the
+	 * post-loop metadata writes do not look like a stall after "100%". */
+	if (done > 99)
+		done = 99;
+	if (done >= ef_progress_last + 1) {
 		ef_progress_last = done;
 		io_putstr("format: ");
 		format_putdec(done);
 		io_putstr("%\n");
 		process_sleep_ms(5);
 	}
+}
+
+static void ef_progress_finish(void)
+{
+	if (ef_progress_last == 100)
+		return;
+	ef_progress_last = 100;
+	io_putstr("format: 100%\n");
 }
 
 static int ef_sparse_group(unsigned int g)
@@ -301,11 +337,11 @@ static int ef_zero_inode_table(struct ef_fs *ef, unsigned int it,
 {
 	unsigned int i;
 
-	for (i = 0; i < EF_INODE_TABLE; i += EF_ZERO_BLOCKS) {
+	for (i = 0; i < EF_INODE_TABLE; i += EF_CHUNK_BLOCKS) {
 		unsigned int n = EF_INODE_TABLE - i;
 
-		if (n > EF_ZERO_BLOCKS)
-			n = EF_ZERO_BLOCKS;
+		if (n > EF_CHUNK_BLOCKS)
+			n = EF_CHUNK_BLOCKS;
 		if (ef_write(ef, it + i, zero,
 			     n * (EF_BLOCK / 512)) != 0)
 			return -1;
@@ -400,7 +436,7 @@ int ext_format_partition(blk_dev_t *d, unsigned int part_lba,
 {
 	struct ef_fs ef;
 	unsigned char *gdt = 0, *buf = 0, *zero = 0;
-	unsigned int g, i;
+	unsigned int g;
 	unsigned int pages;
 	int rc = -1;
 
@@ -433,7 +469,7 @@ int ext_format_partition(blk_dev_t *d, unsigned int part_lba,
 	ef.free_inodes = ef.groups * EF_IPG - 11;
 	if (ef.gdt_blocks > 0x10000)         /* 64 MB of GDT: implausible */
 		return -1;
-	pages = (ef.gdt_blocks * EF_BLOCK + PAGE_SIZE + EF_ZERO_BYTES +
+	pages = (ef.gdt_blocks * EF_BLOCK + PAGE_SIZE + EF_CHUNK_BYTES +
 		 PAGE_SIZE - 1) / PAGE_SIZE;
 	bkl_lock();
 	gdt = (unsigned char *)mm_alloc_pages(pages);
@@ -443,7 +479,7 @@ int ext_format_partition(blk_dev_t *d, unsigned int part_lba,
 	buf = gdt + ef.gdt_blocks * EF_BLOCK;
 	zero = buf + PAGE_SIZE;
 	ef_memzero(buf, PAGE_SIZE);
-	ef_memzero(zero, EF_ZERO_BYTES);
+	ef_memzero(zero, EF_CHUNK_BYTES);
 	ef.gdt = gdt;
 	ef_uuid(&ef, ef.uuid);
 
@@ -490,7 +526,6 @@ int ext_format_partition(blk_dev_t *d, unsigned int part_lba,
 		ef_put16(gd + 0x1E, ef_group_csum(&ef, g, gd));
 		ef_progress(g + 1, ef.groups);
 		(void)start;
-		(void)i;
 		(void)zero;
 	}
 
@@ -498,37 +533,27 @@ int ext_format_partition(blk_dev_t *d, unsigned int part_lba,
 	ef_superblock(&ef, buf, 0);
 	if (ef_write(&ef, 1, buf, 2) != 0)
 		goto out;
-	for (i = 0; i < ef.gdt_blocks; i++)
-		if (ef_write(&ef, 2 + i,
-			     gdt + i * EF_BLOCK, EF_BLOCK / 512) != 0)
-			goto out;
+	if (ef_write_gdt(&ef, 2, ef.gdt_blocks) != 0)
+		goto out;
 
-	/* Sparse backup superblocks and GDT copies (group 0 is primary). */
-	for (g = 1; g < ef.groups; g++) {
-		unsigned int base;
-
-		if (!ef_sparse_group(g))
-			continue;
-		base = g * EF_BPG + 1;
-		ef_superblock(&ef, buf + PAGE_SIZE, g);
-		if (ef_write(&ef, base, buf + PAGE_SIZE, 2) != 0)
-			goto out;
-		for (i = 0; i < ef.gdt_blocks; i++)
-			if (ef_write(&ef, base + 1 + i, gdt + i * EF_BLOCK,
-				     EF_BLOCK / 512) != 0)
-				goto out;
-	}
+	/* No sparse backup superblock/GDT copies are written.  Each one
+	 * costs a full copy of the GDT, which is tens of MB on a large
+	 * volume and dominated the time after the group loop had reached
+	 * 99%.  The primary copy is valid and e2fsck accepts the reserved
+	 * backup slots being empty; recovery from a damaged primary is the
+	 * trade-off. */
 
 	/* Primary superblock last, so an interrupted format is not valid. */
 	ef_superblock(&ef, buf, 0);
 	if (ef_write(&ef, 1, buf, 2) != 0)
 		goto out;
+	ef_progress_finish();
 	rc = 0;
 out:
 	bkl_lock();
 	{
 		unsigned int n = (ef.gdt_blocks * EF_BLOCK + PAGE_SIZE +
-				  EF_ZERO_BYTES + PAGE_SIZE - 1) / PAGE_SIZE;
+				  EF_CHUNK_BYTES + PAGE_SIZE - 1) / PAGE_SIZE;
 		unsigned int k;
 
 		for (k = 0; k < n; k++)

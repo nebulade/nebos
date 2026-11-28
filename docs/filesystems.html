@@ -239,7 +239,7 @@
 			FAT.</li>
 			<li><strong>Formatter.</strong> 1K blocks, 8 MiB groups, 512
 			inodes/group (one per 16 KiB, mke2fs's default density),
-			256-byte inodes, sparse-super backups, a
+			256-byte inodes, sparse-super slots, a
 			<code>lost+found</code> and a root directory.  The partition is
 			rounded down only when the tail cannot hold its inode table (a
 			64 MiB disk gives a 63 MiB partition; the minimum is an 8 MiB
@@ -250,7 +250,12 @@
 			bitmap when it first uses it.  A format therefore writes group
 			0's structures, the GDT and the last group's block bitmap
 			(about 1 MB on a 16 GiB volume), not 1.6% of the volume in
-			zeros.  Linux mounts the result read/write.</li>
+			zeros.  The primary GDT goes out in 16 KiB chunks, and 100%
+			appears only after the final primary superblock.  Sparse backup
+			superblock/GDT copies are not written (each costs a full GDT
+			copy and made large formats hang at 99%); the reserved slots are
+			empty, so recovery relies on the primary copy.  Linux mounts the
+			result read/write.</li>
 		</ul>
 		<div class="warn">
 			<p><strong>Limits.</strong> No JBD2 journal replay or journaled
@@ -261,8 +266,9 @@
 			unlinked); a formatter-created <code>BLOCK_UNINIT</code> group
 			gets its bitmap rebuilt on first allocation, while a Linux
 			flex_bg volume's <code>BLOCK_UNINIT</code> groups are skipped by
-			the block allocator until Linux initialises their bitmaps; no
-			LUKS, LVM, RAID, meta_bg/MMP, GPT install/boot,
+			the block allocator until Linux initialises their bitmaps;
+			formatter-created volumes have no backup superblock/GDT copies
+			(primary only); no LUKS, LVM, RAID, meta_bg/MMP, GPT install/boot,
 			64K blocks or >2 TiB volumes (the block layer uses
 			32-bit LBAs).  A crash while writing leaves a volume that needs
 			<code>e2fsck</code>.</p>

@@ -390,7 +390,11 @@
 			1-sector fallback only after a SCSI status error — never after a
 			transport timeout) and a 10&nbsp;s CBW/CSW deadline
 			(<code>MSC_WRITE_MS</code>) so a flash flush does not force a BOT
-			reset mid-write.  Because the HCD keeps one bulk endpoint state
+			reset mid-write.  SYNCHRONIZE CACHE waits up to 60&nbsp;s
+			(<code>MSC_FLUSH_MS</code>) for the stick's whole write cache; a
+			flush rejected as an invalid operation is reported as unsupported
+			and treated as success, while other failures log the stage/sense
+			instead of a reset/retry.  Because the HCD keeps one bulk endpoint state
 			per direction for every device, the driver resets the target's
 			endpoint toggles (BOT reset + CLEAR_FEATURE on both endpoints)
 			before the first command after switching to another mass-storage

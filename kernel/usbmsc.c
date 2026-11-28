@@ -38,6 +38,11 @@
  * stage.  The read path already gives the first access a long deadline; a
  * write gets this one for its CBW/CSW too. */
 #define MSC_WRITE_MS		10000u
+/* SYNCHRONIZE CACHE can wait for everything the stick has cached, including
+ * writes made before the format.  The old 3 s command timeout turned that
+ * wait into a failed flush plus a reset/retry, while the medium was still
+ * committing the data. */
+#define MSC_FLUSH_MS		60000u
 #define MSC_CBW_SIG		0x43425355u	/* "USBC" LE */
 #define MSC_CSW_SIG		0x53425355u	/* "USBS" LE */
 
@@ -511,8 +516,13 @@ static void msc_fail_log(struct usb_msc *m, const char *op,
 static int msc_sync_cache(struct usb_msc *m)
 {
 	unsigned char cb[10] = { 0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+	unsigned int saved = m->timeout_ms;
+	int r;
 
-	return bot_cmd(m, cb, sizeof(cb), 0, 0, 0);
+	m->timeout_ms = MSC_FLUSH_MS;
+	r = bot_cmd(m, cb, sizeof(cb), 0, 0, 0);
+	m->timeout_ms = saved;
+	return r;
 }
 
 /* Find and configure a bulk-only mass-storage interface. */
@@ -889,19 +899,60 @@ static int msc_write_claimed(unsigned int unit, unsigned int lba,
 	return 0;
 }
 
+/* A stick that does not implement SYNCHRONIZE CACHE answers with ILLEGAL
+ * REQUEST / invalid operation code.  Its writes are complete as far as the
+ * command set is concerned, so a format should not report a failure. */
+static int msc_flush_unsupported(struct usb_msc *m)
+{
+	if (m->sense_key != 0x05)
+		return 0;
+	if (m->sense_asc != 0x20 && m->sense_asc != 0x24)
+		return 0;
+	io_putstr("usbmsc: SYNCHRONIZE CACHE not supported\n");
+	return 1;
+}
+
 static int msc_flush_claimed(unsigned int unit)
 {
 	struct usb_msc *m;
+	unsigned int t0, status, stage, residue;
+	int r;
 
 	if (msc_get(unit, &m) != 0)
 		return -1;
 	msc_switch_guard(unit, m);
-	if (msc_sync_cache(m) != 0) {
+	t0 = get_ticks_ms();
+	r = msc_sync_cache(m);
+	if (r == 0)
+		return 0;
+	status = m->last_status;
+	stage = m->last_stage;
+	residue = m->last_residue;
+	if (r == -2) {
+		/* The device answered with a SCSI status.  Do not reset and
+		 * repeat a command it rejected; an unsupported flush is not a
+		 * format failure. */
+		msc_sense(m);
+		if (msc_flush_unsupported(m))
+			return 0;
+	} else if (get_ticks_ms() - t0 < MSC_FLUSH_MS / 2) {
+		/* A quick transport error is worth one retry; a command that
+		 * used its whole deadline is not. */
 		msc_reset(m);
-		if (msc_sync_cache(m) != 0)
-			return -1;
+		r = msc_sync_cache(m);
+		if (r == 0)
+			return 0;
+		status = m->last_status;
+		stage = m->last_stage;
+		residue = m->last_residue;
+		if (r == -2) {
+			msc_sense(m);
+			if (msc_flush_unsupported(m))
+				return 0;
+		}
 	}
-	return 0;
+	msc_fail_log(m, "flush", 0, 0, status, stage, residue);
+	return -1;
 }
 
 /* The block-layer entry points claim the bus for the whole command, so the
