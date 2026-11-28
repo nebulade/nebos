@@ -1484,10 +1484,24 @@ static void chat_preview_draw(struct msg *m, int x, int y, int tw)
 			blit.dst = ui.px;
 			blit.dst_w = ui.w;
 			blit.dst_h = ui.h;
-			blit.clip_x = tr.x;
-			blit.clip_y = tr.y;
-			blit.clip_w = tr.w;
-			blit.clip_h = tr.h;
+			/* Clip to the thumbnail box *and* the timeline's clip:
+			 * a card scrolled past the top of the pane has a
+			 * negative tr.y, and clipping to tr alone drew rows
+			 * above the canvas (a #PF below USER_WIN_BASE). */
+			{
+				struct ngui_rect c = chat_clip_rect();
+				int x0 = tr.x > c.x ? tr.x : c.x;
+				int y0 = tr.y > c.y ? tr.y : c.y;
+				int x1 = tr.x + tr.w < c.x + c.w ?
+					tr.x + tr.w : c.x + c.w;
+				int y1 = tr.y + tr.h < c.y + c.h ?
+					tr.y + tr.h : c.y + c.h;
+
+				blit.clip_x = x0;
+				blit.clip_y = y0;
+				blit.clip_w = x1 - x0;
+				blit.clip_h = y1 - y0;
+			}
 			blit.x = tr.x + (tr.w - (int)dw) / 2;
 			blit.y = tr.y + (tr.h - (int)dh) / 2;
 			blit.scale = scale;

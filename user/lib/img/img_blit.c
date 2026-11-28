@@ -80,13 +80,18 @@ void img_draw(const struct img_image *im, const struct img_blit *b)
 	 * than one pixel. */
 	step = 0xFFFFFFFFu / b->scale + 1u;
 
+	/* Clamp to the destination as well as the clip: a caller's clip
+	 * rectangle may itself reach outside the canvas (negative while
+	 * scrolled), and a write at y < 0 lands before the buffer. */
 	lx = b->x;
 	if (lx < b->clip_x) lx = b->clip_x;
+	if (lx < 0) lx = 0;
 	rx = b->x + (int)sw;
 	if (rx > b->clip_x + b->clip_w) rx = b->clip_x + b->clip_w;
 	if (rx > b->dst_w) rx = b->dst_w;
 	ty = b->y;
 	if (ty < b->clip_y) ty = b->clip_y;
+	if (ty < 0) ty = 0;
 	by = b->y + (int)sh;
 	if (by > b->clip_y + b->clip_h) by = b->clip_y + b->clip_h;
 	if (by > b->dst_h) by = b->dst_h;
