@@ -29,7 +29,6 @@
 
 enum {
 	ID_RESCAN = 1,
-	ID_OVERVIEW,
 	ID_FORMAT,
 	ID_INSTALL,
 	ID_MOUNT_TOGGLE,
@@ -42,7 +41,6 @@ enum {
 	ID_DLG_SIZE,
 	ID_DLG_FS,
 	ID_DLG_BTN = 50,               /* + button index */
-	ID_DISK_BASE = 100,
 	ID_PART_BASE = 200,
 	ID_MOUNT_BASE = 300,
 };
@@ -85,7 +83,8 @@ static char sel_key[16];                /* selected volume */
 static char edit_key[16];               /* volume the editor was loaded for */
 static struct ngui_input name_in;
 static int edit_ro, edit_auto;
-static struct ngui_scroll detail_scroll, list_scroll;
+static struct ngui_scroll detail_scroll;
+static struct ngui_sidebar dev_nav;
 
 static char status[128];
 static int status_err;
@@ -653,75 +652,78 @@ static int listed(const struct disk *d)
 
 static void draw_device_list(struct ngui_rect area)
 {
-	struct ngui_row row;
-	struct ngui_rect r, col;
-	char sub[64], size[16];
-	int i, y;
+	struct ngui_side_item items[MAX_DISKS + 2];
+	char subs[MAX_DISKS + 2][64];
+	char size[16];
+	int map[MAX_DISKS + 2];
+	int active = 0, count = 0, i, picked;
 
-	ngui_fill_rect(&ui, area, ui.theme.panel);
-	ngui_inset(&area, 6);
-	for (i = 0, y = 0; i < ndisks; i++)
-		y += listed(&disks[i]);
-	list_scroll.content_h = (y + 1) * ROW_H + 2 * SECTION_H;
-	ngui_scroll_begin(&ui, area, &list_scroll);
-	ngui_scroll_wheel(&ui, area, &list_scroll);
-	col = area;
-	y = area.y - list_scroll.offset;
+	/* Overview header + the all-mounts row. */
+	items[count].label = "Overview";
+	items[count].subtitle = 0;
+	items[count].icon = NGUI_SIDEBAR_NO_ICON;
+	items[count].fresh = 0;
+	items[count].header = 1;
+	map[count++] = -1;
 
-	r = (struct ngui_rect){ col.x, y, col.w, SECTION_H };
-	ngui_section(&ui, r, "Overview", 0, 0);
-	y += SECTION_H;
-	r = (struct ngui_rect){ col.x, y, col.w, ROW_H };
-	if (visible(r, area)) {
-		snprintf(sub, sizeof(sub), "%d filesystem%s", nmounts,
-			 nmounts == 1 ? "" : "s");
-		row.title = "All mounts";
-		row.subtitle = sub;
-		row.trailing = 0;
-		row.bars = -1;
-		row.selected = sel_disk < 0;
-		if (ngui_list_row(&ui, ID_OVERVIEW, r, &row)) {
-			sel_disk = -1;
-			detail_scroll.offset = 0;
-			ngui_invalidate(&ui);
-		}
-	}
-	y += ROW_H;
+	snprintf(subs[count], sizeof(subs[count]), "%d filesystem%s",
+		 nmounts, nmounts == 1 ? "" : "s");
+	items[count].label = "All mounts";
+	items[count].subtitle = subs[count];
+	items[count].icon = NGUI_SIDEBAR_NO_ICON;
+	items[count].fresh = 0;
+	items[count].header = 0;
+	map[count++] = -1;
 
-	r = (struct ngui_rect){ col.x, y, col.w, SECTION_H };
-	ngui_section(&ui, r, "Devices", 0, 0);
-	y += SECTION_H;
+	items[count].label = "Devices";
+	items[count].subtitle = 0;
+	items[count].icon = NGUI_SIDEBAR_NO_ICON;
+	items[count].fresh = 0;
+	items[count].header = 1;
+	map[count++] = -1;
+
 	for (i = 0; i < ndisks; i++) {
 		const struct disk *d = &disks[i];
 
 		if (!listed(d))
 			continue;
-		r = (struct ngui_rect){ col.x, y, col.w, ROW_H };
-		y += ROW_H;
-		if (!visible(r, area))
-			continue;
 		fmt_size(size, sizeof(size), d->bd.total_sectors);
 		if (!d->bd.present)
-			snprintf(sub, sizeof(sub), "%s, not present",
-				 kind_name(d->bd.kind));
-		else
-			snprintf(sub, sizeof(sub), "%s %s",
+			snprintf(subs[count], sizeof(subs[count]),
+				 "%s, not present", kind_name(d->bd.kind));
+		else if (d->bd.kind == KIND_FLOPPY)
+			snprintf(subs[count], sizeof(subs[count]), "%s drive%s",
 				 kind_name(d->bd.kind),
-				 d->bd.kind == KIND_FLOPPY ? "" : size);
-		row.title = d->bd.name;
-		row.subtitle = sub;
-		row.trailing = d->nebos ? "NebOS" : 0;
-		row.bars = -1;
-		row.selected = sel_disk == i;
-		if (ngui_list_row(&ui, ID_DISK_BASE + i, r, &row) &&
-		    sel_disk != i) {
-			sel_disk = i;
-			sel_key[0] = '\0';
-			detail_scroll.offset = 0;
-			ngui_invalidate(&ui);
-		}
+				 d->nebos ? ", NebOS" : "");
+		else
+			snprintf(subs[count], sizeof(subs[count]),
+				 "%s%s, %s", d->nebos ? "NebOS, " : "",
+				 kind_name(d->bd.kind), size);
+		items[count].label = d->bd.name;
+		items[count].subtitle = subs[count];
+		items[count].icon = NGUI_SIDEBAR_NO_ICON;
+		items[count].fresh = 0;
+		items[count].header = 0;
+		map[count] = i;
+		if (sel_disk == i)
+			active = count;
+		count++;
 	}
-	ngui_scroll_end(&ui, area, &list_scroll);
+
+	dev_nav.active = active;
+	if (!ngui_sidebar(&ui, &dev_nav, area, items, count))
+		return;
+
+	picked = map[dev_nav.active];
+	if (picked < 0) {
+		sel_disk = -1;
+		detail_scroll.offset = 0;
+	} else if (sel_disk != picked) {
+		sel_disk = picked;
+		sel_key[0] = '\0';
+		detail_scroll.offset = 0;
+	}
+	ngui_invalidate(&ui);
 }
 
 /* The overview: one line per mount. */
@@ -1315,7 +1317,6 @@ static void draw(void)
 	draw_toolbar(ngui_cut_top(&body, TOOLBAR_H));
 	list = ngui_cut_left(&body, LIST_W);
 	draw_device_list(list);
-	ngui_fill_rect(&ui, ngui_cut_left(&body, 1), ui.theme.border);
 	draw_details(body);
 }
 
