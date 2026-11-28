@@ -893,13 +893,19 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   the four-bar strength icon.  `ngui_tabs` draws a horizontal tab strip with
   the active accent underline and fresh-output dots, handles press/release
   selection and returns 1 when `t->active` changed; the caller paints the
-  strip background and owns the tab content.  `ngui_progress_bar` draws a
-  plain capsule track and accent fill from `value`/`max`; while the bar is
-  incomplete a soft highlight band (rounded caps included) sweeps left to
-  right across the filled part at a fixed speed -- a full bar takes ~1.3 s,
-  a shorter fill less -- and repeats every ~3.4 s.  The widget arms
-  `struct ngui.anim_at` so an idle window redraws at 25 fps only during a
-  sweep and stays quiet in the pause.  The WM draws no outer chrome,
+  strip background and owns the tab content.  `ngui_sidebar` is the vertical
+  navigation counterpart: a panel surface with one two-line row per item,
+  optional dim section captions, an optional icon, a rounded selection/hover
+  fill with even padding around the two lines, fresh dots,
+  its own overlay scrollbar and wheel scrolling, and the same press/release
+  selection contract (it scrolls a changed active row into view and returns
+  1 on a pick).  `ngui_progress_bar` draws a plain capsule track and accent
+  fill from `value`/`max`; while the bar is incomplete a soft highlight
+  band (rounded caps included) sweeps left to right across the filled part
+  at a fixed speed -- a full bar takes ~1.3 s, a shorter fill less -- and
+  repeats every ~3.4 s.  The widget arms `struct ngui.anim_at` so an idle
+  window redraws at 25 fps only during a sweep and stays quiet in the
+  pause.  The WM draws no outer chrome,
   so a popover fills its whole window.  Text fields use the proportional font with
   measured caret,
   selection and horizontal scrolling, and support mouse drag-selection,
@@ -2038,6 +2044,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
 - **Gallery**: `gallery.c` is the ngui widget gallery: typography and
   truncation, the drawing primitives and clip stack, the theme palette, every
   icon in `ICON_LIST`, live buttons/icon buttons, a live `ngui_tabs` strip,
+  a left `ngui_sidebar` that groups the sections under *Foundations* and
+  *Components* captions (two-line rows with title and description,
+  jump-to-section and an active-row fill that follows the scroll position),
   a live `ngui_progress_bar` (a slider drives the partial bar, next to a
   complete one that does not shimmer),
   text fields (including a disabled,

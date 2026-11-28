@@ -158,6 +158,34 @@ struct ngui_tabs {
 	int press;      /* internal: pressed index + 1, 0 = none */
 };
 
+/* A vertical navigation sidebar: a panel surface with one two-line row per
+ * item, the active row highlighted, hover feedback, optional 16 px icons and
+ * fresh markers, optional section captions and its own overlay scrollbar
+ * when the rows overflow.  `label` is required; `subtitle` is an optional
+ * second line; `icon` is an enum ngui_icon or NGUI_SIDEBAR_NO_ICON.  An item
+ * with `header` set is a dim section caption: it is not selectable and
+ * ignores the other fields.  The caller owns `active` (an item-array index,
+ * including any headers before it); `press`, `shown_active` and `scroll` are
+ * component state and may be left zero.  A change of `active` scrolls that
+ * row into view.  Returns 1 when the user picked a selectable item (also
+ * when it was already active). */
+#define NGUI_SIDEBAR_NO_ICON (-1)
+
+struct ngui_side_item {
+	const char *label;
+	const char *subtitle;
+	int icon;
+	int fresh;
+	int header;
+};
+
+struct ngui_sidebar {
+	int active;     /* in/out: selected item index */
+	int press;      /* internal: pressed index + 1, 0 = none */
+	int shown_active; /* internal: last active drawn, auto-follows it */
+	struct ngui_scroll scroll;
+};
+
 /* A flat menu panel: the surface, a body rectangle for the caller's widgets
  * and a one-line footer for status text.  There is no title bar or close
  * button; the app is dismissed by clicking outside it or pressing Esc.  Use
@@ -493,6 +521,9 @@ void ngui_progress_bar(struct ngui *ui, struct ngui_rect r, int value,
  * t->active and returns 1 when the user clicked another tab. */
 int  ngui_tabs(struct ngui *ui, struct ngui_tabs *t, struct ngui_rect r,
 	       const struct ngui_tab *tabs, int count);
+/* Vertical navigation sidebar (see struct ngui_sidebar). */
+int  ngui_sidebar(struct ngui *ui, struct ngui_sidebar *s, struct ngui_rect r,
+		  const struct ngui_side_item *items, int count);
 int ngui_text_input(struct ngui *ui, unsigned int id, struct ngui_rect r,
 		    struct ngui_input *in);
 int ngui_text_area(struct ngui *ui, unsigned int id, struct ngui_rect r,

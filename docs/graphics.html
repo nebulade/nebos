@@ -592,8 +592,9 @@
 			immediate-mode GUI toolkit shared by the ring-3 apps. It provides
 			clipped RGB565 primitives, buttons, menu items, horizontal tab
 			strips (<code>ngui_tabs</code>, with an active underline and
-			fresh-output dots), a progress bar with a busy shimmer
-			(<code>ngui_progress_bar</code>), text fields, the
+			fresh-output dots), a vertical navigation sidebar
+			(<code>ngui_sidebar</code>), a progress bar with a busy
+			shimmer (<code>ngui_progress_bar</code>), text fields, the
 			multi-line text area, the modal file dialog, the Adwaita symbolic
 			icons (see <a href="#icons">UI icons</a>), a theme palette, layout
 			cut helpers and scrolling panes. It is linked into <code>files</code>, <code>textedit</code>,
@@ -607,6 +608,7 @@
 			<li><strong>Dialogs</strong> (<code>ngui_dialog</code>) are separate modal or non-modal windows with their own <code>struct ngui</code>, a body/button-row layout and a message-box helper; see <a href="#dialogs">Dialog windows</a>.</li>
 			<li><strong>File dialog</strong> (<code>ngui_file_dialog</code>) is a modal Open/Save browser in its own dialog window (the app calls it on every loop pass): Up/Home/Refresh, the current folder with the VFS mount table at <code>/</code>, a scrollable list of folders/files with sizes, a file-name field that also accepts a path, and Cancel plus Open/Save. Clicking a folder enters it, clicking a file selects it, double-click or Enter accepts, and Esc or the title-bar close button cancels. On accept it returns an absolute path but keeps the dialog active so the caller can close it or display an I/O error and stay open. <code>textedit</code> uses it for Open and Save As; the gallery's Inputs section has a live example.</li>
 			<li><strong>Popover components</strong> give a menu panel its surface: <code>ngui_popover_begin()</code> fills the canvas and returns the body and footer rectangles (no title bar or close button); <code>ngui_section()</code> draws a captioned section header with an optional right-aligned action button; <code>ngui_list_row()</code> is a two-line hover/selected row with optional signal bars and trailing text; <code>ngui_tile()</code> is a rounded quick-settings tile and <code>ngui_slider()</code> a draggable horizontal slider. The WM draws no outer chrome, so the app paints the whole window.</li>
+			<li><strong>Navigation sidebar</strong> (<code>ngui_sidebar</code>) is the vertical counterpart of the tab strip: a panel surface with one two-line row per item, an optional 16 px icon, optional dim section captions (<code>header</code> rows that are not selectable) and fresh-output dots. Rows keep even vertical padding around the title and subtitle, with a rounded selection and hover fill; the component keeps its own overlay scrollbar and wheel handling. The caller owns the active index (an item-array index); the component handles press/release selection, scrolls a changed active row into view and returns 1 when the user picks a row. The gallery uses it for its grouped section list.</li>
 			<li><strong>Progress bar</strong> (<code>ngui_progress_bar</code>) is a plain capsule track and opaque accent fill driven by <code>value</code>/<code>max</code>. While the bar is incomplete a soft highlight sweeps left to right across the filled part, rounded caps included, at a fixed speed (a full bar takes about 1.3 s), repeated every 3.4 s at 25 fps; a complete bar is static. The widget arms <code>struct ngui.anim_at</code>, the toolkit's animation deadline, so an otherwise idle window still redraws for each sweep and stays quiet during the pause.</li>
 			<li><strong>Scroll panes</strong> keep the wheel and page keys, and draw a Firefox-style overlay pill instead of a permanent track. It is hidden by default, animates in from the pane's right edge while the pointer is over the pane, brightens over the hit strip and turns accent-coloured while dragged. Presses in the strip start a drag (or jump the thumb) and do not reach the rows or buttons beneath it; content uses the full pane width in every app.</li>
 			<li><strong>Clip stack</strong> keeps nested panes and popups inside their parents.</li>
@@ -666,7 +668,7 @@
 			</div>
 			<div class="card">
 				<h3>gallery</h3>
-				<p>Live showcase of every ngui control and primitive, including the live tab strip (<code>ngui_tabs</code>), a progress bar with the busy shimmer (<code>ngui_progress_bar</code>), the multi-line editor, a working file-dialog example and the <em>Dialogs</em> section (modal message box and form, a non-modal tool window, a nested confirm that blocks only the tool). Ships in the pack as <code>bin/gallery.app</code>; a launcher prefers <code>/share/GALLERY</code> for development.</p>
+				<p>Live showcase of every ngui control and primitive, including the live tab strip (<code>ngui_tabs</code>), the section sidebar (<code>ngui_sidebar</code>), a progress bar with the busy shimmer (<code>ngui_progress_bar</code>), the multi-line editor, a working file-dialog example and the <em>Dialogs</em> section (modal message box and form, a non-modal tool window, a nested confirm that blocks only the tool). Ships in the pack as <code>bin/gallery.app</code>; a launcher prefers <code>/share/GALLERY</code> for development.</p>
 			</div>
 			<div class="card">
 				<h3>chat</h3>

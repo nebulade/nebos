@@ -1681,6 +1681,185 @@ int ngui_tabs(struct ngui *ui, struct ngui_tabs *t, struct ngui_rect r,
 	return changed;
 }
 
+/* Sidebar row geometry: a fixed row height keeps the hit test and the
+ * scroll extent trivial, and the 6 px side inset leaves room for the
+ * rounded selection.  Headers are shorter section captions between rows. */
+#define SIDEBAR_ROW_H    40
+#define SIDEBAR_HEADER_H 28
+#define SIDEBAR_PAD_X    6
+#define SIDEBAR_PAD_Y    8
+
+static int sidebar_item_h(const struct ngui_side_item *item)
+{
+	return item->header ? SIDEBAR_HEADER_H : SIDEBAR_ROW_H;
+}
+
+static int sidebar_item_top(const struct ngui_side_item *items, int count,
+			    int index)
+{
+	int i, y = SIDEBAR_PAD_Y;
+
+	for (i = 0; i < count && i < index; i++)
+		y += sidebar_item_h(&items[i]);
+	return y;
+}
+
+static int sidebar_first_item(const struct ngui_side_item *items, int count)
+{
+	int i;
+
+	for (i = 0; i < count; i++)
+		if (!items[i].header)
+			return i;
+	return 0;
+}
+
+static int ngui_sidebar_at(struct ngui_rect r,
+			   const struct ngui_side_item *items, int count,
+			   const struct ngui_sidebar *s, int x, int y)
+{
+	int i, rel;
+
+	if (!ngui_rect_contains(&r, x, y))
+		return -1;
+	rel = y - r.y - SIDEBAR_PAD_Y + s->scroll.offset;
+	for (i = 0; i < count; i++) {
+		if (rel < sidebar_item_h(&items[i]))
+			return i;
+		rel -= sidebar_item_h(&items[i]);
+	}
+	return -1;
+}
+
+int ngui_sidebar(struct ngui *ui, struct ngui_sidebar *s, struct ngui_rect r,
+		 const struct ngui_side_item *items, int count)
+{
+	int i, changed = 0;
+	int title_lh, content_h = SIDEBAR_PAD_Y * 2;
+	int y;
+
+	if (!ui || !s || !items || count <= 0 || r.w < 40 || r.h < 20)
+		return 0;
+	if (s->active < 0 || s->active >= count || items[s->active].header)
+		s->active = sidebar_first_item(items, count);
+	if (!ui->pressed && !ui->released && !ui->buttons)
+		s->press = 0;
+	for (i = 0; i < count; i++)
+		content_h += sidebar_item_h(&items[i]);
+
+	ngui_fill_rect(ui, r, ui->theme.panel);
+	ngui_fill_rect(ui, rect_make(r.x + r.w - 1, r.y, 1, r.h),
+		       ui->theme.border);
+
+	s->scroll.content_h = content_h;
+	ngui_scroll_begin(ui, r, &s->scroll);
+	ngui_scroll_wheel(ui, r, &s->scroll);
+
+	if (ui->pressed) {
+		int hit = ngui_sidebar_at(r, items, count, s, ui->press_x,
+					  ui->press_y);
+
+		s->press = hit >= 0 && !items[hit].header ? hit + 1 : 0;
+	}
+	if (ui->released) {
+		int hit = ngui_sidebar_at(r, items, count, s, ui->release_x,
+					  ui->release_y);
+
+		if (hit >= 0 && !items[hit].header && hit + 1 == s->press) {
+			s->active = hit;
+			changed = 1;
+		}
+		s->press = 0;
+	}
+	if (s->shown_active != s->active) {
+		int top = sidebar_item_top(items, count, s->active);
+
+		ngui_scroll_ensure_visible(&s->scroll, top,
+					   sidebar_item_h(&items[s->active]));
+		s->shown_active = s->active;
+	}
+
+	title_lh = ngui_text_line_height(ui, ui->font_px, 0);
+	y = r.y + SIDEBAR_PAD_Y - s->scroll.offset;
+	for (i = 0; i < count; i++) {
+		int h = sidebar_item_h(&items[i]);
+
+		if (y + h >= r.y && y <= r.y + r.h) {
+			if (items[i].header) {
+				struct ngui_rect hr = rect_make(r.x + 10, y,
+								r.w - 20, h);
+
+				ngui_section(ui, hr,
+					     items[i].label ? items[i].label : "",
+					     0, 0);
+			} else {
+				struct ngui_rect row =
+					rect_make(r.x + SIDEBAR_PAD_X, y + 1,
+						  r.w - 2 * SIDEBAR_PAD_X,
+						  h - 2);
+				int active = i == s->active;
+				int hot = ui->inside &&
+					ngui_rect_contains(&row, ui->mouse_x,
+							   ui->mouse_y);
+				int has_sub = items[i].subtitle &&
+					      items[i].subtitle[0];
+				int block_h = has_sub ? title_lh * 2 - 2 :
+							title_lh;
+				int ty = row.y + (row.h - block_h) / 2;
+				int tx = row.x + 10;
+				unsigned short bg = 0, fg, sub_fg;
+
+				if (active)
+					bg = ui->theme.selection;
+				else if (hot || s->press == i + 1)
+					bg = ui->theme.panel_alt;
+				if (bg)
+					ngui_fill_round_rect(ui, row, NGUI_RADIUS,
+							     NGUI_RADIUS,
+							     NGUI_RADIUS,
+							     NGUI_RADIUS, bg);
+
+				fg = ui->theme.text;
+				sub_fg = active ? ui->theme.text :
+						 ui->theme.text_dim;
+				if (items[i].icon >= 0) {
+					ngui_icon(ui,
+						  rect_make(row.x + 8,
+							    row.y +
+							    (row.h - 16) / 2,
+							    16, 16),
+						  (enum ngui_icon)items[i].icon,
+						  fg);
+					tx = row.x + 32;
+				}
+				ngui_push_clip(ui, row);
+				ngui_text(ui, tx, ty,
+					  items[i].label ? items[i].label : "",
+					  fg);
+				if (has_sub)
+					ngui_text_ellipsis(ui,
+						rect_make(tx, ty + title_lh - 2,
+							  row.x + row.w - 10 -
+							  tx, 16),
+						tx, ty + title_lh - 2,
+						items[i].subtitle, sub_fg);
+				ngui_pop_clip(ui);
+				if (items[i].fresh && !active)
+					ngui_fill_round_rect(ui,
+						rect_make(row.x + row.w - 14,
+							  row.y + row.h / 2 - 2,
+							  4, 4),
+						2, 2, 2, 2, ui->theme.accent);
+				if (hot)
+					ngui_set_cursor(ui, CURSOR_POINTER);
+			}
+		}
+		y += h;
+	}
+	ngui_scroll_end(ui, r, &s->scroll);
+	return changed;
+}
+
 /* Shared by the byte and UTF-8 variants: one hover/selection row with an
  * optional signal icon and right-aligned text. */
 static int ngui_list_row_common(struct ngui *ui, unsigned int id,

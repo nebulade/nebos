@@ -1,21 +1,24 @@
 /* gallery: an interactive showcase of every widget and primitive in ngui.
  *
- * One scrolling page holds a section per part of the toolkit: typography,
- * the drawing primitives, the theme palette, every procedural icon, buttons,
- * progress bars, text fields, dialog windows (modal and non-modal), the
- * scroll pane and the ngui_cut_* layout helpers.  The
+ * One scrolling page holds a section per part of the toolkit, with the
+ * section list in a reusable ngui_sidebar: typography, the drawing
+ * primitives, the theme palette, every procedural icon, buttons, progress
+ * bars, text fields, dialog windows (modal and non-modal), the scroll pane
+ * and the ngui_cut_* layout helpers.  The
  * controls are live, so all the input paths the toolkit offers are exercised.
  * ESC closes the window after a focused field has cancelled its edit. */
 
 #include "ucmd_lib.h"
 #include "ngui.h"
 
-#define START_W         860
-#define START_H         600
+#define START_W         960
+#define START_H         640
 
 #define HEADER_H        64
-#define NAV_H           35
+#define SIDEBAR_MAX_W   220
+#define SIDEBAR_MIN_W   170
 #define STATUS_H        24
+#define NAV_HEADERS     2
 
 #define SEC_HEAD_H      34
 #define SEC_GAP         24
@@ -88,7 +91,6 @@ enum {
 	ID_DLG_TOOL_RANDOM,
 	ID_DLG_BUTTONS = 0x80,
 
-	ID_NAV_BASE = 0x100,
 	ID_ICON_BASE = 0x200
 };
 
@@ -119,6 +121,22 @@ static const char *const sec_descs[SEC_COUNT] = {
 	"every mouse cursor shape"
 };
 
+/* Short sidebar captions: the section heads show sec_descs in full. */
+static const char *const sec_subs[SEC_COUNT] = {
+	"type and measurement",
+	"primitives and clipping",
+	"the dark palette",
+	"Adwaita symbols",
+	"buttons and icon buttons",
+	"tabs and fresh dots",
+	"track, fill and shimmer",
+	"fields, editor, files",
+	"modal and non-modal",
+	"nested scroll panes",
+	"cut helpers",
+	"every cursor shape"
+};
+
 static const char *const color_names[15] = {
 	"bg", "panel", "panel_alt", "border", "text",
 	"text_dim", "accent", "selection", "button", "button_hot",
@@ -134,6 +152,9 @@ static const char *const list_items[LIST_ROWS] = {
 
 static struct ngui ui;
 static struct ngui_scroll page;
+static struct ngui_sidebar sections;
+static struct ngui_side_item section_items[SEC_COUNT + NAV_HEADERS];
+static int section_nav[SEC_COUNT];
 static struct ngui_scroll list_scroll;
 static struct ngui_rect scroll_pane_rect;
 static int scroll_pane_valid;
@@ -192,17 +213,17 @@ static struct ngui_tab demo_tab_list[4] = {
 	{ "Settings", 0 },
 };
 
+/* Live ngui_progress_bar demo: the slider drives the partial bar; the
+ * second one is complete and therefore does not shimmer. */
+static struct ngui_slider progress_slider;
+static int progress_value = 38;
+
 static const char *const demo_tab_bodies[4] = {
 	"The active tab fills its background and underlines in the accent colour.",
 	"The dot marks a hidden tab that received new output; clicking clears it.",
 	"ngui_tabs() returns 1 when the user clicks a different tab.",
 	"The caller owns the selection, content and fresh flags.",
 };
-
-/* Live ngui_progress_bar demo: the slider drives the partial bar; the
- * second one is complete and therefore does not shimmer. */
-static struct ngui_slider progress_slider;
-static int progress_value = 38;
 
 /* ---- tiny freestanding string helpers ---- */
 
@@ -447,7 +468,7 @@ static void draw_header(struct ngui *g, struct ngui_rect r)
 	ngui_text_ellipsis(g, rect_make(r.x + 18, r.y + 40,
 					sub_right - (r.x + 18), 16),
 			   r.x + 18, r.y + 40,
-			   "Every control and primitive exported by ngui.h - resize and play",
+			   "Every control and primitive exported by ngui.h - pick a section on the left",
 			   g->theme.text_dim);
 	ngui_fill_rect(g, rect_make(r.x, r.y + r.h - 1, r.w, 1),
 		       g->theme.border);
@@ -480,37 +501,76 @@ static void draw_header(struct ngui *g, struct ngui_rect r)
 	}
 }
 
-static void draw_nav(struct ngui *g, struct ngui_rect r)
+static int sidebar_width(struct ngui *g)
 {
-	int x = r.x + 16;
-	int y = r.y + 5;
-	int active = active_section();
+	int w = g->w / 4;
+
+	if (w < SIDEBAR_MIN_W)
+		w = SIDEBAR_MIN_W;
+	if (w > SIDEBAR_MAX_W)
+		w = SIDEBAR_MAX_W;
+	return w;
+}
+
+static void add_nav_header(int *n, const char *label)
+{
+	struct ngui_side_item *it = &section_items[(*n)++];
+
+	it->label = label;
+	it->subtitle = 0;
+	it->icon = NGUI_SIDEBAR_NO_ICON;
+	it->fresh = 0;
+	it->header = 1;
+}
+
+static void add_nav_row(int *n, int sec)
+{
+	struct ngui_side_item *it = &section_items[(*n)++];
+
+	it->label = sec_titles[sec];
+	it->subtitle = sec_subs[sec];
+	it->icon = NGUI_SIDEBAR_NO_ICON;
+	it->fresh = 0;
+	it->header = 0;
+	section_nav[sec] = *n - 1;
+}
+
+static void build_section_nav(void)
+{
+	int i, n = 0;
+
+	add_nav_header(&n, "Foundations");
+	for (i = SEC_TEXT; i <= SEC_ICONS; i++)
+		add_nav_row(&n, i);
+	add_nav_header(&n, "Components");
+	for (i = SEC_BUTTONS; i < SEC_COUNT; i++)
+		add_nav_row(&n, i);
+}
+
+static int section_from_nav(int nav)
+{
 	int i;
 
-	ngui_fill_rect(g, r, g->theme.bg);
-	ngui_fill_rect(g, rect_make(r.x, r.y + r.h - 1, r.w, 1),
-		       g->theme.border);
+	for (i = 0; i < SEC_COUNT; i++)
+		if (section_nav[i] == nav)
+			return i;
+	return 0;
+}
 
-	for (i = 0; i < SEC_COUNT; i++) {
-		int w = (int)ngui_text_width_ui(g, sec_titles[i]) + 20;
+static void draw_sidebar(struct ngui *g, struct ngui_rect r)
+{
+	sections.active = section_nav[active_section()];
+	if (ngui_sidebar(g, &sections, r, section_items,
+			 SEC_COUNT + NAV_HEADERS)) {
+		char b[96];
+		unsigned int n = 0;
+		int i = section_from_nav(sections.active);
 
-		if (x + w > r.x + r.w - 12)
-			break;
-		if (gallery_button(g, ID_NAV_BASE + (unsigned int)i,
-				   rect_make(x, y, w, 25), sec_titles[i])) {
-			char b[96];
-			unsigned int n = 0;
-
-			ngui_scroll_to(&page, sec_y[i]);
-			s_append(b, &n, "jumped to ", sizeof(b));
-			s_append(b, &n, sec_titles[i], sizeof(b));
-			event_set(b);
-			ngui_invalidate(g);
-		}
-		if (i == active)
-			ngui_fill_rect(g, rect_make(x + 4, y + 25, w - 8, 2),
-				       g->theme.accent);
-		x += w + 6;
+		ngui_scroll_to(&page, sec_y[i]);
+		s_append(b, &n, "jumped to ", sizeof(b));
+		s_append(b, &n, sec_titles[i], sizeof(b));
+		event_set(b);
+		ngui_invalidate(g);
 	}
 }
 
@@ -521,8 +581,8 @@ static void draw_section_head(struct ngui *g, int x, int y, int w, int idx)
 	char num[3];
 	int dx;
 
-	num[0] = '0';
-	num[1] = (char)('1' + idx);
+	num[0] = (char)('0' + (idx + 1) / 10);
+	num[1] = (char)('0' + (idx + 1) % 10);
 	num[2] = '\0';
 
 	ngui_fill_rect(g, rect_make(x, y + 5, 3, 18), g->theme.accent);
@@ -1736,7 +1796,7 @@ static void draw_status(struct ngui *g, struct ngui_rect r)
 static void draw(struct ngui *g)
 {
 	struct ngui_rect all = {0, 0, g->w, g->h};
-	struct ngui_rect header, nav, status, body;
+	struct ngui_rect header, side, status, body;
 
 	if (g->w < 420 || g->h < 300) {
 		ngui_fill_rect(g, all, g->theme.bg);
@@ -1748,12 +1808,12 @@ static void draw(struct ngui *g)
 	}
 
 	header = ngui_cut_top(&all, HEADER_H);
-	nav = ngui_cut_top(&all, NAV_H);
 	status = ngui_cut_bottom(&all, STATUS_H);
+	side = ngui_cut_left(&all, sidebar_width(g));
 	body = all;
 
 	draw_header(g, header);
-	draw_nav(g, nav);
+	draw_sidebar(g, side);
 	draw_body(g, body);
 	draw_status(g, status);
 }
@@ -1829,6 +1889,7 @@ void _start(const char *arg)
 	ngui_init(&ui, (unsigned short *)wi.fb, (int)wi.width,
 		  (int)wi.height);
 	ngui_font_attach(&ui);
+	build_section_nav();
 
 	name_in.placeholder = "Type a name";
 	email_in.placeholder = "you@example.com";
@@ -1840,7 +1901,7 @@ void _start(const char *arg)
 
 	gallery_layout();
 	page.content_h = sec_content_h;
-	page.view_h = START_H - HEADER_H - NAV_H - STATUS_H;
+	page.view_h = START_H - HEADER_H - STATUS_H;
 	ngui_input_set(&email_in, "ada@nebos.org");
 	s_copy(input_feedback, "No events yet - edit a field.",
 		sizeof(input_feedback));
