@@ -132,6 +132,10 @@ KERNEL_OS = terminal disk fat nvidia nv50 uhci ohci ehci xhci asix rndis \
 	peek ne2000 r8168 blkdev fatdetect fatformat format install usbmsc dbg vfs \
 	wm sys_wm ideapad i2c touchpad hid_report usbhid
 $(addprefix $(B)/kernel/,$(addsuffix .o,$(KERNEL_OS))): OPT = -Os
+# The visible window frame's geometry costs wm.o a few bytes at -Os, which
+# crosses the .data page boundary and moves the 4 KB-aligned BSS up a page.
+# -Oz keeps the kernel under the low-memory wall.
+$(B)/kernel/wm.o: OPT = -Oz
 # xHCI's hub/TT and endpoint-recovery paths keep the .data end just below
 # the 4 KB BSS alignment; -Oz avoids moving the whole BSS up a page.
 $(B)/kernel/xhci.o: OPT = -Oz

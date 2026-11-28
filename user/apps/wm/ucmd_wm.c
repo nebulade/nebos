@@ -9,7 +9,9 @@
 
 #define COL_BG        0x202030u
 /* The active title bar uses the toolkit highlight (ngui_theme_dark.selection);
- * the inactive one stays neutral.  Windows have no visible frame. */
+ * the inactive one stays neutral.  A one-pixel raised bevel (lit top/left,
+ * shaded bottom/right, the same edge an ngui button draws) frames the whole
+ * window in a shade of that title colour. */
 #define COL_TITLE_ON  0x365CA6u
 #define COL_TITLE_OFF 0x646464u
 /* The close control is a bare window-close icon in the title bar: dimmed
@@ -477,6 +479,42 @@ static void fill_clip(int x, int y, unsigned int w, unsigned int h,
 			   (unsigned int)(y1 - y0), rgb);
 }
 
+/* Brighten (step > 0) or darken (step < 0) an 0xRRGGBB colour, the 24-bit
+ * counterpart of ngui's shade565() used for the button bevel. */
+static unsigned int shade_rgb(unsigned int c, int step)
+{
+	int r = (int)((c >> 16) & 0xFF) + step;
+	int g = (int)((c >> 8) & 0xFF) + step;
+	int b = (int)(c & 0xFF) + step;
+
+	if (r < 0) r = 0;
+	if (r > 255) r = 255;
+	if (g < 0) g = 0;
+	if (g > 255) g = 255;
+	if (b < 0) b = 0;
+	if (b > 255) b = 255;
+	return ((unsigned int)r << 16) | ((unsigned int)g << 8) |
+	       (unsigned int)b;
+}
+
+/* The one-pixel window frame: lit along the top/left and shaded along the
+ * bottom/right, the same orientation as an ngui button's bevel. */
+static void frame_clip(int x, int y, unsigned int w, unsigned int h,
+		       unsigned int tl, unsigned int br,
+		       int cx, int cy, unsigned int cw, unsigned int ch)
+{
+	if (w == 0 || h == 0)
+		return;
+	fill_clip(x, y, w, 1, tl, cx, cy, cw, ch);
+	if (h > 1)
+		fill_clip(x, y + (int)h - 1, w, 1, br, cx, cy, cw, ch);
+	if (h > 2) {
+		fill_clip(x, y + 1, 1, h - 2, tl, cx, cy, cw, ch);
+		fill_clip(x + (int)w - 1, y + 1, 1, h - 2, br, cx, cy, cw,
+			  ch);
+	}
+}
+
 /* Rounded rectangle fill, matching ngui_fill_round_rect()'s pixel-centre
  * corner sampling (the popover's cards and tiles use a 6 px radius). */
 static int sm_isqrt(int v)
@@ -919,33 +957,35 @@ static void draw_window_clip(unsigned int idx, int cx, int cy,
 	int content_x = x + WM_BORDER_W;
 	unsigned int content_w = w->content_w;
 	unsigned int content_h = w->content_h;
+	unsigned int frame = w->focused ? COL_TITLE_ON : COL_TITLE_OFF;
 
 	if (w->popover) {
 		draw_popover_clip(idx, cx, cy, cw, ch);
 		return;
 	}
 
-	/* Title bar and close icon; windows have no visible frame.  The title
-	 * text is clipped where the icon starts, so a long title never runs
-	 * under the button. */
-	fill_clip(x, y, pw, WM_TITLE_H,
-		  w->focused ? COL_TITLE_ON : COL_TITLE_OFF, cx, cy, cw, ch);
+	/* Title bar and close icon.  The title text is clipped where the icon
+	 * starts, so a long title never runs under the button. */
+	fill_clip(x + WM_BORDER_W, y + WM_BORDER_W,
+		  pw - 2 * WM_BORDER_W, WM_TITLE_H, frame, cx, cy, cw, ch);
 	{
-		int tx0 = x + WM_TITLE_PAD, ty0 = y;
-		int tx1 = bx - 4, ty1 = y + WM_TITLE_H;
+		int tx0 = x + WM_BORDER_W + WM_TITLE_PAD;
+		int ty0 = y + WM_BORDER_W;
+		int tx1 = bx - 4, ty1 = y + WM_BORDER_W + WM_TITLE_H;
 
 		if (tx0 < cx) tx0 = cx;
 		if (ty0 < cy) ty0 = cy;
 		if (tx1 > cx + (int)cw) tx1 = cx + (int)cw;
 		if (ty1 > cy + (int)ch) ty1 = cy + (int)ch;
 		if (tx1 > tx0 && ty1 > ty0)
-			usurf_text(&screen, x + WM_TITLE_PAD, y + 2,
-				   w->title, COL_WHITE, tx0, ty0,
-				   (unsigned int)(tx1 - tx0),
+			usurf_text(&screen, x + WM_BORDER_W + WM_TITLE_PAD,
+				   y + WM_BORDER_W + 2, w->title, COL_WHITE,
+				   tx0, ty0, (unsigned int)(tx1 - tx0),
 				   (unsigned int)(ty1 - ty0));
 	}
 	(void)usurf_icon_clip(&screen, bx,
-			      y + (WM_TITLE_H - WM_CLOSE_ICON_PX) / 2,
+			      y + WM_BORDER_W + (WM_TITLE_H -
+						 WM_CLOSE_ICON_PX) / 2,
 			      UWM_ICON_CLOSE,
 			      close_hot == (int)idx ? COL_CLOSE_HOT :
 						     COL_CLOSE_ICON,
@@ -970,6 +1010,12 @@ static void draw_window_clip(unsigned int idx, int cx, int cy,
 		fill_clip(content_x, cony, content_w, content_h,
 			  0x000000u, cx, cy, cw, ch);
 	}
+
+	/* Raised outer edge: the same bevel an ngui button uses, in a shade of
+	 * the title colour.  The window rectangle owns the frame ring, so the
+	 * title bar and content stop one pixel short of it. */
+	frame_clip(x, y, pw, w->h, shade_rgb(frame, 32), shade_rgb(frame, -32),
+		   cx, cy, cw, ch);
 }
 
 /* A dialog (WIN_F_DIALOG) whose parent is gone counts as top-level. */
@@ -1471,7 +1517,8 @@ static int close_hit(const struct wm_window_info *w, int mx, int my)
 		return 0;
 	bx = w->x + (int)w->w - WM_BORDER_W - WM_CLOSE_W - WM_CLOSE_INSET;
 	return mx >= bx && mx < bx + WM_CLOSE_W &&
-	       my >= w->y && my < w->y + WM_TITLE_H;
+	       my >= w->y + WM_BORDER_W &&
+	       my < w->y + WM_BORDER_W + WM_TITLE_H;
 }
 
 /* Window whose close icon is under the pointer, or -1.  The topmost window
@@ -1551,7 +1598,8 @@ static void close_add_damage(struct wm_present_info *p, int idx)
 	if (!w->used || w->popover)
 		return;
 	add_rect(p, w->x + (int)w->w - WM_BORDER_W - WM_CLOSE_W -
-		 WM_CLOSE_INSET, w->y, WM_CLOSE_W, WM_TITLE_H);
+		 WM_CLOSE_INSET, w->y + WM_BORDER_W, WM_CLOSE_W,
+		 WM_TITLE_H);
 }
 
 /* Center the brightness bubble in the work area, clamped on small screens. */
@@ -4283,7 +4331,8 @@ static void handle_mouse(struct wm_status *st)
 				} else if (edges) {
 					begin_resize((unsigned int)idx, edges,
 						     mx, my);
-				} else if (pmy < u->info.y + WM_TITLE_H) {
+				} else if (pmy < u->info.y + WM_BORDER_W +
+						 WM_TITLE_H) {
 					if (prev_title_id == idx &&
 					    now - last_title_ms <= WM_DBLCLICK_MS &&
 					    iabs(pmx - last_title_x) <= WM_DBLCLICK_SLOP &&

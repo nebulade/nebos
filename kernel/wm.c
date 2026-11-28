@@ -131,9 +131,9 @@ static void wm_server_unmap_index(unsigned int idx);
 static int wm_window_at(int px, int py);
 static int wm_resize_target(int px, int py, int *edges);
 
-/* Content origin: a normal window has no visible frame, so its content
- * starts one title bar below the window origin; a popover is a flat
- * chromeless panel whose canvas fills the window. */
+/* Content origin: a normal window has a one-pixel raised frame, so its
+ * content starts one frame pixel plus one title bar below the window origin;
+ * a popover is a flat chromeless panel whose canvas fills the window. */
 void wm_tables_init(void)
 {
 	unsigned int bytes = sizeof(struct window) * MAX_WINDOWS;

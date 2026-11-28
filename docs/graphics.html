@@ -159,11 +159,15 @@
 			outline with our own level fill inside on battery), plus
 			draggable
 			terminal and canvas windows with a title bar and a close
-			icon. A normal window has no visible frame; an invisible
+			icon. A normal window has a one-pixel raised frame
+			(<code>WM_BORDER_W</code>): the top/left edge is lit and the
+			bottom/right shaded, the same bevel an ngui button draws, in a
+			shade of the title-bar colour, so the title bar and canvas start
+			one pixel inside the window. An invisible
 			resize band (1 px inside, 4 px outside its outer edge, with
 			12 px corner squares) is the resize grab area, and the active
 			title bar uses the toolkit's highlight colour. The title is
-			inset 8 px from the left; the close control is the Adwaita
+			inset 8 px from the title bar's left edge; the close control is the Adwaita
 			<code>window-close</code> symbol at the right edge with no red
 			button fill, dimmed while idle and brightened on hover, and it
 			shows the hand cursor. The edge snapping and the drag resistance
@@ -323,7 +327,7 @@
 		<figure class="figure">
 			<svg viewBox="0 0 920 260" role="img" aria-labelledby="wm-title wm-desc">
 				<title id="wm-title">Window anatomy</title>
-				<desc id="wm-desc">A window consists of a title bar, a content area backed by an RGB565 canvas, and a close control. The WM composites the canvas into the screen shadow buffer.</desc>
+				<desc id="wm-desc">A window consists of a one-pixel raised frame, a title bar, a content area backed by an RGB565 canvas, and a close control. The WM composites the canvas into the screen shadow buffer.</desc>
 
 				<rect class="svg-box" x="70" y="22" width="780" height="200" rx="10"/>
 				<rect class="svg-box accent" x="70" y="22" width="780" height="34" rx="10"/>

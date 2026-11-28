@@ -583,10 +583,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   first terminal after `wm_server_boot_ready()`, so the terminal is the
   newest window and keeps the keyboard focus on startup, and composites the
   canvases into the shadow.  A normal
-  window has no visible frame: its `WM_TITLE_H` title bar starts at the
-  window origin, the title text is inset `WM_TITLE_PAD` (8 px) from the left
-  edge, and the close control is the Adwaita `window-close` icon in the top
-  right (3 px from the edge, no red button fill); it is dimmed while idle,
+  window has a one-pixel raised frame (`WM_BORDER_W` 1 px): the top/left edge
+  is lit and the bottom/right shaded, the same bevel an ngui button draws, in
+  a shade of the title colour.  Its `WM_TITLE_H` title bar starts one frame
+  pixel inside the window origin, the title text is inset `WM_TITLE_PAD`
+  (8 px) from the title bar's left edge, and the close control is the
+  Adwaita `window-close` icon in the top right (3 px from the edge, no red
+  button fill); it is dimmed while idle,
   turns white while the pointer is over it and shows the hand cursor.  A
   hover change repaints only the two affected button rectangles.  A resize
   band (`WM_RESIZE_IN` 1 px inside,
@@ -3864,10 +3867,12 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     to 0x8fea0, ~0.34 KB below the wall.
     The WM and `sys_wm.o` build with `-Os` because their extra settings code
     otherwise pushed the `.data` end across a page boundary and moved the
-    4 KB-aligned BSS by a whole page; `bootcon.o` builds with `-Os` for the
-    same reason (its unified log reader at `-O2` crossed that boundary), and
-    `xhci.o` builds with `-Oz` because its hub/TT and recovery code otherwise
-    pushed `.data` across 0x6C000 and moved the page-aligned BSS up 4 KB.
+    4 KB-aligned BSS by a whole page; the visible-frame geometry puts
+    `wm.o` at `-Oz` to stay on the near side of that boundary.  `bootcon.o`
+    builds with `-Os` for the same reason (its unified log reader at `-O2`
+    crossed that boundary), and `xhci.o` builds with `-Oz` because its hub/TT
+    and recovery code otherwise pushed `.data` across 0x6C000 and moved the
+    page-aligned BSS up 4 KB.
     The remaining limit is kernel code/buffers only.
 
 22. Browser limits: JavaScript runs inline and external classic scripts on
@@ -4275,8 +4280,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     throughput is CPU-bound.  The driver was written against the Linux iwlwifi
     sources without hardware in the loop; expect bring-up debugging on the
     Chromebook.  The kernel budget stays tight (see item 21 for the current
-    `_end`); the settings syscalls are small and `wm.o`/`sys_wm.o` build
-    with `-Os`.
+    `_end`); the settings syscalls are small, `wm.o` builds with `-Oz` and
+    `sys_wm.o` with `-Os`.
 
 36. Settings and control-center limits (`ucmd_settings.c`, `ucmd_netmenu.c`):
     the Settings window is the only editor; the top-bar popover holds a

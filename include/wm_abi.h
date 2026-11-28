@@ -20,8 +20,10 @@
 #define WM_BAR_LEFT_END 160
 #define WM_TITLE_H 22
 #define WM_CLOSE_W 16
-/* No visible frame: the title bar and content start at the window origin. */
-#define WM_BORDER_W 0
+/* One-pixel raised frame: the title bar and content start this far inside the
+ * window rectangle.  The WM paints the bevel (lit top/left, shaded
+ * bottom/right, like an ngui button) in the border ring. */
+#define WM_BORDER_W 1
 /* Invisible resize band around a normal window: WM_RESIZE_IN px inside the
  * outer edge and WM_RESIZE_OUT px outside it.  Presses in the inside part
  * are not routed to the window content; the whole band starts a resize. */
