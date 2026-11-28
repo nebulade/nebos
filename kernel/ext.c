@@ -31,6 +31,7 @@
 #define EXT_INODE_SIZE_MIN     128
 #define EXT_INODE_SIZE_MAX     1024
 
+#define EXT_FEATURE_COMPAT_RESIZE_INODE  0x0010
 #define EXT_FEATURE_COMPAT_HAS_JOURNAL   0x0004
 #define EXT_FEATURE_COMPAT_DIR_INDEX     0x0020
 
@@ -74,9 +75,15 @@
 #define EXT_RO_RW_OK (EXT_FEATURE_RO_SPARSE_SUPER | \
 		      EXT_FEATURE_RO_LARGE_FILE | \
 		      EXT_FEATURE_RO_HUGE_FILE | \
+		      EXT_FEATURE_RO_GDT_CSUM | \
 		      EXT_FEATURE_RO_DIR_NLINK | \
 		      EXT_FEATURE_RO_EXTRA_ISIZE | \
 		      EXT_FEATURE_RO_ORPHAN_PRESENT)
+
+/* Group descriptor flags (defined when GDT_CSUM is set). */
+#define EXT_BG_INODE_UNINIT     0x0001
+#define EXT_BG_BLOCK_UNINIT     0x0002
+#define EXT_BG_INODE_ZEROED     0x0004
 
 #define EXT_INDEX_FL            0x00001000
 #define EXT_EXTENTS_FL          0x00080000
@@ -113,6 +120,8 @@ struct ext_group {
 	unsigned int free_blocks;
 	unsigned int free_inodes;
 	unsigned int used_dirs;
+	unsigned int flags;
+	unsigned int itable_unused;
 };
 
 struct ext_dir_cursor {
@@ -328,6 +337,8 @@ static int ext_group_desc(struct ext_fs *fs, unsigned int group,
 	out->free_blocks = ext_rd16(p + 12);
 	out->free_inodes = ext_rd16(p + 14);
 	out->used_dirs = ext_rd16(p + 16);
+	out->flags = ext_rd16(p + 0x12);
+	out->itable_unused = ext_rd16(p + 0x1C);
 	if (fs->feature_incompat & EXT_FEATURE_INCOMPAT_64BIT) {
 		out->block_bitmap |= (unsigned long long)ext_rd32(p + 0x20) << 32;
 		out->inode_bitmap |= (unsigned long long)ext_rd32(p + 0x24) << 32;
@@ -959,6 +970,40 @@ static void ext_put32(unsigned char *p, unsigned int v)
 	p[3] = (unsigned char)((v >> 24) & 0xFF);
 }
 
+/* Linux crc16 for ext4 group-descriptor checksums (GDT_CSUM). */
+static unsigned int ext_crc16(unsigned int crc, const void *buf,
+			      unsigned int len)
+{
+	const unsigned char *p = (const unsigned char *)buf;
+
+	while (len--) {
+		unsigned int i;
+
+		crc ^= *p++;
+		for (i = 0; i < 8; i++)
+			crc = (crc >> 1) ^ ((crc & 1) ? 0xA001u : 0);
+	}
+	return crc;
+}
+
+static unsigned int ext_group_csum(struct ext_fs *fs, unsigned int group,
+				   const unsigned char *p)
+{
+	unsigned char gb[4];
+	unsigned int crc;
+
+	gb[0] = (unsigned char)(group & 0xFF);
+	gb[1] = (unsigned char)((group >> 8) & 0xFF);
+	gb[2] = (unsigned char)((group >> 16) & 0xFF);
+	gb[3] = (unsigned char)((group >> 24) & 0xFF);
+	crc = ext_crc16(0xFFFF, fs->uuid, sizeof(fs->uuid));
+	crc = ext_crc16(crc, gb, sizeof(gb));
+	crc = ext_crc16(crc, p, 0x1E);
+	if (fs->desc_size > 32)
+		crc = ext_crc16(crc, p + 0x20, fs->desc_size - 0x20);
+	return crc;
+}
+
 static int ext_group_write(struct ext_fs *fs, unsigned int group,
 			   const struct ext_group *gd)
 {
@@ -983,12 +1028,21 @@ static int ext_group_write(struct ext_fs *fs, unsigned int group,
 	ext_put16(p + 12, gd->free_blocks);
 	ext_put16(p + 14, gd->free_inodes);
 	ext_put16(p + 16, gd->used_dirs);
+	ext_put16(p + 0x12, gd->flags);
+	ext_put16(p + 0x1C, gd->itable_unused);
 	if (fs->feature_incompat & EXT_FEATURE_INCOMPAT_64BIT) {
 		ext_put32(p + 0x20, (unsigned int)(gd->block_bitmap >> 32));
 		ext_put32(p + 0x24, (unsigned int)(gd->inode_bitmap >> 32));
 		ext_put32(p + 0x28, (unsigned int)(gd->inode_table >> 32));
 		ext_put16(p + 0x2A, 0);
-		ext_put16(p + 0x2C, 0);
+		ext_put16(p + 0x2C, 0);   /* free_blocks_count_hi */
+		ext_put16(p + 0x2E, 0);   /* free_inodes_count_hi */
+		ext_put16(p + 0x30, 0);   /* used_dirs_count_hi */
+		ext_put16(p + 0x32, 0);   /* itable_unused_hi */
+	}
+	if (fs->feature_ro_compat & EXT_FEATURE_RO_GDT_CSUM) {
+		ext_put16(p + 0x1E, 0);
+		ext_put16(p + 0x1E, ext_group_csum(fs, group, p));
 	}
 	if (ext_write_block(fs, block, ext_buf_c) != 0)
 		return VFS_EIO;
@@ -1041,6 +1095,79 @@ static unsigned int ext_group_blocks(struct ext_fs *fs, unsigned int group)
 	return fs->blocks_per_group;
 }
 
+/* Same sparse-superblock group set as the formatter. */
+static unsigned int ext_sparse_group(unsigned int g)
+{
+	unsigned int base;
+
+	if (g <= 1)
+		return 1;
+	for (base = 3; base <= 7; base += 2) {
+		unsigned int n = g;
+
+		while (n % base == 0)
+			n /= base;
+		if (n == 1)
+			return 1;
+	}
+	return 0;
+}
+
+/* Build the block bitmap of a BLOCK_UNINIT group.  This is only safe for a
+ * layout without flex_bg and resize_inode, where every metadata block of
+ * the group lives in the group itself; those are exactly the volumes the
+ * in-tree formatter creates.  A Linux flex_bg volume keeps its BLOCK_UNINIT
+ * groups out of the allocator (0 = not initialised). */
+static int ext_block_bitmap_init(struct ext_fs *fs, unsigned int group,
+				 struct ext_group *gd)
+{
+	unsigned int gstart, gblocks, gdt_blocks, it_blocks;
+	unsigned int off, i;
+
+	if (group == 0 ||
+	    (fs->feature_incompat & EXT_FEATURE_INCOMPAT_FLEX_BG) ||
+	    (fs->feature_compat & EXT_FEATURE_COMPAT_RESIZE_INODE))
+		return 0;
+	gstart = group * fs->blocks_per_group + fs->first_data_block;
+	gblocks = ext_group_blocks(fs, group);
+	if (!gblocks)
+		return VFS_EIO;
+	gdt_blocks = (fs->group_count * fs->desc_size +
+		      fs->block_size - 1) / fs->block_size;
+	it_blocks = fs->inodes_per_group * fs->inode_size / fs->block_size;
+	if ((unsigned long long)it_blocks * fs->block_size !=
+	    (unsigned long long)fs->inodes_per_group * fs->inode_size)
+		return 0;
+	ext_memzero(ext_buf_c, fs->block_size);
+	if (ext_sparse_group(group)) {
+		for (i = 0; i < 1 + gdt_blocks && i < gblocks; i++)
+			ext_bitmap_put(ext_buf_c, i, 1);
+	}
+	if (gd->block_bitmap < gstart ||
+	    gd->block_bitmap - gstart >= gblocks)
+		return 0;
+	ext_bitmap_put(ext_buf_c, (unsigned int)(gd->block_bitmap - gstart), 1);
+	if (gd->inode_bitmap < gstart ||
+	    gd->inode_bitmap - gstart >= gblocks)
+		return 0;
+	ext_bitmap_put(ext_buf_c, (unsigned int)(gd->inode_bitmap - gstart), 1);
+	if (gd->inode_table < gstart ||
+	    gd->inode_table - gstart + it_blocks > gblocks)
+		return 0;
+	off = (unsigned int)(gd->inode_table - gstart);
+	for (i = 0; i < it_blocks; i++)
+		ext_bitmap_put(ext_buf_c, off + i, 1);
+	/* Padding bits past the last physical block of the group. */
+	for (i = gblocks; i < fs->block_size * 8; i++)
+		ext_bitmap_put(ext_buf_c, i, 1);
+	if (ext_write_block(fs, gd->block_bitmap, ext_buf_c) != 0)
+		return VFS_EIO;
+	gd->flags &= ~EXT_BG_BLOCK_UNINIT;
+	if (ext_group_write(fs, group, gd) != 0)
+		return VFS_EIO;
+	return 1;
+}
+
 /* Allocate up to want contiguous free blocks.  Returns 1 when it allocated
  * something, 0 when the disk is full, or a negative VFS_E* on I/O error. */
 static int ext_alloc_run(struct ext_fs *fs, unsigned int want,
@@ -1065,6 +1192,14 @@ static int ext_alloc_run(struct ext_fs *fs, unsigned int want,
 			return VFS_EIO;
 		if (!gd.free_blocks)
 			continue;
+		if (gd.flags & EXT_BG_BLOCK_UNINIT) {
+			int br = ext_block_bitmap_init(fs, group, &gd);
+
+			if (br < 0)
+				return br;
+			if (!br)
+				continue;
+		}
 		group_start = group * fs->blocks_per_group +
 			      fs->first_data_block;
 		group_blocks = ext_group_blocks(fs, group);
@@ -1137,6 +1272,12 @@ static int ext_free_run(struct ext_fs *fs, unsigned int start,
 			n = group_blocks - bit;
 		if (ext_group_desc(fs, group, &gd) != 0)
 			return VFS_EIO;
+		if (gd.flags & EXT_BG_BLOCK_UNINIT) {
+			int br = ext_block_bitmap_init(fs, group, &gd);
+
+			if (br <= 0)
+				return br < 0 ? br : VFS_EIO;
+		}
 		if (ext_read_block(fs, gd.block_bitmap, ext_buf_c) != 0)
 			return VFS_EIO;
 		map = ext_buf_c;
@@ -1165,6 +1306,45 @@ static int ext_free_run(struct ext_fs *fs, unsigned int start,
 	return 0;
 }
 
+/* A group formatted with GDT_CSUM starts with its inode table marked
+ * INODE_UNINIT: the formatter skipped the zero fill.  Zero it now, before
+ * the first inode is taken from that group, and clear the flag. */
+static int ext_inode_table_init(struct ext_fs *fs, unsigned int group,
+				struct ext_group *gd)
+{
+	unsigned int blocks = fs->inodes_per_group * fs->inode_size;
+	unsigned int valid = fs->inodes_per_group;
+	unsigned int i, nblocks;
+
+	if (!fs->block_size || (blocks % fs->block_size) != 0)
+		return VFS_EIO;
+	nblocks = blocks / fs->block_size;
+	for (i = 0; i < nblocks; i++) {
+		ext_memzero(ext_buf_a, fs->block_size);
+		if (ext_write_block(fs, gd->inode_table + i,
+				    ext_buf_a) != 0)
+			return VFS_EIO;
+	}
+	/* An INODE_UNINIT group's inode bitmap is not initialised either.
+	 * Its inodes are all free and the padding bits past the group's
+	 * inode count must be set. */
+	if (group * fs->inodes_per_group >= fs->inodes_count)
+		return VFS_EIO;
+	if (valid > fs->inodes_count - group * fs->inodes_per_group)
+		valid = fs->inodes_count - group * fs->inodes_per_group;
+	if (ext_read_block(fs, gd->inode_bitmap, ext_buf_c) != 0)
+		return VFS_EIO;
+	ext_memzero(ext_buf_c, fs->block_size);
+	for (i = valid; i < fs->block_size * 8; i++)
+		ext_bitmap_put(ext_buf_c, i, 1);
+	if (ext_write_block(fs, gd->inode_bitmap, ext_buf_c) != 0)
+		return VFS_EIO;
+	gd->flags &= ~EXT_BG_INODE_UNINIT;
+	gd->flags |= EXT_BG_INODE_ZEROED;
+	gd->itable_unused = 0;
+	return ext_group_write(fs, group, gd);
+}
+
 static int ext_inode_bitmap_alloc(struct ext_fs *fs, unsigned int *ino_out)
 {
 	unsigned int g;
@@ -1180,6 +1360,10 @@ static int ext_inode_bitmap_alloc(struct ext_fs *fs, unsigned int *ino_out)
 			return VFS_EIO;
 		if (!gd.free_inodes)
 			continue;
+		if (gd.flags & EXT_BG_INODE_UNINIT) {
+			if (ext_inode_table_init(fs, group, &gd) != 0)
+				return VFS_EIO;
+		}
 		base = group * fs->inodes_per_group;
 		if (base >= fs->inodes_count)
 			continue;
@@ -1195,6 +1379,9 @@ static int ext_inode_bitmap_alloc(struct ext_fs *fs, unsigned int *ino_out)
 			if (ext_write_block(fs, gd.inode_bitmap, map) != 0)
 				return VFS_EIO;
 			gd.free_inodes--;
+			/* The table is fully initialised for this group, so
+			 * there is no unused tail e2fsck must skip. */
+			gd.itable_unused = 0;
 			if (ext_group_write(fs, group, &gd) != 0)
 				return VFS_EIO;
 			fs->free_inodes_count--;

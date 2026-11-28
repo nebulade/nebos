@@ -4,9 +4,13 @@
  * inodes, one per 16 KiB of space), 32-byte group descriptors, sparse
  * superblock backups.  Group 0
  * holds the superblock, GDT, bitmaps and inode table; every group has its
- * own bitmaps and inode table.  The root and lost+found directories are
- * block-mapped; the filesystem advertises the extents feature so the driver
- * may create one-extent files later.
+ * own bitmaps and inode table.  GDT_CSUM keeps descriptor checksums, and
+ * every group after 0 starts INODE_UNINIT | BLOCK_UNINIT so its table and
+ * bitmaps are built only when the driver first uses the group.  The last
+ * group keeps a real block bitmap (its partial size needs the padding
+ * bits).  The root and lost+found directories are block-mapped; the
+ * filesystem advertises the extents feature so the driver may create
+ * one-extent files later.
  */
 
 #include "extformat.h"
@@ -22,20 +26,28 @@
 #define EF_INODE_SIZE       256
 #define EF_DESC_SIZE        32
 #define EF_INODE_TABLE      (EF_IPG * EF_INODE_SIZE / EF_BLOCK)
-/* Zero the inode table in 16 KiB chunks: a USB mass-storage write has a
- * fixed CBW/CSW cost per transfer, and one 1 KiB write per block made a
- * large stick's format take hours.  usbmsc.c splits this at its own
- * 32-sector limit, so this is the largest useful unit. */
+/* Group 0's inode table is zeroed in 16 KiB chunks: a USB mass-storage
+ * write has a fixed CBW/CSW cost per transfer.  usbmsc.c splits this at its
+ * own 32-sector limit, so this is the largest useful unit. */
 #define EF_ZERO_BLOCKS      16
 #define EF_ZERO_BYTES       (EF_ZERO_BLOCKS * EF_BLOCK)
 #define EF_MIN_SECTORS      (EF_BPG * 2u)       /* one full group = 8 MiB */
+
+_Static_assert(EF_BLOCK * 2 <= PAGE_SIZE,
+	       "the formatter writes both group bitmaps in one buffer");
 
 #define EF_INCOMPAT_FILETYPE 0x0002
 #define EF_INCOMPAT_EXTENTS  0x0040
 #define EF_RO_SPARSE_SUPER   0x0001
 #define EF_RO_LARGE_FILE     0x0002
+#define EF_RO_GDT_CSUM       0x0010
 #define EF_RO_DIR_NLINK      0x0020
 #define EF_RO_EXTRA_ISIZE    0x0040
+
+/* Group descriptor flags (only meaningful with GDT_CSUM). */
+#define EF_BG_INODE_UNINIT   0x0001
+#define EF_BG_BLOCK_UNINIT   0x0002
+#define EF_BG_INODE_ZEROED   0x0004
 
 struct ef_fs {
 	blk_dev_t *dev;
@@ -46,6 +58,7 @@ struct ef_fs {
 	unsigned int free_blocks;
 	unsigned int free_inodes;
 	unsigned char *gdt;
+	unsigned char uuid[16];
 };
 
 static void ef_put16(unsigned char *p, unsigned int v)
@@ -77,6 +90,52 @@ static void ef_memcopy(void *dst, const void *src, unsigned int n)
 
 	while (n--)
 		*d++ = *s++;
+}
+
+/* Linux crc16 (poly 0x8005 reflected as 0xA001, init 0xFFFF, no final
+ * xor), used by the GDT_CSUM group-descriptor checksum. */
+static unsigned int ef_crc16(unsigned int crc, const void *buf,
+			     unsigned int len)
+{
+	const unsigned char *p = (const unsigned char *)buf;
+
+	while (len--) {
+		unsigned int i;
+
+		crc ^= *p++;
+		for (i = 0; i < 8; i++)
+			crc = (crc >> 1) ^ ((crc & 1) ? 0xA001u : 0);
+	}
+	return crc;
+}
+
+static void ef_uuid(struct ef_fs *ef, unsigned char *out)
+{
+	unsigned int seed = (unsigned int)ef + ef->blocks + 0x4E45424F;
+	unsigned int i;
+
+	for (i = 0; i < 16; i++) {
+		seed = seed * 1103515245u + 12345u;
+		out[i] = (unsigned char)(seed >> 16);
+	}
+}
+
+/* GDT_CSUM checksum over the UUID, the group number and the descriptor up
+ * to bg_checksum.  The formatter uses 32-byte descriptors, so there is no
+ * tail after bg_checksum to include. */
+static unsigned int ef_group_csum(struct ef_fs *ef, unsigned int group,
+				  const unsigned char *gd)
+{
+	unsigned char gb[4];
+	unsigned int crc;
+
+	gb[0] = (unsigned char)(group & 0xFF);
+	gb[1] = (unsigned char)((group >> 8) & 0xFF);
+	gb[2] = (unsigned char)((group >> 16) & 0xFF);
+	gb[3] = (unsigned char)((group >> 24) & 0xFF);
+	crc = ef_crc16(0xFFFF, ef->uuid, sizeof(ef->uuid));
+	crc = ef_crc16(crc, gb, sizeof(gb));
+	return ef_crc16(crc, gd, 0x1E);
 }
 
 static int ef_write(struct ef_fs *ef, unsigned int blk, const void *buf,
@@ -158,33 +217,54 @@ static int ef_write_bitmap_group(struct ef_fs *ef, unsigned int g,
 				 unsigned char *map,
 				 unsigned char *zero)
 {
+	unsigned char *imap = map + EF_BLOCK;
 	unsigned int i;
+
+	if (g != 0) {
+		/* BLOCK_UNINIT and INODE_UNINIT protect both bitmaps: e2fsck
+		 * skips them and the driver builds them on the first
+		 * allocation.  The last group is the exception: its partial
+		 * block count means e2fsck wants a real block bitmap (and its
+		 * padding bits), so only its inode bitmap stays lazy. */
+		*free_out = group_blocks - used;
+		if (g + 1 == ef->groups) {
+			ef_memzero(map, EF_BLOCK);
+			for (i = 0; i < used; i++)
+				map[i >> 3] |=
+					(unsigned char)(1u << (i & 7));
+			for (i = group_blocks; i < EF_BPG; i++)
+				map[i >> 3] |=
+					(unsigned char)(1u << (i & 7));
+			if (ef_write(ef, bb, map, EF_BLOCK / 512) != 0)
+				return -1;
+		}
+		(void)ib;
+		(void)it;
+		(void)zero;
+		return 0;
+	}
 
 	ef_memzero(map, EF_BLOCK);
 	for (i = 0; i < used; i++)
 		map[i >> 3] |= (unsigned char)(1u << (i & 7));
-	if (g == 0) {
-		/* root and lost+found data blocks follow the inode table */
-		map[used >> 3] |= (unsigned char)(1u << (used & 7));
-		map[(used + 1) >> 3] |=
-			(unsigned char)(1u << ((used + 1) & 7));
-	}
+	/* root and lost+found data blocks follow the inode table */
+	map[used >> 3] |= (unsigned char)(1u << (used & 7));
+	map[(used + 1) >> 3] |= (unsigned char)(1u << ((used + 1) & 7));
 	/* Padding bits beyond the last physical block of the group. */
 	for (i = group_blocks; i < EF_BPG; i++)
 		map[i >> 3] |= (unsigned char)(1u << (i & 7));
-	if (ef_write(ef, bb, map, EF_BLOCK / 512) != 0)
-		return -1;
-	*free_out = group_blocks - used - (g == 0 ? 2 : 0);
+	*free_out = group_blocks - used - 2;
 
-	ef_memzero(map, EF_BLOCK);
-	if (g == 0)
-		for (i = 0; i < 11; i++)
-			map[i >> 3] |= (unsigned char)(1u << (i & 7));
+	ef_memzero(imap, EF_BLOCK);
+	for (i = 0; i < 11; i++)
+		imap[i >> 3] |= (unsigned char)(1u << (i & 7));
 	/* Bits past the group's inode count are padding and must be set. */
 	for (i = EF_IPG; i < EF_BLOCK * 8; i++)
-		map[i >> 3] |= (unsigned char)(1u << (i & 7));
-	if (ef_write(ef, ib, map, EF_BLOCK / 512) != 0)
+		imap[i >> 3] |= (unsigned char)(1u << (i & 7));
+	/* The block and inode bitmaps are adjacent. */
+	if (ef_write(ef, bb, map, 2 * (EF_BLOCK / 512)) != 0)
 		return -1;
+	(void)ib;
 	(void)it;
 	(void)zero;
 	return 0;
@@ -307,16 +387,9 @@ static void ef_superblock(struct ef_fs *ef, unsigned char *sb,
 	ef_put32(sb + 0x5C, 0);                 /* compat */
 	ef_put32(sb + 0x60, EF_INCOMPAT_FILETYPE | EF_INCOMPAT_EXTENTS);
 	ef_put32(sb + 0x64, EF_RO_SPARSE_SUPER | EF_RO_LARGE_FILE |
-			   EF_RO_DIR_NLINK | EF_RO_EXTRA_ISIZE);
-	{
-		unsigned int seed = (unsigned int)ef + ef->blocks + 0x4E45424F;
-		unsigned int i;
-
-		for (i = 0; i < 16; i++) {
-			seed = seed * 1103515245u + 12345u;
-			sb[0x68 + i] = (unsigned char)(seed >> 16);
-		}
-	}
+			   EF_RO_GDT_CSUM | EF_RO_DIR_NLINK |
+			   EF_RO_EXTRA_ISIZE);
+	ef_memcopy(sb + 0x68, ef->uuid, sizeof(ef->uuid));
 	ef_memcopy(sb + 0x78, "NEBOS", 5);
 	ef_memcopy(sb + 0x88, "/", 1);
 	/* Everything else (journal, hash, desc size, checksum) is zero. */
@@ -372,6 +445,7 @@ int ext_format_partition(blk_dev_t *d, unsigned int part_lba,
 	ef_memzero(buf, PAGE_SIZE);
 	ef_memzero(zero, EF_ZERO_BYTES);
 	ef.gdt = gdt;
+	ef_uuid(&ef, ef.uuid);
 
 	/* Block 0 is the boot block and is outside the block bitmap. */
 	if (ef_write(&ef, 0, zero, EF_BLOCK / 512) != 0)
@@ -382,6 +456,11 @@ int ext_format_partition(blk_dev_t *d, unsigned int part_lba,
 		unsigned int bb, ib, it, used, group_blocks, free_blocks;
 		unsigned char *gd = gdt + g * EF_DESC_SIZE;
 		unsigned int start = g * EF_BPG + 1;
+		unsigned int flags = g == 0 ? EF_BG_INODE_ZEROED :
+					     EF_BG_INODE_UNINIT;
+
+		if (g != 0 && g + 1 != ef.groups)
+			flags |= EF_BG_BLOCK_UNINIT;
 
 		ef_group_layout(&ef, g, &bb, &ib, &it, &used, &group_blocks);
 		if (used + (g == 0 ? 2 : 0) > group_blocks)
@@ -397,12 +476,18 @@ int ext_format_partition(blk_dev_t *d, unsigned int part_lba,
 		ef_put16(gd + 12, free_blocks);
 		ef_put16(gd + 14, g == 0 ? EF_IPG - 11 : EF_IPG);
 		ef_put16(gd + 16, g == 0 ? 2 : 0);
-		if (ef_zero_inode_table(&ef, it, zero) != 0)
-			goto out;
+		ef_put16(gd + 0x12, flags);
+		/* Only group 0's table is used at boot.  The other groups
+		 * stay uninitialised (INODE_UNINIT) until the driver allocates
+		 * an inode from them, so a format writes no large zero tables
+		 * and is fast even on a slow USB stick. */
 		if (g == 0) {
+			if (ef_zero_inode_table(&ef, it, zero) != 0)
+				goto out;
 			if (ef_write_inode_group0(&ef, it, buf) != 0)
 				goto out;
 		}
+		ef_put16(gd + 0x1E, ef_group_csum(&ef, g, gd));
 		ef_progress(g + 1, ef.groups);
 		(void)start;
 		(void)i;

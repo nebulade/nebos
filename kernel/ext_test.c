@@ -144,7 +144,7 @@ int main(void)
 	char buf[256];
 	int r;
 
-	test_sectors = 32768;           /* 16 MB */
+	test_sectors = 65536;           /* 32 MB, four groups */
 	test_disk = calloc(1, (size_t)test_sectors * 512);
 	memset(&test_dev, 0, sizeof(test_dev));
 	test_dev.name = "test0";
@@ -166,6 +166,29 @@ int main(void)
 	check(write_str(&m, "hello.txt", "hello world\n") == 0, "create");
 	r = ext_ops.read_file(&m, "hello.txt", buf, sizeof(buf) - 1);
 	check(r == 12 && !memcmp(buf, "hello world\n", 12), "read back");
+
+	/* Group 1 starts INODE_UNINIT | BLOCK_UNINIT.  Force both allocators
+	 * there so the driver has to build the inode table, inode bitmap and
+	 * block bitmap. */
+	{
+		unsigned char *lazy = malloc(64 * 1024);
+
+		memset(lazy, 0x6B, 64 * 1024);
+		fs.inode_group_hint = 1;
+		fs.alloc_group_hint = 1;
+		check(ext_ops.write_file(&m, "lazy.bin", lazy,
+					 64 * 1024) == 0,
+		      "lazy group write");
+		r = ext_ops.read_file(&m, "lazy.bin", lazy, 64 * 1024);
+		check(r == 64 * 1024, "lazy group read size");
+		check(lazy[0] == 0x6B && lazy[60000] == 0x6B,
+		      "lazy group read data");
+		check(ext_ops.unlink(&m, "lazy.bin") == 0,
+		      "lazy group unlink");
+		fs.inode_group_hint = 0;
+		fs.alloc_group_hint = 0;
+		free(lazy);
+	}
 
 	{
 		char longpath[220];

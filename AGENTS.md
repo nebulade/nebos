@@ -1125,21 +1125,29 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   sparse files, fast/slow symlinks, and `metadata_csum` volumes without
   verifying checksums.  An unclean journal is not replayed (read-only with a
   warning).  Writing is limited to a clean ext4-lite layout: no
-  `has_journal`, no `metadata_csum`/`gdt_csum`, no bigalloc, no
+  `has_journal`, no `metadata_csum`, no bigalloc, no
   encryption/casefold/inline data; `ext_inode_write_data()` uses one extent
   for a contiguous allocation and direct/indirect blocks otherwise, with
   bitmap/group/superblock counters and directory block/inode allocation.
+  `gdt_csum` volumes are writable: group descriptors are checksummed on
+  every update, an `INODE_UNINIT` group gets its inode table and inode
+  bitmap initialised on the first allocation, and a `BLOCK_UNINIT` group
+  with no flex_bg/resize_inode (the formatter's layout) gets its block
+  bitmap reconstructed on first allocation.  A Linux flex_bg
+  `BLOCK_UNINIT` group is skipped by the block allocator (its metadata lives
+  in another group, so the bitmap cannot be rebuilt safely).
   A hash-indexed directory refuses entry creation/rename (`ENOSPC`) because
   placing the name needs the dx hash; unlink/overwrite work.
   `extformat.c/h` creates the matching 1K-block layout (`format <dev> [size]
   ext4`; MBR + one Linux partition at LBA 2048, 8 MiB minimum, full groups
-  plus a usable tail group,
-  512 inodes/group (one per 16 KiB, mke2fs's default density), 256-byte
-  inodes, sparse-super backups, lost+found; it zeroes the inode tables in
-  16 KiB chunks because the layout does not use `uninit_bg`.  That is about
-  1.6% of the volume, with 16 KiB per USB command and four times less
-  inode-table data than the old 4 KiB writes and 2048-inode layout, which
-  used to make a large stick's format take hours.
+  plus a usable tail group, 512 inodes/group (one per 16 KiB, mke2fs's
+  default density), 256-byte inodes, sparse-super backups, lost+found).
+  It enables `GDT_CSUM` and lazy group init: group 0 is zeroed, every
+  other group is `INODE_UNINIT | BLOCK_UNINIT`, and the driver initialises a
+  group's inode table, inode bitmap and block bitmap on first use.  A format
+  therefore writes only group 0's bitmaps/table, the GDT and the last
+  group's block bitmap (about 1 MB on a 16 GiB volume) instead of 1.6% of the
+  volume in inode-table zeros, which made USB formats take minutes.
   `gpt.c/h` reads a GPT header and up to 16 entries so Linux GPT data disks
   (and the UEFI ESP) are visible; NebOS install/boot remains MBR.  Mount
   names are `<dev>pN`; policies/`ro` apply as for FAT.  Host test:
@@ -4567,10 +4575,15 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     descriptors, block maps, extents, plain/htree directories, sparse files
     and symlinks; `metadata_csum` is not verified and a dirty journal is not
     replayed (read-only).  Writing is only for a clean, journal-free,
-    checksum-free ext4-lite volume (the in-tree formatter, or
-    `mke2fs -O ^has_journal,^metadata_csum,^dir_index`).  Creating or renaming
-    an entry in a hash-indexed directory returns `ENOSPC` (no dx hash/insert);
-    unlinking and overwriting there work.  No JBD2 replay or journaled writes,
+    metadata-csum-free ext4-lite volume (the in-tree formatter, or
+    `mke2fs -O ^has_journal,^metadata_csum,^dir_index`); `gdt_csum` group
+    checksums are supported and maintained, and an `INODE_UNINIT` group is
+    initialised on its first allocation.  A formatter-created
+    `BLOCK_UNINIT` group has its bitmap rebuilt on first allocation; a Linux
+    flex_bg `BLOCK_UNINIT` group is skipped by the block allocator until
+    Linux has initialised its bitmap.  Creating or renaming an entry in a
+    hash-indexed directory returns `ENOSPC` (no dx hash/insert); unlinking and
+    overwriting there work.  No JBD2 replay or journaled writes,
     no LUKS/LVM/RAID/meta_bg/MMP/encryption/casefold/inline data/64K blocks,
     and the 32-bit block layer caps volumes at 2 TiB.  GPT is parsed for
     mounting only (up to 16 entries); NebOS install/boot stay MBR.  A crash

@@ -214,11 +214,13 @@
 			replayed (Linux's <code>norecovery</code> behaviour); such a volume
 			mounts read-only with a warning.</li>
 			<li><strong>Write support.</strong> A clean volume with no journal,
-			no <code>metadata_csum</code>/<code>gdt_csum</code>, no bigalloc,
-			no encryption/casefold and no inline data is read/write.  The
-			in-tree formatter creates that ext4-lite set;
-			<code>format &lt;dev&gt; [size] ext4</code> writes an MBR + one
-			Linux partition.  The Disks app's Format dialog has a
+			no <code>metadata_csum</code>, no bigalloc, no
+			encryption/casefold and no inline data is read/write.
+			<code>gdt_csum</code> group checksums are supported and updated;
+			an <code>INODE_UNINIT</code>/<code>BLOCK_UNINIT</code> group is
+			initialised on first use.  The in-tree formatter creates that
+			ext4-lite set; <code>format &lt;dev&gt; [size] ext4</code> writes
+			an MBR + one Linux partition.  The Disks app's Format dialog has a
 			FAT/ext4 toggle.  New files use one extent when the allocation is
 			contiguous and direct/indirect blocks otherwise; directory blocks
 			and inodes are allocated from the group bitmaps.</li>
@@ -241,18 +243,26 @@
 			<code>lost+found</code> and a root directory.  The partition is
 			rounded down only when the tail cannot hold its inode table (a
 			64 MiB disk gives a 63 MiB partition; the minimum is an 8 MiB
-			partition).  It writes the inode tables explicitly (there is no
-			<code>uninit_bg</code> lazy init), so about 1.6% of the volume is
-			metadata.  The tables are zeroed in 16 KiB chunks instead of
-			4 KiB ones and the 512-inode group holds four times less table
-			data than the old 2048-inode layout, which made a large stick's
-			format take hours.  Linux mounts the result read/write.</li>
+			partition).  It enables <code>GDT_CSUM</code> and lazy group
+			init: only group 0's bitmaps and table are written, every other
+			group is <code>INODE_UNINIT | BLOCK_UNINIT</code>, and the
+			driver builds a group's inode table, inode bitmap and block
+			bitmap when it first uses it.  A format therefore writes group
+			0's structures, the GDT and the last group's block bitmap
+			(about 1 MB on a 16 GiB volume), not 1.6% of the volume in
+			zeros.  Linux mounts the result read/write.</li>
 		</ul>
 		<div class="warn">
 			<p><strong>Limits.</strong> No JBD2 journal replay or journaled
-			writes; no metadata-checksum writing; ACLs/xattrs are preserved on
-			read but not interpreted (an external xattr block is freed when its
-			inode is overwritten or unlinked); no LUKS, LVM, RAID, meta_bg/MMP, GPT install/boot,
+			writes; <code>metadata_csum</code> is not verified or written
+			(<code>gdt_csum</code> group descriptors are supported and kept
+			valid); ACLs/xattrs are preserved on read but not interpreted (an
+			external xattr block is freed when its inode is overwritten or
+			unlinked); a formatter-created <code>BLOCK_UNINIT</code> group
+			gets its bitmap rebuilt on first allocation, while a Linux
+			flex_bg volume's <code>BLOCK_UNINIT</code> groups are skipped by
+			the block allocator until Linux initialises their bitmaps; no
+			LUKS, LVM, RAID, meta_bg/MMP, GPT install/boot,
 			64K blocks or >2 TiB volumes (the block layer uses
 			32-bit LBAs).  A crash while writing leaves a volume that needs
 			<code>e2fsck</code>.</p>
