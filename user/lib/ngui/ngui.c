@@ -158,6 +158,16 @@ void ngui_invalidate(struct ngui *ui)
 	ui->dirty = 1;
 }
 
+/* Arm the earliest tick at which an animated widget needs the next frame.
+ * ngui_begin() turns a due deadline into `want`, so a window with no input
+ * still redraws just often enough for the animation and stays idle
+ * otherwise. */
+static void ngui_anim_at(struct ngui *ui, unsigned int at)
+{
+	if (!ui->anim_at || (int)(at - ui->anim_at) < 0)
+		ui->anim_at = at;
+}
+
 void ngui_set_focus(struct ngui *ui, unsigned int id)
 {
 	if (ui->focus != id) {
@@ -309,6 +319,10 @@ int ngui_begin(struct ngui *ui)
 		u_win_select(-1);
 
 	now = u_ticks_ms();
+	if (ui->anim_at && (int)(now - ui->anim_at) >= 0) {
+		ui->anim_at = 0;
+		want = 1;
+	}
 	if (ui->focus) {
 		if (now - ui->last_blink >= 500) {
 			ui->last_blink = now;
@@ -587,6 +601,20 @@ static unsigned short shade565(unsigned short c, int step)
 		b = 0;
 	if (b > 0x1F)
 		b = 0x1F;
+	return (unsigned short)((r << 11) | (g << 5) | b);
+}
+
+/* Blend an RGB565 colour toward white; t is 0 (unchanged) .. 256 (white).
+ * The progress shimmer uses it for the soft highlight band. */
+static unsigned short lighten565(unsigned short c, int t)
+{
+	int r = (int)((c >> 11) & 0x1F);
+	int g = (int)((c >> 5) & 0x3F);
+	int b = (int)(c & 0x1F);
+
+	r += ((0x1F - r) * t) >> 8;
+	g += ((0x3F - g) * t) >> 8;
+	b += ((0x1F - b) * t) >> 8;
 	return (unsigned short)((r << 11) | (g << 5) | b);
 }
 
@@ -1871,6 +1899,122 @@ int ngui_slider(struct ngui *ui, unsigned int id, struct ngui_slider *s,
 		rect_make(knob_x - 7, r.y + r.h / 2 - 7, 14, 14),
 		7, 7, 7, 7, ui->theme.text);
 	return changed;
+}
+
+/* The shimmer moves at a fixed speed, the one a full bar uses: a complete
+ * sweep of the whole track takes ~1.3 s, so a short fill is crossed in less
+ * time instead of slowing the band down.  Passes repeat every ~3.4 s and
+ * repaint at 25 fps; the deadline from ngui_anim_at() makes the idle window
+ * wake up for the next sweep. */
+#define PROGRESS_SWEEP_MS 1300u
+#define PROGRESS_PAUSE_MS 2100u
+#define PROGRESS_CYCLE_MS (PROGRESS_SWEEP_MS + PROGRESS_PAUSE_MS)
+#define PROGRESS_FRAME_MS 40u
+#define PROGRESS_PEAK     112
+
+/* One pixel column of the shimmer inside the rounded fill.  The fill was
+ * painted with the same radius on all four corners, so a column's visible
+ * rows are contiguous; scanning them keeps the highlight inside the left
+ * and right caps instead of cutting it off at the cap boundary. */
+static void progress_shimmer_column(struct ngui *ui, struct ngui_rect fill,
+				    int rad, int x, unsigned short color)
+{
+	int px = x - fill.x;
+	int y, top = -1, bottom = -1;
+
+	if (px < 0 || px >= fill.w)
+		return;
+	for (y = 0; y < fill.h; y++) {
+		int inset = 0;
+
+		if (y < rad || y >= fill.h - rad)
+			inset = round_inset(y, fill.h, rad);
+		if (px >= inset && px < fill.w - inset) {
+			if (top < 0)
+				top = y;
+			bottom = y;
+		}
+	}
+	if (top >= 0)
+		ngui_fill_rect(ui, rect_make(x, fill.y + top, 1,
+					     bottom - top + 1), color);
+}
+
+void ngui_progress_bar(struct ngui *ui, struct ngui_rect r, int value, int max)
+{
+	int rad, frad, fill_w, band, half, center, x;
+	unsigned int now, phase, sweep_ms;
+	struct ngui_rect fr;
+	unsigned short fill;
+
+	if (!ui || r.w <= 0 || r.h <= 0)
+		return;
+	if (max <= 0)
+		max = 1;
+	if (value < 0)
+		value = 0;
+	if (value > max)
+		value = max;
+
+	rad = r.h / 2;
+	if (rad > NGUI_RADIUS)
+		rad = NGUI_RADIUS;
+	ngui_fill_round_rect(ui, r, rad, rad, rad, rad, ui->theme.button);
+	if (value <= 0)
+		return;
+
+	fill_w = value * r.w / max;
+	if (fill_w < 1)
+		fill_w = 1;
+	if (fill_w > r.w)
+		fill_w = r.w;
+	fill = ui->theme.accent;
+	fr = rect_make(r.x, r.y, fill_w, r.h);
+	ngui_fill_round_rect(ui, fr, rad, rad, rad, rad, fill);
+
+	/* A complete bar is static.  The band starts and ends fully outside
+	 * the fill, so it enters and leaves instead of popping in. */
+	if (value >= max || fill_w <= 2 * rad)
+		return;
+	now = u_ticks_ms();
+	phase = now % PROGRESS_CYCLE_MS;
+
+	/* The band size comes from the track, not the fill, so a given bar
+	 * keeps one band width and one pixel speed at every progress value.
+	 * A full-bar pass takes PROGRESS_SWEEP_MS; the travelled distance of
+	 * this fill (fill_w + band against r.w + band) shortens the pass. */
+	band = r.w / 3;
+	if (band < 24)
+		band = 24;
+	if (band > 64)
+		band = 64;
+	half = band / 2;
+	sweep_ms = (unsigned int)(fill_w + band) * PROGRESS_SWEEP_MS /
+		   (unsigned int)(r.w + band);
+	if (!sweep_ms)
+		sweep_ms = 1;
+	if (phase >= sweep_ms) {
+		ngui_anim_at(ui, now + (PROGRESS_CYCLE_MS - phase));
+		return;
+	}
+
+	center = r.x - half +
+		 (int)(phase * (unsigned int)(r.w + band) / PROGRESS_SWEEP_MS);
+	frad = rad;
+	if (frad > fill_w / 2)
+		frad = fill_w / 2;
+	for (x = center - half; x <= center + half; x++) {
+		int d = x - center;
+		int t;
+
+		if (d < 0)
+			d = -d;
+		t = (half - d) * PROGRESS_PEAK / half;
+		if (t <= 0)
+			continue;
+		progress_shimmer_column(ui, fr, frad, x, lighten565(fill, t));
+	}
+	ngui_anim_at(ui, now + PROGRESS_FRAME_MS);
 }
 
 int ngui_icon_button(struct ngui *ui, unsigned int id, struct ngui_rect r,

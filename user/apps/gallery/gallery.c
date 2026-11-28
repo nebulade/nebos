@@ -2,8 +2,8 @@
  *
  * One scrolling page holds a section per part of the toolkit: typography,
  * the drawing primitives, the theme palette, every procedural icon, buttons,
- * text fields, dialog windows (modal and non-modal), the scroll pane and the
- * ngui_cut_* layout helpers.  The
+ * progress bars, text fields, dialog windows (modal and non-modal), the
+ * scroll pane and the ngui_cut_* layout helpers.  The
  * controls are live, so all the input paths the toolkit offers are exercised.
  * ESC closes the window after a focused field has cancelled its edit. */
 
@@ -29,6 +29,7 @@
 #define ICONS_H         100
 #define BUTTONS_H       140
 #define TABS_H          166
+#define PROGRESS_H      160
 #define INPUTS_H        440
 #define DIALOGS_H       214
 #define SCROLL_H        220
@@ -45,6 +46,7 @@ enum section {
 	SEC_ICONS,
 	SEC_BUTTONS,
 	SEC_TABS,
+	SEC_PROGRESS,
 	SEC_INPUTS,
 	SEC_DIALOGS,
 	SEC_SCROLL,
@@ -73,6 +75,7 @@ enum {
 	ID_BTN_RESET_FIELDS,
 	ID_BTN_FILE_DIALOG,
 	ID_BTN_TAB_FRESH,
+	ID_PROGRESS_SLIDER,
 	ID_BTN_DLG_MESSAGE,
 	ID_BTN_DLG_FORM,
 	ID_BTN_DLG_TOOL,
@@ -91,12 +94,14 @@ enum {
 
 static const int sec_card_h[SEC_COUNT] = {
 	TYPO_H, SHAPES_H, THEME_H, ICONS_H,
-	BUTTONS_H, TABS_H, INPUTS_H, DIALOGS_H, SCROLL_H, LAYOUT_H, CURSORS_H
+	BUTTONS_H, TABS_H, PROGRESS_H, INPUTS_H, DIALOGS_H, SCROLL_H,
+	LAYOUT_H, CURSORS_H
 };
 
 static const char *const sec_titles[SEC_COUNT] = {
 	"Text", "Shapes", "Theme", "Icons",
-	"Buttons", "Tabs", "Inputs", "Dialogs", "Scroll", "Layout", "Cursors"
+	"Buttons", "Tabs", "Progress", "Inputs", "Dialogs", "Scroll",
+	"Layout", "Cursors"
 };
 
 static const char *const sec_descs[SEC_COUNT] = {
@@ -106,6 +111,7 @@ static const char *const sec_descs[SEC_COUNT] = {
 	"every Adwaita symbolic icon",
 	"buttons and icon buttons",
 	"horizontal tab strips and fresh-output dots",
+	"a plain bar with a soft busy highlight",
 	"single-line fields, the text area and file dialog",
 	"dialog windows: modal, non-modal and nested",
 	"a nested draggable scroll pane",
@@ -192,6 +198,11 @@ static const char *const demo_tab_bodies[4] = {
 	"ngui_tabs() returns 1 when the user clicks a different tab.",
 	"The caller owns the selection, content and fresh flags.",
 };
+
+/* Live ngui_progress_bar demo: the slider drives the partial bar; the
+ * second one is complete and therefore does not shimmer. */
+static struct ngui_slider progress_slider;
+static int progress_value = 38;
 
 /* ---- tiny freestanding string helpers ---- */
 
@@ -368,6 +379,8 @@ static void reset_demo(struct ngui *g)
 	button_clicks = 0;
 	icon_clicks = 0;
 	list_selected = 2;
+	progress_value = 38;
+	progress_slider.dragging = 0;
 	ngui_input_set(&name_in, "");
 	ngui_input_set(&email_in, "ada@nebos.org");
 	ngui_input_set(&events_in, "");
@@ -899,6 +912,49 @@ static void draw_tabs_demo(struct ngui *g, struct ngui_rect card)
 				   x + 182, y + 5,
 				   "ngui_tabs() handles press/release and returns 1 on a change.",
 				   g->theme.text_dim);
+}
+
+static void draw_progress(struct ngui *g, struct ngui_rect card)
+{
+	int x = card.x + CARD_PAD;
+	int w = card.w - 2 * CARD_PAD;
+	int label_w = 92;
+	int bar_w = w - label_w - 54;
+	int y = card.y + 12;
+	char buf[24];
+	unsigned int n = 0;
+
+	if (bar_w < 40)
+		bar_w = 40;
+	ngui_text_ellipsis(g, rect_make(x, y, w, 16), x, y,
+			   "ngui_progress_bar - a plain track and fill with a soft busy highlight.",
+			   g->theme.text_dim);
+	y += 24;
+
+	ngui_text(g, x, y + 1, "Uploading", g->theme.text);
+	ngui_progress_bar(g, rect_make(x + label_w, y, bar_w, 14),
+			  progress_value, 100);
+	s_append_uint(buf, &n, (unsigned int)progress_value, sizeof(buf));
+	s_append(buf, &n, "%", sizeof(buf));
+	ngui_text(g, x + w - 34, y + 1, buf, g->theme.text);
+	y += 26;
+
+	ngui_text(g, x, y + 1, "Complete", g->theme.text_dim);
+	ngui_progress_bar(g, rect_make(x + label_w, y, bar_w, 14), 100, 100);
+	ngui_text(g, x + w - 34, y + 1, "100%", g->theme.text_dim);
+	y += 28;
+
+	ngui_text(g, x, y + 3, "Value", g->theme.text_dim);
+	if (rect_visible(g, rect_make(x + label_w, y, bar_w, 20)) &&
+	    ngui_slider(g, ID_PROGRESS_SLIDER, &progress_slider,
+			rect_make(x + label_w, y, bar_w, 20),
+			&progress_value, 0, 100))
+		event_set("progress: value changed");
+	y += 30;
+
+	ngui_text_ellipsis(g, rect_make(x, y, w, 16), x, y,
+			   "The highlight crosses at a constant speed every ~3.4 s while the value is below max.",
+			   g->theme.border);
 }
 
 static void area_reset(void)
@@ -1605,6 +1661,9 @@ static void draw_body(struct ngui *g, struct ngui_rect body)
 			break;
 		case SEC_TABS:
 			draw_tabs_demo(g, card);
+			break;
+		case SEC_PROGRESS:
+			draw_progress(g, card);
 			break;
 		case SEC_INPUTS:
 			draw_inputs(g, card);

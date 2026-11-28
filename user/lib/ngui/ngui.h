@@ -223,6 +223,11 @@ struct ngui {
 	int nclip;
 
 	int dirty;
+	/* Earliest u_ticks_ms() at which an animated widget needs the next
+	 * frame; 0 = none.  A widget sets it to its next step (the progress
+	 * shimmer does) and ngui_begin() turns a due deadline into a redraw,
+	 * so an otherwise idle window still animates. */
+	unsigned int anim_at;
 	unsigned int last_blink;
 	int caret_on;
 
@@ -475,6 +480,14 @@ int  ngui_tile(struct ngui *ui, unsigned int id, struct ngui_rect r,
 /* Horizontal slider; writes *value and returns 1 when it changed. */
 int  ngui_slider(struct ngui *ui, unsigned int id, struct ngui_slider *s,
 		 struct ngui_rect r, int *value, int min, int max);
+/* Plain horizontal progress bar: a capsule track and an accent fill set by
+ * value/max.  While the bar is incomplete a soft highlight sweeps left to
+ * right across the filled part, rounded caps included, at a fixed pixel
+ * speed (a full bar takes about 1.3 seconds), repeated every 3.4 seconds.
+ * The widget arms the window's animation deadline so an idle loop still
+ * repaints for each sweep; a complete bar is static.  Draws only. */
+void ngui_progress_bar(struct ngui *ui, struct ngui_rect r, int value,
+		       int max);
 /* Horizontal tab strip: draws every tab that fits in r, the active accent
  * underline and the fresh dots, and handles press/release selection.  Updates
  * t->active and returns 1 when the user clicked another tab. */
