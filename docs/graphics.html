@@ -457,6 +457,9 @@
 			while the pointer is outside, slides in over about 100 ms on
 			hover, and never reduces the content rectangle or reflows a row.
 			<code>hide_bar</code> suppresses it entirely.
+			While a press the window received is held (<code>ui-&gt;held</code>),
+			pointer motion keeps redrawing outside the window, so a scrollbar,
+			slider or selection drag follows the pointer past the window edge.
 			The WM process itself is special: it maps the screen shadow at
 			<code>0x58000000</code> and each front canvas at
 			<code>0x59000000 + index × 4 MB</code>, which is how it composites

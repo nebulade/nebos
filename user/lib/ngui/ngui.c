@@ -306,11 +306,18 @@ int ngui_begin(struct ngui *ui)
 		ui->caret_on = 1;
 	}
 
+	/* Press events reach only the window holding the pointer capture, so
+	 * `held` marks a drag that this window owns. */
+	if (ui->pressed || ui->right_pressed)
+		ui->held = 1;
+	if (!(ui->buttons & 3))
+		ui->held = 0;
+
 	if (ui->inside != ui->last_inside) {
 		want = 1;
 		ui->motion_pending = 0;
 		ui->motion_ms = now;
-	} else if (ui->inside &&
+	} else if ((ui->inside || ui->held) &&
 		   (ui->mouse_x != ui->last_mouse_x ||
 		    ui->mouse_y != ui->last_mouse_y)) {
 		/* Hover feedback needs a repaint, but not one per mouse

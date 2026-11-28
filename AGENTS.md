@@ -830,7 +830,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   (`ngui_scroll`: an overlay scrollbar that is hidden while the pointer is
   outside the pane, slides in on hover over ~100 ms, and reserves no layout
   width; presses in its strip start the drag and do not reach the content;
-  `hide_bar` suppresses it entirely).
+  `hide_bar` suppresses it entirely).  While a press the window received is
+  held (`ui->held`), `ngui_begin()` redraws on pointer motion even outside
+  the window, so scrollbar, slider and selection drags follow the pointer
+  past the window edge.
   `files` (`ucmd_files.c`) is its first user (its toolbar's `Disks`
   button opens the storage manager); `gallery` (`gallery.c`) is the
   live showcase of every control and primitive the toolkit exports.  Buttons

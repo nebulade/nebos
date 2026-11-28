@@ -285,6 +285,10 @@ struct ngui {
 	 * once 33 ms have passed, so the final hover state still appears. */
 	unsigned int motion_ms;
 	int motion_pending;
+	/* A press this window received (the pointer capture) is still held:
+	 * motion keeps redrawing outside the window, so a scrollbar or
+	 * selection drag follows the pointer past the window edge. */
+	int held;
 
 	/* Mouse cursor (enum cursor_shape): widgets set `cursor` while they
 	 * draw a frame (a text field under the pointer asks for the I-beam);
