@@ -391,7 +391,13 @@
 			edit the query, and Enter launches the selected app through the
 			normal <code>sm_launch()</code> path. The overlay is modal for
 			the pointer; a second Win or Esc closes it. It is drawn by the WM
-			like the Alt+Tab strip, not a canvas window.
+			like the Alt+Tab strip, not a canvas window. The panel, query
+			field and selected row are rounded through
+			<code>usurf_fill_round_alpha()</code>, which samples each corner
+			row with four sub-scanlines and blends partial edge pixels, so
+			their corners are antialiased rather than stepped; the start
+			menu, Alt+Tab strip, dock panel and bar hover pills use the same
+			rasterizer.
 		</p>
 
 		<h3>Compositing cost</h3>

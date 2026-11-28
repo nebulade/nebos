@@ -889,6 +889,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   shimmer only tints pixels fully inside the fill, so scrollbar pills, slider
   knobs, progress-bar caps, sidebar/list-row hovers, dialog frames and the
   browser's `border-radius` boxes fade at the corners instead of stepping.
+  The ring-3 WM's overlay fills share that coverage rasterizer through
+  `usurf_fill_round_alpha()` (`uwm_lib.c`; `sm_fill_round()` delegates to
+  it), so the start menu, app runner, Alt+Tab strip, dock panel and bar
+  hover pills are antialiased too.
   `files` (`ucmd_files.c`) is its first user: a two-view manager with a
   details list and an icon grid (the full-colour Adwaita folder/document
   images from the app icon bundle), a Places sidebar with the root and every

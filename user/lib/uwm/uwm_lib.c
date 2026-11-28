@@ -401,16 +401,86 @@ int usurf_app_icon(struct usurf *s, int x, int y, int size,
 	return 1;
 }
 
+/* ---- antialiased rounded fills ---------------------------------------- */
+
+#define UWM_AA_SUBS 4
+#define UWM_AA_FULL (UWM_AA_SUBS * 8)
+
+static int uwm_isqrt(int v)
+{
+	int r = 0, bit = 1 << 30;
+
+	if (v <= 0)
+		return 0;
+	while (bit > v)
+		bit >>= 2;
+	while (bit) {
+		if (v >= r + bit) {
+			v -= r + bit;
+			r = (r >> 1) + bit;
+		} else {
+			r >>= 1;
+		}
+		bit >>= 2;
+	}
+	return r;
+}
+
+/* Horizontal distance in eighths from a corner circle's centre to its arc
+ * at sub-scanline y8 (eighths from the rect top), or -1 between corners. */
+static int uwm_round_dx8(int rad, int y8, int h8)
+{
+	int dy8, m;
+
+	if (rad <= 0)
+		return -1;
+	if (y8 < rad * 8)
+		dy8 = rad * 8 - y8;
+	else if (y8 >= h8 - rad * 8)
+		dy8 = y8 - (h8 - rad * 8);
+	else
+		return -1;
+	m = 64 * rad * rad - dy8 * dy8;
+	if (m < 0)
+		m = 0;
+	return uwm_isqrt(m);
+}
+
+/* Blend one pixel with coverage cov (0..UWM_AA_FULL). */
+static void blend_cov_px(struct usurf *s, int x, int y,
+			 unsigned int sr, unsigned int sg, unsigned int sb,
+			 unsigned int alpha, int cov)
+{
+	unsigned int a = (alpha * (unsigned int)cov + UWM_AA_FULL / 2) /
+			 UWM_AA_FULL;
+	unsigned int r, g, b;
+
+	if (!a)
+		return;
+	r = (sr * a + 127) / 255;
+	g = (sg * a + 127) / 255;
+	b = (sb * a + 127) / 255;
+	blend_premul_px(s, x, y, r, g, b, a);
+}
+
+/* Blend a horizontal run at one alpha (premultiplied colour). */
+static void blend_run(struct usurf *s, int x, int y, int w,
+		      unsigned int r, unsigned int g, unsigned int b,
+		      unsigned int a)
+{
+	int i;
+
+	for (i = 0; i < w; i++)
+		blend_premul_px(s, x + i, y, r, g, b, a);
+}
+
 void usurf_fill_round_alpha(struct usurf *s, int x, int y, int w, int h,
 			    int radius, unsigned int rgb,
 			    unsigned int alpha)
 {
-	unsigned int sr = (rgb >> 16) & 0xFF;
-	unsigned int sg = (rgb >> 8) & 0xFF;
-	unsigned int sb = rgb & 0xFF;
-	unsigned int pr, pg, pb;
+	unsigned int sr, sg, sb, pr, pg, pb;
 	int x0 = x, y0 = y, x1 = x + w, y1 = y + h;
-	int i, j;
+	int vx0, vx1, j;
 
 	if (!s || !s->px || alpha == 0 || w <= 0 || h <= 0)
 		return;
@@ -426,29 +496,92 @@ void usurf_fill_round_alpha(struct usurf *s, int x, int y, int w, int h,
 		radius = w / 2;
 	if (radius > h / 2)
 		radius = h / 2;
+	sr = (rgb >> 16) & 0xFF;
+	sg = (rgb >> 8) & 0xFF;
+	sb = rgb & 0xFF;
 	pr = (sr * alpha + 127) / 255;
 	pg = (sg * alpha + 127) / 255;
 	pb = (sb * alpha + 127) / 255;
+	vx0 = x0 - x;
+	vx1 = x1 - x;
 
 	for (j = y0; j < y1; j++) {
-		int cy = y + radius;
+		int yy = j - y;
+		int si, xx, lmin, lmax, rmin, rmax, solid0, solid1;
+		int xl[UWM_AA_SUBS], xr[UWM_AA_SUBS];
 
-		if (j >= y + h - radius)
-			cy = y + h - radius - 1;
-		for (i = x0; i < x1; i++) {
-			int cx = x + radius;
+		/* The straight part of the shape: no corner sampling. */
+		if (radius <= 0 || (yy >= radius && yy < h - radius)) {
+			if (alpha >= 255)
+				usurf_fill(s, x + vx0, j,
+					   (unsigned int)(vx1 - vx0), 1,
+					   rgb);
+			else
+				blend_run(s, x + vx0, j, vx1 - vx0,
+					  pr, pg, pb, alpha);
+			continue;
+		}
+		for (si = 0; si < UWM_AA_SUBS; si++) {
+			int d = uwm_round_dx8(radius,
+					      yy * 8 + 2 * si + 1, h * 8);
 
-			if (i >= x + w - radius)
-				cx = x + w - radius - 1;
-			if (radius && (i < x + radius ||
-				       i >= x + w - radius) &&
-			    (j < y + radius || j >= y + h - radius)) {
-				int ddx = i - cx, ddy = j - cy;
+			xl[si] = d < 0 ? 0 : radius * 8 - d;
+			xr[si] = d < 0 ? w * 8 :
+					(w - radius) * 8 + d;
+		}
+		lmin = lmax = xl[0];
+		rmin = rmax = xr[0];
+		for (si = 1; si < UWM_AA_SUBS; si++) {
+			if (xl[si] < lmin) lmin = xl[si];
+			if (xl[si] > lmax) lmax = xl[si];
+			if (xr[si] < rmin) rmin = xr[si];
+			if (xr[si] > rmax) rmax = xr[si];
+		}
+		solid0 = (lmax + 7) >> 3;
+		solid1 = rmin >> 3;
+		if (solid1 > solid0) {
+			int a = solid0 > vx0 ? solid0 : vx0;
+			int b = solid1 < vx1 ? solid1 : vx1;
 
-				if (ddx * ddx + ddy * ddy > radius * radius)
-					continue;
+			if (b > a) {
+				if (alpha >= 255)
+					usurf_fill(s, x + a, j,
+						   (unsigned int)(b - a), 1,
+						   rgb);
+				else
+					blend_run(s, x + a, j, b - a,
+						  pr, pg, pb, alpha);
 			}
-			blend_premul_px(s, i, j, pr, pg, pb, alpha);
+		}
+		for (xx = lmin >> 3; xx < solid0; xx++) {
+			int cov = 0;
+
+			if (xx < vx0 || xx >= vx1)
+				continue;
+			for (si = 0; si < UWM_AA_SUBS; si++) {
+				int o = (xx + 1) * 8 - xl[si];
+
+				if (o > 8)
+					o = 8;
+				if (o > 0)
+					cov += o;
+			}
+			blend_cov_px(s, x + xx, j, sr, sg, sb, alpha, cov);
+		}
+		for (xx = rmin >> 3; xx < ((rmax + 7) >> 3); xx++) {
+			int cov = 0;
+
+			if (xx < vx0 || xx >= vx1)
+				continue;
+			for (si = 0; si < UWM_AA_SUBS; si++) {
+				int o = xr[si] - xx * 8;
+
+				if (o > 8)
+					o = 8;
+				if (o > 0)
+					cov += o;
+			}
+			blend_cov_px(s, x + xx, j, sr, sg, sb, alpha, cov);
 		}
 	}
 }

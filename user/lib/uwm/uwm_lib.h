@@ -72,8 +72,9 @@ int usurf_icon_clip(struct usurf *s, int x, int y, enum uwm_icon icon,
 int usurf_app_icon(struct usurf *s, int x, int y, int size,
 		   enum app_icon icon);
 
-/* A rounded rectangle blended over the surface at `alpha` (0..255).  The
- * dock uses it for its translucent panel and the hover label. */
+/* A rounded rectangle blended over the surface at `alpha` (0..255), with
+ * antialiased corners.  The dock uses it for its translucent panel and the
+ * hover label. */
 void usurf_fill_round_alpha(struct usurf *s, int x, int y, int w, int h,
 			    int radius, unsigned int rgb,
 			    unsigned int alpha);

@@ -515,80 +515,12 @@ static void frame_clip(int x, int y, unsigned int w, unsigned int h,
 	}
 }
 
-/* Rounded rectangle fill with the WM's own pixel-centre corner sampling
- * (the popover's cards and tiles use a 6 px radius). */
-static int sm_isqrt(int v)
-{
-	int r = 0, bit = 1 << 30;
-
-	if (v <= 0)
-		return 0;
-	while (bit > v)
-		bit >>= 2;
-	while (bit) {
-		if (v >= r + bit) {
-			v -= r + bit;
-			r = (r >> 1) + bit;
-		} else {
-			r >>= 1;
-		}
-		bit >>= 2;
-	}
-	return r;
-}
-
-static int sm_round_inset(int y, int h, int r)
-{
-	int dy2, d2;
-
-	if (r <= 0)
-		return 0;
-	if (y < r)
-		dy2 = 2 * r - 2 * y - 1;
-	else if (y >= h - r)
-		dy2 = 2 * (y - (h - r)) + 1;
-	else
-		return 0;
-	d2 = 4 * r * r - dy2 * dy2;
-	if (d2 < 0)
-		d2 = 0;
-	return r - (sm_isqrt(d2) + 1) / 2;
-}
-
+/* Rounded rectangle fill through the shared antialiased uwm_lib path (the
+ * popover's cards and tiles use a 6 px radius). */
 static void sm_fill_round(int x, int y, int w, int h, int r,
 			  unsigned int rgb)
 {
-	int yy, half;
-
-	if (w <= 0 || h <= 0)
-		return;
-	half = w < h ? w / 2 : h / 2;
-	if (r > half)
-		r = half;
-	if (r <= 0) {
-		usurf_fill(&screen, x, y, (unsigned int)w, (unsigned int)h,
-			   rgb);
-		return;
-	}
-	for (yy = 0; yy < h; yy++) {
-		int li = 0, ri = 0;
-
-		if (yy < r) {
-			li = sm_round_inset(yy, h, r);
-			ri = li;
-		}
-		if (yy >= h - r) {
-			int i = sm_round_inset(yy, h, r);
-
-			if (i > li)
-				li = i;
-			if (i > ri)
-				ri = i;
-		}
-		if (w - li - ri > 0)
-			usurf_fill(&screen, x + li, y + yy,
-				   (unsigned int)(w - li - ri), 1, rgb);
-	}
+	usurf_fill_round_alpha(&screen, x, y, w, h, r, rgb, 255);
 }
 
 /* One shared renderer for the start and status buttons: the same height,
