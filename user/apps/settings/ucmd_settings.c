@@ -33,8 +33,7 @@
 
 #define SIDEBAR_W      190
 #define SIDEBAR_MIN_W  154
-#define NAV_ROW_H      44
-#define NAV_GAP        4
+#define NAV_TOP        62
 #define HEADER_H       54
 #define FOOTER_H       28
 #define SECTION_H      28
@@ -52,7 +51,6 @@
 #define WALL_FILE_CAP  (4u * 1024u * 1024u)
 #define WALL_HEAP_CAP  (24u * 1024u * 1024u)
 
-#define ID_NAV_BASE     10
 #define ID_NET_REFRESH  100
 #define ID_NET_SCAN     101
 #define ID_NET_DISCONNECT 102
@@ -162,6 +160,8 @@ static const struct bg_choice bg_choices[] = {
 #define NBG ((int)(sizeof(bg_choices) / sizeof(bg_choices[0])))
 
 static struct ngui ui;
+static struct ngui_sidebar nav;
+static struct ngui_side_item nav_items[SEC_COUNT];
 static int cur_section = SEC_NETWORK;
 static int quit;
 static int pending_action;
@@ -173,6 +173,20 @@ static int status_error;
 static unsigned int status_until;
 static unsigned int last_status_ms;
 static unsigned int last_request_ms;
+
+/* The section list as ngui_sidebar rows (no icons, no group captions). */
+static void build_nav_items(void)
+{
+	int i;
+
+	for (i = 0; i < SEC_COUNT; i++) {
+		nav_items[i].label = sections[i].label;
+		nav_items[i].subtitle = sections[i].subtitle;
+		nav_items[i].icon = NGUI_SIDEBAR_NO_ICON;
+		nav_items[i].fresh = 0;
+		nav_items[i].header = 0;
+	}
+}
 
 static struct wm_prefs prefs;
 
@@ -2462,27 +2476,26 @@ static void settings_draw_frame(void)
 	struct ngui_rect all = { 0, 0, ui.w, ui.h };
 	struct ngui_rect body = all, side, header, content, footer;
 	int side_w = sidebar_width();
-	int i, y;
+	struct ngui_rect nav_r;
+	int y;
 
 	ngui_fill_rect(&ui, all, ui.theme.bg);
 	side = ngui_cut_left(&body, side_w);
 	ngui_fill_rect(&ui, side, ui.theme.panel);
+	ngui_fill_rect(&ui, (struct ngui_rect){ side.x + side.w - 1,
+						side.y, 1, side.h },
+		       ui.theme.border);
 
 	ngui_text_px(&ui, side.x + 14, side.y + 14, "Settings",
 		     s_len("Settings"), ui.theme.text, 20, 1, 0, 0);
 	ngui_text(&ui, side.x + 14, side.y + 40, OS_NAME " " OS_VERSION,
 		  ui.theme.text_dim);
 
-	y = side.y + 70;
-	for (i = 0; i < SEC_COUNT; i++) {
-		struct ngui_rect r = { side.x + 8, y, side.w - 16, NAV_ROW_H };
-
-		if (settings_row(ID_NAV_BASE + i, r, sections[i].label,
-				 sections[i].subtitle, 0,
-				 cur_section == i ? 1 : 0, -1))
-			request_action(A_NAV, i);
-		y += NAV_ROW_H + NAV_GAP;
-	}
+	nav.active = cur_section;
+	nav_r = (struct ngui_rect){ side.x, side.y + NAV_TOP,
+				    side.w, side.h - NAV_TOP };
+	if (ngui_sidebar(&ui, &nav, nav_r, nav_items, SEC_COUNT))
+		request_action(A_NAV, nav.active);
 
 	header = ngui_cut_top(&body, HEADER_H);
 	ngui_text_px(&ui, header.x + 16, header.y + 8, sections[cur_section].label,
@@ -2839,6 +2852,7 @@ void _start(const char *arg)
 	}
 	ngui_init(&ui, (unsigned short *)wi.fb, (int)wi.width, (int)wi.height);
 	ngui_font_attach(&ui);
+	build_nav_items();
 	pass_in.secret = 1;
 	pass_in.placeholder = "WPA2 passphrase";
 	ntp_in.placeholder = "pool.ntp.org";
