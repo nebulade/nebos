@@ -40,6 +40,7 @@ enum {
 	ID_RESET,
 	ID_OPEN,
 	ID_DLG_SIZE,
+	ID_DLG_FS,
 	ID_DLG_BTN = 50,               /* + button index */
 	ID_DISK_BASE = 100,
 	ID_PART_BASE = 200,
@@ -54,7 +55,7 @@ struct part {
 	int fat;                        /* has a FAT boot sector */
 	int nebos_boot;                 /* the NebOS boot sector + kernel */
 	char fs[8];
-	char label[12];
+	char label[17];
 	char key[16];                   /* default mount name */
 };
 
@@ -98,6 +99,7 @@ static struct ngui_dialog dlg;
 static int rescan_pending;
 static struct ngui_input size_in;
 static int dlg_disk;
+static int fmt_ext4;           /* format dialog: ext4 instead of FAT */
 
 /* The running format/install. */
 static int job_tty = -1, job_pid = -1;
@@ -1000,6 +1002,7 @@ static int draw_disk(struct ngui_rect area, int y, struct disk *d)
 	if (visible(b, area) && ngui_button(&ui, ID_FORMAT, b, "Format...")) {
 		dialog = DLG_FORMAT;
 		dlg_disk = sel_disk;
+		fmt_ext4 = 0;
 		ngui_input_set(&size_in, "");
 	}
 	b.x += 128;
@@ -1103,6 +1106,15 @@ static void draw_format_dialog(void)
 		}
 		ngui_text(g, b.x + b.w + 10, b.y + 6, "e.g. 100mb, 2gb",
 			  g->theme.text_dim);
+		ngui_cut_top(&r, 6);
+		b = ngui_cut_top(&r, 30);
+		b.w = 230;
+		if (ngui_button(g, ID_DLG_FS, b,
+				fmt_ext4 ? "Filesystem: ext4 (Linux)"
+					 : "Filesystem: FAT")) {
+			fmt_ext4 = !fmt_ext4;
+			ngui_invalidate(&ui);
+		}
 	}
 	res = ngui_dialog_buttons_ex(&dlg, ID_DLG_BTN, btns, 2, -1, 1);
 	if (res == 1)
@@ -1117,8 +1129,9 @@ static void draw_format_dialog(void)
 	for (i = 0; val[i]; i++)
 		if (val[i] == ' ' || (val[i] >= 'A' && val[i] <= 'Z'))
 			val[i] = val[i] == ' ' ? '\0' : (char)(val[i] + 32);
-	snprintf(arg, sizeof(arg), "-y %s%s%s", d->bd.name,
-		 (!floppy && val[0]) ? " " : "", floppy ? "" : val);
+	snprintf(arg, sizeof(arg), "-y %s%s%s%s", d->bd.name,
+		 (!floppy && val[0]) ? " " : "", floppy ? "" : val,
+		 (!floppy && fmt_ext4) ? " ext4" : "");
 	snprintf(line, sizeof(line), "Formatting %s", d->bd.name);
 	ngui_set_focus(g, 0);
 	start_job("format", arg, line);
@@ -1258,7 +1271,7 @@ static void run_dialog(void)
 		return;
 	if (!dlg.open) {
 		int w = 460;
-		int h = disks[dlg_disk].bd.kind == KIND_FLOPPY ? 190 : 250;
+		int h = disks[dlg_disk].bd.kind == KIND_FLOPPY ? 190 : 290;
 		const char *title = "Format";
 
 		if (dialog == DLG_INSTALL) {

@@ -1,7 +1,9 @@
-/* format command: create a fresh FAT filesystem on a device.
- * Usage: format <device> [size]   (size: 100mb, 1gb, ...; binary units) */
+/* format command: create a fresh FAT or ext4-lite filesystem on a device.
+ * Usage: format <device> [size] [ext4]   (size: 100mb, 1gb, ...;
+ * binary units; ext4 selects the ext4-lite formatter instead of FAT). */
 
 #include "blkdev.h"
+#include "extformat.h"
 #include "fatformat.h"
 #include "io.h"
 #include "process.h"
@@ -100,13 +102,22 @@ static void print_size(unsigned int sectors)
 	}
 }
 
+static int fmt_tok_eq(const char *a, const char *b)
+{
+	unsigned int i = 0;
+
+	while (a[i] && b[i] && a[i] == b[i])
+		i++;
+	return a[i] == '\0' && b[i] == '\0';
+}
+
 void program_format_main(const char *arg)
 {
 	blk_dev_t *d;
 	char name[16];
 	const char *p;
 	unsigned int i = 0, j, limit = 0;
-	int k, r, yes = 0;
+	int k, r, yes = 0, ext = 0, have_size = 0;
 
 	if (format_busy && process_is_alive(format_owner_pid)) {
 		io_putstr("format: another format is in progress\n");
@@ -114,7 +125,7 @@ void program_format_main(const char *arg)
 	}
 	format_busy = 0;
 	if (!arg) {
-		io_putstr("format: usage format <device> [size]\n");
+		io_putstr("format: usage format <device> [size] [ext4]\n");
 		list_devices();
 		return;
 	}
@@ -136,19 +147,37 @@ void program_format_main(const char *arg)
 	name[j] = '\0';
 
 	if (name[0] == '\0') {
-		io_putstr("format: usage format <device> [size]\n");
+		io_putstr("format: usage format <device> [size] [ext4]\n");
 		list_devices();
 		return;
 	}
 
 	p = arg + i;
-	while (*p == ' ')
-		p++;
-	if (*p) {
-		r = parse_size(p, &limit);
+	for (;;) {
+		char tok[24];
+		unsigned int tl = 0;
+
+		while (*p == ' ')
+			p++;
+		if (!*p)
+			break;
+		while (*p && *p != ' ' && tl + 1 < sizeof(tok))
+			tok[tl++] = *p++;
+		tok[tl] = '\0';
+		if (fmt_tok_eq(tok, "ext4")) {
+			ext = 1;
+			continue;
+		}
+		if (have_size) {
+			io_putstr("format: unexpected '");
+			io_putstr(tok);
+			io_putstr("'\n");
+			return;
+		}
+		r = parse_size(tok, &limit);
 		if (r == -1) {
 			io_putstr("format: bad size '");
-			io_putstr(p);
+			io_putstr(tok);
 			io_putstr("' (use e.g. 100mb or 1gb)\n");
 			return;
 		}
@@ -160,8 +189,8 @@ void program_format_main(const char *arg)
 			io_putstr("format: size must be greater than zero\n");
 			return;
 		}
+		have_size = 1;
 	}
-
 	d = blk_find(name);
 	if (!d) {
 		io_putstr("format: unknown device '");
@@ -178,6 +207,10 @@ void program_format_main(const char *arg)
 		return;
 	}
 
+	if (d->kind == BLK_FLOPPY && ext) {
+		io_putstr("format: ext4 needs a real disk, not a floppy\n");
+		return;
+	}
 	if (d->kind == BLK_FLOPPY && limit) {
 		io_putstr("format: a floppy is always the full 1440 KiB\n");
 		return;
@@ -209,6 +242,8 @@ void program_format_main(const char *arg)
 	} else {
 		io_putstr(" (whole disk)");
 	}
+	if (ext)
+		io_putstr(" ext4");
 	io_putstr("? this destroys all data (y/n) ");
 	if (yes) {
 		io_putstr("y\n");
@@ -243,7 +278,7 @@ confirmed:
 	io_putstr("...\n");
 	vga_fb_flush();
 
-	/* Other filesystem syscalls wait while the FAT is half-written. */
+	/* Other filesystem syscalls wait while the filesystem is half-written. */
 	format_owner_pid = current_proc()->pid;
 	format_busy = 1;
 	/* The raw-sector loop does not touch shared kernel state (format_busy
@@ -255,7 +290,7 @@ confirmed:
 	 * stay outside it too: they read the fresh filesystem from a USB disk
 	 * and a stalled transfer must not freeze every syscall. */
 	bkl_unlock();
-	r = fat_format_limited(d, limit);
+	r = ext ? ext_format_limited(d, limit) : fat_format_limited(d, limit);
 	if (r != 0) {
 		format_busy = 0;
 		/* kcmd_entry()'s kfree() and the exit path expect the kernel

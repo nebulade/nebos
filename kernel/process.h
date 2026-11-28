@@ -29,7 +29,7 @@
 #define TIMESLICE_TICKS 20 /* context switch every 20 ms (PIT @ 1 kHz) */
 
 #define PROC_NAME_LEN 12
-#define PROC_CWD_MAX  64
+#define PROC_CWD_MAX  256
 
 struct sys_procinfo; /* forward decl (see syscall.h; `top` snapshot) */
 struct surface;      /* forward decl (see vga.h; render target override) */

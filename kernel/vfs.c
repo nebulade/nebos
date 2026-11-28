@@ -3,7 +3,9 @@
  * fs_ops vtable so sys_fs.c and the shell stay filesystem-agnostic. */
 
 #include "vfs.h"
+#include "ext.h"
 #include "fatdetect.h"
+#include "gpt.h"
 #include "io.h"
 #include "kmalloc.h"
 #include "process.h"
@@ -15,6 +17,9 @@
 #include "syscall.h"
 #include "timer.h"
 #include "usbmsc.h"
+
+/* MBR has four slots; the GPT reader takes the first 16 entries. */
+#define VFS_PART_MAX 16
 
 vfs_mount_t vfs_mounts[VFS_MAX_MOUNTS];
 unsigned int vfs_mount_count;
@@ -265,7 +270,7 @@ static int fat_op_rename(struct vfs_mount *m, const char *from, const char *to)
  * the WebDAV server asks for 0..N-1 in one PROPFIND.  Cache the first 24
  * entries of the last directory so a listing is one directory walk; a write
  * invalidates it.  Larger directories fall back to the old walk past 24. */
-#define FAT_LIST_CACHE 24
+#define FAT_LIST_CACHE 8
 
 static struct vfs_dirent fat_cache[FAT_LIST_CACHE];
 static unsigned int fat_cache_count;
@@ -409,11 +414,11 @@ static const struct fs_ops fat_ops = {
 	.list_dir = fat_op_list_dir,
 };
 
-/* 1 for a block-device-backed mount (the FAT driver).  A destructive format
+/* 1 for a block-device-backed mount (FAT or ext).  A destructive format
  * rewrites such a mount; RAM-backed mounts stay usable while it runs. */
 int vfs_mount_is_disk(const vfs_mount_t *m)
 {
-	return m && m->ops == &fat_ops;
+	return m && !vfs_mount_is_ram(m);
 }
 
 void vfs_scan_poll(unsigned int t0)
@@ -617,6 +622,7 @@ static vfs_mount_t *mount_slot(const char *name, const char *dev)
 			m->dev[i] = '\0';
 		}
 		m->key[0] = '\0';
+		m->ext = 0;
 		m->mounted = 1;
 		return m;
 	}
@@ -713,7 +719,23 @@ static int policy_name_ok(const char *s)
 	return i > 0;
 }
 
-/* The block device a policy key names: "<dev>" or "<dev>p<1-4>". */
+/* A partition suffix "p1".."p16" (GPT disks can have more than four). */
+static int part_suffix(const char *s)
+{
+	unsigned int v;
+
+	if (s[0] != 'p' || s[1] < '1' || s[1] > '9')
+		return 0;
+	v = (unsigned int)(s[1] - '0');
+	if (s[2] == '\0')
+		return v <= VFS_PART_MAX ? (int)v : 0;
+	if (s[2] < '0' || s[2] > '9' || s[3] != '\0')
+		return 0;
+	v = v * 10 + (unsigned int)(s[2] - '0');
+	return v <= VFS_PART_MAX ? (int)v : 0;
+}
+
+/* The block device a policy key names: "<dev>" or "<dev>p<1-16>". */
 static blk_dev_t *policy_device(const char *key)
 {
 	unsigned int i, n;
@@ -725,9 +747,7 @@ static blk_dev_t *policy_device(const char *key)
 			;
 		if (d[n])
 			continue;
-		if (key[n] == '\0' ||
-		    (key[n] == 'p' && key[n + 1] >= '1' && key[n + 1] <= '4' &&
-		     key[n + 2] == '\0'))
+		if (key[n] == '\0' || part_suffix(key + n))
 			return &blk_devs[i];
 	}
 	return 0;
@@ -773,48 +793,81 @@ int vfs_policy_get(unsigned int index, struct sys_mount_policy *out)
 	return 1;
 }
 
-static void mount_one(blk_dev_t *dev, unsigned int part_lba, const char *name)
+/* Probe one volume for FAT, then ext2/3/4.  Returns 1 when it mounted. */
+static int mount_one(blk_dev_t *dev, unsigned int part_lba, const char *name)
 {
 	fat_fs_t fs;
+	struct ext_fs *efs;
 	vfs_mount_t *m;
 	const struct sys_mount_policy *pol = policy_find(name);
 	const char *use_name = name;
 	int r;
 
 	if (pol && (pol->flags & SYS_MOUNT_NOAUTO))
-		return;
+		return 0;
 	fat_cache_clear();
 
 	r = fat_mount(dev, part_lba, &fs);
-	if (r != 0) {
+	if (r == 0) {
+		/* The labelled data partition has a stable path independent of
+		 * the device name.  Only the first NEBOSDATA volume becomes
+		 * /data. */
+		if (name_eq(fs.label, "NEBOSDATA") && !vfs_find("data"))
+			use_name = "data";
+		/* A policy name wins unless another volume holds it. */
+		if (pol && pol->name[0] && !vfs_find(pol->name))
+			use_name = pol->name;
+		m = mount_slot(use_name, dev->name);
+		if (!m)
+			return 0;
+		copy_bounded(m->key, name, sizeof(m->key));
+		m->ops = &fat_ops;
+		m->fs = fs;
+		m->ro = (pol && (pol->flags & SYS_MOUNT_RO)) ? 1 : 0;
+		m->total_sectors = fs.total_sectors;
+		copy_bounded(m->type, fat_name(fs.type), sizeof(m->type));
+		copy_bounded(m->label, fs.label, sizeof(m->label));
+		vfs_mount_count++;
 		serial_puts(SERIAL_COM1, "vfs: ");
-		serial_puts(SERIAL_COM1, name);
-		serial_puts(SERIAL_COM1, " no FAT\n");
-		return;
+		serial_puts(SERIAL_COM1, use_name);
+		serial_puts(SERIAL_COM1, " ");
+		serial_puts(SERIAL_COM1, fat_name(fs.type));
+		serial_puts(SERIAL_COM1, "\n");
+		return 1;
 	}
-	/* The labelled data partition has a stable path independent of the
-	 * device name.  Only the first NEBOSDATA volume becomes /data. */
-	if (name_eq(fs.label, "NEBOSDATA") && !vfs_find("data"))
-		use_name = "data";
-	/* A policy name wins unless another volume already holds it. */
-	if (pol && pol->name[0] && !vfs_find(pol->name))
-		use_name = pol->name;
-	m = mount_slot(use_name, dev->name);
-	if (!m)
-		return;
-	copy_bounded(m->key, name, sizeof(m->key));
-	m->ops = &fat_ops;
-	m->fs = fs;
-	m->ro = (pol && (pol->flags & SYS_MOUNT_RO)) ? 1 : 0;
-	m->total_sectors = fs.total_sectors;
-	copy_bounded(m->type, fat_name(fs.type), sizeof(m->type));
-	copy_bounded(m->label, fs.label, sizeof(m->label));
-	vfs_mount_count++;
+
+	/* ext2/3/4.  The state slot follows the mount table slot. */
+	if (vfs_mount_count < VFS_MAX_MOUNTS) {
+		efs = ext_pool_slot(vfs_mount_count);
+		if (efs && ext_mount(dev, part_lba, efs) == 0) {
+			if (pol && pol->name[0] && !vfs_find(pol->name))
+				use_name = pol->name;
+			m = mount_slot(use_name, dev->name);
+			if (!m)
+				return 0;
+			copy_bounded(m->key, name, sizeof(m->key));
+			m->ops = &ext_ops;
+			m->ext = efs;
+			m->ro = (!ext_is_writable(efs) ||
+				 (pol && (pol->flags & SYS_MOUNT_RO))) ? 1 : 0;
+			m->total_sectors = ext_total_sectors(efs);
+			copy_bounded(m->type, ext_type_name(efs),
+				     sizeof(m->type));
+			copy_bounded(m->label, ext_label(efs),
+				     sizeof(m->label));
+			vfs_mount_count++;
+			serial_puts(SERIAL_COM1, "vfs: ");
+			serial_puts(SERIAL_COM1, use_name);
+			serial_puts(SERIAL_COM1, " ");
+			serial_puts(SERIAL_COM1, ext_type_name(efs));
+			serial_puts(SERIAL_COM1, "\n");
+			return 1;
+		}
+	}
 	serial_puts(SERIAL_COM1, "vfs: ");
-	serial_puts(SERIAL_COM1, use_name);
-	serial_puts(SERIAL_COM1, " ");
-	serial_puts(SERIAL_COM1, fat_name(fs.type));
-	serial_puts(SERIAL_COM1, "\n");
+	serial_puts(SERIAL_COM1, name);
+	serial_puts(SERIAL_COM1, " no filesystem\n");
+	return 0;
 }
 
 void vfs_mount_ramfs(void)
@@ -864,21 +917,24 @@ void vfs_mount_share(void)
 static void part_name(char *out, const char *base, unsigned int idx)
 {
 	unsigned int i = 0;
+
 	while (base[i] && i < 13) {
 		out[i] = base[i];
 		i++;
 	}
 	out[i++] = 'p';
-	out[i++] = (char)('0' + idx + 1);
+	idx++;
+	if (idx >= 10)
+		out[i++] = (char)('0' + (idx / 10) % 10);
+	out[i++] = (char)('0' + idx % 10);
 	out[i] = '\0';
 }
 
 static void mount_device(blk_dev_t *d, unsigned char *buf)
 {
-	mbr_part_t parts[4];
+	mbr_part_t parts[VFS_PART_MAX];
 	fat_info_t fi;
-	int n, j, neb_mbr;
-	int any_fat = 0;
+	int n, j, neb_mbr, gpt, any = 0;
 
 	if (!d->present)
 		return;
@@ -887,17 +943,17 @@ static void mount_device(blk_dev_t *d, unsigned char *buf)
 		return;
 	}
 
-	/* IDE/SATA/USB: MBR -> FAT partitions, else superfloppy. */
+	/* IDE/SATA/USB: MBR or GPT partition table, else superfloppy. */
 	if (blk_read(d, 0, buf, 1) != 0)
 		return;
-	n = mbr_parse(buf, parts);
-	neb_mbr = mbr_is_nebos_layout(buf);
+	gpt = gpt_detect(buf);
+	n = gpt ? gpt_parse(d, parts, VFS_PART_MAX) : mbr_parse(buf, parts);
+	neb_mbr = !gpt && mbr_is_nebos_layout(buf);
 	for (j = 0; j < n; j++) {
-		char pname[16];
+		char pname[20];
 		int neb;
 
-		if (!parts[j].is_fat || parts[j].start_lba == 0 ||
-		    parts[j].sectors == 0)
+		if (parts[j].start_lba == 0 || parts[j].sectors == 0)
 			continue;
 		/* The NebOS boot stick's P1 is the raw boot sector + kernel,
 		 * not a filesystem; the layout check above avoids a USB read
@@ -905,17 +961,16 @@ static void mount_device(blk_dev_t *d, unsigned char *buf)
 		if (neb_mbr && parts[j].index == 0)
 			continue;
 		neb = is_nebos_boot_partition(d, parts[j].start_lba);
-		if (neb != 0)		/* NebOS or unreadable: not FAT */
+		if (neb != 0)		/* NebOS or unreadable: not a filesystem */
 			continue;
-		any_fat = 1;
 		part_name(pname, d->name, parts[j].index);
-		mount_one(d, parts[j].start_lba, pname);
+		any |= mount_one(d, parts[j].start_lba, pname);
 	}
-	/* A valid MBR whose partitions are all non-FAT (the NebOS boot stick)
-	 * is not a superfloppy; only probe one when the sector has no MBR
-	 * entries, or still looks like a FAT boot sector with stray partition
-	 * bytes (a formatted superfloppy). */
-	if (!any_fat && (n == 0 || fat_detect(buf, &fi) == 0))
+	/* A valid MBR/GPT whose partitions are all non-filesystems (the NebOS
+	 * boot stick) is not a superfloppy; only probe one when the sector has
+	 * no table entries, or still looks like a FAT boot sector with stray
+	 * partition bytes (a formatted superfloppy). */
+	if (!any && !gpt && (n == 0 || fat_detect(buf, &fi) == 0))
 		mount_one(d, 0, d->name);
 }
 

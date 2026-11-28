@@ -360,7 +360,7 @@ struct sys_screen {
  * (space padded, `raw_83` set) or the plain name for name-string filesystems
  * such as ramfs and /share. */
 struct sys_dirent {
-	char name[64];
+	char name[256];
 	unsigned int size;
 	unsigned int is_dir;
 	unsigned int raw_83;
@@ -369,9 +369,9 @@ struct sys_dirent {
 /* One mounted filesystem (for `ls /`). */
 struct sys_mount {
 	char name[16];
-	char type[8];           /* "FAT12", "FAT16", "FAT32", "ramfs", "share" */
+	char type[8];           /* "FAT12", "FAT16", "FAT32", "ext4", "ramfs" */
 	unsigned int total_sectors;
-	char label[12];
+	char label[17];
 	unsigned int ro;
 	char dev[16];           /* source block device ("" for ramfs/share) */
 	char key[16];           /* default name of the volume ("ide0p1"); the

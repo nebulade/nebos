@@ -264,7 +264,7 @@ struct xhci_hcd {
 };
 
 /* Page-allocated: two full instances would otherwise add ~2 KB to the
- * kernel BSS, which is already close to the 0x90000 wall. */
+ * kernel BSS, which is already close to the 0x9C000 wall. */
 static struct xhci_hcd *xhci_hcds;
 static struct xhci_hcd *xh;      /* instance of the current call */
 static unsigned int xhci_nctrl;

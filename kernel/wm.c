@@ -22,7 +22,7 @@
 #include "fatformat.h"
 
 /* Page-allocated by wm_tables_init() right after paging (not BSS: the
- * kernel image has to stay below its 0x90000 wall). */
+ * kernel image has to stay below its 0x9C000 wall). */
 static struct window *windows;
 static int wm_full_redraw;
 

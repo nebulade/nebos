@@ -225,7 +225,7 @@ struct ehci_ctrl {
 	 * device it last served must travel with the address; resetting it to
 	 * DATA0 on a switch makes real hardware discard the first packet.
 	 * Both 128-byte tables live in one page-allocated block (the kernel
-	 * BSS budget is below the 0x90000 wall). */
+	 * BSS budget is below the 0x9C000 wall). */
 	unsigned int toggle_page;
 	unsigned char *bin_toggle;
 	unsigned char *bout_toggle;

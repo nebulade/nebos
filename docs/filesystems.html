@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Storage &amp; Filesystems | NebOS Architecture</title>
-<meta name="description" content="NebOS filesystems: the VFS fs_ops layer, FAT12/16/32, the command-pack ramfs pipeline, the writable /share and persistent /data filesystems, and the WebDAV view of the VFS.">
+<meta name="description" content="NebOS filesystems: the VFS fs_ops layer, FAT12/16/32, ext2/3/4, the command-pack ramfs pipeline, the writable /share and persistent /data filesystems, and the WebDAV view of the VFS.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -33,10 +33,10 @@
 <main id="main" class="page">
 	<div class="page-head">
 		<p class="kicker">Storage &amp; filesystems</p>
-		<h1>One VFS, three very different backends.</h1>
+		<h1>One VFS, four very different backends.</h1>
 		<p class="lede">
 			The kernel keeps filesystem policy thin: a mount table and an
-			<code>fs_ops</code> vtable. FAT provides persistent read/write storage,
+			<code>fs_ops</code> vtable. FAT and ext2/3/4 provide persistent storage,
 			the command-pack ramfs is a read-only system image, and
 			<code>/share</code> is a writable RAM filesystem for network uploads;
 			an installed disk adds a persistent FAT data volume at
@@ -44,6 +44,7 @@
 		</p>
 		<div class="meta">
 			<span class="pill">FAT12/16/32</span>
+			<span class="pill">ext2/3/4</span>
 			<span class="pill">read-only ramfs</span>
 			<span class="pill">/share · 16 MB</span>
 			<span class="pill">/data · persistent</span>
@@ -56,6 +57,7 @@
 		<ul>
 			<li><a href="#vfs">VFS layer</a></li>
 			<li><a href="#fat">FAT</a></li>
+			<li><a href="#ext">ext2 / ext3 / ext4</a></li>
 			<li><a href="#ramfs">ramfs &amp; the command pack</a></li>
 			<li><a href="#share">/share</a></li>
 			<li><a href="#data">/data</a></li>
@@ -71,17 +73,17 @@
 	<section id="vfs">
 		<h2>VFS layer</h2>
 		<p>
-			<span class="file">vfs.c</span> mounts every detected FAT device under
+			<span class="file">vfs.c</span> mounts every detected FAT or ext volume under
 			<code>/</code>, keeps the two memory filesystems available throughout
 			the boot scan, and dispatches file operations through
 			<code>struct fs_ops</code>. The shell, the file service and the
-			WebDAV server never call <code>fat_*</code> directly.
+			WebDAV server never call <code>fat_*</code> or <code>ext_*</code> directly.
 		</p>
 
 		<figure class="figure">
 			<svg viewBox="0 0 920 330" role="img" aria-labelledby="vfs-title vfs-desc">
 				<title id="vfs-title">VFS and filesystem backends</title>
-				<desc id="vfs-desc">The shell, sys_fs and WebDAV use the VFS mount table, which dispatches to FAT, ramfs or share through fs_ops. FAT sits on the block-device registry.</desc>
+				<desc id="vfs-desc">The shell, sys_fs and WebDAV use the VFS mount table, which dispatches to FAT, ext, ramfs or share through fs_ops. FAT and ext sit on the block-device registry.</desc>
 
 				<rect class="svg-box blue" x="30" y="30" width="200" height="60" rx="9"/>
 				<text class="svg-text" x="50" y="56">shell / commands</text>
@@ -119,6 +121,13 @@
 				<text class="svg-text" x="505" y="176">/share</text>
 				<text class="svg-sub" x="505" y="196">writable · RAM only</text>
 
+				<rect class="svg-box" x="712" y="150" width="180" height="64" rx="9"/>
+				<text class="svg-text" x="732" y="176">ext2/3/4</text>
+				<text class="svg-sub" x="732" y="196">read/write ext4-lite</text>
+
+				<path class="svg-line" d="M585 118h190v24"/>
+				<path class="svg-line" d="M769 143l6 7 6-7"/>
+
 				<rect class="svg-box" x="30" y="252" width="200" height="58" rx="9"/>
 				<text class="svg-text" x="50" y="277">block devices</text>
 				<text class="svg-sub" x="50" y="297">floppy · ide · sata</text>
@@ -137,7 +146,8 @@
 			<figcaption>
 				<strong>Same operations, different storage.</strong> Each backend
 				implements read, load/release, stat, write, unlink, mkdir, rmdir,
-				rename and index-based directory listing. Paths passed to the
+				rename and index-based directory listing (the read-only ext
+				mount refuses the modifying ones). Paths passed to the
 				backend are relative to the mount; the VFS has already normalised
 				them.
 			</figcaption>
@@ -166,7 +176,7 @@
 		<ul>
 			<li><strong>Read/write.</strong> Read, write, delete, mkdir, rmdir and rename/move are implemented; a rename within a directory rewrites the entry name, a cross-directory move writes the entry into the destination and marks the source deleted, and a moved directory's <code>..</code> entry is repointed at its new parent. FAT32 allocation uses an FSInfo-seeded free-cluster hint.</li>
 			<li><strong>8.3 names.</strong> The on-disk name is the canonical one. The shell and <code>files</code> display the trimmed <code>NAME.EXT</code> form; a long name cannot be created.</li>
-			<li><strong>Directory cache.</strong> The last FAT directory's first 64 entries are cached in <code>vfs.c</code>, so WebDAV's index sequence is one walk instead of N. Any write invalidates the cache.</li>
+			<li><strong>Directory cache.</strong> The last FAT directory's first 8 entries are cached in <code>vfs.c</code>, so WebDAV's index sequence is one walk instead of N. Any write invalidates the cache.</li>
 			<li><strong>Serialization.</strong> A file operation runs in a non-preemptible section because the FAT driver has static state and the floppy needs IRQ 6; <code>vfs_scan_busy</code>/<code>format_busy</code> make it sleep first while a mount scan or a format owns the disks. A format releases the BKL for its raw-sector loop, the final cache flush and the remount, and only disk-backed mounts wait for it, so <code>/ramfs</code> and <code>/share</code> stay usable.  A rescan (the <code>bootscan</code> thread or the <code>storage</code> command) re-adds <code>/ramfs</code>/<code>/share</code> first and is skipped by their operations too (<code>vfs_mount_is_ram</code>); it runs preemptible, and the floppy/ATA/AHCI/SDHCI wait loops (including the SDHCI command and CMD1 power-up polls) call <code>vfs_scan_poll</code>/<code>vfs_scan_relax</code>, which sleep (dropping the BKL) once a wait passes 2 ms and only for the scan's owning process.  A USB disk read by the rescan claims the USB bus (<code>usb_bus_claim_wait()</code>), so its host-controller waits yield too; a kernel-thread storage command (format/install, which run on the BSP) lets USB HID (mouse/keyboard) keep being polled during it, so a long format does not freeze input, while a bus scan or a ring-3 storage operation still blocks HID polling (the EHCI driver has no lock against a poll from another CPU).  <code>storage</code> no longer freezes the WM.  A raw-sector read (<code>SYS_BLK_READ</code>, the Disks partition view) takes a scan-owned but preemptible section: disk file operations wait, while the USB waits yield and a USB read is best-effort (one 5&nbsp;s attempt), so an unresponsive stick cannot freeze the WM. Once a USB slot has failed its probe, later raw reads return <code>EIO</code> immediately; a <code>storage</code> rescan clears the failure and retries.  The floppy probe is skipped for a drive whose CMOS type (register <code>0x10</code>) is 0.</li>
 			<li><strong>Mount scan.</strong> <code>mount_device()</code> recognises the NebOS MBR layout (<code>mbr_is_nebos_layout()</code>: active type-0x06 P1 at LBA 63 of 1024 sectors, P2 at LBA 1088) and skips P1 without reading it, so the boot stick costs only its MBR read. A valid MBR whose partitions are all non-FAT is not probed as a superfloppy, and an unreadable partition boot sector is skipped rather than mounted as FAT. The boot scan calls <code>vfs_mount_all(1)</code>, which logs USB devices as <code>deferred</code>; <code>vfs_mount_usb()</code> appends them after the bootscan window has closed, so a card reader that NAKs its first read for seconds cannot delay the other mounts or the desktop. The background pass is best-effort: one 5 s first read without the reset/retry chain (<code>usbmsc_set_probe_only</code>). The <code>storage</code> command's rescan still does the full scan (<code>vfs_mount_all(0)</code>) with the normal 15 s first-read deadline and retries.  Before rebuilding the table, <code>blk_scan()</code> drops a USB mass-storage slot whose root port reads disconnected (a storage rescan does not re-enumerate the bus), so an unplugged <code>usbN</code> disappears from both the block registry and the mount table on Rescan; a reinserted device on the same root port reuses its slot.  A full <code>usb_scan</code> clears every slot first (<code>usbmsc_scan_begin()</code>).</li>
 		</ul>
@@ -180,6 +190,68 @@
 			<p><strong>FAT32 limits.</strong> The FSInfo free-count is not updated,
 			and a completely full FAT32 directory is not grown: new cluster
 			allocation for directories is not implemented.</p>
+		</div>
+	</section>
+
+	<section id="ext">
+		<h2>ext2 / ext3 / ext4</h2>
+		<p>
+			<span class="file">ext.c</span> is a second disk filesystem backend:
+			one driver for the ext2, ext3 and ext4 family.  It reads the
+			superblock at byte 1024, the 32- or 64-byte group descriptors, the
+			inode table, direct/indirect block maps and ext4 extent trees.  A
+			directory scan walks the data blocks and skips an htree's index
+			nodes, so read-only operation does not need the half-MD4/TEA hash.
+			Files named with up to 255 bytes and 256-byte absolute paths work;
+			VFS path and dirent buffers were widened for it.
+		</p>
+		<ul>
+			<li><strong>Read support.</strong> 1K/2K/4K blocks, the
+			<code>64bit</code>, <code>flex_bg</code>, <code>extent</code>,
+			<code>dir_index</code>, <code>metadata_csum</code> and
+			<code>large_dir</code> features, sparse files, and fast/slow
+			symlinks.  Checksums are not verified and an unclean journal is not
+			replayed (Linux's <code>norecovery</code> behaviour); such a volume
+			mounts read-only with a warning.</li>
+			<li><strong>Write support.</strong> A clean volume with no journal,
+			no <code>metadata_csum</code>/<code>gdt_csum</code>, no bigalloc,
+			no encryption/casefold and no inline data is read/write.  The
+			in-tree formatter creates that ext4-lite set;
+			<code>format &lt;dev&gt; [size] ext4</code> writes an MBR + one
+			Linux partition.  The Disks app's Format dialog has a
+			FAT/ext4 toggle.  New files use one extent when the allocation is
+			contiguous and direct/indirect blocks otherwise; directory blocks
+			and inodes are allocated from the group bitmaps.</li>
+			<li><strong>Indexed directories.</strong> Reading works, and
+			unlinking/overwriting files in an indexed directory works, but
+			creating or renaming an entry there is refused with
+			<code>ENOSPC</code>: placing a new name needs the directory hash and
+			dx-tree update.  The formatter disables <code>dir_index</code>, so
+			NebOS-created volumes are not affected.</li>
+			<li><strong>Mount scan.</strong> The VFS probes every partition (not
+			only the FAT MBR types) with FAT and then ext, so ext partitions
+			(type <code>0x83</code>) and the UEFI ESP (type <code>0xEF</code>)
+			mount.  <span class="file">gpt.c</span> reads a GPT disk's primary
+			header and up to 16 entries; GPT is mount-only (NebOS install and
+			boot remain MBR).  Mount policies and the read-only flag work as for
+			FAT.</li>
+			<li><strong>Formatter.</strong> 1K blocks, 8 MiB groups, 2048
+			inodes/group, 256-byte inodes, sparse-super backups, a
+			<code>lost+found</code> and a root directory.  The partition is
+			rounded down only when the tail cannot hold its inode table (a
+			64 MiB disk gives a 63 MiB partition; the minimum is an 8 MiB
+			partition).  It writes the inode tables explicitly (there is no
+			<code>uninit_bg</code> lazy init), so a format writes about 6% of
+			the volume as metadata.  Linux mounts the result read/write.</li>
+		</ul>
+		<div class="warn">
+			<p><strong>Limits.</strong> No JBD2 journal replay or journaled
+			writes; no metadata-checksum writing; ACLs/xattrs are preserved on
+			read but not interpreted (an external xattr block is freed when its
+			inode is overwritten or unlinked); no LUKS, LVM, RAID, meta_bg/MMP, GPT install/boot,
+			64K blocks or >2 TiB volumes (the block layer uses
+			32-bit LBAs).  A crash while writing leaves a volume that needs
+			<code>e2fsck</code>.</p>
 		</div>
 	</section>
 
@@ -342,7 +414,7 @@
 			<li><strong>Mount policies.</strong> <code>SYS_MOUNT_CTL</code> (120) sets or reads a <code>struct sys_mount_policy</code>: a mount name, <code>SYS_MOUNT_RO</code> and <code>SYS_MOUNT_NOAUTO</code>, keyed by the volume's default name (<code>ide0p1</code>, or <code>usb0</code>/<code>floppy1</code> for a whole-device volume). <span class="file">vfs.c</span> keeps up to 16 in RAM; <code>mount_one()</code> honours them on every scan and a set remounts the device at once. Names are 1–15 of <code>[a-z0-9_-]</code>; <code>ramfs</code>/<code>share</code> are refused and a name already in use falls back to the default.</li>
 			<li><strong>Read-only.</strong> Write, unlink, mkdir, rmdir and rename on a mount with <code>ro</code> set return <code>SYS_EROFS</code> before reaching the backend (this also covers the ramfs).</li>
 			<li><strong>Persistence.</strong> The app writes the table to <code>MOUNTS.CFG</code> on the <code>NEBOSDATA</code> volume (<code>"NBMNT1\n\0"</code> then the records); the <code>bootscan</code> thread reads <code>/data/MOUNTS.CFG</code> after <code>vfs_mount_all()</code> and applies it. Without <code>/data</code> the settings last until reboot. The data volume itself cannot be edited, since it stores the file.</li>
-			<li><strong>Format and install.</strong> The app confirms in its own dialog, then runs <code>format -y &lt;dev&gt; [size]</code> or <code>install -y &lt;dev&gt; [self]</code> through <code>SYS_SPAWN_KCMD</code> on a private tty and shows the output; <code>-y</code> skips the commands' raw-keyboard y/n prompt. An installed disk offers <em>Update</em> (<code>self</code>) and <em>Reinstall</em> (clone), a blank one <em>Install</em>.</li>
+			<li><strong>Format and install.</strong> The app confirms in its own dialog (with a FAT/ext4 filesystem toggle), then runs <code>format -y &lt;dev&gt; [size] [ext4]</code> or <code>install -y &lt;dev&gt; [self]</code> through <code>SYS_SPAWN_KCMD</code> on a private tty and shows the output; <code>-y</code> skips the commands' raw-keyboard y/n prompt. An installed disk offers <em>Update</em> (<code>self</code>) and <em>Reinstall</em> (clone), a blank one <em>Install</em>.</li>
 		</ul>
 	</section>
 
@@ -441,7 +513,8 @@
 			<li><strong>FAT names.</strong> No long filename creation or lookup. WebDAV refuses names that cannot be represented exactly in 8.3.</li>
 			<li><strong>ramfs is read-only.</strong> Writes return <code>SYS_EROFS</code>; use <code>/share</code> for volatile data and <code>/data</code> for persistent files.</li>
 			<li><strong>Pack volatile at runtime.</strong> Runtime pack replacement is RAM only; a cold boot uses the flashed rootfs.</li>
-			<li><strong>Directory listing cache.</strong> Only the first 64 entries of the last FAT directory are cached; a very large directory still costs a walk.</li>
+			<li><strong>Directory listing cache.</strong> Only the first 8 entries of the last FAT directory are cached; a very large directory still costs a walk.</li>
+			<li><strong>ext write subset.</strong> Writable ext volumes must be clean, journal-free and checksum-free (the formatter creates ext4-lite). Creating or renaming in a hash-indexed directory is refused; unlinking and overwriting there works. No LUKS/LVM/RAID, no 64K blocks, and the block layer caps volumes at 2 TiB.</li>
 		</ul>
 	</section>
 
@@ -450,6 +523,10 @@
 		<ul class="filelist">
 			<li><code>kernel/vfs.c</code>, <code>kernel/vfs.h</code> — mounts and dispatch</li>
 			<li><code>kernel/fat.c</code>, <code>kernel/fat.h</code> — FAT12/16/32</li>
+			<li><code>kernel/ext.c</code>, <code>kernel/ext.h</code> — ext2/3/4 read/write driver</li>
+			<li><code>kernel/extformat.c</code>, <code>kernel/extformat.h</code> — ext4-lite formatter</li>
+			<li><code>kernel/gpt.c</code>, <code>kernel/gpt.h</code> — GPT partition reader</li>
+			<li><code>kernel/ext_test.c</code> — host read/write/formatter test (<code>make test-ext</code>)</li>
 			<li><code>kernel/ramfs.c</code>, <code>kernel/ramfs.h</code> — pack inflate</li>
 			<li><code>kernel/share.c</code>, <code>kernel/share.h</code> — /share</li>
 			<li><code>kernel/sys_fs.c</code> — ring-3 file service, raw sector read, mount policies and <code>MOUNTS.CFG</code> loader</li>
@@ -457,7 +534,7 @@
 			<li><code>tools/mkpack.c</code>, <code>tools/mkrootfs.c</code>, <code>include/rootfs.h</code></li>
 			<li><code>common/inflate.c</code> — DEFLATE/gzip</li>
 			<li><code>user/apps/websrv/ucmd_websrv.c</code> — HTTP/WebDAV</li>
-			<li><code>kernel/fatdetect.c</code>, <code>kernel/fatformat.c</code>, <code>kernel/format.c</code> — format</li>
+			<li><code>kernel/fatdetect.c</code>, <code>kernel/fatformat.c</code>, <code>kernel/extformat.c</code>, <code>kernel/format.c</code> — format (FAT and ext4)</li>
 			<li><code>kernel/usbmsc.c</code>, <code>kernel/usbmsc.h</code> — USB mass-storage block devices</li>
 			<li><code>kernel/install.c</code>, <code>kernel/install.h</code> — clone, self-update and net-install writer</li>
 			<li><code>include/rootfs.h</code> — installed image geometry and NBROOT1 header</li>

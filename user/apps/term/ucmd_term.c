@@ -18,7 +18,7 @@
 #define MAX_COLS 160
 #define MAX_ROWS 64
 #define BUF_MAX 256
-#define LINE_MAX 128
+#define LINE_MAX 384
 #define HIST_MAX 16
 
 /* Scrollbar on the right edge of the canvas.  The text area is narrowed by
@@ -1217,7 +1217,7 @@ static void complete_line(void)
 			struct sys_dirent d;
 
 			for (i = 0;; i++) {
-				char disp[64];
+				char disp[VFS_PATH_MAX];
 				unsigned int dl;
 
 				if (u_syscall3(SYS_LIST_DIR, (int)dir, (int)i,

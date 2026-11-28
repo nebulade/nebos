@@ -1,7 +1,7 @@
 /* Host tool: turn the vendored RTL8821A tables (third_party/rtw88) into
  * firmware/rtl8821a.tbl, which the kernel driver (rtl8821au.c) reads from
  * the pack.  Keeping ~11 KB of register tables out of the kernel image keeps
- * _end well below the 0x90000 wall.
+ * _end well below the 0x9C000 wall.
  *
  * Format (little endian):
  *   "RTWT", u32 version (1), u32 section count, then per section

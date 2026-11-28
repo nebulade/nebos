@@ -14,6 +14,7 @@
 
 struct vfs_mount;
 struct fs_ops;
+struct ext_fs;
 
 struct vfs_file {
 	const void *data;
@@ -21,9 +22,10 @@ struct vfs_file {
 };
 
 /* One directory entry.  `name` is the raw 8.3 field for FAT (space padded,
- * `raw_83` set) or the plain file name for the name-string filesystems. */
+ * `raw_83` set) or the plain file name for the name-string filesystems
+ * (ext names are up to 255 bytes). */
 struct vfs_dirent {
-	char name[64];
+	char name[256];
 	unsigned int size;
 	unsigned int is_dir;
 	unsigned int raw_83;
@@ -67,13 +69,14 @@ typedef struct vfs_mount {
 	int mounted;
 	int ro;
 	fat_fs_t fs;                 /* FAT mounts only */
+	struct ext_fs *ext;          /* ext2/3/4 mounts only */
 	unsigned int total_sectors;  /* for the mount listing */
-	char type[8];                /* "FAT12"/"FAT16"/"FAT32"/"ramfs" */
-	char label[12];
+	char type[8];                /* "FAT12"/"FAT16"/"FAT32"/"ext4"/"ramfs" */
+	char label[17];              /* FAT 8.3 or ext 16-byte volume name */
 } vfs_mount_t;
 
 #define VFS_MAX_MOUNTS 24
-#define VFS_PATH_MAX   64
+#define VFS_PATH_MAX   256
 extern vfs_mount_t vfs_mounts[VFS_MAX_MOUNTS];
 extern unsigned int vfs_mount_count;
 

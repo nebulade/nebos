@@ -23,7 +23,7 @@
 #define REQ_MAX       4096u
 #define BODY_MAX      (4u * 1024u * 1024u)
 #define BODY_FALLBACK (1024u * 1024u)
-#define PATH_MAX      192u
+#define PATH_MAX      256u
 #define XML_MAX       3072u
 #define CHUNK_MAX     8224u
 #define SOCK_MS       1000u

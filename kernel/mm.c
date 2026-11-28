@@ -10,7 +10,7 @@
  *
  * The bitmap covers [0, top of RAM) rounded up to 128 KB, at most 4 GB
  * (MM_HIGH_LIMIT).  It is not in BSS (4 GB needs 128 KB, and the kernel
- * image must end below 0x90000): mm_init() places it in the first lowmem
+ * image must end below 0x9C000): mm_init() places it in the first lowmem
  * E820 RAM run above the VGA-shadow reserve that avoids the boot rootfs
  * pack and the LFB, then marks those pages used.  The small static array is
  * only the fallback when no E820 map exists (the 16 MB guess) or nothing

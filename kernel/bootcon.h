@@ -35,7 +35,7 @@ void bootcon_hex(unsigned int v);
 void bootcon_fb_info(void);
 
 /* Allocate the RAM log after the page allocator is up.  The buffer is taken
- * from the frame allocator, not BSS, to keep _end below the 0x90000 wall. */
+ * from the frame allocator, not BSS, to keep _end below the 0x9C000 wall. */
 void bootcon_log_init(void);
 /* Everything written through bootcon_puts() after bootcon_log_init(),
  * including text produced after the WM has taken over the framebuffer.  The

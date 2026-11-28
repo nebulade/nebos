@@ -4,7 +4,7 @@
  *
  * Polled, single RX queue, gen1 TFD TX queues.  Every ring and buffer comes
  * from the page allocator (nothing big in BSS: the kernel image must stay
- * below 0x90000).  iwl_mvm.c sits on top and speaks the firmware command
+ * below 0x9C000).  iwl_mvm.c sits on top and speaks the firmware command
  * protocol; wifi.c is the netdev / 802.11 layer. */
 #ifndef IWL_TRANS_H
 #define IWL_TRANS_H

@@ -180,7 +180,7 @@
 			from 1 MB for the WiFi firmware and from 2 MB as the browser grew; the
 			copy ends at <code>0xD00000</code>) and the
 			kernel BSS/boot stack may use the gap. The kernel image only has to
-			stay below <code>0x90000</code> so the top of low memory and the
+			stay below <code>0x9C000</code> so the top of low memory and the
 			EBDA remain untouched; <span class="file">kernel.ld</span> enforces
 			that with a link-time assertion.
 		</p>

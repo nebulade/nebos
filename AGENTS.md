@@ -10,7 +10,7 @@ Targets i586 (first-gen Pentium); runs under QEMU or on real hardware.
 | Directory | Contents |
 |-----------|----------|
 | `boot/` | `boot.S` (boot sector, `linker.ld`), `mbr.S`/`mbr.ld`, `vesa_stage.S` (linked first into `kernel.elf`), `boot/efi/` (UEFI loader) |
-| `kernel/` | The kernel, its drivers and services, `kernel.ld`, `ap_tramp.*`, `kexec_tramp.S`, `irqret.inc`; host tests `ccmp_test.c`, `touchpad_gesture_test.c` |
+| `kernel/` | The kernel, its drivers and services, `kernel.ld`, `ap_tramp.*`, `kexec_tramp.S`, `irqret.inc`; the ext2/3/4 driver `ext.c/h`, its formatter `extformat.c/h`, the GPT reader `gpt.c/h`; host tests `ccmp_test.c`, `touchpad_gesture_test.c`, `ext_test.c` |
 | `common/` | Freestanding code linked into both kernel and userland: `inflate.c/h`, `font_8x16.c/h` |
 | `include/` | ABI headers shared by boot, kernel, userland and host tools: `syscall.h`, `wm_abi.h`, `version.h`, `bootinfo.h`, `phys.h`, `rootfs.h`, `wifi_cfg.h`, `rtl8821a_tbl.h` |
 | `user/` | `ucmd_lib.h` (the ring-3 syscall wrappers), `service_proto.h` (the init/service protocol and unit table) and `ucmd.ld` |
@@ -117,6 +117,7 @@ make test-font  # host TrueType parser/rasterizer specimen test
 make test-font-asan  # ASan/UBSan variant
 make test-svg   # host tests for the inline-SVG rasterizer (ASan/UBSan)
 make test-touchpad  # host tests for the contact gesture engine
+make test-ext       # host tests for the ext2/3/4 driver and ext4 formatter
 make test-cursors   # host test for the NBCUR1 cursor bundle (mkcursors output)
 make test-wpa   # host tests for the WPA2-PSK supplicant (SHA-1/PBKDF2/PRF/AES, 4-way)
 make test-wifi-store  # host tests for the saved-network list file
@@ -321,7 +322,7 @@ a Pentium 1 (and a Pentium II board without ACPI) on the UP path.
 | `0x6C00`  | AP trampoline real-mode stack top (grows down) |
 | `0x6F00`  | AP startup info block (CR3, stack top, C entry, CPU index; +16: the AP's CR0 at wake-up, written back by the trampoline) |
 | `0x60000` | No longer a rootfs staging area: the legacy stage copies each 16 KB chunk straight to `0x900000`.  The kernel BSS/boot stack may use this range |
-| `_end`    | Kernel end (linker symbol; `kernel.ld` keeps `_end <= 0x9C000`, currently about `0x90ea0`, leaving the top of the low-memory gap and the EBDA untouched).  BSS and the boot stack may extend past `0x60000` |
+| `_end`    | Kernel end (linker symbol; `kernel.ld` keeps `_end <= 0x9C000`, currently about `0x985e0`, leaving the top of the low-memory gap and the EBDA untouched).  BSS and the boot stack may extend past `0x60000` |
 | (in-image) | Bootstrap/protected-mode stack: 8 KB `.stack` NOLOAD section, `__boot_stack_top`/`__boot_stack_bottom` (travels with the kernel) |
 | `0x900000`| Legacy boot-time rootfs pack written directly by `vesa_stage.S` (reserved by `mm_init` until `ramfs_init` takes its copy, then freed); `mm_init` places the frame bitmap in the first RAM after it (the `mm: bitmap ...` boot line reports the actual address, at most `0xD00000`); process stacks and kexec staging also start here |
 | `0x100000`| VGA shadow buffer (`VGA_SHADOW_BASE`, `vga.h`) |
@@ -1101,8 +1102,30 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   dumps vector/error code, GPRs, CRs, EIP instruction bytes and stack
   return-address candidates straight into the LFB (and COM1) before halting;
   see the panic section below.
+- **ext2/3/4**: `ext.c/h` is a second block-backed `fs_ops` backend, mounted
+  by `mount_one()` after the FAT probe on every partition.  It reads 1K/2K/4K
+  blocks, 32/64-byte group descriptors, direct/indirect maps and extent trees,
+  plain and htree directories (a linear leaf scan; no half-MD4/TEA hash),
+  sparse files, fast/slow symlinks, and `metadata_csum` volumes without
+  verifying checksums.  An unclean journal is not replayed (read-only with a
+  warning).  Writing is limited to a clean ext4-lite layout: no
+  `has_journal`, no `metadata_csum`/`gdt_csum`, no bigalloc, no
+  encryption/casefold/inline data; `ext_inode_write_data()` uses one extent
+  for a contiguous allocation and direct/indirect blocks otherwise, with
+  bitmap/group/superblock counters and directory block/inode allocation.
+  A hash-indexed directory refuses entry creation/rename (`ENOSPC`) because
+  placing the name needs the dx hash; unlink/overwrite work.
+  `extformat.c/h` creates the matching 1K-block layout (`format <dev> [size]
+  ext4`; MBR + one Linux partition at LBA 2048, 8 MiB minimum, full groups
+  plus a usable tail group,
+  2048 inodes/group, 256-byte inodes, sparse-super backups, lost+found; it
+  zeroes the inode tables because the layout does not use `uninit_bg`).
+  `gpt.c/h` reads a GPT header and up to 16 entries so Linux GPT data disks
+  (and the UEFI ESP) are visible; NebOS install/boot remains MBR.  Mount
+  names are `<dev>pN`; policies/`ro` apply as for FAT.  Host test:
+  `make test-ext` (`ext_test.c`, self-formatted image, read/write/remount).
 - **Filesystem**: `fat.c` (FAT12/16/32 read/write, device-parameterized),
-  `vfs.c` (mounts every FAT device under `/`), `fatdetect.c`/`fatformat.c`,
+  `vfs.c` (mounts every FAT or ext volume under `/`), `fatdetect.c`/`fatformat.c`,
   `blkdev.c` (floppy + IDE + SATA + eMMC + USB registry), `ata.c` (ATA PIO, either the
   legacy ports or the PCI IDE interface's native BARs — `ata_init_ports()`;
   multi-sector PIO waits for DRQ before every sector, since drives drop it
@@ -1110,11 +1133,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   BAR, and falls back to single-sector commands when a bridge leaves DRQ
   pending after a multi-sector transfer),
   `disk.c` (FDC + ISA DMA ch2, retries).  `vfs.c` exposes an `fs_ops` vtable
-  (FAT, `/share` and the ramfs implement it) so the file service and the
-  shell never touch `fat_*` directly; `vfs_resolve()` normalizes the path
-  relative to the mount (drops `.` components, collapses and trims slashes),
-  so directory paths from Tab completion ("/ramfs/bin/") work.  `sys_fs.c`
-  is the file
+  (FAT, `/share`, the ext backend and the ramfs implement it) so the file
+  service and the shell never
+  touch `fat_*` directly; `vfs_resolve()` normalizes the path relative to the
+  mount (drops `.` components, collapses and trims slashes) so directory
+  paths from Tab completion ("/ramfs/bin/") work.  `sys_fs.c` is the file
   service for ring-3 commands:
   whole-file read/write, index-based directory listing, mount listing,
   unlink/mkdir/rmdir/rename (writes to the ramfs return a read-only error;
@@ -1142,9 +1165,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   later raw reads return `EIO` immediately, and a full `storage` scan
   clears the mark.  Directory
   listings cache the first
-  64 entries of the last FAT directory (`fat_cache` in `vfs.c`), so the
+  8 entries of the last FAT directory (`fat_cache` in `vfs.c`), so the
   WebDAV server's index 0..N-1 sequence is one directory walk instead of N;
-  any write/mkdir/rmdir/unlink invalidates it.
+  any write/mkdir/rmdir/unlink invalidates it.  The ext backend keeps its own
+  resume cursor for an index sequence.
   A rescan (`vfs_mount_all()` from the boot `bootscan` thread or the
   `storage` command via `sys_fs_scan()`) re-adds `/ramfs` and `/share`
   first; their operations (and SYS_SPAWN of a RAM path,
@@ -1167,9 +1191,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   a floppy whose CMOS drive type (register `0x10`) is 0.  `mount_device()`
   recognises the NebOS MBR layout (`mbr_is_nebos_layout()`: active type-0x06
   P1 at LBA 63 of 1024 sectors and P2 at LBA 1088) and skips P1 without
-  reading it, so scanning the boot stick costs only its MBR read; a valid MBR
-  whose partitions are all non-FAT is not probed as a superfloppy, and an
-  unreadable partition boot sector is skipped rather than mounted.
+  reading it, so scanning the boot stick costs only its MBR read; every
+  non-empty partition is probed with FAT and then ext (a valid GPT is parsed
+  by `gpt.c`), and a partition whose first sector is unreadable is skipped.
+  A disk with no partition table is probed as a superfloppy only when its
+  MBR sector is empty or still looks like a FAT boot sector.  This also
+  mounts the UEFI ESP (type 0xEF) as `<dev>p3`.
   The boot call passes `skip_usb`: USB block devices are logged as `deferred`
   and mounted later by `vfs_mount_usb()` after the boot-scan window has
   closed, so a card reader or stick that NAKs its first media read for
@@ -3052,7 +3079,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
 `cd [path]`, `ls [path]`, `cat <path>`, `save <path> <text>`, `rm <path>`,
 `mkdir <path>`, `rmdir <path>`, `hello`, `acpidump` (writes the mapped
 DSDT to `/share/DSDT.BIN`), `reboot`, `poweroff`,
-`display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb`, `touchpad [probe] [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional] [invert on|off]`, `lspci [id]`, `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `bootscan` (the live boot-log window with Boot/Serial/Scan tabs), `bootlog [save <path>]` (the boot console text), `seriallog save <path>|show` (the newest COM1 capture), `sched`, `format [-y] <device> [size]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
+`display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb`, `touchpad [probe] [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional] [invert on|off]`, `lspci [id]`, `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `bootscan` (the live boot-log window with Boot/Serial/Scan tabs), `bootlog [save <path>]` (the boot console text), `seriallog save <path>|show` (the newest COM1 capture), `sched`, `format [-y] <device> [size] [ext4]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `ext4` writes the ext4-lite formatter instead of FAT; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
 `ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `spin [ms]`, `membench` (ring-3 speed check: TSC, ALU, heap/BSS memcpy, syscall rates), `backlight [0-100|up|down]` (also `probe`), `keytest` (raw scancode tap), `help`, `clear`, `serial test`, `kexec`, `dbg`, `service [list|status <name>|start|stop|restart|kill <name>|logs <name>|logtail <name>|--gui]` (init's client; `websrv` is the first service and holds the raw NIC receiver while running), `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), `textedit [file]` (Notepad-like plain-text editor; start menu/dock *Textedit*), `browser [url|file]` (disk app launcher; waits for the app so a terminal launch is foreground), and `chat [config-path]` (Cloudron Chat client).
 
 Network: `netinfo`, `netrecv`, `netsend`, `netip [a.b.c.d]`, `dhcp` (re-run the
@@ -3386,7 +3413,7 @@ briefly reporting disconnected.
   USB-C/Thunderbolt xHCI (PCI `3e:00.0`); the driver used to stop at the
   first one, so the Lenovo hub and the Logitech receiver were invisible.
   Each instance has its own state struct (page-allocated to keep the
-  kernel BSS below the `0x90000` wall) and the vtable's local index selects
+  kernel BSS below the `0x9C000` wall) and the vtable's local index selects
   it; the interrupt-slot table records which instance owns each slot
   because `int_in_poll()` gets only the slot.
   The Supported Protocol extended capabilities include both USB2 and USB3
@@ -3895,12 +3922,15 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     parent-pid tree kill, the tty control syscalls and `TTY_MAX` 16, the
     early BSP LAPIC/EOI, the boot-stage markers, the Synaptics touchpad, the
     HID report-descriptor mouse layout and the three-source boot log
-    (Boot/Serial/Scan) it is ~0x8fda0, ~0.6 KB below the `0x90000` wall.
+    (Boot/Serial/Scan) it is ~0x8fda0, ~0.6 KB below the then-`0x90000` wall.
     Moving the 3 KB window table to the frame allocator (dialog windows)
     left `_end` at 0x8fdc0; the EHCI bulk qTD chain, per-address toggle
     state and the USB mass-storage diagnostics bring it to 0x8fe60.
     The xHCI hub-slot/interval diagnostics and endpoint recovery bring it
-    to 0x8fea0, ~0.34 KB below the wall.
+    to 0x8fea0.  The ext2/3/4 driver, ext4 formatter, GPT reader and the
+    wider VFS name/path buffers bring `_end` to 0x985e0.  The OHCI HCCA page
+    adds 4 KB of uncached BSS (one page instead of a page-allocator HCCA);
+    the build is about 14 KB below the `0x9C000` wall.
     The WM and `sys_wm.o` build with `-Os` because their extra settings code
     otherwise pushed the `.data` end across a page boundary and moved the
     4 KB-aligned BSS by a whole page; the visible-frame geometry puts
@@ -4486,8 +4516,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     filter, no toolbar path completion and no overwrite confirmation; the
     file-name field accepts a path.  Files are capped at 256 KB, text is
     Latin-1 and saves always write LF line endings.  The title-bar X kills
-    the process without the discard prompt, and paths are limited to 63
-    characters (`VFS_PATH_MAX`); longer input gets a "Path is too long"
+    the process without the discard prompt, and paths are limited to 255
+    characters (`VFS_PATH_MAX` 256); longer input gets a "Path is too long"
     error.  The text area scans the buffer to wrap and find the caret each
     frame, so a 256 KB document is noticeably more CPU-hungry than a small
     one.
@@ -4504,3 +4534,20 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     whole app.  Stacking/modal chains are followed four levels deep.  A
     dialog's `struct ngui` borrows the parent's font faces, so an app that
     calls `ngui_font_detach()` (the browser) must close its dialogs first.
+
+46. ext2/3/4 limits: reading covers 1K/2K/4K blocks, 32/64-byte group
+    descriptors, block maps, extents, plain/htree directories, sparse files
+    and symlinks; `metadata_csum` is not verified and a dirty journal is not
+    replayed (read-only).  Writing is only for a clean, journal-free,
+    checksum-free ext4-lite volume (the in-tree formatter, or
+    `mke2fs -O ^has_journal,^metadata_csum,^dir_index`).  Creating or renaming
+    an entry in a hash-indexed directory returns `ENOSPC` (no dx hash/insert);
+    unlinking and overwriting there work.  No JBD2 replay or journaled writes,
+    no LUKS/LVM/RAID/meta_bg/MMP/encryption/casefold/inline data/64K blocks,
+    and the 32-bit block layer caps volumes at 2 TiB.  GPT is parsed for
+    mounting only (up to 16 entries); NebOS install/boot stay MBR.  A crash
+    during a write needs `e2fsck` on Linux.  The driver's state pool and
+    three 1K/4K block buffers are page-allocated; `_end` is ~0x985e0 with the
+    `0x9C000` wall (see item 21).  The Disks app's GPT view is still the
+    protective MBR entry (mounted ext/FAT volumes do appear in the mount
+    list).

@@ -12,7 +12,7 @@
  * reconfigure it on every endpoint switch.  RX aggregation is off, so one
  * bulk-IN transfer carries one packet (the parser still walks several).
  *
- * Page-allocated buffers only: the kernel image must stay below 0x90000. */
+ * Page-allocated buffers only: the kernel image must stay below 0x9C000. */
 
 #include "rtl8821au.h"
 #include "rtl8821a_tbl.h"

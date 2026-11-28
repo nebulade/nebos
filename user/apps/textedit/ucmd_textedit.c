@@ -22,7 +22,7 @@
 
 #define TE_MAX        (256u * 1024u)
 #define TE_BUF_SIZE   (TE_MAX + 512u)   /* the FAT read may touch the last sector */
-#define TE_PATH_MAX   64
+#define TE_PATH_MAX   256
 #define TE_TOOLBAR_H  38
 #define TE_STATUS_H   24
 #define TE_MARGIN     6

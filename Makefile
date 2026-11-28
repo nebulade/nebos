@@ -71,7 +71,7 @@ EFI_LDFLAGS = -nostdlib -Wl,--subsystem,10 -Wl,-e,efi_main \
               -Wl,--image-base,0x0 -Wl,--dynamicbase \
               -Wl,--enable-reloc-section -Wl,--no-insert-timestamp
 
-.PHONY: all clean run run-smp run-floppy run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-ahci run-amd test-amd test-usb test-install run-serial floppy usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-hid test-chat test-chat-e2e test-wifi-store test-cursors fonts appicons kernel-dev kernel-net-dev rootfs nowm
+.PHONY: all clean run run-smp run-floppy run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-ahci run-amd test-amd test-usb test-install run-serial floppy usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors fonts appicons kernel-dev kernel-net-dev rootfs nowm
 
 all: floppy.img usb.img final.bin root.img image.bin
 
@@ -116,7 +116,7 @@ KERNEL_LINK_ORDER = vesa_stage entry kernel timer switch sched process init mm \
 	font_8x8 font_8x16 fbtext gfx display cursor mouse i2c touchpad \
 	touchpad_gesture uhci ohci ehci xhci asix rndis iwl_trans iwl_mvm \
 	iwl_dvm wifi_fw rtl8821au wifi ccmp usb usbmsc hid_report usbhid lsusb panic \
-	bootcon blkdev sdhci ata ahci fatdetect fatformat format install vfs \
+	bootcon blkdev sdhci ata ahci fatdetect gpt fatformat format ext extformat install vfs \
 	sys_fs sys_info sys_mem sys_net idle kexec kexec_tramp dbg lspci peek \
 	ne2000 r8168 e1000e netdev net netcore netkexec netlog dhcp dns ntp tcp \
 	acpi ioapic lapic smp ap_tramp_embed inflate ramfs share payload
@@ -127,7 +127,7 @@ KERNEL_OBJS = $(foreach n,$(KERNEL_LINK_ORDER),$(call kobj,$(n)))
 # Size-sensitive kernel objects build -Os.  wm/sys_wm carry the settings
 # ABI; at -O2 their extra .text/.data pushed the .data end across a page
 # boundary and moved the 4 KB-aligned BSS by a whole page.
-KERNEL_OS = terminal disk fat nvidia nv50 uhci ohci ehci xhci asix rndis \
+KERNEL_OS = terminal disk fat ext extformat gpt nvidia nv50 uhci ohci ehci xhci asix rndis \
 	iwl_trans iwl_mvm iwl_dvm wifi_fw rtl8821au wifi ccmp usb lsusb lspci \
 	peek ne2000 r8168 blkdev fatdetect fatformat format install usbmsc dbg vfs \
 	wm sys_wm ideapad i2c touchpad hid_report usbhid
@@ -237,6 +237,10 @@ floppy.img: boot.bin kernel.bin rootfs.bin
 
 usb.img: mbr.bin boot.bin kernel.bin cmds.img
 	SECTORS=$$(( ($$(stat -c%s kernel.bin) + 511) / 512 )); \
+	if [ $$SECTORS -gt 1024 ]; then \
+		echo "error: kernel.bin is $$SECTORS sectors; partition 1 holds 1024"; \
+		exit 1; \
+	fi; \
 	cp boot.bin $@.boot.tmp; \
 	$(call patch16,$@.boot.tmp,$$SECTORS,$(KERNEL_SECTORS_OFFSET)); \
 	printf '\x40' | dd of=$@.boot.tmp bs=1 seek=$(BOOT_SECTOR_START_OFFSET) conv=notrunc 2>/dev/null; \
@@ -692,6 +696,16 @@ hid_report_test: kernel/hid_report_test.c kernel/hid_report.c kernel/hid_report.
 
 test-hid: hid_report_test
 	./hid_report_test
+
+# Host test for the ext2/3/4 driver and the ext4-lite formatter (it creates
+# its own image, so no mke2fs is needed).  The 32-bit build matches the
+# kernel's pointer casts.
+ext_test: kernel/ext_test.c kernel/ext.c kernel/extformat.c kernel/ext.h \
+          kernel/extformat.h kernel/vfs.h kernel/fat.h kernel/blkdev.h
+	gcc -m32 -O2 -Wall -Wextra -Iinclude -Icommon -Ikernel -o $@ kernel/ext_test.c
+
+test-ext: ext_test
+	./ext_test
 
 # Host tests for the chat client's pure modules: JSON, cookie jar and the
 # login page/reply/config parsers.

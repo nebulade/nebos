@@ -10,7 +10,7 @@
  *
  * Data frames are non-QoS (the association request has no WMM/HT IE), so
  * every frame is a plain 24-byte-header 802.11 data frame + LLC/SNAP.
- * Page-allocated buffers only: the kernel image must stay below 0x90000. */
+ * Page-allocated buffers only: the kernel image must stay below 0x9C000. */
 
 #include "wifi.h"
 #include "ccmp.h"
