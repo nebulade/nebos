@@ -121,7 +121,7 @@ enum {
 #define DL_ERR_MAX      64
 #define DL_FILE_MAX     (4u * 1024u * 1024u)   /* the helper's FETCH_MAX */
 #define DL_PANEL_W      380
-#define DL_ROW_H        38
+#define DL_ROW_H        44
 #define DL_PANEL_ROWS   12
 #define DL_DIR_DATA     "/data/DOWNLOAD"
 #define DL_DIR_SHARE    "/share/DOWNLOAD"
@@ -15560,16 +15560,10 @@ static void draw_toolbar(struct ngui_rect r, unsigned int *action)
 
 		if (p < 0)
 			p = 0;
-		ngui_fill_rect(&ui, (struct ngui_rect){
+		ngui_progress_bar(&ui, (struct ngui_rect){
 			dl_button_rect.x + 3,
 			dl_button_rect.y + dl_button_rect.h - 4,
-			dl_button_rect.w - 6, 2}, ui.theme.border);
-		if (p > 0)
-			ngui_fill_rect(&ui, (struct ngui_rect){
-				dl_button_rect.x + 3,
-				dl_button_rect.y + dl_button_rect.h - 4,
-				(dl_button_rect.w - 6) * p / 100, 2},
-				ui.theme.accent);
+			dl_button_rect.w - 6, 2}, p, 100);
 	}
 	if (dl_unseen && !dl_panel_open)
 		ngui_fill_rect(&ui, (struct ngui_rect){
@@ -16090,13 +16084,10 @@ static void draw_downloads(struct ngui_rect page)
 			int p = dl_percent();
 			int bw = rr.w - 42;
 
-			ngui_fill_rect(&ui, (struct ngui_rect){rr.x + 34,
-					rr.y + rr.h - 6, bw, 3},
-					ui.theme.border);
-			if (p > 0)
-				ngui_fill_rect(&ui, (struct ngui_rect){
-					rr.x + 34, rr.y + rr.h - 6,
-					bw * p / 100, 3}, ui.theme.accent);
+			if (p < 0)
+				p = 0;
+			ngui_progress_bar(&ui, (struct ngui_rect){
+				rr.x + 34, rr.y + rr.h - 9, bw, 6}, p, 100);
 		}
 	}
 }

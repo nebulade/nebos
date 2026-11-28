@@ -905,7 +905,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   at a fixed speed -- a full bar takes ~1.3 s, a shorter fill less -- and
   repeats every ~3.4 s.  The widget arms `struct ngui.anim_at` so an idle
   window redraws at 25 fps only during a sweep and stays quiet in the
-  pause.  The WM draws no outer chrome,
+  pause.  The Disks job dialog drives it from the `format: N%` lines (an
+  install has no numeric progress, so its bar appears once a successful job
+  finishes) and the browser's download button and panel rows use it for the
+  live download percentage.  The WM draws no outer chrome,
   so a popover fills its whole window.  Text fields use the proportional font with
   measured caret,
   selection and horizontal scrolling, and support mouse drag-selection,
@@ -1203,8 +1206,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   confirms in its own dialog) through `SYS_SPAWN_KCMD` on a private tty and
   show the output; success is read from the command's own `done` marker line
   (`format` prints exactly `done`, `install` prints `install: done; ...`;
-  `install`'s trailing `/data` status line comes after it).  A warning that
-  happens to contain "failed" (a cache flush) is not a failure.
+  `install`'s trailing `/data` status line comes after it).  The job dialog
+  draws an `ngui_progress_bar` from the `format: N%` lines; `install` has no
+  numeric progress, so its bar appears only when a successful job finishes.
+  A warning that happens to contain "failed" (a cache flush) is not a
+  failure.
 - **`/share`**: `share.c/h` — writable, page-backed in-memory filesystem for
   network uploads (the netbooted board may have no writable disk).  Entries
   are full relative paths (like the pack ramfs) plus explicit directory

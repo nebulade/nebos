@@ -102,6 +102,7 @@ static int dlg_disk;
 /* The running format/install. */
 static int job_tty = -1, job_pid = -1;
 static int job_done, job_ok;
+static int job_percent = -1;     /* last `format: N%`; -1 = none yet */
 static char job_title[64];
 static char job_log[4096];
 static unsigned int job_len;
@@ -483,6 +484,7 @@ static void start_job(const char *cmd, const char *arg, const char *title)
 	job_len = 0;
 	job_log[0] = '\0';
 	job_done = job_ok = 0;
+	job_percent = -1;
 	snprintf(job_title, sizeof(job_title), "%s", title);
 	job_pid = u_spawn_kcmd(cmd, arg, job_tty);
 	if (job_pid < 0) {
@@ -548,6 +550,32 @@ static int job_verdict_ok(const char *log)
 	return 0;
 }
 
+/* The format command prints `format: N%` after every percent step.  The
+ * install command has no numeric progress yet, so job_percent stays -1 and
+ * the dialog omits the bar until a successful job finishes. */
+static void job_percent_scan(void)
+{
+	const char *p = job_log;
+	int pct = -1;
+
+	while ((p = strstr(p, "format: ")) != 0) {
+		const char *q = p + 8;
+		int v = 0;
+
+		p = q;
+		if (*q < '0' || *q > '9')
+			continue;
+		while (*q >= '0' && *q <= '9') {
+			v = v * 10 + (*q - '0');
+			q++;
+		}
+		if (*q == '%' && v <= 100)
+			pct = v;
+	}
+	if (pct >= 0)
+		job_percent = pct;
+}
+
 static void job_poll(void)
 {
 	char buf[256];
@@ -570,6 +598,8 @@ static void job_poll(void)
 		load_all();
 		any = 1;
 	}
+	if (dialog == DLG_JOB && !job_done)
+		job_percent_scan();
 	if (any) {
 		ngui_invalidate(&ui);
 		ngui_invalidate(&dlg.ui);
@@ -1167,6 +1197,14 @@ static void draw_job_dialog(void)
 		dialog_line(g, &r, job_ok ? "Finished." :
 			    "Failed; see the output below.",
 			    job_ok ? g->theme.success : g->theme.error);
+	if (job_percent >= 0 || (job_done && job_ok)) {
+		struct ngui_rect bar = ngui_cut_top(&r, 10);
+		int pct = job_done ? (job_ok ? 100 : job_percent) :
+			  job_percent;
+
+		ngui_cut_top(&r, 10);
+		ngui_progress_bar(g, bar, pct, 100);
+	}
 	ngui_cut_top(&r, 6);
 	log = r;
 	ngui_fill_rect(g, log, g->theme.panel);
@@ -1229,7 +1267,7 @@ static void run_dialog(void)
 			title = "Install NebOS";
 		} else if (dialog == DLG_JOB) {
 			w = 600;
-			h = 380;
+			h = 400;
 			title = "Progress";
 		}
 		if (ngui_dialog_open(&dlg, &ui, w, h, title,
