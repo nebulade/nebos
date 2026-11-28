@@ -22,16 +22,33 @@
 #include "vga.h"
 #include "wifi.h"
 
+/* Copy a NUL-terminated user string.  Only the pages the string actually
+ * spans must be mapped: the caller's buffer need not be `max` bytes long.
+ * Checking `max` bytes up front rejected a small stack buffer near
+ * USER_STACK_TOP (the gallery/browser launchers' argument buffer), because
+ * the check ran past the last stack page even though the string ended well
+ * inside it. */
 static int copy_user_string(char *dst, unsigned int max, const char *src)
 {
 	unsigned int i;
+	unsigned int cr3 = current_proc()->cr3;
+	unsigned int checked_page = ~0u;
 
-	if (!src || !max ||
-	    !paging_user_range_ok(current_proc()->cr3, (unsigned int)src,
-				  max, 0))
+	if (!src || !max)
 		return -1;
-	for (i = 0; i + 1 < max && src[i]; i++)
+	for (i = 0; i + 1 < max; i++) {
+		unsigned int va = (unsigned int)src + i;
+		unsigned int page = va & 0xFFFFF000u;
+
+		if (page != checked_page) {
+			if (!paging_user_range_ok(cr3, page, 1, 0))
+				return -1;
+			checked_page = page;
+		}
+		if (!src[i])
+			break;
 		dst[i] = src[i];
+	}
 	dst[i] = '\0';
 	return 0;
 }
