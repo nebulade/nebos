@@ -680,35 +680,229 @@ static int ngui_isqrt(int v)
 	return r;
 }
 
-/* Horizontal inset of one scanline of a corner with the given radius.
- * Samples the pixel centre, so a corner is as wide as it is tall. */
-static int round_inset(int y, int h, int r)
-{
-	int dy2, d2;
+/* ---- antialiased rounded rectangles ------------------------------------
+ *
+ * Each pixel row is sampled with AA_SUBS sub-scanlines.  The corner circle
+ * gives the continuous edge position in eighths of a pixel, and a pixel's
+ * coverage is the overlap of its one-pixel span with the shape, averaged
+ * over the sub-scanlines.  Partial pixels blend their colour over the
+ * canvas, so a rounded edge fades out instead of stepping. */
+#define AA_SUBS 4
+#define AA_FULL (AA_SUBS * 8)
 
-	if (r <= 0)
-		return 0;
-	if (y < r)
-		dy2 = 2 * r - 2 * y - 1;
-	else if (y >= h - r)
-		dy2 = 2 * (y - (h - r)) + 1;
+/* Horizontal distance in eighths from a corner circle's centre to its arc
+ * at sub-scanline y8 (eighths from the rect top), or -1 in the straight
+ * part between the corners.  rad is the corner radius, h8 the height. */
+static int round_dx8(int rad, int y8, int h8)
+{
+	int dy8, m;
+
+	if (rad <= 0)
+		return -1;
+	if (y8 < rad * 8)
+		dy8 = rad * 8 - y8;
+	else if (y8 >= h8 - rad * 8)
+		dy8 = y8 - (h8 - rad * 8);
 	else
-		return 0;
-	/* d2 = (2r)^2 - dy2^2 = 4 * (r^2 - dy^2).  The inset is
-	 * r - floor(sqrt(d2) / 2 + 0.5), i.e. r - (isqrt(d2) + 1) / 2.
-	 * d2 is 3 or 7 mod 8, never a perfect square, so the rounded
-	 * square root is exact. */
-	d2 = 4 * r * r - dy2 * dy2;
-	if (d2 < 0)
-		d2 = 0;
-	return r - (ngui_isqrt(d2) + 1) / 2;
+		return -1;
+	m = 64 * rad * rad - dy8 * dy8;
+	if (m < 0)
+		m = 0;
+	return ngui_isqrt(m);
+}
+
+/* Blend one pixel with coverage cov (0..AA_FULL). */
+static void aa_pixel(struct ngui *ui, int x, int y, unsigned short color,
+		     int cov)
+{
+	unsigned short *p;
+	unsigned short d;
+	int dr, dg, db, sr, sg, sb;
+
+	if (cov <= 0)
+		return;
+	p = ui->px + y * ui->w + x;
+	if (cov >= AA_FULL) {
+		*p = color;
+		return;
+	}
+	sr = color >> 11;
+	sg = (color >> 5) & 63;
+	sb = color & 31;
+	d = *p;
+	dr = d >> 11;
+	dg = (d >> 5) & 63;
+	db = d & 31;
+	dr += ((sr - dr) * cov + AA_FULL / 2) / AA_FULL;
+	dg += ((sg - dg) * cov + AA_FULL / 2) / AA_FULL;
+	db += ((sb - db) * cov + AA_FULL / 2) / AA_FULL;
+	*p = (unsigned short)((dr << 11) | (dg << 5) | db);
+}
+
+/* Corner radius active on this row of the rect (0 between corners). */
+static int row_radius(int yy, int h, int top, int bottom)
+{
+	if (yy < top)
+		return top;
+	if (yy >= h - bottom)
+		return bottom;
+	return 0;
+}
+
+static void ngui_clip_bounds(struct ngui *ui, int *cx, int *cy,
+			     int *cw, int *ch);
+
+/* Fill one row of a rounded rect between its corner edges.  vx0/vx1 are
+ * the rect-local visible columns. */
+static void round_row_fill(struct ngui *ui, const struct ngui_rect *r,
+			   int yy, int lr, int rr, unsigned short color,
+			   int vx0, int vx1)
+{
+	int s, x, lmin, lmax, rmin, rmax, solid0, solid1;
+	int xl[AA_SUBS], xr[AA_SUBS];
+	int h8 = r->h * 8;
+
+	if (lr <= 0 && rr <= 0) {
+		if (vx1 > vx0)
+			ngui_fill_rect(ui,
+				rect_make(r->x + vx0, r->y + yy,
+					  vx1 - vx0, 1), color);
+		return;
+	}
+	for (s = 0; s < AA_SUBS; s++) {
+		int y8 = yy * 8 + 2 * s + 1;
+		int d = round_dx8(lr, y8, h8);
+
+		xl[s] = d < 0 ? 0 : lr * 8 - d;
+		d = round_dx8(rr, y8, h8);
+		xr[s] = d < 0 ? r->w * 8 : (r->w - rr) * 8 + d;
+	}
+	lmin = lmax = xl[0];
+	rmin = rmax = xr[0];
+	for (s = 1; s < AA_SUBS; s++) {
+		if (xl[s] < lmin) lmin = xl[s];
+		if (xl[s] > lmax) lmax = xl[s];
+		if (xr[s] < rmin) rmin = xr[s];
+		if (xr[s] > rmax) rmax = xr[s];
+	}
+	solid0 = (lmax + 7) >> 3;
+	solid1 = rmin >> 3;
+	if (solid1 > solid0) {
+		int a = solid0 > vx0 ? solid0 : vx0;
+		int b = solid1 < vx1 ? solid1 : vx1;
+
+		if (b > a)
+			ngui_fill_rect(ui, rect_make(r->x + a, r->y + yy,
+						     b - a, 1), color);
+	}
+	for (x = lmin >> 3; x < solid0; x++) {
+		int cov = 0;
+
+		if (x < vx0 || x >= vx1)
+			continue;
+		for (s = 0; s < AA_SUBS; s++) {
+			int o = (x + 1) * 8 - xl[s];
+
+			if (o > 8)
+				o = 8;
+			if (o > 0)
+				cov += o;
+		}
+		aa_pixel(ui, r->x + x, r->y + yy, color, cov);
+	}
+	for (x = rmin >> 3; x < ((rmax + 7) >> 3); x++) {
+		int cov = 0;
+
+		if (x < vx0 || x >= vx1)
+			continue;
+		for (s = 0; s < AA_SUBS; s++) {
+			int o = xr[s] - x * 8;
+
+			if (o > 8)
+				o = 8;
+			if (o > 0)
+				cov += o;
+		}
+		aa_pixel(ui, r->x + x, r->y + yy, color, cov);
+	}
+}
+
+/* One side stripe of a rounded frame on one row.  The stripe follows the
+ * outer corner edge and is `t` pixels wide, so its inner edge is the outer
+ * edge shifted inward by t. */
+static void round_side_fill(struct ngui *ui, const struct ngui_rect *r,
+			    int yy, int rad, int t, int left,
+			    unsigned short color, int vx0, int vx1)
+{
+	int s, x, emin, emax, a, b, solid0, solid1;
+	int e[AA_SUBS];
+	int h8 = r->h * 8;
+
+	for (s = 0; s < AA_SUBS; s++) {
+		int d = round_dx8(rad, yy * 8 + 2 * s + 1, h8);
+
+		if (left)
+			e[s] = d < 0 ? 0 : rad * 8 - d;
+		else
+			e[s] = d < 0 ? r->w * 8 :
+				      (r->w - rad) * 8 + d;
+	}
+	emin = emax = e[0];
+	for (s = 1; s < AA_SUBS; s++) {
+		if (e[s] < emin) emin = e[s];
+		if (e[s] > emax) emax = e[s];
+	}
+	if (left) {
+		solid0 = (emax + 7) >> 3;
+		solid1 = (emin + 8 * t) >> 3;
+		a = emin >> 3;
+		b = (emax + 8 * t + 7) >> 3;
+	} else {
+		solid0 = emax <= 8 * t ? 0 : (emax - 8 * t + 7) >> 3;
+		solid1 = emin >> 3;
+		a = emin <= 8 * t ? 0 : (emin - 8 * t) >> 3;
+		b = (emax + 7) >> 3;
+	}
+	if (solid1 > solid0) {
+		int x0 = solid0 > vx0 ? solid0 : vx0;
+		int x1 = solid1 < vx1 ? solid1 : vx1;
+
+		if (x1 > x0)
+			ngui_fill_rect(ui,
+				       rect_make(r->x + x0, r->y + yy,
+						 x1 - x0, 1), color);
+	}
+	if (a < vx0) a = vx0;
+	if (b > vx1) b = vx1;
+	for (x = a; x < b; x++) {
+		int cov = 0;
+
+		if (x >= solid0 && x < solid1)
+			continue;
+		for (s = 0; s < AA_SUBS; s++) {
+			int outer, inner;
+
+			if (left) {
+				outer = (x + 1) * 8 - e[s];
+				inner = (x + 1) * 8 - (e[s] + 8 * t);
+			} else {
+				outer = e[s] - x * 8;
+				inner = (e[s] - 8 * t) - x * 8;
+			}
+			if (outer > 8) outer = 8;
+			if (outer > 0) cov += outer;
+			if (inner > 8) inner = 8;
+			if (inner > 0) cov -= inner;
+		}
+		aa_pixel(ui, r->x + x, r->y + yy, color, cov);
+	}
 }
 
 void ngui_fill_round_rect(struct ngui *ui, struct ngui_rect r,
 			  int tl, int tr, int br, int bl,
 			  unsigned short color)
 {
-	int y, half;
+	int y, half, cx, cy, cw, ch, vx0, vx1;
 
 	if (rect_empty(&r))
 		return;
@@ -721,28 +915,21 @@ void ngui_fill_round_rect(struct ngui *ui, struct ngui_rect r,
 		ngui_fill_rect(ui, r, color);
 		return;
 	}
-	for (y = 0; y < r.h; y++) {
-		int li = 0, ri = 0;
+	ngui_clip_bounds(ui, &cx, &cy, &cw, &ch);
+	if (cw <= 0 || ch <= 0)
+		return;
+	vx0 = cx - r.x;
+	vx1 = cx + cw - r.x;
+	if (vx0 < 0) vx0 = 0;
+	if (vx1 > r.w) vx1 = r.w;
+	if (vx0 >= vx1)
+		return;
+	y = cy > r.y ? cy : r.y;
+	for (; y < r.y + r.h && y < cy + ch; y++) {
+		int yy = y - r.y;
 
-		if (y < tl)
-			li = round_inset(y, r.h, tl);
-		if (y < tr)
-			ri = round_inset(y, r.h, tr);
-		if (y >= r.h - bl) {
-			int i = round_inset(y, r.h, bl);
-
-			if (i > li)
-				li = i;
-		}
-		if (y >= r.h - br) {
-			int i = round_inset(y, r.h, br);
-
-			if (i > ri)
-				ri = i;
-		}
-		if (r.w - li - ri > 0)
-			ngui_fill_rect(ui, rect_make(r.x + li, r.y + y,
-					     r.w - li - ri, 1), color);
+		round_row_fill(ui, &r, yy, row_radius(yy, r.h, tl, bl),
+			       row_radius(yy, r.h, tr, br), color, vx0, vx1);
 	}
 }
 
@@ -750,7 +937,7 @@ void ngui_frame_round(struct ngui *ui, struct ngui_rect r,
 		      int tl, int tr, int br, int bl, int thickness,
 		      unsigned short color)
 {
-	int y, half;
+	int y, half, cx, cy, cw, ch, vx0, vx1;
 
 	if (rect_empty(&r))
 		return;
@@ -765,38 +952,28 @@ void ngui_frame_round(struct ngui *ui, struct ngui_rect r,
 		ngui_frame(ui, r, color);
 		return;
 	}
-	for (y = 0; y < r.h; y++) {
-		int li = 0, ri = 0;
-		int x0, x1;
+	ngui_clip_bounds(ui, &cx, &cy, &cw, &ch);
+	if (cw <= 0 || ch <= 0)
+		return;
+	vx0 = cx - r.x;
+	vx1 = cx + cw - r.x;
+	if (vx0 < 0) vx0 = 0;
+	if (vx1 > r.w) vx1 = r.w;
+	if (vx0 >= vx1)
+		return;
+	y = cy > r.y ? cy : r.y;
+	for (; y < r.y + r.h && y < cy + ch; y++) {
+		int yy = y - r.y;
+		int lr = row_radius(yy, r.h, tl, bl);
+		int rr = row_radius(yy, r.h, tr, br);
 
-		if (y < tl)
-			li = round_inset(y, r.h, tl);
-		if (y < tr)
-			ri = round_inset(y, r.h, tr);
-		if (y >= r.h - bl) {
-			int i = round_inset(y, r.h, bl);
-
-			if (i > li)
-				li = i;
-		}
-		if (y >= r.h - br) {
-			int i = round_inset(y, r.h, br);
-
-			if (i > ri)
-				ri = i;
-		}
-		x0 = r.x + li;
-		x1 = r.x + r.w - 1 - ri;
-		if (x0 > x1)
-			continue;
-		if (y < thickness || y >= r.h - thickness) {
-			ngui_fill_rect(ui, rect_make(x0, r.y + y,
-					     x1 - x0 + 1, 1), color);
+		if (yy < thickness || yy >= r.h - thickness) {
+			round_row_fill(ui, &r, yy, lr, rr, color, vx0, vx1);
 		} else {
-			ngui_fill_rect(ui, rect_make(x0, r.y + y,
-					     thickness, 1), color);
-			ngui_fill_rect(ui, rect_make(x1 - thickness + 1,
-					     r.y + y, thickness, 1), color);
+			round_side_fill(ui, &r, yy, lr, thickness, 1, color,
+					vx0, vx1);
+			round_side_fill(ui, &r, yy, rr, thickness, 0, color,
+					vx0, vx1);
 		}
 	}
 }
@@ -2516,28 +2693,37 @@ int ngui_slider(struct ngui *ui, unsigned int id, struct ngui_slider *s,
 #define PROGRESS_FRAME_MS 40u
 #define PROGRESS_PEAK     112
 
-/* One pixel column of the shimmer inside the rounded fill.  The fill was
- * painted with the same radius on all four corners, so a column's visible
- * rows are contiguous; scanning them keeps the highlight inside the left
- * and right caps instead of cutting it off at the cap boundary. */
+/* One pixel column of the shimmer inside the rounded fill.  Only pixels
+ * fully inside the fill are tinted; the antialiased cap pixels keep the
+ * accent blend the fill painted, so the highlight never hardens an edge. */
 static void progress_shimmer_column(struct ngui *ui, struct ngui_rect fill,
 				    int rad, int x, unsigned short color)
 {
 	int px = x - fill.x;
 	int y, top = -1, bottom = -1;
+	int h8 = fill.h * 8;
 
 	if (px < 0 || px >= fill.w)
 		return;
 	for (y = 0; y < fill.h; y++) {
-		int inset = 0;
+		int s, inside = 1;
 
-		if (y < rad || y >= fill.h - rad)
-			inset = round_inset(y, fill.h, rad);
-		if (px >= inset && px < fill.w - inset) {
-			if (top < 0)
-				top = y;
-			bottom = y;
+		for (s = 0; s < AA_SUBS; s++) {
+			int d = round_dx8(rad, y * 8 + 2 * s + 1, h8);
+			int xl = d < 0 ? 0 : rad * 8 - d;
+			int xr = d < 0 ? fill.w * 8 :
+					 (fill.w - rad) * 8 + d;
+
+			if (px * 8 < xl || (px + 1) * 8 > xr) {
+				inside = 0;
+				break;
+			}
 		}
+		if (!inside)
+			continue;
+		if (top < 0)
+			top = y;
+		bottom = y;
 	}
 	if (top >= 0)
 		ngui_fill_rect(ui, rect_make(x, fill.y + top, 1,

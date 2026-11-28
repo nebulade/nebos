@@ -515,8 +515,8 @@ static void frame_clip(int x, int y, unsigned int w, unsigned int h,
 	}
 }
 
-/* Rounded rectangle fill, matching ngui_fill_round_rect()'s pixel-centre
- * corner sampling (the popover's cards and tiles use a 6 px radius). */
+/* Rounded rectangle fill with the WM's own pixel-centre corner sampling
+ * (the popover's cards and tiles use a 6 px radius). */
 static int sm_isqrt(int v)
 {
 	int r = 0, bit = 1 << 30;

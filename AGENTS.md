@@ -883,7 +883,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `hide_bar` suppresses it entirely).  While a press the window received is
   held (`ui->held`), `ngui_begin()` redraws on pointer motion even outside
   the window, so scrollbar, slider and selection drags follow the pointer
-  past the window edge.
+  past the window edge.  Rounded rectangles (`ngui_fill_round_rect` and
+  `ngui_frame_round`) are antialiased: every corner row is sampled with four
+  sub-scanlines, partial edge pixels blend over the canvas, and the progress
+  shimmer only tints pixels fully inside the fill, so scrollbar pills, slider
+  knobs, progress-bar caps, sidebar/list-row hovers, dialog frames and the
+  browser's `border-radius` boxes fade at the corners instead of stepping.
   `files` (`ucmd_files.c`) is its first user: a two-view manager with a
   details list and an icon grid (the full-colour Adwaita folder/document
   images from the app icon bundle), a Places sidebar with the root and every

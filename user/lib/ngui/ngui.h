@@ -459,6 +459,8 @@ void ngui_push_clip(struct ngui *ui, struct ngui_rect r);
 void ngui_pop_clip(struct ngui *ui);
 void ngui_fill_rect(struct ngui *ui, struct ngui_rect r, unsigned short color);
 void ngui_frame(struct ngui *ui, struct ngui_rect r, unsigned short color);
+/* Antialiased rounded shapes: the corner radii are clamped to half the
+ * smaller side, and partial edge pixels blend over the canvas. */
 void ngui_fill_round_rect(struct ngui *ui, struct ngui_rect r,
 			  int tl, int tr, int br, int bl,
 			  unsigned short color);
