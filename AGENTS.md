@@ -1118,8 +1118,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `extformat.c/h` creates the matching 1K-block layout (`format <dev> [size]
   ext4`; MBR + one Linux partition at LBA 2048, 8 MiB minimum, full groups
   plus a usable tail group,
-  2048 inodes/group, 256-byte inodes, sparse-super backups, lost+found; it
-  zeroes the inode tables because the layout does not use `uninit_bg`).
+  512 inodes/group (one per 16 KiB, mke2fs's default density), 256-byte
+  inodes, sparse-super backups, lost+found; it zeroes the inode tables in
+  16 KiB chunks because the layout does not use `uninit_bg`.  That is about
+  1.6% of the volume, with 16 KiB per USB command and four times less
+  inode-table data than the old 4 KiB writes and 2048-inode layout, which
+  used to make a large stick's format take hours.
   `gpt.c/h` reads a GPT header and up to 16 entries so Linux GPT data disks
   (and the UEFI ESP) are visible; NebOS install/boot remains MBR.  Mount
   names are `<dev>pN`; policies/`ro` apply as for FAT.  Host test:
@@ -1153,8 +1157,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   its raw-sector loop, the final cache flush and the remount, so the WM and
   terminals keep running (a stalled USB read after the format must not freeze
   every syscall); `sys_fs_begin()`
-  applies the `format_busy` wait only to disk-backed mounts, so `/ramfs` and
-  `/share` stay usable during a format.  Expect a brief stall (not ticks —
+  applies the `format_busy` wait only to mounts on the formatted device
+  (`format_target`), so `/ramfs`, `/share` and a `/data` volume on another
+  disk stay usable during a format.  `storage` skips its rescan while a
+  format runs instead of sleeping for the whole job, and a USB format owner
+  is a sleepable USB waiter (`usb_can_sleep`), so HID and other CPUs keep
+  running.  Expect a brief stall (not ticks —
   the PIT keeps running) while a command reads or writes a disk.  A raw
   sector read (`SYS_BLK_READ`, the Disks app's partition view) publishes
   itself as a scan-owned section but does not disable preemption: disk file

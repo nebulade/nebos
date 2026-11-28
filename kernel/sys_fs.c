@@ -25,17 +25,40 @@
 #include "usbmsc.h"
 #include "vfs.h"
 
-/* Wait for a destructive format that owns the disks while its FAT is
- * half-written.  Sleeping drops the BKL so the formatter can finish. */
+/* Wait for a destructive format while its filesystem is half-written.
+ * Sleeping drops the BKL so the formatter can finish. */
 static void fs_format_wait(void)
 {
 	while (format_busy && current_proc()->pid != format_owner_pid) {
 		if (!process_is_alive(format_owner_pid)) {
+			format_target[0] = '\0';
 			format_busy = 0;
 			break;
 		}
 		process_sleep_ms(10);
 	}
+}
+
+/* Only the device being formatted is unavailable.  A mount on another disk
+ * (the usual /data volume while a USB stick is formatted) keeps working
+ * instead of freezing the app that opens it. */
+static void fs_format_wait_dev(const char *dev)
+{
+	while (format_busy && current_proc()->pid != format_owner_pid) {
+		if (!format_target_matches(dev))
+			return;
+		if (!process_is_alive(format_owner_pid)) {
+			format_target[0] = '\0';
+			format_busy = 0;
+			break;
+		}
+		process_sleep_ms(10);
+	}
+}
+
+static void fs_format_wait_mount(const struct vfs_mount *m)
+{
+	fs_format_wait_dev(m ? m->dev : 0);
 }
 
 /* A boot-time `storage` scan (or a concurrent storage command) is rebuilding
@@ -81,8 +104,13 @@ void sys_fs_enter_path(const char *path)
 	struct vfs_mount *m;
 	char rel[VFS_PATH_MAX];
 
-	if (!(path && fs_resolve(path, &m, rel, sizeof(rel)) == 0 &&
-	      vfs_mount_is_ram(m))) {
+	if (path && fs_resolve(path, &m, rel, sizeof(rel)) == 0) {
+		if (!vfs_mount_is_ram(m)) {
+			fs_format_wait_mount(m);
+			fs_scan_wait();
+		}
+	} else {
+		/* An unresolved path may be the device being remounted. */
 		fs_format_wait();
 		fs_scan_wait();
 	}
@@ -161,7 +189,7 @@ static int sys_fs_begin(const char *path, struct vfs_mount **m,
 	if (r != 0)
 		return r;
 	if (vfs_mount_is_disk(*m)) {
-		fs_format_wait();
+		fs_format_wait_mount(*m);
 		/* The mount table (or the mount slot) may have been rebuilt
 		 * while sleeping; resolve again before using it. */
 		r = fs_resolve(path, m, rel, rel_size);
@@ -361,13 +389,13 @@ int sys_blk_read(unsigned int index, unsigned int lba, void *buf)
 	if (!paging_user_range_ok(current_proc()->cr3, (unsigned int)buf,
 				  sizeof(sec), 1))
 		return SYS_EINVAL;
-	fs_format_wait();
 	fs_scan_wait();
 	if (index >= blk_dev_count) {
 		__asm__ volatile ("cli");
 		return SYS_ENODEV;
 	}
 	d = &blk_devs[index];
+	fs_format_wait_dev(d->name);
 	if (d->kind == BLK_USB && usbmsc_slot_failed(d->unit)) {
 		/* The boot probe (or an earlier raw read) already failed on
 		 * this device; do not time out on it again just to show the

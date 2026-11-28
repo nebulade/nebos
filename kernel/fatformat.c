@@ -16,6 +16,23 @@
 
 volatile int format_busy;
 volatile unsigned int format_owner_pid;
+volatile char format_target[16];
+
+/* A mount's source device is "<dev>" for a whole-device volume or
+ * "<dev>pN" for a partition.  An empty target means every disk is busy
+ * (the installer), so only an exact/partition match may proceed. */
+int format_target_matches(const char *dev)
+{
+	unsigned int i = 0;
+
+	if (!format_target[0])
+		return 1;
+	if (!dev)
+		return 0;
+	while (format_target[i] && dev[i] == format_target[i])
+		i++;
+	return format_target[i] == '\0' && (dev[i] == '\0' || dev[i] == 'p');
+}
 
 static unsigned int fmt_total, fmt_done, fmt_last_pct;
 static const char *fmt_stage = "?";
@@ -66,7 +83,7 @@ static void format_progress(unsigned int sectors)
 }
 
 /* A chunk write releases the BKL so the WM/netlog/terminal can run between
- * disk transfers; format_busy keeps other filesystem syscalls out. */
+ * disk transfers; format_busy keeps users of this device out. */
 static int format_write(blk_dev_t *d, unsigned int lba, const void *buf,
 			unsigned int count)
 {

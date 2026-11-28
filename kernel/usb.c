@@ -2,6 +2,7 @@
    and the hotplug watcher.  Controller-specific work goes through the
    usb_hcd_ops vtable (uhci.c / ohci.c / ehci.c / xhci.c). */
 
+#include "fatformat.h"
 #include "io.h"
 #include "process.h"
 #include "sched.h"
@@ -198,18 +199,20 @@ int usb_hid_foreign(void)
 }
 
 /* 1 when the caller may sleep inside a USB wait: it owns the bus for a scan
- * (lsusb, the kworker's HID rescan/hotplug) or for a command issued by the
- * storage rescan, and it is not the idle/boot context (pid 0), not inside a
- * non-preemptible section and not in an interrupts-off syscall (SYS_WIFI
- * runs with IF clear).  Other callers (normal file I/O, the installer, NIC
- * paths) keep busy-waiting exactly as before. */
+ * (lsusb, the kworker's HID rescan/hotplug), a destructive format of one
+ * named device, or a command issued by the storage rescan, and it is not
+ * the idle/boot context (pid 0), not inside a non-preemptible section and
+ * not in an interrupts-off syscall (SYS_WIFI runs with IF clear).  Other
+ * callers (normal file I/O, the installer's clone, NIC paths) keep
+ * busy-waiting exactly as before. */
 static int usb_can_sleep(void)
 {
 	unsigned int flags, pid = cur_pid();
 
 	if (!bus_depth || !bus_owner_pid || pid != bus_owner_pid)
 		return 0;
-	if (!scan_busy && !(vfs_scan_busy && vfs_scan_owner_pid == pid))
+	if (!scan_busy && !(vfs_scan_busy && vfs_scan_owner_pid == pid) &&
+	    !(format_busy && format_owner_pid == pid && format_target[0]))
 		return 0;
 	if (this_cpu()->preempt_count)
 		return 0;

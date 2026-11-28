@@ -1,7 +1,8 @@
 /* ext4-lite formatter (see extformat.h).
  *
- * Layout: 1K blocks, 8192 blocks per group, 2048 inodes per group (256-byte
- * inodes), 32-byte group descriptors, sparse superblock backups.  Group 0
+ * Layout: 1K blocks, 8192 blocks per group, 512 inodes per group (256-byte
+ * inodes, one per 16 KiB of space), 32-byte group descriptors, sparse
+ * superblock backups.  Group 0
  * holds the superblock, GDT, bitmaps and inode table; every group has its
  * own bitmaps and inode table.  The root and lost+found directories are
  * block-mapped; the filesystem advertises the extents feature so the driver
@@ -17,10 +18,16 @@
 
 #define EF_BLOCK            1024
 #define EF_BPG              8192
-#define EF_IPG              2048
+#define EF_IPG              512
 #define EF_INODE_SIZE       256
 #define EF_DESC_SIZE        32
 #define EF_INODE_TABLE      (EF_IPG * EF_INODE_SIZE / EF_BLOCK)
+/* Zero the inode table in 16 KiB chunks: a USB mass-storage write has a
+ * fixed CBW/CSW cost per transfer, and one 1 KiB write per block made a
+ * large stick's format take hours.  usbmsc.c splits this at its own
+ * 32-sector limit, so this is the largest useful unit. */
+#define EF_ZERO_BLOCKS      16
+#define EF_ZERO_BYTES       (EF_ZERO_BLOCKS * EF_BLOCK)
 #define EF_MIN_SECTORS      (EF_BPG * 2u)       /* one full group = 8 MiB */
 
 #define EF_INCOMPAT_FILETYPE 0x0002
@@ -214,9 +221,15 @@ static int ef_zero_inode_table(struct ef_fs *ef, unsigned int it,
 {
 	unsigned int i;
 
-	for (i = 0; i < EF_INODE_TABLE; i += 4)
-		if (ef_write(ef, it + i, zero, 8) != 0)
+	for (i = 0; i < EF_INODE_TABLE; i += EF_ZERO_BLOCKS) {
+		unsigned int n = EF_INODE_TABLE - i;
+
+		if (n > EF_ZERO_BLOCKS)
+			n = EF_ZERO_BLOCKS;
+		if (ef_write(ef, it + i, zero,
+			     n * (EF_BLOCK / 512)) != 0)
 			return -1;
+	}
 	return 0;
 }
 
@@ -347,8 +360,8 @@ int ext_format_partition(blk_dev_t *d, unsigned int part_lba,
 	ef.free_inodes = ef.groups * EF_IPG - 11;
 	if (ef.gdt_blocks > 0x10000)         /* 64 MB of GDT: implausible */
 		return -1;
-	pages = (ef.gdt_blocks * EF_BLOCK + 2 * PAGE_SIZE + PAGE_SIZE - 1) /
-		PAGE_SIZE;
+	pages = (ef.gdt_blocks * EF_BLOCK + PAGE_SIZE + EF_ZERO_BYTES +
+		 PAGE_SIZE - 1) / PAGE_SIZE;
 	bkl_lock();
 	gdt = (unsigned char *)mm_alloc_pages(pages);
 	bkl_unlock();
@@ -357,7 +370,7 @@ int ext_format_partition(blk_dev_t *d, unsigned int part_lba,
 	buf = gdt + ef.gdt_blocks * EF_BLOCK;
 	zero = buf + PAGE_SIZE;
 	ef_memzero(buf, PAGE_SIZE);
-	ef_memzero(zero, PAGE_SIZE);
+	ef_memzero(zero, EF_ZERO_BYTES);
 	ef.gdt = gdt;
 
 	/* Block 0 is the boot block and is outside the block bitmap. */
@@ -429,8 +442,8 @@ int ext_format_partition(blk_dev_t *d, unsigned int part_lba,
 out:
 	bkl_lock();
 	{
-		unsigned int n = (ef.gdt_blocks * EF_BLOCK + 2 * PAGE_SIZE +
-				  PAGE_SIZE - 1) / PAGE_SIZE;
+		unsigned int n = (ef.gdt_blocks * EF_BLOCK + PAGE_SIZE +
+				  EF_ZERO_BYTES + PAGE_SIZE - 1) / PAGE_SIZE;
 		unsigned int k;
 
 		for (k = 0; k < n; k++)

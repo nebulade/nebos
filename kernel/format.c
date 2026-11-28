@@ -123,6 +123,7 @@ void program_format_main(const char *arg)
 		io_putstr("format: another format is in progress\n");
 		return;
 	}
+	format_target[0] = '\0';
 	format_busy = 0;
 	if (!arg) {
 		io_putstr("format: usage format <device> [size] [ext4]\n");
@@ -278,11 +279,21 @@ confirmed:
 	io_putstr("...\n");
 	vga_fb_flush();
 
-	/* Other filesystem syscalls wait while the filesystem is half-written. */
+	/* Other filesystem syscalls wait while this device is half-written.
+	 * Mounts on another disk stay usable (format_target_matches). */
 	format_owner_pid = current_proc()->pid;
+	{
+		unsigned int ti = 0;
+
+		while (d->name[ti] && ti + 1 < sizeof(format_target)) {
+			format_target[ti] = d->name[ti];
+			ti++;
+		}
+		format_target[ti] = '\0';
+	}
 	format_busy = 1;
 	/* The raw-sector loop does not touch shared kernel state (format_busy
-	 * keeps filesystem users off the disks; the block driver owns the
+	 * keeps users of this device off it; the block driver owns the
 	 * controller).  Release the BKL for its duration: a kernel command
 	 * otherwise holds it for its whole lifetime, and a long format starves
 	 * every ring-3 process (the WM stops compositing, the terminal stops
@@ -292,6 +303,7 @@ confirmed:
 	bkl_unlock();
 	r = ext ? ext_format_limited(d, limit) : fat_format_limited(d, limit);
 	if (r != 0) {
+		format_target[0] = '\0';
 		format_busy = 0;
 		/* kcmd_entry()'s kfree() and the exit path expect the kernel
 		 * thread to own the BKL again. */
@@ -311,8 +323,15 @@ confirmed:
 
 	/* Remount only the formatted device; a full vfs_mount_all() would probe
 	 * every disk again and was a second large stall.  format_busy keeps
-	 * other filesystem users out (they sleep in fs_format_wait()). */
+	 * users of this device out (they sleep in fs_format_wait_mount()).
+	 * The mount table itself is rebuilt behind vfs_scan_busy: operations
+	 * on another disk may now run during the format, so they must not
+	 * resolve through a half-updated table. */
+	vfs_scan_owner_pid = current_proc()->pid;
+	vfs_scan_busy = 1;
 	vfs_remount_device(d);
+	vfs_scan_busy = 0;
+	format_target[0] = '\0';
 	format_busy = 0;
 
 	/* Back to the kernel-thread convention before returning to

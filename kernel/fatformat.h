@@ -22,8 +22,13 @@ int fat_format_partition(blk_dev_t *d, unsigned int part_lba,
 void format_putdec(unsigned int v);
 
 /* Set while a destructive format owns the disks.  Filesystem syscalls wait
- * for it instead of touching a half-written FAT; the owner is exempt. */
+ * for it instead of touching a half-written FAT; the owner is exempt.
+ * format_target names the block device being formatted ("usb0"), so a
+ * mount on another disk can keep working; an empty target blocks every
+ * disk (the installer clones whole devices this way). */
 extern volatile int format_busy;
 extern volatile unsigned int format_owner_pid;
+extern volatile char format_target[16];
+int format_target_matches(const char *dev);
 
 #endif

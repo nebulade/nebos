@@ -6,6 +6,7 @@
 #include "ahci.h"
 #include "blkdev.h"
 #include "cros_ec.h"
+#include "fatformat.h"
 #include "it87.h"
 #include "mm.h"
 #include "mouse.h"
@@ -108,7 +109,12 @@ int sys_mouseinfo(struct sys_mouseinfo *out)
 
 int sys_storage_info(struct sys_storage_info *out)
 {
-	sys_fs_scan();                  /* rescan; sleeps in the probes */
+	/* A rescan must not wait for a running format: `storage` is often the
+	 * first command typed while the Disks job finishes, and freezing it
+	 * for the whole format looked like a hang.  The existing mount table
+	 * stays usable; Disks rescans once the job has finished. */
+	if (!format_busy)
+		sys_fs_scan();          /* rescan; sleeps in the probes */
 
 	out->ahci_present = ahci_controller_present() ? 1 : 0;
 	out->blkdev_count = blk_dev_count;

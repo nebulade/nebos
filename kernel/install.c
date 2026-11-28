@@ -577,6 +577,7 @@ static int write_os_image(blk_dev_t *d, const void *kernel,
 		io_putstr("install: another format/install is in progress\n");
 		return -1;
 	}
+	format_target[0] = '\0';
 	format_owner_pid = current_proc()->pid;
 	format_busy = 1;
 
@@ -960,6 +961,7 @@ void program_install_main(const char *arg)
 		io_putstr("install: another format/install is in progress\n");
 		return;
 	}
+	format_target[0] = '\0';
 	format_owner_pid = current_proc()->pid;
 	format_busy = 1;
 
