@@ -51,6 +51,9 @@ int fat_write_file_in(fat_fs_t *fs, unsigned int dir_cluster, const char *name_8
 int fat_delete_file_in(fat_fs_t *fs, unsigned int dir_cluster, const char *name_8_3);
 int fat_mkdir(fat_fs_t *fs, unsigned int parent_cluster, const char *name_8_3);
 int fat_rmdir(fat_fs_t *fs, unsigned int parent_cluster, const char *name_8_3);
+/* Rename or move an entry.  Both paths are relative and the destination
+ * parent directory must exist; an existing destination is refused. */
+int fat_rename(fat_fs_t *fs, const char *from, const char *to);
 
 /* Resolve a path "a/b/c" into (parent dir cluster, final 8.3 name). */
 int fat_resolve_path(fat_fs_t *fs, const char *path, unsigned int *dir_cluster,

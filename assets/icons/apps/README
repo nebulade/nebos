@@ -33,6 +33,12 @@ Tasks        GNOME/gnome-system-monitor    data/icons/public/hicolor/scalable/ap
 Services     GNOME/gnome-tweaks            data/org.gnome.tweaks.svg                               8df1036baeaa                               CC-BY-SA-4.0
 Settings     GNOME/gnome-control-center   data/icons/hicolor/scalable/apps/org.gnome.Settings.svg c6cc59b9736c                               GPL-2.0-or-later
 Date & Time  GNOME/gnome-calendar          data/icons/hicolor/scalable/apps/org.gnome.Calendar.svg 59a4f4c6b5f7                               GPL-3.0-only
+Folder       GNOME/adwaita-icon-theme      Adwaita/scalable/places/folder.svg                      51.0                                       LGPL-3.0-only or CC-BY-SA-3.0
+Generic file GNOME/adwaita-icon-theme      Adwaita/scalable/mimetypes/text-x-generic.svg           51.0                                       LGPL-3.0-only or CC-BY-SA-3.0
+
+The Folder and Generic file icons are the theme's generic file-manager
+artwork, used by the `files` icon view.  Their licence texts are next to the
+symbolic set in assets/icons/adwaita/ (COPYING_LGPL, COPYING_CCBYSA3).
 
 The icon NAMES in APP_ICON_LIST (include/app_icon_abi.h) are these file
 basenames without .svg.  APP_ICON_LIST is append-only: the order is both

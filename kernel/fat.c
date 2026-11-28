@@ -391,7 +391,7 @@ static int lookup_cb(unsigned int lba, unsigned int offset, void *vctx)
 	if ((e[11] & 0x18) == 0x08)
 		return 0;  /* volume label or LFN entry */
 	for (i = 0; i < 11; i++)
-		if ((e[i] >= 'a' ? e[i] - 32 : e[i]) != c->name[i])
+		if ((e[i] >= 'a' && e[i] <= 'z' ? e[i] - 32 : e[i]) != c->name[i])
 			break;
 	if (i == 11) {
 		c->cluster = dir_entry_cluster(c->fs, e);
@@ -866,6 +866,167 @@ int fat_rmdir(fat_fs_t *fs, unsigned int parent_cluster, const char *name_8_3)
 		fat_free_chain(fs, cluster);
 	return fat_mark_deleted(fs, lba, offset);
 }
+
+/* Parent cluster of a subdirectory from its ".." entry (0 for the FAT12/16
+ * root).  Returns 0, -1 when it is not a subdirectory, -2 on I/O error. */
+static int dir_parent_cluster(fat_fs_t *fs, unsigned int cluster,
+			      unsigned int *parent)
+{
+	unsigned int base, off;
+
+	if (cluster < 2)
+		return -1;
+	base = fs->data_start + (cluster - 2) * fs->sectors_per_cluster;
+	if (fat_read_sector(fs, base) != 0)
+		return -2;
+	for (off = 0; off + 32 <= SECTOR_SIZE; off += 32) {
+		unsigned char *e = sector_buf + off;
+
+		if (e[0] == 0x00)
+			break;
+		if (e[0] == 0xE5)
+			continue;
+		if (e[0] == '.' && e[1] == '.' && e[2] == ' ') {
+			*parent = dir_entry_cluster(fs, e);
+			return 0;
+		}
+	}
+	return -1;
+}
+
+/* 1 when `dir` is `ancestor` or inside it; guards a directory move into its
+ * own subtree. */
+static int dir_inside(fat_fs_t *fs, unsigned int ancestor, unsigned int dir)
+{
+	unsigned int guard;
+
+	for (guard = 0; guard < 64 && dir >= 2; guard++) {
+		if (dir == ancestor)
+			return 1;
+		if (dir_parent_cluster(fs, dir, &dir) != 0)
+			return 0;
+	}
+	return 0;
+}
+
+/* Point a moved directory's ".." at its new parent. */
+static int dir_set_dotdot(fat_fs_t *fs, unsigned int dir, unsigned int parent)
+{
+	unsigned int base, off;
+
+	if (dir < 2) {
+		io_putstr("rename: bad directory\n");
+		return -1;
+	}
+	base = fs->data_start + (dir - 2) * fs->sectors_per_cluster;
+	if (fat_read_sector(fs, base) != 0)
+		return -2;
+	for (off = 0; off + 32 <= SECTOR_SIZE; off += 32) {
+		unsigned char *e = sector_buf + off;
+
+		if (e[0] == 0x00)
+			break;
+		if (e[0] == 0xE5)
+			continue;
+		if (e[0] != '.' || e[1] != '.' || e[2] != ' ')
+			continue;
+		e[26] = (unsigned char)(parent & 0xFF);
+		e[27] = (unsigned char)((parent >> 8) & 0xFF);
+		if (fs->type == FAT32) {
+			e[20] = (unsigned char)((parent >> 16) & 0xFF);
+			e[21] = (unsigned char)((parent >> 24) & 0xFF);
+		}
+		return (fat_write_sector(fs, base) != 0) ? -2 : 0;
+	}
+	io_putstr("rename: no .. entry\n");
+	return -1;
+}
+
+int fat_rename(fat_fs_t *fs, const char *from, const char *to)
+{
+	unsigned char oname[12], nname[12];
+	unsigned int odir, ndir, cluster, size, lba, offset, nlba, noff;
+	unsigned char attr;
+	unsigned int i;
+	int r;
+
+	if (!fs || !fs->mounted || !from || !to)
+		return -1;
+	r = fat_resolve_path(fs, from, &odir, (char *)oname);
+	if (r != 0)
+		return r;
+	r = fat_resolve_path(fs, to, &ndir, (char *)nname);
+	if (r != 0)
+		return r;
+	for (i = 0; i < 11; i++) {
+		if (oname[i] >= 'a' && oname[i] <= 'z')
+			oname[i] = (unsigned char)(oname[i] - 32);
+		if (nname[i] >= 'a' && nname[i] <= 'z')
+			nname[i] = (unsigned char)(nname[i] - 32);
+	}
+	if (odir == ndir) {
+		int same = 1;
+
+		for (i = 0; i < 11; i++)
+			if (oname[i] != nname[i])
+				same = 0;
+		if (same)
+			return 0;
+	}
+
+	r = fat_lookup(fs, odir, oname, &cluster, &size, &attr, &lba, &offset);
+	if (r == -2)
+		return -2;
+	if (r != 0) {
+		io_putstr("rename: source not found\n");
+		return -1;
+	}
+	r = fat_lookup(fs, ndir, nname, 0, 0, 0, 0, 0);
+	if (r == -2)
+		return -2;
+	if (r == 0) {
+		io_putstr("rename: destination exists\n");
+		return -1;
+	}
+
+	/* Moving a directory into itself would make the tree cyclic. */
+	if ((attr & 0x10) && dir_inside(fs, cluster, ndir)) {
+		io_putstr("rename: into its own subtree\n");
+		return -1;
+	}
+
+	if (odir == ndir)
+		return fat_dir_entry_write(fs, lba, offset, nname, attr,
+					   cluster, size);
+
+	r = dir_find_free(fs, ndir, &nlba, &noff);
+	if (r == -2)
+		return -2;
+	if (r != 0) {
+		io_putstr("rename: destination directory full\n");
+		return -1;
+	}
+	r = fat_dir_entry_write(fs, nlba, noff, nname, attr, cluster, size);
+	if (r != 0)
+		return r;
+	if ((attr & 0x10) && dir_set_dotdot(fs, cluster, ndir) != 0) {
+		/* Roll the new entry back; the source is still intact. */
+		if (fat_read_sector(fs, nlba) == 0) {
+			sector_buf[noff] = 0xE5;
+			fat_write_sector(fs, nlba);
+		}
+		return -2;
+	}
+	if (fat_mark_deleted(fs, lba, offset) != 0) {
+		if (fat_read_sector(fs, nlba) == 0) {
+			sector_buf[noff] = 0xE5;
+			fat_write_sector(fs, nlba);
+		}
+		return -2;
+	}
+	return 0;
+}
+
 
 /* ---- path resolution ---- */
 

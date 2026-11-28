@@ -374,6 +374,77 @@ static int share_op_rmdir(struct vfs_mount *m, const char *path)
 	return 0;
 }
 
+/* 1 when p is `prefix` itself or a path below it. */
+static int path_is_prefix(const char *p, const char *prefix)
+{
+	unsigned int i, n = s_len(prefix);
+
+	if (!n)
+		return 0;
+	for (i = 0; i < n; i++)
+		if (!p[i] || p[i] != prefix[i])
+			return 0;
+	return p[n] == '\0' || p[n] == '/';
+}
+
+/* Rename is a prefix rewrite of the full-path namespace: every entry at or
+ * below `from` moves with it, so directory trees stay consistent. */
+static int share_op_rename(struct vfs_mount *m, const char *from, const char *to)
+{
+	char parent[SHARE_PATH_MAX];
+	unsigned int i, olen, nlen;
+	int idx, pidx;
+
+	(void)m;
+	if (!path_ok(from) || !path_ok(to))
+		return VFS_EINVAL;
+	idx = lookup(from);
+	if (idx < 0)
+		return VFS_ENOENT;
+	if (lookup(to) >= 0)
+		return VFS_EINVAL;
+
+	parent_of(to, parent);
+	if (parent[0]) {
+		pidx = lookup(parent);
+		if (pidx < 0 || !ents[pidx].is_dir)
+			return VFS_EINVAL;
+	}
+
+	olen = s_len(from);
+	nlen = s_len(to);
+	if (nlen > olen && to[olen] == '/' &&
+	    path_is_prefix(to, from))
+		return VFS_EINVAL;          /* into its own subtree */
+
+	for (i = 0; i < ent_count; i++) {
+		if (!path_is_prefix(ents[i].path, from))
+			continue;
+		if (nlen + s_len(ents[i].path + olen) + 1 >
+		    SHARE_PATH_MAX)
+			return VFS_ENOSPC;
+	}
+	for (i = 0; i < ent_count; i++) {
+		char tmp[SHARE_PATH_MAX];
+		unsigned int n = 0;
+
+		if (!path_is_prefix(ents[i].path, from))
+			continue;
+		s_copy(tmp, to, sizeof(tmp));
+		n = s_len(tmp);
+		if (ents[i].path[olen]) {   /* keep "/..." (or nothing) */
+			unsigned int k;
+
+			for (k = olen; ents[i].path[k] && n + 1 < sizeof(tmp);
+			     k++)
+				tmp[n++] = ents[i].path[k];
+		}
+		tmp[n] = '\0';
+		s_copy(ents[i].path, tmp, sizeof(ents[i].path));
+	}
+	return 0;
+}
+
 static int share_op_list_dir(struct vfs_mount *m, const char *path,
 			     unsigned int index, struct vfs_dirent *out)
 {
@@ -445,6 +516,7 @@ const struct fs_ops share_ops = {
 	.unlink = share_op_unlink,
 	.mkdir = share_op_mkdir,
 	.rmdir = share_op_rmdir,
+	.rename = share_op_rename,
 	.list_dir = share_op_list_dir,
 };
 

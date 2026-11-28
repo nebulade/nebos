@@ -36,7 +36,13 @@
 	X(NET_WIFI_4,    "wifi-4",  "network-wireless-signal-excellent-symbolic") \
 	X(NET_WIFI_OFF,  "wifi-off", "network-wireless-offline-symbolic") \
 	X(NET_USB,       "usb",     "phone-symbolic")               \
-	X(DOWNLOAD,      "download", "folder-download-symbolic")
+	X(DOWNLOAD,      "download", "folder-download-symbolic")     \
+	X(TRASH,         "trash",   "user-trash-symbolic")           \
+	X(RENAME,        "rename",  "document-edit-symbolic")        \
+	X(NEW_FOLDER,    "new-folder", "folder-new-symbolic")        \
+	X(NEW_FILE,      "new-file", "document-new-symbolic")        \
+	X(VIEW_GRID,     "grid",    "view-grid-symbolic")            \
+	X(VIEW_LIST,     "list",    "view-list-symbolic")
 
 /* The NBICO1 bundle, read by ngui and the WM's uwm_lib. */
 #define ICON_BUNDLE_PATH "/ramfs/icons/adwaita16.icn"

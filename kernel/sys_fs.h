@@ -16,6 +16,7 @@ int sys_write_file(const char *path, const void *buf, unsigned int len);
 int sys_unlink(const char *path);
 int sys_mkdir(const char *path);
 int sys_rmdir(const char *path);
+int sys_rename(const char *from, const char *to);
 int sys_list_dir(const char *path, unsigned int index, struct sys_dirent *out);
 int sys_list_mounts(unsigned int index, struct sys_mount *out);
 int sys_stat_path(const char *path, struct sys_stat *out);

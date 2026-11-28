@@ -17,7 +17,7 @@ Targets i586 (first-gen Pentium); runs under QEMU or on real hardware.
 | `user/apps/<name>/` | One ring-3 program per directory: entry file `ucmd_<name>.c` plus private modules (`browser/` holds `browser.c`, `browser_html.c`, `js_*.c`, `svg_raster.c`; `chat/` holds `chat_login.c`; `gallery/` holds the real `gallery.c` behind the `ucmd_gallery.c` launcher; `init/` is the PID-1 service manager; `service/` holds the CLI/GUI client and its shared `service_defs.c`/`service_proto.c`; `hello/` has its own `hello.ld`) |
 | `user/lib/<lib>/` | Ring-3 libraries: `libc`, `ngui`, `ufont`, `img`, `tls` (crypto incl. `wpa_crypto.c`), `uhttp`, `ujson`, `uwm` (`uwm_lib.c`), `wifi` (`wifi_store.c`, `wpa.c`); host tests live next to their library |
 | `tools/` | Host tools (`mkpack.c`, `mkrootfs.c`, `mkrtwtbl.c`, `mkcursors.c`, `mkicons.c`, `mkappicons.c`, `jsstrip.c`, `mkwoff.py`, `kexec_send.c`, `netkexec_send.c`, `netmonitor.c`, `flash.sh`, `xcursor_trim.py`), the QMP test scripts and `cursor_test.c` |
-| `assets/` | Imported assets: `assets/cursors/adwaita/` (the Adwaita 24 px Xcursor files), `assets/icons/adwaita/` (the Adwaita symbolic SVGs used as UI icons) and `assets/icons/apps/` (the full-colour GNOME app SVG icons and their 96 px PNG renders), with README, source commits and licences |
+| `assets/` | Imported assets: `assets/cursors/adwaita/` (the Adwaita 24 px Xcursor files), `assets/icons/adwaita/` (the Adwaita symbolic SVGs used as UI icons) and `assets/icons/apps/` (the full-colour GNOME app and file-manager SVG icons and their 96 px PNG renders), with README, source commits and licences |
 | `host/` | Linux SDL3 browser harness |
 
 The top-level `Makefile` builds everything.  Objects go to `build/`
@@ -155,8 +155,8 @@ make clean
   `install/kernel.bin` and `bin/browser.app`), because the ~1 MB WiFi
   firmware and the ~500 KB gzip browser do not fit a 1.44 MB floppy; a
   floppy boot runs the browser from `BROWSER` on `root.img`.  `bin/init` and
-  `bin/service` are in **both** packs; the current lite gzip pack is ~744 KB
-  and the floppy image still has ~312 KB of internal padding.  The kernel
+  `bin/service` are in **both** packs; the current lite gzip pack is ~811 KB
+  and the floppy image still has ~217 KB of internal padding.  The kernel
   itself no longer carries the pack; the boot path loads it into RAM and
   `ramfs_init` takes a private copy (`bin/<name>` mounted at `/ramfs`).
 - The WiFi firmware `firmware/iwlwifi-7265D-29.ucode` (Chromebook) and
@@ -883,8 +883,20 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   held (`ui->held`), `ngui_begin()` redraws on pointer motion even outside
   the window, so scrollbar, slider and selection drags follow the pointer
   past the window edge.
-  `files` (`ucmd_files.c`) is its first user (its toolbar's `Disks`
-  button opens the storage manager); `gallery` (`gallery.c`) is the
+  `files` (`ucmd_files.c`) is its first user: a two-view manager with a
+  details list and an icon grid (the full-colour Adwaita folder/document
+  images from the app icon bundle), a Places sidebar with the root and every
+  mount, an editable path bar and an icon-only toolbar (up, home, refresh,
+  new folder, new file, view toggle, rename, delete and the storage manager)
+  with hover labels.  It selects by click or rubber band, opens on
+  double-click/Enter, drags entries onto a folder or a sidebar volume
+  (a rename within a mount, a recursive copy + delete across mounts), keeps
+  an in-app copy/cut/paste clipboard, renames, deletes recursively after a
+  modal confirmation, creates folders and empty files, validates 8.3 names
+  on FAT, and mirrors these actions in a right-click menu.  The list/icon
+  choice is saved as `/data/FILES.CFG` (`/share/files.cfg` without `/data`)
+  and restored at start; grid is the default.  `gallery`
+  (`gallery.c`) is the
   live showcase of every control and primitive the toolkit exports.  Buttons
   fire on the release edge and keep `active` until `ui->released`: inferring
   release from the sampled `ui->buttons` races the WM event queue and drops
@@ -1098,13 +1110,19 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   BAR, and falls back to single-sector commands when a bridge leaves DRQ
   pending after a multi-sector transfer),
   `disk.c` (FDC + ISA DMA ch2, retries).  `vfs.c` exposes an `fs_ops` vtable
-  (FAT and the ramfs implement it) so the file service and the shell never
-  touch `fat_*` directly; `vfs_resolve()` normalizes the path relative to the
-  mount (drops `.` components, collapses and trims slashes) so directory
-  paths from Tab completion ("/ramfs/bin/") work.  `sys_fs.c` is the file
+  (FAT, `/share` and the ramfs implement it) so the file service and the
+  shell never touch `fat_*` directly; `vfs_resolve()` normalizes the path
+  relative to the mount (drops `.` components, collapses and trims slashes),
+  so directory paths from Tab completion ("/ramfs/bin/") work.  `sys_fs.c`
+  is the file
   service for ring-3 commands:
   whole-file read/write, index-based directory listing, mount listing,
-  unlink/mkdir/rmdir (writes to the ramfs return a read-only error).  A file
+  unlink/mkdir/rmdir/rename (writes to the ramfs return a read-only error;
+  a rename across mounts returns `SYS_EXDEV` and the Files app turns that
+  into a copy + delete).  `SYS_RENAME` (131) renames a file or directory
+  within one mount, including a cross-directory move (a moved FAT
+  directory's `..` entry is updated; `/share` rewrites the whole path
+  prefix), and refuses a directory move into its own subtree.  A file
   operation enters a non-preemptible section (`preempt_disable`, with
   interrupts on for the floppy's IRQ 6) because the FAT driver has static
   state; `vfs_scan_busy` and `format_busy` make it sleep first when a mount
@@ -1198,7 +1216,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `SYS_MOUNT_RO` and `SYS_MOUNT_NOAUTO`.  `vfs.c` keeps up to 16 policies in
   RAM; `mount_one()` applies them on every scan (a policy name loses to a
   name already in use) and a set remounts that device at once.  Writes,
-  unlink, mkdir and rmdir on a mount with `ro` set return `SYS_EROFS`
+  unlink, mkdir, rmdir and rename on a mount with `ro` set return
+  `SYS_EROFS`
   before the backend (`sys_fs_begin_w`).  The app saves the table as
   `MOUNTS.CFG` (`"NBMNT1\n\0"` + records) on the `NEBOSDATA` volume; the
   `bootscan` thread calls `sys_mount_load_config()` after `vfs_mount_all()`
@@ -1233,7 +1252,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   replaces P1..P3 and keeps P4; `net-install` never touches it.  The data
   volume is not available on the live USB unless that stick was installed.
   The image viewer stores the desktop wallpaper in `WALLPAPR.BIN` here (the
-  WM's `wall_load()` looks for it at boot and after a change).
+  WM's `wall_load()` looks for it at boot and after a change).  The file
+  manager stores its list/icon view choice in `FILES.CFG` (grid by default;
+  `/share/files.cfg` without `/data`).
 - **SATA/AHCI**: `ahci.c/h` — polled AHCI driver (first controller only, PCI
   class `01:06:01`, no IRQs, no NCQ): port bring-up with COMRESET, IDENTIFY
   (shared `ata_identify_parse()` with `ata.c`) and READ/WRITE DMA EXT through
@@ -1609,14 +1630,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   holds the unchanged `*-symbolic.svg` files; `ICON_LIST` (an X-macro in
   `include/icon_abi.h`: enum suffix, short name, theme file) is the icon id
   order and the bundle order, so append only, and it generates
-  `enum ngui_icon` (`NGUI_ICON_FOLDER` .. `NGUI_ICON_NET_USB`,
+  `enum ngui_icon` (`NGUI_ICON_FOLDER` .. `NGUI_ICON_VIEW_LIST`,
   `NGUI_ICON_COUNT`) and `ngui_icon_name()`.  The same list generates
   `enum uwm_icon` in `uwm_lib.h`, so the ring-3 WM (which does not link
   ngui) uses the same ids for the bar's network and battery icons.
   `tools/mkicons.c` rasterizes
   each SVG with the browser's `svg_raster.c` into a 16x16 8-bit coverage
-  mask and writes one `NBICO1` bundle (16-byte header + masks, 25 icons,
-  ~6.3 KB, ~1.4 KB gzip) packed as `icons/adwaita16.icn` in **both** packs.
+  mask and writes one `NBICO1` bundle (16-byte header + masks, 31 icons,
+  ~8 KB, ~1.7 KB gzip) packed as `icons/adwaita16.icn` in **both** packs.
   Its XML reader handles only what symbolic icons use (`<svg viewBox>`,
   `<g>`, `<path>`, `<rect>`, `<circle>`, `<ellipse>`,
   fill/fill-rule/opacity) and
@@ -1638,7 +1659,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   icons rather than symbolic masks.  `assets/icons/apps/` holds the upstream
   SVGs unchanged (Console, Nautilus, Epiphany, Fractal, Text Editor, Adwaita
   Demo, Clocks, Palette, Mines, Aisleriot, Disk Utility, System Monitor,
-  Tweaks, Settings and Calendar), the per-file upstream commit and licence
+  Tweaks, Settings and Calendar, plus the theme's generic Folder and
+  text-x-generic artwork used by the Files icon view), the per-file upstream
+  commit and licence
   in its README, and a committed 96x96 PNG render of each; the PNGs are the
   build input and `assets/icons/apps/render_appicons.sh` (rsvg-convert) is
   the maintainer-only regeneration step.  This avoids both the in-tree
@@ -1647,10 +1670,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `APP_ICON_LIST` and the `NBAPP1` bundle: 16-byte header plus one
   premultiplied RGB565+alpha image (3 bytes/pixel) per icon.
   `tools/mkappicons.c` decodes the PNGs with the in-tree image library and
-  writes `icons/apps96.icn` (~415 KB raw, ~29 KB gzip), packed in **both**
+  writes `icons/apps96.icn` (~470 KB raw, ~29 KB gzip), packed in **both**
   packs.  `uwm_lib.c` loads it once into BSS and `usurf_app_icon()` scales
   it (box filter for the 48 px dock and 18 px menu icons, bilinear for the
-  magnified sizes) with correct premultiplied source-over for 16/24/32 bpp.
+  magnified sizes) with correct premultiplied source-over for 16/24/32 bpp;
+  `ngui_app_icon()` does the same for the Files icon grid (a 2x2 box filter
+  for 44 px cells and bilinear for the empty-folder placeholder), loading
+  the same bundle into its own BSS buffer.
   The WM still has no image decoder.  Without the bundle the start menu and
   dock fall back to the coloured letter tiles.
 - **Mouse**: `mouse.c/h` — cursor move/draw shared by the PS/2 path
@@ -3709,7 +3735,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
   reach the screen within a loop instead of waiting for a fixed tick. A window
   drag flushes its rectangles immediately (`wm_drag_shadow`) so each step is
   one consistent frame. Full-screen programs call `vga_clear_rgb`.
-- **FAT is read/write** — FAT12/16/32 read plus write/delete/mkdir/rmdir.
+- **FAT is read/write** — FAT12/16/32 read plus write/delete/mkdir/rmdir
+  and rename/move (same-directory renames and cross-directory moves; a
+  moved directory's `..` is repointed at its new parent).
   FAT32 allocation uses an FSInfo-seeded free-cluster hint; the FSInfo
   free-count is not updated and a completely full FAT32 directory is not
   grown (new cluster allocation for directories is not implemented).
@@ -3776,9 +3804,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    WiFi firmwares (7265D 1,036,312 bytes, ~442 KiB gzip; 8265 2,432,528
    bytes, ~945 KiB gzip; 6000 454,608 bytes, ~204 KiB gzip), the RTL8821A
    firmware and tables (31,898 + 11,668
-   bytes), the 15 full-colour app icons and `install/kernel.bin` is
-   ~3.20 MB gzip (~0.8 MB under the cap), inflating to ~7.3 MB, which adds
-   about a second to the boot; the floppy lite pack is ~781 KB gzip
+   bytes), the 17 full-colour app icons and `install/kernel.bin` is
+   ~3.27 MB gzip (~0.7 MB under the cap), inflating to ~7.3 MB, which adds
+   about a second to the boot; the floppy lite pack is ~811 KB gzip
    and deliberately omits the firmware, the cursor bundle,
    `install/kernel.bin` and the browser (`BROWSER` on `root.img` is the
    floppy copy).  `libdeflate-gzip -12` is still preferred.  Over
@@ -4422,7 +4450,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     it is moved up.  Click/scroll suppression uses
     `SYS_WM_MOUSE_CAPTURE`, which is entered on the frame after the pointer
     arrives; a move-and-press inside the same 10 ms WM tick can still reach
-    the window below.  The WM keeps the whole `NBAPP1` bundle (415 KB) plus
+    the window below.  The WM keeps the whole `NBAPP1` bundle (470 KB) plus
     the 2.4 MB wallpaper and 256 KB RGB565 table in its BSS, inside the 4 MB
     user image window.
 

@@ -54,6 +54,7 @@ struct fs_ops {
 	int (*unlink)(struct vfs_mount *m, const char *path);
 	int (*mkdir)(struct vfs_mount *m, const char *path);
 	int (*rmdir)(struct vfs_mount *m, const char *path);
+	int (*rename)(struct vfs_mount *m, const char *from, const char *to);
 	int (*list_dir)(struct vfs_mount *m, const char *path,
 			unsigned int index, struct vfs_dirent *out);
 };

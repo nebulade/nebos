@@ -247,6 +247,20 @@ static int fat_op_rmdir(struct vfs_mount *m, const char *path)
 	return 0;
 }
 
+static int fat_op_rename(struct vfs_mount *m, const char *from, const char *to)
+{
+	fat_cache_clear();
+	{
+		int r = fat_rename(&m->fs, from, to);
+
+		if (r == -2)
+			return VFS_EIO;
+		if (r != 0)
+			return VFS_EINVAL;
+	}
+	return 0;
+}
+
 /* Index-based listing used to re-walk the FAT directory for every index, and
  * the WebDAV server asks for 0..N-1 in one PROPFIND.  Cache the first 24
  * entries of the last directory so a listing is one directory walk; a write
@@ -391,6 +405,7 @@ static const struct fs_ops fat_ops = {
 	.unlink = fat_op_unlink,
 	.mkdir = fat_op_mkdir,
 	.rmdir = fat_op_rmdir,
+	.rename = fat_op_rename,
 	.list_dir = fat_op_list_dir,
 };
 
@@ -528,6 +543,13 @@ static int ramfs_op_rmdir(struct vfs_mount *m, const char *path)
 	return ramfs_op_ro(m, path);
 }
 
+static int ramfs_op_rename(struct vfs_mount *m, const char *from, const char *to)
+{
+	(void)from;
+	(void)to;
+	return ramfs_op_ro(m, from);
+}
+
 static int ramfs_op_list_dir(struct vfs_mount *m, const char *path,
 			     unsigned int index, struct vfs_dirent *out)
 {
@@ -565,6 +587,7 @@ static const struct fs_ops ramfs_ops = {
 	.unlink = ramfs_op_unlink,
 	.mkdir = ramfs_op_mkdir,
 	.rmdir = ramfs_op_rmdir,
+	.rename = ramfs_op_rename,
 	.list_dir = ramfs_op_list_dir,
 };
 

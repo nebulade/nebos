@@ -732,7 +732,9 @@
 		<p>
 			ngui's icons (<code>ngui_icon()</code>, <code>ngui_icon_button()</code>:
 			back/forward, reload, home and downloads in the browser toolbar,
-			folder/file/drive in <code>files</code>) and the WM's top-bar network/battery
+			folder/file/drive in <code>files</code>, and the file manager's
+			trash, rename, new-folder, new-file, grid and list toolbar icons)
+			and the WM's top-bar network/battery
 			indicators are GNOME Adwaita symbolic icons
 			(adwaita-icon-theme 51, LGPL-3 or CC-BY-SA-3.0).  The unchanged
 			<code>*-symbolic.svg</code> files live in
@@ -742,7 +744,7 @@
 			8-bit coverage mask and writes one <code>NBICO1</code> bundle,
 			<code>/ramfs/icons/adwaita16.icn</code> (layout in
 			<span class="file">include/icon_abi.h</span>): a 16-byte header and
-			25 masks, ~6.3&nbsp;KB raw and ~1.4&nbsp;KB gzip, so both the USB
+			31 masks, ~8&nbsp;KB raw and ~1.7&nbsp;KB gzip, so both the USB
 			and the floppy pack carry it.
 		</p>
 		<ul>
@@ -756,11 +758,14 @@
 	<section id="appicons">
 		<h2>App icons &amp; dock</h2>
 		<p>
-			The dock and the start menu use full-colour GNOME application
-			icons instead of the symbolic masks.  The 15 icons are the
+			The dock, the start menu and the <code>files</code> icon view use
+			full-colour GNOME icons instead of the symbolic masks.  The 15
+			application icons are the
 			upstream app SVGs from GNOME GitLab (Console, Nautilus, Epiphany,
 			Fractal, Text Editor, Adwaita Demo, Clocks, Palette, Mines,
-			Aisleriot, Disks, System Monitor, Tweaks, Settings and Calendar),
+			Aisleriot, Disks, System Monitor, Tweaks, Settings and Calendar);
+			the theme's generic Folder and text-x-generic SVGs supply the two
+			file-manager icons, for 17 in total.  The SVGs are
 			copied unchanged into
 			<span class="file">assets/icons/apps/</span> and rendered once to
 			96&times;96 PNGs.  The SVGs are the licence/source form; the build
@@ -771,8 +776,8 @@
 			what every normal build consumes.
 		</p>
 		<ul>
-			<li><strong>Bundle.</strong> <span class="file">tools/mkappicons.c</span> decodes the PNGs with the in-tree image library, premultiplies them and writes one <code>NBAPP1</code> bundle, <code>/ramfs/icons/apps96.icn</code> (layout in <span class="file">include/app_icon_abi.h</span>): a 16-byte header then 15 images of 96&times;96 premultiplied RGB565+alpha, ~415&nbsp;KB raw and ~29&nbsp;KB in the gzip pack.  Both the USB and the floppy lite pack carry it.  <code>APP_ICON_LIST</code> is the append-only id and bundle order; its names are the upstream file basenames.</li>
-			<li><strong>Loading and scaling.</strong> <code>uwm_lib.c</code> reads the bundle once into BSS (the WM has no image decoder).  <code>usurf_app_icon()</code> blits one image at any size: exact copy at 96&nbsp;px, 2&times;2/4&times;4 box sampling for the 48&nbsp;px dock and 18&nbsp;px menu icons, bilinear for the magnified in-between sizes.  Premultiplied source-over avoids dark fringes on the transparent edges.  The same function serves the start-menu rows and the dock; without the bundle both fall back to the coloured letter tiles.</li>
+			<li><strong>Bundle.</strong> <span class="file">tools/mkappicons.c</span> decodes the PNGs with the in-tree image library, premultiplies them and writes one <code>NBAPP1</code> bundle, <code>/ramfs/icons/apps96.icn</code> (layout in <span class="file">include/app_icon_abi.h</span>): a 16-byte header then 17 images of 96&times;96 premultiplied RGB565+alpha, ~470&nbsp;KB raw and ~29&nbsp;KB in the gzip pack.  Both the USB and the floppy lite pack carry it.  <code>APP_ICON_LIST</code> is the append-only id and bundle order; its names are the upstream file basenames.</li>
+			<li><strong>Loading and scaling.</strong> <code>uwm_lib.c</code> reads the bundle once into BSS (the WM has no image decoder).  <code>usurf_app_icon()</code> blits one image at any size: exact copy at 96&nbsp;px, 2&times;2/4&times;4 box sampling for the 48&nbsp;px dock and 18&nbsp;px menu icons, bilinear for the magnified in-between sizes.  <code>ngui_app_icon()</code> reads the same bundle for the <code>files</code> grid (2&times;2 sampling at 44&nbsp;px, bilinear for the larger empty-folder placeholder).  Premultiplied source-over avoids dark fringes on the transparent edges.  The same function serves the start-menu rows and the dock; without the bundle both fall back to the coloured letter tiles.</li>
 			<li><strong>Sources and licences.</strong> <span class="file">assets/icons/apps/README</span> records the upstream project, path, pinned commit and licence per icon; the GPL, LGPL and CC-BY-SA texts are next to it.  The artwork is unchanged apart from the documented raster/format conversion.</li>
 		</ul>
 	</section>

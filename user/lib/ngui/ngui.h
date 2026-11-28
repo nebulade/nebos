@@ -9,6 +9,7 @@
 #include "syscall.h"
 #include "wm_abi.h"
 #include "icon_abi.h"
+#include "app_icon_abi.h"
 
 #define NGUI_INPUT_MAX 512
 #define NGUI_MOTION_REDRAW_MS 33
@@ -366,8 +367,8 @@ struct ngui_message {
 #define NGUI_FILE_ACCEPTED   1
 #define NGUI_FILE_CANCELLED  2
 
-#define NGUI_FILE_PATH_MAX   64
-#define NGUI_FILE_NAME_MAX   64
+#define NGUI_FILE_PATH_MAX   256
+#define NGUI_FILE_NAME_MAX   256
 #define NGUI_FILE_MAX_ENTRIES 128
 
 struct ngui_file_entry {
@@ -477,6 +478,9 @@ void ngui_text_px_face(struct ngui *ui, struct ufont_face *face, int x,
 		       int mono);
 void ngui_icon(struct ngui *ui, struct ngui_rect r, enum ngui_icon icon,
 	       unsigned short color);
+/* Draw one full-colour app icon from /ramfs/icons/apps96.icn into r,
+ * scaled (box-filtered down, bilinear up) with premultiplied source-over. */
+void ngui_app_icon(struct ngui *ui, struct ngui_rect r, enum app_icon icon);
 
 /* Widgets.  IDs must be stable across frames. */
 int ngui_button(struct ngui *ui, unsigned int id, struct ngui_rect r,

@@ -442,7 +442,7 @@ $(U)/apps/%.elf: $(U)/apps/%.o $(UCMD_LD)
 
 # Objects that were always compiled without the libc headers.
 $(call app,edit).o $(call app,textedit).o $(call app,wm).o \
-$(call app,files).o $(call app,mines).o \
+$(call app,mines).o \
 $(call app,settime).o $(call app,solitaire).o $(U)/apps/gallery/gallery.o \
 $(U)/apps/hello/hello.o: XFLAGS =
 $(call app,textedit).o $(call app,settime).o $(call app,solitaire).o: OPT = -Os
@@ -898,7 +898,7 @@ test-cursors: cursor_test $(CURSOR_FILE)
 # UI icons: the Adwaita symbolic SVGs (assets/icons/adwaita/, LGPL-3 /
 # CC-BY-SA-3.0) rasterized by mkicons (with the browser's svg_raster.c) into
 # one NBICO1 bundle of 16 px coverage masks (include/icon_abi.h) that ngui
-# loads from /ramfs/icons/adwaita16.icn and tints.  ~3.3 KB (~0.8 KB gzip),
+# loads from /ramfs/icons/adwaita16.icn and tints.  ~8 KB (~1.7 KB gzip),
 # so the floppy lite pack carries it as well.
 ICON_THEME = assets/icons/adwaita
 ICON_FILE = icons/adwaita16.icn
@@ -910,7 +910,7 @@ $(ICON_FILE): mkicons $(wildcard $(ICON_THEME)/*.svg)
 # PNG renders (assets/icons/apps/) converted by mkappicons into one NBAPP1
 # bundle (include/app_icon_abi.h).  The WM loads it from
 # /ramfs/icons/apps96.icn; both the full and the floppy lite pack carry it.
-# ~415 KB inflated, ~30 KB in the gzip pack.  render_appicons.sh is the
+# ~470 KB inflated, ~30 KB in the gzip pack.  render_appicons.sh is the
 # maintainer-only SVG -> PNG step and is not part of the build.
 APPICON_THEME = assets/icons/apps
 APPICON_FILE = icons/apps96.icn

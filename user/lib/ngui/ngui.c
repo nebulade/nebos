@@ -1432,6 +1432,216 @@ void ngui_icon(struct ngui *ui, struct ngui_rect r, enum ngui_icon icon,
 		icon_blit(ui, x, y, m, color);
 }
 
+/* ---- full-colour app icons (the files icon view) --------------------
+ * /ramfs/icons/apps96.icn (NBAPP1, include/app_icon_abi.h): premultiplied
+ * RGB565 + alpha, 96x96.  Loaded once per process into BSS like the
+ * symbolic masks, so a page heap reset or a pack swap cannot dangle. */
+#define NGUI_APP_BYTES (APP_ICON_PX * APP_ICON_PX * 3)
+
+static unsigned char app_icon_data[sizeof(struct app_icon_file_hdr) +
+				  APP_ICON_COUNT * NGUI_APP_BYTES + 512];
+static int app_icon_state;
+static unsigned int app_icon_count;
+
+static void app_icon_load(void)
+{
+	const struct app_icon_file_hdr *h =
+		(const struct app_icon_file_hdr *)app_icon_data;
+	unsigned int max = sizeof(app_icon_data) - 512, have;
+	int n, i;
+
+	app_icon_state = -1;
+	n = u_syscall3(SYS_READ_FILE, (int)APP_ICON_BUNDLE_PATH,
+		       (int)app_icon_data, (int)max);
+	if (n < (int)sizeof(*h))
+		return;
+	for (i = 0; i < 8; i++)
+		if (h->magic[i] != APP_ICON_FILE_MAGIC[i])
+			return;
+	if (h->size != APP_ICON_PX)
+		return;
+	have = ((unsigned int)n - sizeof(*h)) / NGUI_APP_BYTES;
+	if (have > h->count)
+		have = h->count;
+	if (have > APP_ICON_COUNT)
+		have = APP_ICON_COUNT;
+	app_icon_count = have;
+	app_icon_state = 1;
+}
+
+static const unsigned char *app_icon_src(enum app_icon icon)
+{
+	if (app_icon_state == 0)
+		app_icon_load();
+	if (app_icon_state != 1 || (unsigned int)icon >= app_icon_count)
+		return 0;
+	return app_icon_data + sizeof(struct app_icon_file_hdr) +
+		(unsigned int)icon * NGUI_APP_BYTES;
+}
+
+static void app_px(const unsigned char *src, int idx, int *r, int *g, int *b,
+		   int *a)
+{
+	const unsigned char *p = src + (unsigned long)idx * 3;
+	unsigned int v = (unsigned int)p[0] | ((unsigned int)p[1] << 8);
+	unsigned int r5 = (v >> 11) & 0x1F;
+	unsigned int g6 = (v >> 5) & 0x3F;
+	unsigned int b5 = v & 0x1F;
+
+	*r = (int)((r5 << 3) | (r5 >> 2));
+	*g = (int)((g6 << 2) | (g6 >> 4));
+	*b = (int)((b5 << 3) | (b5 >> 2));
+	*a = p[2];
+}
+
+void ngui_app_icon(struct ngui *ui, struct ngui_rect r, enum app_icon icon)
+{
+	const unsigned char *src;
+	int size, ox, oy, dx, dy;
+	int cx, cy, cw, ch;
+
+	if (!ui || !ui->px || r.w <= 0 || r.h <= 0 || icon < 0 ||
+	    (unsigned int)icon >= APP_ICON_COUNT)
+		return;
+	src = app_icon_src(icon);
+	if (!src)
+		return;
+	size = r.w < r.h ? r.w : r.h;
+	ox = r.x + (r.w - size) / 2;
+	oy = r.y + (r.h - size) / 2;
+	ngui_clip_bounds(ui, &cx, &cy, &cw, &ch);
+
+	for (dy = 0; dy < size; dy++) {
+		int py = oy + dy;
+		unsigned short *row;
+
+		if (py < cy || py >= cy + ch)
+			continue;
+		row = ui->px + py * ui->w;
+		for (dx = 0; dx < size; dx++) {
+			int px = ox + dx;
+			int sr, sg, sb, sa;
+			unsigned short d;
+			int dr, dg, db;
+
+			if (px < cx || px >= cx + cw)
+				continue;
+			if (size == APP_ICON_PX) {
+				app_px(src, dy * APP_ICON_PX + dx,
+				       &sr, &sg, &sb, &sa);
+			} else if (size * 2 <= APP_ICON_PX) {
+				/* Downscale with 4 taps: icons draw at 18-48
+				 * px, so a destination pixel still covers a
+				 * small source box. */
+				int sx0 = dx * APP_ICON_PX / size;
+				int sy0 = dy * APP_ICON_PX / size;
+				int sx1 = ((dx + 1) * APP_ICON_PX + size - 1) /
+					  size;
+				int sy1 = ((dy + 1) * APP_ICON_PX + size - 1) /
+					  size;
+				int tx, ty, n = 0;
+				int ar = 0, ag = 0, ab = 0, aa = 0;
+
+				for (ty = 0; ty < 2; ty++) {
+					int sy = (sy0 + sy1 - 1) / 2 +
+						 (ty ? (sy1 - sy0) / 2 : 0);
+
+					if (sy >= APP_ICON_PX)
+						sy = APP_ICON_PX - 1;
+					for (tx = 0; tx < 2; tx++) {
+						int sx = (sx0 + sx1 - 1) / 2 +
+							 (tx ? (sx1 - sx0) / 2 : 0);
+						int rr, gg, bb, a;
+
+						if (sx >= APP_ICON_PX)
+							sx = APP_ICON_PX - 1;
+						app_px(src, sy * APP_ICON_PX + sx,
+						       &rr, &gg, &bb, &a);
+						ar += rr; ag += gg;
+						ab += bb; aa += a;
+						n++;
+					}
+				}
+				sr = (ar + n / 2) / n;
+				sg = (ag + n / 2) / n;
+				sb = (ab + n / 2) / n;
+				sa = (aa + n / 2) / n;
+			} else {
+				/* Upscale: bilinear around the dest centre. */
+				int sx25 = ((2 * dx + 1) * APP_ICON_PX * 256) /
+					   (2 * size) - 128;
+				int sy25 = ((2 * dy + 1) * APP_ICON_PX * 256) /
+					   (2 * size) - 128;
+				int x0, y0, fx, fy;
+				int r00, g00, b00, a00, r10, g10, b10, a10;
+				int r01, g01, b01, a01, r11, g11, b11, a11;
+
+				if (sx25 < 0)
+					sx25 = 0;
+				if (sy25 < 0)
+					sy25 = 0;
+				x0 = sx25 >> 8;
+				y0 = sy25 >> 8;
+				fx = sx25 & 255;
+				fy = sy25 & 255;
+				if (x0 >= APP_ICON_PX - 1) {
+					x0 = APP_ICON_PX - 2;
+					fx = 255;
+				}
+				if (y0 >= APP_ICON_PX - 1) {
+					y0 = APP_ICON_PX - 2;
+					fy = 255;
+				}
+				app_px(src, y0 * APP_ICON_PX + x0,
+				       &r00, &g00, &b00, &a00);
+				app_px(src, y0 * APP_ICON_PX + x0 + 1,
+				       &r10, &g10, &b10, &a10);
+				app_px(src, (y0 + 1) * APP_ICON_PX + x0,
+				       &r01, &g01, &b01, &a01);
+				app_px(src, (y0 + 1) * APP_ICON_PX + x0 + 1,
+				       &r11, &g11, &b11, &a11);
+				sr = (r00 * (256 - fx) + r10 * fx) / 256;
+				sr = (sr * (256 - fy) +
+				      (r01 * (256 - fx) + r11 * fx) / 256 * fy) /
+				     256;
+				sg = (g00 * (256 - fx) + g10 * fx) / 256;
+				sg = (sg * (256 - fy) +
+				      (g01 * (256 - fx) + g11 * fx) / 256 * fy) /
+				     256;
+				sb = (b00 * (256 - fx) + b10 * fx) / 256;
+				sb = (sb * (256 - fy) +
+				      (b01 * (256 - fx) + b11 * fx) / 256 * fy) /
+				     256;
+				sa = (a00 * (256 - fx) + a10 * fx) / 256;
+				sa = (sa * (256 - fy) +
+				      (a01 * (256 - fx) + a11 * fx) / 256 * fy) /
+				     256;
+			}
+			if (!sa)
+				continue;
+			d = row[px];
+			dr = (d >> 11) & 0x1F;
+			dg = (d >> 5) & 0x3F;
+			db = d & 0x1F;
+			dr = (dr << 3) | (dr >> 2);
+			dg = (dg << 2) | (dg >> 4);
+			db = (db << 3) | (db >> 2);
+			dr = sr + (dr * (255 - sa) + 127) / 255;
+			dg = sg + (dg * (255 - sa) + 127) / 255;
+			db = sb + (db * (255 - sa) + 127) / 255;
+			if (dr > 255)
+				dr = 255;
+			if (dg > 255)
+				dg = 255;
+			if (db > 255)
+				db = 255;
+			row[px] = (unsigned short)(((dr >> 3) << 11) |
+					((dg >> 2) << 5) | (db >> 3));
+		}
+	}
+}
+
+
 int ngui_button(struct ngui *ui, unsigned int id, struct ngui_rect r,
 		const char *label)
 {

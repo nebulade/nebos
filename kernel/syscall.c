@@ -64,6 +64,8 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 		return sys_mkdir((const char *)a1);
 	case SYS_RMDIR:
 		return sys_rmdir((const char *)a1);
+	case SYS_RENAME:
+		return sys_rename((const char *)a1, (const char *)a2);
 	case SYS_LIST_MOUNTS:
 		return sys_list_mounts((unsigned int)a1, (struct sys_mount *)a2);
 	case SYS_FS_STAT:

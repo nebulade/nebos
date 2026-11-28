@@ -638,6 +638,32 @@ static inline int u_write_file(const char *path, const void *buf,
 	return u_syscall3(SYS_WRITE_FILE, (int)path, (int)buf, (int)len);
 }
 
+static inline int u_unlink(const char *path)
+{
+	return u_syscall1(SYS_UNLINK, (int)path);
+}
+
+static inline int u_mkdir(const char *path)
+{
+	return u_syscall1(SYS_MKDIR, (int)path);
+}
+
+static inline int u_rmdir(const char *path)
+{
+	return u_syscall1(SYS_RMDIR, (int)path);
+}
+
+static inline int u_rename(const char *from, const char *to)
+{
+	return u_syscall2(SYS_RENAME, (int)from, (int)to);
+}
+
+static inline int u_list_dir(const char *path, unsigned int index,
+			     struct sys_dirent *out)
+{
+	return u_syscall3(SYS_LIST_DIR, (int)path, (int)index, (int)out);
+}
+
 /* TCP server (the caller owns the NIC). */
 static inline int u_tcp_listen(unsigned int port)
 {

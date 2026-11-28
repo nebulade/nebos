@@ -26,7 +26,9 @@
 	X(TASKS,    "org.gnome.SystemMonitor")               \
 	X(SERVICES, "org.gnome.tweaks")                      \
 	X(SETTINGS, "org.gnome.Settings")                    \
-	X(DATETIME, "org.gnome.Calendar")
+	X(DATETIME, "org.gnome.Calendar")                    \
+	X(FOLDER,   "folder")                                \
+	X(FILE,     "text-x-generic")
 
 #define APP_ICON_ENUM_(e, file) APP_ICON_##e,
 enum app_icon {

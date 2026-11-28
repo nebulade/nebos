@@ -19,6 +19,8 @@
 #define SYS_UNLINK       8   /* (const char *path) -> 0, or <0 */
 #define SYS_MKDIR        9   /* (const char *path) -> 0, or <0 */
 #define SYS_RMDIR       10   /* (const char *path) -> 0, or <0 */
+#define SYS_RENAME     131   /* (const char *from, const char *to) -> 0, or <0
+				(same filesystem only; SYS_EXDEV otherwise) */
 #define SYS_LIST_MOUNTS 11   /* (unsigned int index, struct sys_mount *out)
 				-> 1 mount, 0 end */
 
@@ -352,6 +354,7 @@ struct sys_screen {
 #define SYS_EWRITE  (-6)     /* write refused (full, or FAT rejected it) */
 #define SYS_EROFS   (-7)     /* read-only filesystem (ramfs) */
 #define SYS_ENOSPC  (-8)     /* no space left on the filesystem */
+#define SYS_EXDEV   (-9)     /* rename/move across different filesystems */
 
 /* One directory entry.  `name` is a display name: raw 8.3 for FAT mounts
  * (space padded, `raw_83` set) or the plain name for name-string filesystems

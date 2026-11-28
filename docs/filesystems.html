@@ -136,9 +136,10 @@
 			</svg>
 			<figcaption>
 				<strong>Same operations, different storage.</strong> Each backend
-				implements read, load/release, stat, write, unlink, mkdir, rmdir and
-				index-based directory listing. Paths passed to the backend are
-				relative to the mount; the VFS has already normalised them.
+				implements read, load/release, stat, write, unlink, mkdir, rmdir,
+				rename and index-based directory listing. Paths passed to the
+				backend are relative to the mount; the VFS has already normalised
+				them.
 			</figcaption>
 		</figure>
 
@@ -163,8 +164,8 @@
 			clones raw image sectors without parsing FAT.
 		</p>
 		<ul>
-			<li><strong>Read/write.</strong> Read, write, delete, mkdir and rmdir are implemented; FAT32 allocation uses an FSInfo-seeded free-cluster hint.</li>
-			<li><strong>8.3 names.</strong> The on-disk name is the canonical one. The shell and <code>files</code> display the space-padded form; a long name cannot be created.</li>
+			<li><strong>Read/write.</strong> Read, write, delete, mkdir, rmdir and rename/move are implemented; a rename within a directory rewrites the entry name, a cross-directory move writes the entry into the destination and marks the source deleted, and a moved directory's <code>..</code> entry is repointed at its new parent. FAT32 allocation uses an FSInfo-seeded free-cluster hint.</li>
+			<li><strong>8.3 names.</strong> The on-disk name is the canonical one. The shell and <code>files</code> display the trimmed <code>NAME.EXT</code> form; a long name cannot be created.</li>
 			<li><strong>Directory cache.</strong> The last FAT directory's first 64 entries are cached in <code>vfs.c</code>, so WebDAV's index sequence is one walk instead of N. Any write invalidates the cache.</li>
 			<li><strong>Serialization.</strong> A file operation runs in a non-preemptible section because the FAT driver has static state and the floppy needs IRQ 6; <code>vfs_scan_busy</code>/<code>format_busy</code> make it sleep first while a mount scan or a format owns the disks. A format releases the BKL for its raw-sector loop, the final cache flush and the remount, and only disk-backed mounts wait for it, so <code>/ramfs</code> and <code>/share</code> stay usable.  A rescan (the <code>bootscan</code> thread or the <code>storage</code> command) re-adds <code>/ramfs</code>/<code>/share</code> first and is skipped by their operations too (<code>vfs_mount_is_ram</code>); it runs preemptible, and the floppy/ATA/AHCI/SDHCI wait loops (including the SDHCI command and CMD1 power-up polls) call <code>vfs_scan_poll</code>/<code>vfs_scan_relax</code>, which sleep (dropping the BKL) once a wait passes 2 ms and only for the scan's owning process.  A USB disk read by the rescan claims the USB bus (<code>usb_bus_claim_wait()</code>), so its host-controller waits yield too; a kernel-thread storage command (format/install, which run on the BSP) lets USB HID (mouse/keyboard) keep being polled during it, so a long format does not freeze input, while a bus scan or a ring-3 storage operation still blocks HID polling (the EHCI driver has no lock against a poll from another CPU).  <code>storage</code> no longer freezes the WM.  A raw-sector read (<code>SYS_BLK_READ</code>, the Disks partition view) takes a scan-owned but preemptible section: disk file operations wait, while the USB waits yield and a USB read is best-effort (one 5&nbsp;s attempt), so an unresponsive stick cannot freeze the WM. Once a USB slot has failed its probe, later raw reads return <code>EIO</code> immediately; a <code>storage</code> rescan clears the failure and retries.  The floppy probe is skipped for a drive whose CMOS type (register <code>0x10</code>) is 0.</li>
 			<li><strong>Mount scan.</strong> <code>mount_device()</code> recognises the NebOS MBR layout (<code>mbr_is_nebos_layout()</code>: active type-0x06 P1 at LBA 63 of 1024 sectors, P2 at LBA 1088) and skips P1 without reading it, so the boot stick costs only its MBR read. A valid MBR whose partitions are all non-FAT is not probed as a superfloppy, and an unreadable partition boot sector is skipped rather than mounted as FAT. The boot scan calls <code>vfs_mount_all(1)</code>, which logs USB devices as <code>deferred</code>; <code>vfs_mount_usb()</code> appends them after the bootscan window has closed, so a card reader that NAKs its first read for seconds cannot delay the other mounts or the desktop. The background pass is best-effort: one 5 s first read without the reset/retry chain (<code>usbmsc_set_probe_only</code>). The <code>storage</code> command's rescan still does the full scan (<code>vfs_mount_all(0)</code>) with the normal 15 s first-read deadline and retries.  Before rebuilding the table, <code>blk_scan()</code> drops a USB mass-storage slot whose root port reads disconnected (a storage rescan does not re-enumerate the bus), so an unplugged <code>usbN</code> disappears from both the block registry and the mount table on Rescan; a reinserted device on the same root port reuses its slot.  A full <code>usb_scan</code> clears every slot first (<code>usbmsc_scan_begin()</code>).</li>
@@ -316,6 +317,7 @@
 			<li><strong>8.3 names.</strong> The FAT driver creates and reads short names only; long names need VFAT LFN write support.</li>
 			<li><strong>WiFi credentials.</strong> A successful WiFi connect adds the network to a most-recently-used list of up to 16 SSID/passphrase records in <code>WIFI.CFG</code>; the boot-time <code>wifi autoconnect</code> helper scans and joins the strongest saved network it finds. <code>wifi saved</code> lists them and <code>wifi forget [ssid]</code> removes one. The file is plaintext and 8.3, like the rest of the volume.</li>
 			<li><strong>Chat session.</strong> The Chat client stores its server and session cookie in <code>CHAT.CFG</code> when this volume is mounted; without it the client falls back to the RAM-only <code>/share/chat.cfg</code>. The cookie is a bearer credential, and the password is never stored.</li>
+			<li><strong>Files view.</strong> The file manager saves its list/icon view choice in <code>FILES.CFG</code>; without <code>/data</code> it uses the RAM-only <code>/share/files.cfg</code>.  Grid is the default for a new user.</li>
 			<li><strong>Wallpaper.</strong> The image viewer's <em>Background</em> action writes the pre-scaled RGB565 desktop image to <code>WALLPAPR.BIN</code> here when this volume is mounted; the WM loads it at boot and after every change. Without <code>/data</code> the image goes to the RAM-only <code>/share/wallpaper</code>.</li>
 			<li><strong>Fixed start.</strong> P4 starts at LBA 34816. A BIOS-only install leaves the space between P2 and P4 unpartitioned, and a later disk clone does not resize P4.</li>
 			<li><strong>Mount settings.</strong> The <code>disks</code> app saves the mount policies in <code>MOUNTS.CFG</code>; the boot scan applies them (see below).</li>
@@ -338,7 +340,7 @@
 		</p>
 		<ul>
 			<li><strong>Mount policies.</strong> <code>SYS_MOUNT_CTL</code> (120) sets or reads a <code>struct sys_mount_policy</code>: a mount name, <code>SYS_MOUNT_RO</code> and <code>SYS_MOUNT_NOAUTO</code>, keyed by the volume's default name (<code>ide0p1</code>, or <code>usb0</code>/<code>floppy1</code> for a whole-device volume). <span class="file">vfs.c</span> keeps up to 16 in RAM; <code>mount_one()</code> honours them on every scan and a set remounts the device at once. Names are 1–15 of <code>[a-z0-9_-]</code>; <code>ramfs</code>/<code>share</code> are refused and a name already in use falls back to the default.</li>
-			<li><strong>Read-only.</strong> Write, unlink, mkdir and rmdir on a mount with <code>ro</code> set return <code>SYS_EROFS</code> before reaching the backend (this also covers the ramfs).</li>
+			<li><strong>Read-only.</strong> Write, unlink, mkdir, rmdir and rename on a mount with <code>ro</code> set return <code>SYS_EROFS</code> before reaching the backend (this also covers the ramfs).</li>
 			<li><strong>Persistence.</strong> The app writes the table to <code>MOUNTS.CFG</code> on the <code>NEBOSDATA</code> volume (<code>"NBMNT1\n\0"</code> then the records); the <code>bootscan</code> thread reads <code>/data/MOUNTS.CFG</code> after <code>vfs_mount_all()</code> and applies it. Without <code>/data</code> the settings last until reboot. The data volume itself cannot be edited, since it stores the file.</li>
 			<li><strong>Format and install.</strong> The app confirms in its own dialog, then runs <code>format -y &lt;dev&gt; [size]</code> or <code>install -y &lt;dev&gt; [self]</code> through <code>SYS_SPAWN_KCMD</code> on a private tty and shows the output; <code>-y</code> skips the commands' raw-keyboard y/n prompt. An installed disk offers <em>Update</em> (<code>self</code>) and <em>Reinstall</em> (clone), a blank one <em>Install</em>.</li>
 		</ul>
@@ -351,6 +353,8 @@
 			<code>SYS_WRITE_FILE</code>, <code>SYS_LIST_DIR</code>,
 			<code>SYS_LIST_MOUNTS</code>, <code>SYS_UNLINK</code>,
 			<code>SYS_MKDIR</code>, <code>SYS_RMDIR</code>,
+			<code>SYS_RENAME</code> (same mount; a different mount returns
+			<code>SYS_EXDEV</code> so the Files app can copy + delete),
 			<code>SYS_FS_STAT</code> and <code>SYS_GETCWD</code>; the storage
 			manager adds <code>SYS_BLK_READ</code> and
 			<code>SYS_MOUNT_CTL</code>. <code>struct sys_mount</code> carries the

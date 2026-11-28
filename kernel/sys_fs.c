@@ -261,6 +261,40 @@ int sys_rmdir(const char *path)
 	return r;
 }
 
+/* Rename or move within one filesystem.  A move across mounts is refused
+ * with SYS_EXDEV: the Files app turns that into a copy + delete. */
+int sys_rename(const char *from, const char *to)
+{
+	struct vfs_mount *mf, *mt;
+	char rfrom[VFS_PATH_MAX], rto[VFS_PATH_MAX];
+	int r;
+
+	if (!from || !to)
+		return SYS_EINVAL;
+	r = sys_fs_begin_w(from, &mf, rfrom, sizeof(rfrom));
+	if (r != 0)
+		return r;
+	if (!mf->ops->rename) {
+		sys_fs_exit();
+		/* No rename primitive here: let the caller copy + delete. */
+		return SYS_EXDEV;
+	}
+	r = fs_resolve(to, &mt, rto, sizeof(rto));
+	if (r == 0) {
+		if (mt != mf)
+			r = SYS_EXDEV;
+		else if (mt->ro)
+			r = SYS_EROFS;
+		else {
+			r = mf->ops->rename(mf, rfrom, rto);
+			if (r < 0)
+				r = sys_err(r);
+		}
+	}
+	sys_fs_exit();
+	return r;
+}
+
 int sys_list_dir(const char *path, unsigned int index, struct sys_dirent *out)
 {
 	struct vfs_mount *m;

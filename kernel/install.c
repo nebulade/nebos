@@ -26,7 +26,7 @@
 #include "vfs.h"
 
 #define INSTALL_NAME_MAX 16
-#define INSTALL_CHUNK    32u	/* 16 KiB copy buffer */
+#define INSTALL_CHUNK    24u	/* 12 KiB copy buffer */
 #define INSTALL_DOT_LBA  2048u	/* one progress dot per MiB */
 #define DATA_MIN_SECTORS 2048u	/* /data needs at least 1 MiB */
 
