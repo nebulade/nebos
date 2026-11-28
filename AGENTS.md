@@ -3429,7 +3429,15 @@ briefly reporting disconnected.
   5 s instead of running the reset/retry chain; a `storage` rescan uses the
   full path.
   `blk_scan()` registers present devices as `usb0..` (`BLK_USB`), so
-  `storage`, the VFS mount path, `format` and `install` can use them.  Bulk
+  `storage`, the VFS mount path, `format` and `install` can use them.  A
+  storage rescan does not re-enumerate the USB bus, so `usbmsc_blk_scan()`
+  first drops a slot whose root port reads disconnected (an unplugged `usbN`
+  must not reappear in the block registry).  A full `usb_scan` clears every
+  slot up front (`usbmsc_scan_begin()`), because `device_probe()` only runs
+  for devices that are present and a scan with no mass-storage device left
+  would otherwise keep the last slot.  A reinserted device that enumerates
+  at a new address on the same root port reuses the old slot instead of
+  becoming a second `usbN`.  Bulk
   transfers exist only on EHCI and xHCI; a storage device on a UHCI/OHCI
   companion is left unclaimed.  The xHCI bulk-IN path arms one transfer per
   call and does not auto re-arm, so a consumer can alternate CBW, data and

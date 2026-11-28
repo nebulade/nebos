@@ -415,7 +415,17 @@
 			the full path. Present devices are registered as <code>usb0..</code>
 			(<code>BLK_USB</code>) by <code>blk_scan()</code>, so
 			<code>storage</code>, the VFS, <code>format</code> and
-			<code>install</code> can use them.
+			<code>install</code> can use them.  A storage rescan does not
+			re-enumerate the bus, so <code>usbmsc_blk_scan()</code> first drops
+			a slot whose root port reads disconnected — an unplugged
+			<code>usbN</code> disappears from the block registry and the mount
+			table on Rescan.  A full <code>usb_scan</code> clears every slot up
+			front (<code>usbmsc_scan_begin()</code>), because
+			<code>device_probe()</code> runs only for devices that are present
+			and a scan with no mass-storage device left would otherwise keep
+			the last slot.  A device reinserted at a new address on the same
+			root port reuses its old slot instead of appearing as a second
+			<code>usbN</code>.
 		</p>
 		<p>
 			Bulk transfers exist on EHCI and xHCI only; a mass-storage device on

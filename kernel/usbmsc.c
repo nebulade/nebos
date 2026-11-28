@@ -629,7 +629,11 @@ static int device_probe(unsigned int ctrl, unsigned int addr,
 
 	for (i = 0; i < USB_MSC_MAX; i++)
 		if (msc[i].present && msc[i].ctrl == ctrl &&
-		    msc[i].addr == addr) {
+		    (msc[i].addr == addr ||
+		     (port != 0xFFu && msc[i].port == port))) {
+			/* A reinserted device can enumerate at a new address
+			 * on the same root port; reuse its slot instead of
+			 * adding a second usbN while the old one lingers. */
 			slot = (int)i;
 			break;
 		}
@@ -724,9 +728,37 @@ void usbmsc_register(void)
 	usb_register_device_probe(device_probe);
 }
 
+/* A full bus scan re-enumerates every device.  device_probe() only runs for
+ * devices that are present, so a machine whose last mass-storage device was
+ * unplugged would otherwise never clear its slot; do it here, before the
+ * probes fill the table again. */
+void usbmsc_scan_begin(void)
+{
+	unsigned int i;
+
+	for (i = 0; i < USB_MSC_MAX; i++)
+		msc[i].present = 0;
+	msc_last_unit = -1;
+	msc_generation = usb_generation();
+}
+
 void usbmsc_blk_scan(void)
 {
 	unsigned int i;
+
+	/* A storage rescan does not re-enumerate the USB bus.  A root-port
+	 * device can still be checked directly: after an unplug its slot must
+	 * not reappear in the block registry.  A device behind a hub waits
+	 * for the next full usb_scan (usbmsc_scan_begin clears all slots). */
+	for (i = 0; i < USB_MSC_MAX; i++) {
+		if (!msc[i].present || msc[i].port == 0xFFu)
+			continue;
+		if (!usb_port_connected(msc[i].ctrl, msc[i].port)) {
+			msc[i].present = 0;
+			if (msc_last_unit == (int)i)
+				msc_last_unit = -1;
+		}
+	}
 
 	for (i = 0; i < USB_MSC_MAX; i++) {
 		blk_dev_t *d;

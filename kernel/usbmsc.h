@@ -11,6 +11,11 @@
 /* Register the device probe; call before the first USB bus scan. */
 void usbmsc_register(void);
 
+/* Drop every device slot at the start of a full USB bus scan; the probes
+ * then re-add the devices that are really present.  Needed because a scan
+ * with no mass-storage device left would otherwise keep the last slot. */
+void usbmsc_scan_begin(void);
+
 /* Add the currently present MSC devices to the blkdev registry.  Called at
  * the end of blk_scan(); the USB bus scan itself runs earlier at boot. */
 void usbmsc_blk_scan(void);

@@ -9,6 +9,7 @@
 #include "timer.h"
 #include "usb.h"
 #include "usb_hcd.h"
+#include "usbmsc.h"
 #include "vfs.h"
 
 /* One global controller index space.  Each entry maps to one instance of
@@ -1015,6 +1016,7 @@ int usb_scan(usb_probe_fn probe)
 		return -1;
 	}
 	generation++;
+	usbmsc_scan_begin();
 	current_probe = probe;
 	print_devices = (probe == 0);
 	for (c = 0; c < USB_MAX_CTRL; c++)
