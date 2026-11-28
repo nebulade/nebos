@@ -2274,7 +2274,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   once, `check` is true), but a script-built face is not rendered.  The
   compatibility
   ladder is `testdata/browser/compat/`
-  (`make compat-serve`); pages 010–079 and 030a pass (036a needs the
+  (`make compat-serve`); pages 010–080 and 030a pass (036a needs the
   POST echo server).  Closed `<details>` are skipped and `<video>` gets a
   placeholder box.  Inline `<svg>` is rendered by `svg_raster.c/h`
   (freestanding, host test `make test-svg`): every path command including
@@ -2305,11 +2305,29 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   (`layout_inline_blocks()`) is centred/right-aligned by the container's
   `text-align` when it fits one line, and `intrinsic_width()` counts the
   row's 8 px per-box slack and 4 px gaps, so a shrink-to-fit parent no
-  longer wraps its last item.  The default page canvas follows
-  `ngui_theme_dark` (dark page, light text, `theme.panel` for `<pre>`), but
-  the `html`/`body` background fills the whole page canvas, so a site's white
-  page has no dark side gutters; other `background-color`/`color` CSS still
-  overrides the theme.  `browser.c`
+  longer wraps its last item.  A page with author CSS (`doc.nrules > 0`
+  once the sheets are parsed) gets a normal browser's canvas:
+  `page_theme_set(1)` makes the default text black, the canvas white, links
+  blue and `<pre>` light grey (`br_set_theme()` feeds the cascade's UA
+  defaults), because its stylesheet assumes that default (BBC paints dark
+  text and a white header over a body without a colour).  A page without
+  CSS, plain text, images and `about:home` keep `ngui_theme_dark` (dark
+  page, light text, `theme.panel` for `<pre>`).  The `html`/`body`
+  background fills the whole page canvas, so a site's page has no side
+  gutters of another colour.  Grids nest: `layout_grid()` keeps its item,
+  area and occupancy tables in one heap block per nesting level
+  (`grid_states[]`, `GRID_NEST` 8, dropped with the page heap); they were
+  static, and a grid inside a grid item overwrote its parent's items (BBC's
+  24-column card in a 24-column section).  `grid-auto-flow: column`
+  without a column template (Tailwind's `grid-flow-col auto-cols-fr`,
+  heise's teaser rows) gives each item an equal implicit column in one
+  row.  An inline `<svg>` with a percentage height resolves it against
+  the containing block's definite height (`svg_cb_h`) and derives its
+  width from the viewBox (a block `<svg>` box is that size, not the
+  line), and an SVG decoded as an image keeps its
+  intrinsic size as `native_w/h` even when rasterised at a box size (a
+  placeholder decoded for its box kept the attribute height under
+  `max-width: 100%` and covered heise's teasers).  `browser.c`
   opens at 1100x700 (960x640 and 780x540 fallbacks on smaller screens), the
   layout/render, URL bar, history, status bar and inline `<img>` decoding.
   A dotted input without a scheme that is not a known local file extension
@@ -2513,7 +2531,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   which jQuery/Sizzle need to remove their probe elements; `navigator`, `history`, `matchMedia`,
   `getComputedStyle`, `setTimeout`/`setInterval`/`clearTimeout` and
   `requestAnimationFrame` exist, and due timers run from
-  `js_browser_tick()` in the browser loop.  `location` carries the split
+  `js_browser_tick()` in the browser loop.  A local page (a bare path
+  internally) is a `file://` URL to scripts (`location.href`, `String(
+  location)`, `document.URL`), so `new URL(location.href)` parses, and a
+  `#fragment` change on it stays on the page.  `location` carries the split
   protocol/host/hostname/port/pathname/search/hash/origin fields, so
   Angular-style URL code works.  jQuery 1.11, Bootstrap 3.2 tooltips and
   AngularJS 1.3 with ngRoute/ngSanitize run the Cloudron app store
@@ -3888,8 +3909,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     containing height is indefinite -- they used to resolve against the
     width), flex rows with wrap/grow/gap/justify/
     align, CSS grid with track lists, areas, named lines, spans and
-    auto-placement (no `grid-auto-flow: column`/`dense`, `grid-auto-rows`/
-    `-columns`, subgrid, `justify-items`/`justify-self`, `order`, or
+    auto-placement (`grid-auto-flow: column` only as one implicit column
+    per item in a single row; no `dense`, `grid-auto-rows`/`-columns`,
+    subgrid, `justify-items`/`justify-self`, `order`, or
     `minmax()`/`calc()` track sizes beyond a px/% minimum; a grid item's
     paint order is row order), `aspect-ratio`, inline-block
     runs, basic proportional table columns, table rowspan/colspan/percentage
@@ -3979,11 +4001,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     that is only small when compressed can exceed the 2 MB page/832 KB CSS
     caps.  Video/audio elements are placeholders (`play()` resolves without
     playing, `pause`/`load` do nothing, `paused` is true).  Bare `&` characters are
-    consumed by the entity decoder instead of looping forever.  A page with
-    no `html`/`body` background gets the dark default canvas unless its
-    computed text colour is dark or mid-grey (luminance below ~150 of 255,
-    so Hacker News' #828282 counts), in which case the canvas is white like
-    a normal browser's.  `@layer` ranks nested layers flat by first
+    consumed by the entity decoder instead of looping forever.  A page
+    without any CSS gets the dark default canvas unless its computed text
+    colour is dark or mid-grey (luminance below ~150 of 255), in which case
+    the canvas is white; a page with CSS always starts from black on white.
+    Unstyled form controls keep the dark ngui look on a light page.  `@layer` ranks nested layers flat by first
     appearance (a parent layer's own rules lose to its sublayers, the spec
     says the reverse).
     Downloads are capped at the helper's 4 MB, run one at a time, cannot be

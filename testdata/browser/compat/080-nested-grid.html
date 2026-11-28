@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>080 nested grids, grid-auto-flow column, SVG sizes</title>
+<style>
+  body { background: #ffffff; color: #202020; font-family: sans-serif;
+         margin: 12px; font-size: 16px; }
+  /* A 24-column card grid whose text item holds a one-column grid
+     (BBC): the inner grid must not overwrite the outer one's items. */
+  .outer { display: grid; grid-template-columns: repeat(24, 1fr);
+           column-gap: 16px; width: 776px; }
+  .media { grid-column: 9 / span 16; grid-row: 1 / span 1; height: 120px;
+           background: #c0c0c0; }
+  .text { grid-column: 1 / span 8; }
+  .inner { display: grid; row-gap: 12px; }
+  .inner h2 { margin: 0; font-size: 20px; }
+  .inner p { margin: 0; }
+  /* Tailwind's grid-flow-col auto-cols-fr (heise): one column per item. */
+  .flow { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
+          gap: 8px; margin-top: 16px; width: 600px; }
+  .flow div { background: #d8e8ff; padding: 4px; }
+  /* height: 100% of a 26 px box, width auto from the viewBox (BBC logo). */
+  .logo { height: 26px; margin-top: 16px; }
+  .logo svg { width: auto; height: 100%; display: block; }
+  /* max-width clamps a placeholder SVG <img>; its height follows. */
+  .ph { width: 300px; margin-top: 16px; }
+  .ph img { display: block; max-width: 100%; height: auto; }
+  #result { background: #ffc8c8; color: #000000; padding: 8px;
+            margin-top: 12px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>080 &mdash; nested grids</h1>
+<div class="outer">
+  <div class="media"></div>
+  <div class="text"><div class="inner"><div><h2 id="h">Headline in the text column</h2></div>
+  <p id="p">Summary under the headline.</p><div id="m">2 hrs ago</div></div></div>
+</div>
+<div class="flow"><div id="f1">one</div><div id="f2">two</div><div id="f3">three</div></div>
+<div class="logo"><svg id="logo" viewBox="0 0 104 26"><rect width="104" height="26" fill="#b80000"/></svg></div>
+<div class="ph"><img id="ph" width="6016" height="3384" alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='696' height='391' viewBox='0 0 696 391'%3E%3Crect width='696' height='391' fill='%23f2f2f2'/%3E%3C/svg%3E"></div>
+<p>PASS when the summary sits right under the headline, the three blue
+boxes share one row, the red logo is about 104x26 and the grey
+placeholder is about 300x169.</p>
+<div id="result">running</div>
+<script>
+setTimeout(function () {
+	function r(id) { return document.getElementById(id).getBoundingClientRect(); }
+	var h = r("h"), p = r("p"), f1 = r("f1"), f3 = r("f3"), lg = r("logo"), ph = r("ph");
+	var ok = p.top - (h.top + h.height) < 40 &&
+		Math.abs(f1.top - f3.top) < 2 && f3.left > f1.left + 300 &&
+		Math.abs(lg.width - 104) < 6 && Math.abs(lg.height - 26) < 3 &&
+		Math.abs(ph.width - 300) < 4 && Math.abs(ph.height - 169) < 6;
+	var res = document.getElementById("result");
+	res.textContent = (ok ? "NESTED-GRID-OK" : "NESTED-GRID-FAIL") +
+		" gap=" + Math.round(p.top - h.top - h.height) +
+		" flow=" + Math.round(f1.top) + "/" + Math.round(f3.top) +
+		" logo=" + Math.round(lg.width) + "x" + Math.round(lg.height) +
+		" ph=" + Math.round(ph.width) + "x" + Math.round(ph.height);
+	if (ok) res.style.background = "#c8f0c8";
+}, 300);
+</script>
+</body>
+</html>

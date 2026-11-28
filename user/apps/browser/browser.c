@@ -180,6 +180,11 @@ static struct ngui_input url_in;
 static struct ngui_scroll page_scroll;
 
 static struct br_doc doc;
+/* layout_grid()'s per-nesting-level state (page heap). */
+struct grid_state;
+static struct grid_state *grid_states[8];
+static int grid_level;
+static void page_theme_set(int light);
 static struct br_image images[BR_MAX_IMAGES];
 static int image_count;
 static unsigned int image_pixels;
@@ -790,6 +795,8 @@ static int node_tables_alloc(void)
 
 static int heap_start(void)
 {
+	memset(grid_states, 0, sizeof(grid_states));
+	grid_level = 0;
 	if (node_tables_alloc() != 0)
 		return -1;
 	image_io_buf = (unsigned char *)malloc(2u * BR_IMG_FILE_MAX);
@@ -5737,6 +5744,7 @@ css_failed:
 		u_puts(" rules); later rules dropped\n");
 	}
 	load_font_faces();
+	page_theme_set(doc.nrules > 0);
 	br_reset_styles(&doc);
 	layout_valid = 0;
 	return 0;
@@ -6903,6 +6911,7 @@ static void load_page(const char *url, int local, int push)
 		url_in.scroll = 0;
 	}
 
+	page_theme_set(0);
 	if (contains_ci(ctype, "text/plain")) {
 		br_parse_plain(&doc, (const char *)body, len);
 
@@ -7105,6 +7114,7 @@ static void load_home(int push)
 			"</body></html>";
 		br_set_viewport(ui.w);
 		br_parse(&doc, home, sizeof(home) - 1);
+		page_theme_set(0);
 		br_parse_inline_css(&doc);
 		br_reset_styles(&doc);
 		s_copy(page_title, doc.title, sizeof(page_title));
@@ -7309,12 +7319,29 @@ static int run_ascent(struct ngui *gui, const struct lay_run *r)
 	return ngui_text_ascent_face(gui, run_face(r), r->font_px, r->mono);
 }
 
+/* A page with author CSS gets the canvas a normal browser gives it: black
+ * text on white, links blue, a light <pre> panel.  Its stylesheet was
+ * written against that default (BBC sets no body colour and paints dark
+ * text and a white header over it, which left dark text on the dark NebOS
+ * canvas).  A page without any CSS keeps the dark theme. */
+static int page_light;
+
+static void page_theme_set(int light)
+{
+	page_light = light;
+	if (light)
+		br_set_theme(0x0000, 0xFFFF, 0xEF5D, 0x001B);
+	else
+		br_set_theme(ui.theme.text, ui.theme.bg, ui.theme.panel,
+			     ui.theme.accent);
+}
+
 static struct br_style base_style(void)
 {
 	struct br_style s = { 0 };
 
-	s.color = ui.theme.text;
-	s.bg = ui.theme.bg;
+	s.color = page_light ? 0x0000 : ui.theme.text;
+	s.bg = page_light ? 0xFFFF : ui.theme.bg;
 	s.has_bg = 0;
 	for (int i = 0; i < 4; i++) {
 		s.border_c[i] = 0;
@@ -7883,6 +7910,9 @@ static void draw_bg_image(struct lay *l, struct ngui_rect box,
 	}
 }
 
+/* The containing block's definite height for svg_size() (0 = none);
+ * set by the layout callers, which know it. */
+static int svg_cb_h;
 static void svg_size(unsigned int node, const struct br_style *st, int cw,
 		     int *out_w, int *out_h);
 static void svg_paint_box(struct ngui *ui, unsigned int node,
@@ -8587,7 +8617,9 @@ static void add_svg_run(struct lay *l, unsigned int node,
 	cw = st->width_kind ? style_width_px(st, lw) : lw;
 	if (cw < 1)
 		cw = 1;
+	svg_cb_h = l->cb_h;
 	svg_size(node, st, cw, &dw, &dh);
+	svg_cb_h = 0;
 	if (dw > lw)
 		dw = lw;
 	ml = mp_px(st, 3, lw);
@@ -9960,10 +9992,7 @@ static int svg_decode_image(const unsigned char *data, unsigned int len,
 	have_vb = svg_viewbox4(svg, vb) && vb[2] > 0 && vb[3] > 0;
 	w = svg_len_attr(svg, "width");
 	h = svg_len_attr(svg, "height");
-	if (box_w > 0 && box_h > 0) {
-		w = box_w;
-		h = box_h;
-	} else if (!w && !h) {
+	if (!w && !h) {
 		w = have_vb ? (int)(vb[2] + 0.5) : 150;
 		h = have_vb ? (int)(vb[3] + 0.5) : 150;
 	} else if (!w) {
@@ -9971,10 +10000,18 @@ static int svg_decode_image(const unsigned char *data, unsigned int len,
 	} else if (!h) {
 		h = have_vb ? (int)(w * vb[3] / vb[2] + 0.5) : w;
 	}
-	/* Layout uses the intrinsic size; small icons are drawn at up to 4x
-	 * so CSS scaling stays crisp. */
+	/* Layout uses the intrinsic size (its aspect ratio scales a
+	 * max-width-clamped <img>), even when the raster is the box size:
+	 * heise's 696x391 placeholder decoded for a 500x3384 box reported
+	 * 500x3384, and `max-width:100%` kept the 3384 px attribute height,
+	 * a grey sheet over every teaser.  Small icons are drawn at up to
+	 * 4x so CSS scaling stays crisp. */
 	nat_w = w;
 	nat_h = h;
+	if (box_w > 0 && box_h > 0) {
+		w = box_w;
+		h = box_h;
+	}
 	while (w < 96 && h < 96 && w * h > 0 && w * 2 <= 384) {
 		w *= 2;
 		h *= 2;
@@ -10059,14 +10096,22 @@ static void svg_size(unsigned int node, const struct br_style *st, int cw,
 	int has_vb = svg_viewbox4(node, vb);
 	double aw = svg_attr_num(node, "width", -1, cw);
 	double ah = svg_attr_num(node, "height", -1, 0);
-	int w, h;
+	int w, h, css_h = 0;
 
+	/* A CSS height: px, or a percentage of the containing block's
+	 * definite height (BBC's News logo, `height: 100%` in a 26 px box
+	 * with `width: auto`, filled the whole column 1000 px tall). */
+	if (st->height_kind == 1)
+		css_h = st->height;
+	else if ((st->height_kind == 2 || st->height_kind == 3) &&
+		 svg_cb_h > 0)
+		css_h = style_height_px(st, svg_cb_h);
 	if (st->width_kind)
 		w = cw;
 	else if (aw > 0)
 		w = (int)(aw + 0.5);
-	else if (st->height_kind == 1 && has_vb)
-		w = (int)(st->height * vb[2] / vb[3] + 0.5);
+	else if (css_h > 0 && has_vb)
+		w = (int)(css_h * vb[2] / vb[3] + 0.5);
 	else if (ah > 0 && has_vb)
 		w = (int)(ah * vb[2] / vb[3] + 0.5);
 	else if (has_vb)
@@ -10081,8 +10126,8 @@ static void svg_size(unsigned int node, const struct br_style *st, int cw,
 		w = 1;
 	if (w > 2000)
 		w = 2000;
-	if (st->height_kind == 1)
-		h = st->height;
+	if (css_h > 0)
+		h = css_h;
 	else if (ah > 0)
 		h = (int)(ah + 0.5);
 	else if (has_vb)
@@ -10783,6 +10828,17 @@ static void layout_block(struct lay *l, unsigned int node,
 		image_block_size(node, st, cbw, &iw, &ih);
 		content_w = iw;
 		img_dh = ih;
+	} else if (doc.nodes[node].tag == BR_TAG_SVG && !st->width_kind &&
+		   content_w > 8) {
+		/* A block <svg> is replaced content: its box is its own size,
+		 * not the line (BBC's logo reported the full column width). */
+		int sw, sh;
+
+		svg_cb_h = l->cb_h;
+		svg_size(node, st, content_w, &sw, &sh);
+		svg_cb_h = 0;
+		if (sw > 0 && sw < content_w)
+			content_w = sw;
 	}
 	l0 = old_left + ml;
 	r0 = l0 + deco_w + content_w;
@@ -10957,7 +11013,9 @@ static void layout_block(struct lay *l, unsigned int node,
 	} else if (doc.nodes[node].tag == BR_TAG_SVG) {
 		int dw, dh, cw = l->right - l->left;
 
+		svg_cb_h = l->cb_h;
 		svg_size(node, st, cw > 8 ? cw : 8, &dw, &dh);
+		svg_cb_h = 0;
 		if (l->draw && l->y < page_rect.y + page_rect.h &&
 		    l->y + dh > page_rect.y)
 			svg_paint_box(l->ui, node, st, l->left, l->y, dw, dh);
@@ -12930,14 +12988,56 @@ static void lay_reset_line(struct lay *l)
 	l->space_pending = 0;
 }
 
+/* A grid's working state.  One block per nesting level: a grid item that
+ * is itself a grid (BBC's 24-column card inside a 24-column section, with
+ * a one-column text grid inside that) used to share one static set, so the
+ * inner grid overwrote its parent's items and the parent then laid out the
+ * inner grid's first item in its own row.  The blocks come from the page
+ * heap on first use (`grid_states`, dropped with it). */
+#define GRID_NEST 8
+struct grid_state {
+	struct gitem items[GRID_ITEMS];
+	unsigned char names[GRID_MAXR][GRID_MAXC];
+	unsigned char occ[GRID_MAXR][GRID_MAXC];
+	char pool[63][32];
+};
+
+static void layout_grid_body(struct lay *l, unsigned int parent,
+			     const struct br_style *pst, int depth,
+			     unsigned short link, struct grid_state *gs);
+
 static void layout_grid(struct lay *l, unsigned int parent,
 			const struct br_style *pst, int depth,
 			unsigned short link)
 {
-	static struct gitem items[GRID_ITEMS];
-	static unsigned char names[GRID_MAXR][GRID_MAXC];
-	static unsigned char occ[GRID_MAXR][GRID_MAXC];
-	static char pool[63][32];
+	struct grid_state *gs;
+
+	if (grid_level >= GRID_NEST) {
+		layout_children(l, parent, pst, depth, link);
+		return;
+	}
+	gs = grid_states[grid_level];
+	if (!gs) {
+		gs = (struct grid_state *)malloc(sizeof(*gs));
+		if (!gs) {
+			layout_children(l, parent, pst, depth, link);
+			return;
+		}
+		grid_states[grid_level] = gs;
+	}
+	grid_level++;
+	layout_grid_body(l, parent, pst, depth, link, gs);
+	grid_level--;
+}
+
+static void layout_grid_body(struct lay *l, unsigned int parent,
+			     const struct br_style *pst, int depth,
+			     unsigned short link, struct grid_state *gs)
+{
+	struct gitem *items = gs->items;
+	unsigned char (*names)[GRID_MAXC] = gs->names;
+	unsigned char (*occ)[GRID_MAXC] = gs->occ;
+	char (*pool)[32] = gs->pool;
 	struct gtrack cols[GRID_MAXC], rows[GRID_MAXR];
 	int colw[GRID_MAXC], colx[GRID_MAXC + 1];
 	int rowh[GRID_MAXR], rowy[GRID_MAXR + 1];
@@ -13003,6 +13103,18 @@ static void layout_grid(struct lay *l, unsigned int parent,
 	nrows_t = pst->g_rows ? g_tracks(br_rawv(&doc, pst->g_rows), avail,
 					 rgap, fpx, 0, rows, GRID_MAXR,
 					 &rlines) : 0;
+	/* grid-auto-flow: column without a column template (Tailwind's
+	 * `grid-flow-col auto-cols-fr`: heise's teaser rows): every item gets
+	 * an implicit column of its own in one row.  The implicit columns are
+	 * equal shares (auto-cols-fr; grid-auto-columns is not parsed). */
+	if (pst->g_flow_col && !ncols && nrows_t <= 1) {
+		for (ncols = 0; ncols < nitems && ncols < GRID_MAXC; ncols++) {
+			cols[ncols].kind = 1;
+			cols[ncols].base = 0;
+			cols[ncols].fr = 100;
+			cols[ncols].maxpx = 0;
+		}
+	}
 	if (ncols < 1) {
 		ncols = 1;
 		cols[0].kind = 1;
@@ -13012,7 +13124,7 @@ static void layout_grid(struct lay *l, unsigned int parent,
 	}
 
 	/* Placement. */
-	memset(occ, 0, sizeof(occ));
+	memset(occ, 0, sizeof(gs->occ));
 	for (i = 0; i < nitems; i++) {
 		struct gitem *it = &items[i];
 		const char *ga = br_rawv(&doc, it->cs.g_area);
@@ -13331,6 +13443,14 @@ static void layout_grid(struct lay *l, unsigned int parent,
 					if (off < 0)
 						off = 0;
 				}
+				/* The measure pass sizes the row from the
+				 * item's content: a stretch height left by the
+				 * previous pass would otherwise measure as the
+				 * content and keep the row at that height for
+				 * good (BBC's card text column: the headline
+				 * row stayed as tall as the whole card). */
+				if (!l->draw && it->node < BR_MAX_NODES)
+					flex_stretch_h[it->node] = 0;
 				l->left = x0;
 				l->right = x1;
 				l->y = y + off;
@@ -15515,7 +15635,7 @@ static void draw_page(struct ngui_rect page)
 	int left, right, ch;
 	int old_panel, old_dim;
 	unsigned short *saved_px;
-	unsigned short page_bg = ui.theme.bg;
+	unsigned short page_bg = page_light ? 0xFFFF : ui.theme.bg;
 	int saved_w, saved_h, use_buf;
 	unsigned int t0 = u_ticks_ms();
 
@@ -15549,7 +15669,8 @@ static void draw_page(struct ngui_rect page)
 		 * dark default canvas is unreadable.  Mid-grey counts too:
 		 * Hacker News sets #828282 body text on a white page;
 		 * text meant for a dark background is light (> ~200). */
-		if (!bg_found && (body || root) && bs.color != ui.theme.text) {
+		if (!bg_found && !page_light && (body || root) &&
+		    bs.color != ui.theme.text) {
 			unsigned int c = bs.color;
 			unsigned int lum = ((c >> 11) & 31) * 8 * 299 +
 					   ((c >> 5) & 63) * 4 * 587 +

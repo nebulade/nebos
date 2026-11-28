@@ -2821,9 +2821,25 @@ static void doc_queryselectorall(js_State *state)
 	push_query_array(state, 0, js_tostring(state, 1));
 }
 
+/* The page URL as scripts see it: a local page (a bare path) is a file:
+ * URL, so `new URL(location.href)` parses (it threw "Invalid URL"). */
+static void push_page_href(js_State *state)
+{
+	const char *u = current_url ? current_url : "";
+
+	if (u[0] == '/') {
+		char buf[1040];
+
+		snprintf(buf, sizeof(buf), "file://%s", u);
+		js_pushstring(state, buf);
+	} else {
+		js_pushstring(state, u);
+	}
+}
+
 static void location_get(js_State *state)
 {
-	js_pushstring(state, current_url ? current_url : "");
+	push_page_href(state);
 }
 
 /* Length of a URL without its #fragment. */
@@ -2843,6 +2859,7 @@ static unsigned int url_doc_len(const char *u)
 static void location_go(const char *url)
 {
 	char abs[1024];
+	const char *a;
 	unsigned int n;
 
 	if (!current_url || !url) {
@@ -2850,11 +2867,18 @@ static void location_go(const char *url)
 			host.navigate(url);
 		return;
 	}
+	/* Local pages are bare paths internally; scripts see file:// URLs. */
+	if (current_url[0] == '/' && !strncmp(url, "file://", 7) &&
+	    url[7] == '/')
+		url += 7;
 	url_resolve(current_url, url, abs, sizeof(abs));
-	n = url_doc_len(abs);
-	if (host.set_hash && abs[n] == '#' && n == url_doc_len(current_url) &&
-	    !strncmp(abs, current_url, n)) {
-		if (strcmp(abs, current_url) && host.set_hash(abs) == 0)
+	a = abs;
+	if (current_url[0] == '/' && !strncmp(a, "file://", 7) && a[7] == '/')
+		a += 7;
+	n = url_doc_len(a);
+	if (host.set_hash && a[n] == '#' && n == url_doc_len(current_url) &&
+	    !strncmp(a, current_url, n)) {
+		if (strcmp(a, current_url) && host.set_hash(a) == 0)
 			hash_pending = 1;
 		return;
 	}
@@ -2907,7 +2931,7 @@ static void location_reload(js_State *state)
 
 static void location_tostring(js_State *state)
 {
-	js_pushstring(state, current_url ? current_url : "");
+	push_page_href(state);
 }
 
 static void win_noop(js_State *state);
@@ -3545,7 +3569,7 @@ static void install_globals(js_State *state)
 	js_setproperty(state, -2, "currentScript");
 	js_pushstring(state, "");
 	js_setproperty(state, -2, "cookie");
-	js_pushstring(state, current_url ? current_url : "");
+	push_page_href(state);
 	js_setproperty(state, -2, "URL");
 	js_defglobal(state, "document", JS_DONTENUM);
 

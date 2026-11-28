@@ -169,6 +169,7 @@ struct br_style {
 	unsigned char grid_ncols;   /* 1 or 2 supported */
 	unsigned char grid_gap;     /* column gap, px */
 	unsigned char g_rgap;       /* row gap, px */
+	unsigned char g_flow_col;   /* grid-auto-flow: column */
 	/* CSS grid, as raw values (br_rawv() index, 0 = none): the general
 	 * grid layout parses them with the container's width at hand. */
 	unsigned short g_cols, g_rows, g_areas;  /* grid-template-* */

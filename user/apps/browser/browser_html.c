@@ -2626,7 +2626,7 @@ enum {
 	PROP_TX_PCT, PROP_TY_PCT, PROP_TR_MASK, PROP_TR_MS, PROP_TR_EASE,
 	PROP_PE_NONE,
 	PROP_G_COLS, PROP_G_ROWS, PROP_G_AREAS, PROP_G_COL, PROP_G_ROW,
-	PROP_G_AREA, PROP_G_RGAP,
+	PROP_G_AREA, PROP_G_RGAP, PROP_G_FLOW,
 	PROP_COUNT
 };
 
@@ -6704,6 +6704,10 @@ static void parse_decls(struct br_doc *d, const char *s,
 			decl_add(out, nout, PROP_G_ROW,
 				 (short)rawv_store(d, s + vstart, vend - vstart),
 				 important);
+		} else if (str_eq(prop, "grid-auto-flow")) {
+			decl_add(out, nout, PROP_G_FLOW,
+				 contains_ci_len(s + vstart, vend - vstart,
+						 "column") ? 1 : 0, important);
 		} else if (str_eq(prop, "grid-area")) {
 			decl_add(out, nout, PROP_G_AREA,
 				 (short)rawv_store(d, s + vstart, vend - vstart),
@@ -9608,6 +9612,7 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 	case PROP_G_ROW: st->g_row = (unsigned short)dcl->val; break;
 	case PROP_G_AREA: st->g_area = (unsigned short)dcl->val; break;
 	case PROP_G_RGAP: st->g_rgap = (unsigned char)dcl->val; break;
+	case PROP_G_FLOW: st->g_flow_col = (unsigned char)dcl->val; break;
 	case PROP_POS:
 		st->pos = (unsigned char)dcl->val;
 		break;
@@ -9819,6 +9824,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	out->grid_ncols = out->grid_gap = out->grid_slot = 0;
 	out->grid_auto = 0;
 	out->g_rgap = 0;
+	out->g_flow_col = 0;
 	out->g_cols = out->g_rows = out->g_areas = 0;
 	out->g_col = out->g_row = out->g_area = 0;
 	out->aspect_w = out->aspect_h = 0;
