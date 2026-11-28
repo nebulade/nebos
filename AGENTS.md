@@ -1175,7 +1175,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   between sectors, polls the command-block status rather than the alt-status
   BAR, and falls back to single-sector commands when a bridge leaves DRQ
   pending after a multi-sector transfer),
-  `disk.c` (FDC + ISA DMA ch2, retries).  `vfs.c` exposes an `fs_ops` vtable
+  `disk.c` (FDC + ISA DMA ch2, retries).  For USB devices,
+  `blk_read`/`blk_write` copy any buffer outside the identity-mapped low
+  1 GB through a lowmem page run: the USB HCDs program DMA with the buffer
+  address as a physical address, so a ring-3 heap pointer at
+  `USER_BASE`/`USER_HEAP_BASE` must never reach the controller.  Kernel
+  metadata buffers stay direct.  AHCI copies through its own bounce; ATA,
+  SDHCI and the floppy use PIO or their fixed DMA buffer.  `vfs.c` exposes an
+  `fs_ops` vtable
   (FAT, `/share`, the ext backend and the ramfs implement it) so the file
   service and the shell never
   touch `fat_*` directly; `vfs_resolve()` normalizes the path relative to the

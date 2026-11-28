@@ -5,6 +5,7 @@
 #include "ahci.h"
 #include "ata.h"
 #include "disk.h"
+#include "mm.h"
 #include "sdhci.h"
 #include "serial.h"
 #include "timer.h"
@@ -181,10 +182,48 @@ blk_dev_t *blk_find(const char *name)
 	return 0;
 }
 
-int blk_read(blk_dev_t *d, unsigned int lba, void *buf, unsigned int count)
+static void blk_copy(void *dst, const void *src, unsigned int n)
 {
-	if (!d || count == 0)
-		return -1;
+	unsigned char *d = (unsigned char *)dst;
+	const unsigned char *s = (const unsigned char *)src;
+
+	while (n--)
+		*d++ = *s++;
+}
+
+/* The block drivers program DMA with the buffer address as a physical
+ * address (the kernel's lowmem is identity mapped).  A ring-3 file buffer at
+ * USER_BASE/USER_HEAP_BASE is not identity mapped, and a USB controller then
+ * reads or writes unrelated physical memory.  Only a lowmem pointer can go
+ * to the device directly; everything else is copied through a lowmem bounce
+ * buffer.  Kernel metadata buffers are already lowmem, so the format, mount
+ * and scan paths do not pay for the copy. */
+static int blk_lowmem(const void *buf, unsigned int count)
+{
+	unsigned long addr = (unsigned long)buf;
+	unsigned long long bytes = (unsigned long long)count * 512u;
+
+	return addr && addr < MM_MAX_PHYS &&
+	       bytes <= (unsigned long long)MM_MAX_PHYS - addr;
+}
+
+static unsigned int blk_bounce_pages(unsigned int count)
+{
+	return (unsigned int)(((unsigned long long)count * 512u +
+			       PAGE_SIZE - 1) / PAGE_SIZE);
+}
+
+static void blk_bounce_free(unsigned int addr, unsigned int pages)
+{
+	unsigned int i;
+
+	for (i = 0; i < pages; i++)
+		mm_free_page(addr + i * PAGE_SIZE);
+}
+
+static int blk_read_raw(blk_dev_t *d, unsigned int lba, void *buf,
+			unsigned int count)
+{
 	if (d->kind == BLK_FLOPPY) {
 		disk_set_drive(d->bus);
 		return disk_read_sectors(lba, buf, count);
@@ -198,10 +237,9 @@ int blk_read(blk_dev_t *d, unsigned int lba, void *buf, unsigned int count)
 	return ata_read_sectors(d->bus, d->unit, lba, buf, count);
 }
 
-int blk_write(blk_dev_t *d, unsigned int lba, const void *buf, unsigned int count)
+static int blk_write_raw(blk_dev_t *d, unsigned int lba, const void *buf,
+			 unsigned int count)
 {
-	if (!d || count == 0)
-		return -1;
 	if (d->kind == BLK_FLOPPY) {
 		disk_set_drive(d->bus);
 		return disk_write_sectors(lba, buf, count);
@@ -213,6 +251,49 @@ int blk_write(blk_dev_t *d, unsigned int lba, const void *buf, unsigned int coun
 	if (d->kind == BLK_USB)
 		return usbmsc_write(d->unit, lba, buf, count);
 	return ata_write_sectors(d->bus, d->unit, lba, buf, count);
+}
+
+int blk_read(blk_dev_t *d, unsigned int lba, void *buf, unsigned int count)
+{
+	unsigned int pages, addr;
+	int r;
+
+	if (!d || !buf || count == 0 || count > 0xFFFFFFFFu / 512u)
+		return -1;
+	/* AHCI copies through its own DMA bounce, ATA/SDHCI use PIO and the
+	 * floppy uses its fixed 0x4000 buffer.  Only the USB HCDs hand the
+	 * buffer address to the controller as a physical address. */
+	if (d->kind != BLK_USB || blk_lowmem(buf, count))
+		return blk_read_raw(d, lba, buf, count);
+	pages = blk_bounce_pages(count);
+	addr = mm_alloc_pages(pages);
+	if (!addr)
+		return -1;
+	r = blk_read_raw(d, lba, (void *)addr, count);
+	if (r == 0)
+		blk_copy(buf, (void *)addr, count * 512u);
+	blk_bounce_free(addr, pages);
+	return r;
+}
+
+int blk_write(blk_dev_t *d, unsigned int lba, const void *buf,
+	      unsigned int count)
+{
+	unsigned int pages, addr;
+	int r;
+
+	if (!d || !buf || count == 0 || count > 0xFFFFFFFFu / 512u)
+		return -1;
+	if (d->kind != BLK_USB || blk_lowmem(buf, count))
+		return blk_write_raw(d, lba, buf, count);
+	pages = blk_bounce_pages(count);
+	addr = mm_alloc_pages(pages);
+	if (!addr)
+		return -1;
+	blk_copy((void *)addr, buf, count * 512u);
+	r = blk_write_raw(d, lba, (void *)addr, count);
+	blk_bounce_free(addr, pages);
+	return r;
 }
 
 int blk_flush(blk_dev_t *d)

@@ -128,7 +128,15 @@
 			never talk to a controller directly. Devices are named
 			<code>floppy0</code>, <code>ide0</code>, <code>sata0</code>,
 			<code>mmc0</code>, <code>usb0</code> and so on; partitions append
-			<code>p1</code>, <code>p2</code>.
+			<code>p1</code>, <code>p2</code>.  For USB devices,
+			<code>blk_read</code> and <code>blk_write</code> copy any buffer
+			outside the identity-mapped low 1&nbsp;GB through a lowmem page
+			run: the USB host controllers program DMA with the buffer
+			address as a physical address, so a ring-3 heap pointer at
+			<code>USER_BASE</code> or <code>USER_HEAP_BASE</code> must never
+			reach the controller.  Kernel metadata buffers stay direct.
+			AHCI uses its own bounce buffer; ATA, SDHCI and the floppy use
+			PIO or their fixed DMA buffer.
 		</p>
 
 		<figure class="figure">
