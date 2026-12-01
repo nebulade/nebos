@@ -1,10 +1,10 @@
 /* Shared state for the Linux browser harness. */
-#ifndef HOST_HOST_H
-#define HOST_HOST_H
+#ifndef LINUX_RUNTIME_H
+#define LINUX_RUNTIME_H
 
 #include <stddef.h>
 
-struct host_options {
+struct linux_options {
 	const char *root;
 	const char *shot;
 	unsigned int wait_ms;
@@ -14,13 +14,13 @@ struct host_options {
 	int height;
 };
 
-extern struct host_options host_opts;
-extern char host_root[1024];
-extern char host_repo[1024];
-extern char host_curl_bin[1024];
+extern struct linux_options linux_opts;
+extern char linux_root[1024];
+extern char linux_repo[1024];
+extern char linux_curl_bin[1024];
 
 /* Resolve the repo directory from /proc/self/exe, publish the profile root
  * and create its /share, /data and /ramfs/fonts layout. */
-int host_runtime_init(const char *argv0, const char *root);
+int linux_runtime_init(const char *argv0, const char *root);
 
 #endif

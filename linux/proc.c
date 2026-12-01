@@ -10,26 +10,26 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "host.h"
+#include "runtime.h"
 #include "fs.h"
 #include "proc.h"
 
-#define HOST_TTY_MAX 8
+#define LINUX_TTY_MAX 8
 
-struct host_tty {
+struct linux_tty {
 	int used;
 	int rfd;
 	int wfd;
 };
 
-static struct host_tty ttys[HOST_TTY_MAX];
+static struct linux_tty ttys[LINUX_TTY_MAX];
 
-int host_tty_create(void)
+int linux_tty_create(void)
 {
 	int i;
 	int fds[2];
 
-	for (i = 0; i < HOST_TTY_MAX; i++) {
+	for (i = 0; i < LINUX_TTY_MAX; i++) {
 		if (ttys[i].used)
 			continue;
 		if (pipe2(fds, O_NONBLOCK | O_CLOEXEC) != 0)
@@ -42,11 +42,11 @@ int host_tty_create(void)
 	return -1;
 }
 
-int host_tty_read(int id, char *buf, unsigned int max)
+int linux_tty_read(int id, char *buf, unsigned int max)
 {
 	ssize_t n;
 
-	if (id <= 0 || id > HOST_TTY_MAX)
+	if (id <= 0 || id > LINUX_TTY_MAX)
 		return -1;
 	id--;
 	if (!ttys[id].used)
@@ -61,10 +61,10 @@ static const char *exec_path(const char *path, char *buf, size_t cap)
 {
 	if (!path || !path[0])
 		return 0;
-	if (!strcmp(path, "/ramfs/bin/curl") && host_curl_bin[0])
-		return host_curl_bin;
+	if (!strcmp(path, "/ramfs/bin/curl") && linux_curl_bin[0])
+		return linux_curl_bin;
 	if (path[0] == '/') {
-		if (host_guest_to_host(path, buf, cap) != 0)
+		if (guest_to_linux(path, buf, cap) != 0)
 			return 0;
 		if (access(buf, X_OK) == 0)
 			return buf;
@@ -74,29 +74,29 @@ static const char *exec_path(const char *path, char *buf, size_t cap)
 	return 0;
 }
 
-int host_spawn(const char *path, const char *arg, int tty, const char *cwd)
+int linux_spawn(const char *path, const char *arg, int tty, const char *cwd)
 {
-	char exe_buf[HOST_PATH_MAX];
-	char cwd_buf[HOST_PATH_MAX];
+	char exe_buf[LINUX_PATH_MAX];
+	char cwd_buf[LINUX_PATH_MAX];
 	const char *exe;
-	const char *cwd_host = 0;
+	const char *cwd_linux = 0;
 	pid_t pid;
 
 	exe = exec_path(path, exe_buf, sizeof(exe_buf));
 	if (!exe) {
-		fprintf(stderr, "browser-host: cannot find helper %s\n", path);
+		fprintf(stderr, "browser-linux: cannot find helper %s\n", path);
 		return -1;
 	}
 	if (cwd && cwd[0] &&
-	    host_guest_to_host(cwd, cwd_buf, sizeof(cwd_buf)) == 0)
-		cwd_host = cwd_buf;
+	    guest_to_linux(cwd, cwd_buf, sizeof(cwd_buf)) == 0)
+		cwd_linux = cwd_buf;
 
 	pid = fork();
 	if (pid < 0)
 		return -1;
 	if (pid == 0) {
 		prctl(PR_SET_PDEATHSIG, SIGKILL);
-		if (tty > 0 && tty <= HOST_TTY_MAX &&
+		if (tty > 0 && tty <= LINUX_TTY_MAX &&
 		    ttys[tty - 1].used) {
 			int wfd = ttys[tty - 1].wfd;
 
@@ -106,8 +106,8 @@ int host_spawn(const char *path, const char *arg, int tty, const char *cwd)
 			if (wfd > STDERR_FILENO)
 				close(wfd);
 		}
-		if (cwd_host)
-			chdir(cwd_host);
+		if (cwd_linux)
+			chdir(cwd_linux);
 		if (arg && arg[0]) {
 			char *const argv[] = { (char *)exe, (char *)arg, 0 };
 
@@ -122,7 +122,7 @@ int host_spawn(const char *path, const char *arg, int tty, const char *cwd)
 	return (int)pid;
 }
 
-int host_alive(unsigned int pid)
+int linux_alive(unsigned int pid)
 {
 	int status;
 
@@ -141,7 +141,7 @@ int host_alive(unsigned int pid)
 	}
 }
 
-int host_kill(unsigned int pid)
+int linux_kill(unsigned int pid)
 {
 	if (pid == 0)
 		return -1;

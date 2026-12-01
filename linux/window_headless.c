@@ -1,12 +1,12 @@
 /* Headless window backend: renders into the same RGB565 canvas and writes a
- * PPM after the first present plus host_opts.wait_ms. */
+ * PPM after the first present plus linux_opts.wait_ms. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
 
-#include "host.h"
+#include "runtime.h"
 #include "window.h"
 
 static unsigned short *fb;
@@ -46,12 +46,12 @@ static int write_ppm(const char *path)
 		}
 	}
 	fclose(f);
-	fprintf(stderr, "browser-host: wrote %s (%dx%d)\n", path, win_w,
+	fprintf(stderr, "browser-linux: wrote %s (%dx%d)\n", path, win_w,
 		win_h);
 	return 0;
 }
 
-int host_headless_open(unsigned int w, unsigned int h, const char *title)
+int linux_headless_open(unsigned int w, unsigned int h, const char *title)
 {
 	(void)title;
 	fb = (unsigned short *)calloc((size_t)w * h, sizeof(unsigned short));
@@ -64,28 +64,28 @@ int host_headless_open(unsigned int w, unsigned int h, const char *title)
 	return 0;
 }
 
-void host_headless_close(void)
+void linux_headless_close(void)
 {
 	free(fb);
 	fb = 0;
 }
 
-void *host_headless_fb(void)
+void *linux_headless_fb(void)
 {
 	return fb;
 }
 
-unsigned int host_headless_width(void)
+unsigned int linux_headless_width(void)
 {
 	return (unsigned int)win_w;
 }
 
-unsigned int host_headless_height(void)
+unsigned int linux_headless_height(void)
 {
 	return (unsigned int)win_h;
 }
 
-void host_headless_present(void)
+void linux_headless_present(void)
 {
 	if (!presented) {
 		presented = 1;
@@ -93,13 +93,13 @@ void host_headless_present(void)
 	}
 }
 
-void host_headless_pump(unsigned int timeout_ms)
+void linux_headless_pump(unsigned int timeout_ms)
 {
-	if (presented && host_opts.wait_ms) {
+	if (presented && linux_opts.wait_ms) {
 		unsigned long long now = now_ms();
 
-		if (now - first_present >= host_opts.wait_ms) {
-			write_ppm(host_opts.shot);
+		if (now - first_present >= linux_opts.wait_ms) {
+			write_ppm(linux_opts.shot);
 			fflush(stdout);
 			_exit(0);
 		}
@@ -116,7 +116,7 @@ static unsigned int ptr_buttons;
 static unsigned int click_button;   /* bit0 left, bit1 right */
 static int click_pending;       /* 1 press queued, 2 release queued */
 
-int host_headless_pointer(struct win_pointer *out)
+int linux_headless_pointer(struct win_pointer *out)
 {
 	memset(out, 0, sizeof(*out));
 	out->x = ptr_x;
@@ -127,7 +127,7 @@ int host_headless_pointer(struct win_pointer *out)
 	return 0;
 }
 
-int host_headless_event(struct win_event *out)
+int linux_headless_event(struct win_event *out)
 {
 	if (!click_pending)
 		return 0;
@@ -147,7 +147,7 @@ int host_headless_event(struct win_event *out)
 	return 1;
 }
 
-int host_headless_scroll(struct win_scroll *out)
+int linux_headless_scroll(struct win_scroll *out)
 {
 	(void)out;
 	return 0;
@@ -157,7 +157,7 @@ int host_headless_scroll(struct win_scroll *out)
 static const char *key_pos;
 static unsigned long long key_due;
 
-int host_headless_key(void)
+int linux_headless_key(void)
 {
 	static const struct {
 		const char *name;
@@ -170,10 +170,10 @@ int host_headless_key(void)
 	unsigned long long now = now_ms();
 	int code;
 
-	if (!host_opts.keys || !presented)
+	if (!linux_opts.keys || !presented)
 		return 0;
 	if (!key_pos) {
-		key_pos = host_opts.keys;
+		key_pos = linux_opts.keys;
 		key_due = first_present + 300;
 	}
 	if (!*key_pos || now < key_due)
@@ -221,20 +221,20 @@ int host_headless_key(void)
 	return code;
 }
 
-int host_headless_screen(unsigned int *w, unsigned int *h)
+int linux_headless_screen(unsigned int *w, unsigned int *h)
 {
 	*w = (unsigned int)win_w;
 	*h = (unsigned int)win_h;
 	return 0;
 }
 
-int host_headless_key_wait(unsigned int timeout_ms)
+int linux_headless_key_wait(unsigned int timeout_ms)
 {
-	host_headless_pump(timeout_ms);
+	linux_headless_pump(timeout_ms);
 	return 0;
 }
 
-const char *host_headless_backend(void)
+const char *linux_headless_backend(void)
 {
 	return "headless";
 }

@@ -33,9 +33,9 @@ chat-test-out/
 wpa_test
 wifi_store_test
 ccmp_test
-host/build/
-browser-host
-host-curl
+linux/build/
+browser-linux
+curl-linux
 firmware/
 /mkcursors
 /cursors/

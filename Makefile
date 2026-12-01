@@ -8,7 +8,7 @@
 #   user/apps/<n>/ one directory per ring-3 program (ucmd_<n>.c + its modules)
 #   user/lib/<l>/  ring-3 libraries (libc, ngui, ufont, img, tls, uhttp, ...)
 #   tools/         host-side tools (mkpack, mkrootfs, kexec_send, ...)
-#   host/          Linux SDL3 browser harness
+#   linux/         Linux SDL3 browser harness
 #
 # Intermediate objects go to build/ (mirroring the source paths).  The images
 # and the artifacts the dev workflow uses (kernel.elf, kernel.bin, floppy.img,
@@ -579,86 +579,86 @@ $(U)/apps/hello/hello.elf: $(U)/apps/hello/hello.o user/apps/hello/hello.ld
 	$(LD) -T user/apps/hello/hello.ld -nostdlib -m elf_i386 -o $@ $<
 	$(OBJCOPY) --strip-all $@ $@
 
-# ---- Linux host browser harness (browser-host / host-curl) -------------------
+# ---- Linux browser harness (browser-linux / curl-linux) -------------------
 #
-# The browser talks to the same small SYS_* ABI as on NebOS; host/syscall.c
+# The browser talks to the same small SYS_* ABI as on NebOS; linux/syscall.c
 # implements it with Linux files, BSD sockets, fork/exec and an SDL3 window.
 # The target images and browser.elf are not involved.  Build 32-bit so the
 # pointer-through-int syscall ABI and the ring-3 allocator behave like the
 # board.  SDL3 is only a development dependency for the window backend.
-HOST_CC ?= gcc
-HOST_BUILD = host/build
-HOST_CFLAGS = -m32 -O1 -g -Wall -Wextra -Wno-unused-parameter \
-              -Wno-sign-compare -Wno-unused-function -Wno-format-truncation \
-              -fno-strict-aliasing -fno-omit-frame-pointer $(USER_INC) \
-              -Ihost/include -Ithird_party/quickjs -I/usr/include/SDL3 \
-              -DUCMD_HOST -DJS_MU_HOST -D__nebos__ -D_GNU_SOURCE \
-              -DCONFIG_VERSION='"2026-06-04"'
-# The ring-3 allocator is reused on the host: rename its entry points so
+LINUX_CC ?= gcc
+LINUX_BUILD = linux/build
+LINUX_CFLAGS = -m32 -O1 -g -Wall -Wextra -Wno-unused-parameter \
+               -Wno-sign-compare -Wno-unused-function -Wno-format-truncation \
+               -fno-strict-aliasing -fno-omit-frame-pointer $(USER_INC) \
+               -Ilinux/include -Ithird_party/quickjs -I/usr/include/SDL3 \
+               -DUCMD_LINUX -DJS_MU_LINUX -D__nebos__ -D_GNU_SOURCE \
+               -DCONFIG_VERSION='"2026-06-04"'
+# The ring-3 allocator is reused on Linux: rename its entry points so
 # glibc and SDL keep their own malloc.  libc/malloc.c and every app object
 # must use the same set.
-HOST_APP_MALLOC_DEFS = -Dmalloc=libc_malloc -Dfree=libc_free \
-                       -Dcalloc=libc_calloc -Drealloc=libc_realloc \
-                       -Dmalloc_usable_size=libc_malloc_usable_size \
-                       -Dheap_reset=libc_heap_reset
-HOST_APP_CFLAGS = $(HOST_CFLAGS) $(HOST_APP_MALLOC_DEFS)
-HOST_LDFLAGS = -m32 -no-pie -L/usr/lib32
-HOST_LDLIBS = -lSDL3 -lm -lpthread -ldl
+LINUX_APP_MALLOC_DEFS = -Dmalloc=libc_malloc -Dfree=libc_free \
+                        -Dcalloc=libc_calloc -Drealloc=libc_realloc \
+                        -Dmalloc_usable_size=libc_malloc_usable_size \
+                        -Dheap_reset=libc_heap_reset
+LINUX_APP_CFLAGS = $(LINUX_CFLAGS) $(LINUX_APP_MALLOC_DEFS)
+LINUX_LDFLAGS = -m32 -no-pie -L/usr/lib32
+LINUX_LDLIBS = -lSDL3 -lm -lpthread -ldl
 
-HOST_IMGLIB_SRCS = $(addprefix user/lib/img/,img.c img_mem.c img_blit.c \
-                   img_png.c img_bmp.c img_gif.c img_jpeg.c img_tga.c img_pnm.c \
-                   img_ico.c img_pam.c img_gif_anim.c img_file.c)
-HOST_TLS_SRCS = $(addprefix user/lib/tls/,tls_sha256.c tls_chacha20.c \
-                tls_x25519.c tls_gcm.c tls_p256.c wpa_crypto.c tls_rng.c tls.c)
-HOST_QUERY_SRCS = $(addprefix $(QJS_DIR)/,quickjs.c cutils.c dtoa.c \
-                  libregexp.c libunicode.c)
-HOST_UHTTP_SRCS = user/lib/uhttp/uhttp.c user/lib/uhttp/uhttp_cookie.c
+LINUX_IMGLIB_SRCS = $(addprefix user/lib/img/,img.c img_mem.c img_blit.c \
+                    img_png.c img_bmp.c img_gif.c img_jpeg.c img_tga.c img_pnm.c \
+                    img_ico.c img_pam.c img_gif_anim.c img_file.c)
+LINUX_TLS_SRCS = $(addprefix user/lib/tls/,tls_sha256.c tls_chacha20.c \
+                 tls_x25519.c tls_gcm.c tls_p256.c wpa_crypto.c tls_rng.c tls.c)
+LINUX_QUERY_SRCS = $(addprefix $(QJS_DIR)/,quickjs.c cutils.c dtoa.c \
+                   libregexp.c libunicode.c)
+LINUX_UHTTP_SRCS = user/lib/uhttp/uhttp.c user/lib/uhttp/uhttp_cookie.c
 
-HOST_BROWSER_APP_SRCS = $(addprefix user/apps/browser/,browser.c \
-                        browser_html.c svg_raster.c js_browser.c) \
-                        $(HOST_UHTTP_SRCS) user/lib/ngui/ngui.c \
-                        common/font_8x16.c \
-                        $(addprefix user/lib/ufont/,ufont.c ufont_ttf.c \
-                        ufont_draw.c ufont_file.c ufont_woff.c) \
-                        $(HOST_IMGLIB_SRCS) common/inflate.c $(HOST_TLS_SRCS) \
-                        user/apps/browser/js_mu.c user/lib/libc/malloc.c \
-                        $(HOST_QUERY_SRCS)
-HOST_CURL_APP_SRCS = user/apps/curl/ucmd_curl.c $(HOST_UHTTP_SRCS) \
-                     $(HOST_IMGLIB_SRCS) common/inflate.c $(HOST_TLS_SRCS) \
-                     user/lib/libc/malloc.c
+LINUX_BROWSER_APP_SRCS = $(addprefix user/apps/browser/,browser.c \
+                         browser_html.c svg_raster.c js_browser.c) \
+                         $(LINUX_UHTTP_SRCS) user/lib/ngui/ngui.c \
+                         common/font_8x16.c \
+                         $(addprefix user/lib/ufont/,ufont.c ufont_ttf.c \
+                         ufont_draw.c ufont_file.c ufont_woff.c) \
+                         $(LINUX_IMGLIB_SRCS) common/inflate.c $(LINUX_TLS_SRCS) \
+                         user/apps/browser/js_mu.c user/lib/libc/malloc.c \
+                         $(LINUX_QUERY_SRCS)
+LINUX_CURL_APP_SRCS = user/apps/curl/ucmd_curl.c $(LINUX_UHTTP_SRCS) \
+                      $(LINUX_IMGLIB_SRCS) common/inflate.c $(LINUX_TLS_SRCS) \
+                      user/lib/libc/malloc.c
 
-HOST_COMMON_SRCS = host/host.c host/syscall.c host/fs.c host/net.c \
-                   host/proc.c host/heap.c host/window.c \
-                   host/window_sdl3.c host/window_headless.c
-HOST_COMMON_OBJS = $(addprefix $(HOST_BUILD)/,$(HOST_COMMON_SRCS:.c=.o))
-HOST_BROWSER_APP_OBJS = $(addprefix $(HOST_BUILD)/,$(HOST_BROWSER_APP_SRCS:.c=.o))
-HOST_CURL_APP_OBJS = $(addprefix $(HOST_BUILD)/,$(HOST_CURL_APP_SRCS:.c=.o))
-HOST_BROWSER_OBJS = $(HOST_BUILD)/host/main.o $(HOST_COMMON_OBJS) \
-                    $(HOST_BROWSER_APP_OBJS) $(HOST_BUILD)/js_prelude.o
-HOST_CURL_OBJS = $(HOST_BUILD)/host/curl_main.o $(HOST_COMMON_OBJS) \
-                 $(HOST_CURL_APP_OBJS)
+LINUX_COMMON_SRCS = linux/runtime.c linux/syscall.c linux/fs.c linux/net.c \
+                    linux/proc.c linux/heap.c linux/window.c \
+                    linux/window_sdl3.c linux/window_headless.c
+LINUX_COMMON_OBJS = $(addprefix $(LINUX_BUILD)/,$(LINUX_COMMON_SRCS:.c=.o))
+LINUX_BROWSER_APP_OBJS = $(addprefix $(LINUX_BUILD)/,$(LINUX_BROWSER_APP_SRCS:.c=.o))
+LINUX_CURL_APP_OBJS = $(addprefix $(LINUX_BUILD)/,$(LINUX_CURL_APP_SRCS:.c=.o))
+LINUX_BROWSER_OBJS = $(LINUX_BUILD)/linux/main.o $(LINUX_COMMON_OBJS) \
+                     $(LINUX_BROWSER_APP_OBJS) $(LINUX_BUILD)/js_prelude.o
+LINUX_CURL_OBJS = $(LINUX_BUILD)/linux/curl_main.o $(LINUX_COMMON_OBJS) \
+                  $(LINUX_CURL_APP_OBJS)
 
-$(HOST_BUILD)/%.o: %.c
+$(LINUX_BUILD)/%.o: %.c
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_APP_CFLAGS) $(HOST_EXTRA) $(DEPFLAGS) -c -o $@ $<
+	$(LINUX_CC) $(LINUX_APP_CFLAGS) $(LINUX_EXTRA) $(DEPFLAGS) -c -o $@ $<
 
-# Host support files use glibc malloc directly, never the renamed arena.
-$(HOST_BUILD)/host/%.o: host/%.c
+# Linux support files use glibc malloc directly, never the renamed arena.
+$(LINUX_BUILD)/linux/%.o: linux/%.c
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_CFLAGS) $(DEPFLAGS) -c -o $@ $<
+	$(LINUX_CC) $(LINUX_CFLAGS) $(DEPFLAGS) -c -o $@ $<
 
-$(HOST_BUILD)/js_prelude.o: user/apps/browser/js_prelude.S $(BR)/js_prelude.min.js
+$(LINUX_BUILD)/js_prelude.o: user/apps/browser/js_prelude.S $(BR)/js_prelude.min.js
 	@mkdir -p $(dir $@)
-	$(HOST_CC) -m32 -Wa,-I$(BR) -c -o $@ $<
+	$(LINUX_CC) -m32 -Wa,-I$(BR) -c -o $@ $<
 
-$(HOST_BUILD)/user/apps/browser/browser.o: HOST_EXTRA = -D_start=browser_start
-$(HOST_BUILD)/user/apps/curl/ucmd_curl.o: HOST_EXTRA = -D_start=curl_start
+$(LINUX_BUILD)/user/apps/browser/browser.o: LINUX_EXTRA = -D_start=browser_start
+$(LINUX_BUILD)/user/apps/curl/ucmd_curl.o: LINUX_EXTRA = -D_start=curl_start
 
-browser-host: host-curl $(HOST_BROWSER_OBJS) | icons/adwaita16.icn
-	$(HOST_CC) $(HOST_LDFLAGS) -o $@ $(filter-out host-curl,$^) $(HOST_LDLIBS)
+browser-linux: curl-linux $(LINUX_BROWSER_OBJS) | icons/adwaita16.icn
+	$(LINUX_CC) $(LINUX_LDFLAGS) -o $@ $(filter-out curl-linux,$^) $(LINUX_LDLIBS)
 
-host-curl: $(HOST_CURL_OBJS)
-	$(HOST_CC) $(HOST_LDFLAGS) -o $@ $^ $(HOST_LDLIBS)
+curl-linux: $(LINUX_CURL_OBJS)
+	$(LINUX_CC) $(LINUX_LDFLAGS) -o $@ $^ $(LINUX_LDLIBS)
 
 # ---- Host tests (no kernel needed) -----------------------------------------
 
@@ -839,7 +839,7 @@ test-libc: malloc_test format_test math_test div64_test setjmp_test
 QJS_HOST_SRCS = $(addprefix $(QJS_DIR)/,quickjs.c cutils.c dtoa.c libregexp.c libunicode.c)
 JS_TEST_SRCS = user/apps/browser/js_test.c user/apps/browser/js_mu.c
 js_test: $(JS_TEST_SRCS) user/apps/browser/js_mu.h $(QJS_HOST_SRCS) $(wildcard $(QJS_DIR)/*.h)
-	gcc -O1 -g -w -fsanitize=address,undefined -fno-sanitize=shift -Iinclude -Iuser -I$(QJS_DIR) -D__nebos__ -DJS_MU_HOST \
+	gcc -O1 -g -w -fsanitize=address,undefined -fno-sanitize=shift -Iinclude -Iuser -I$(QJS_DIR) -D__nebos__ -DJS_MU_LINUX \
 	    -DCONFIG_VERSION='"2026-06-04"' -o $@ $(JS_TEST_SRCS) $(QJS_HOST_SRCS) -lm
 
 test-js: js_test
@@ -1370,7 +1370,7 @@ net-install: kernel.bin rootfs-full.bin netkexec_send
 
 
 clean:
-	rm -rf $(B) host/build
+	rm -rf $(B) linux/build
 	rm -f kernel.elf kernel.bin boot.bin mbr.bin boot.bin.tmp image.bin \
 	      floppy.img usb.img usb-efi.img esp.img final.bin root.img \
 	      BOOTX64.EFI browser.elf gallery.elf *.boot.tmp \
@@ -1378,11 +1378,11 @@ clean:
 	      rootfs.bin rootfs-full.bin cmds.img \
 	      firmware/*.ucode firmware/*.tbl firmware/*.bin cursors/*.cur icons/*.icn \
 	      mkpack mkrootfs mkrtwtbl mkcursors mkicons mkappicons jsstrip cursor_test kexec_send netkexec_send netmonitor \
-	      browser-host host-curl \
+	      browser-linux curl-linux \
 	      ufont_test ufont_test_asan svg_test touchpad_gesture_test hid_report_test \
 	      ujson_test uhttp_cookie_test chat_login_test tls_test wpa_test \
 	      wifi_store_test ccmp_test img_test img_test_asan malloc_test \
 	      format_test math_test div64_test setjmp_test js_test
 
 # Compiler-generated header dependencies.
--include $(shell find $(B) host/build -name '*.d' 2>/dev/null)
+-include $(shell find $(B) linux/build -name '*.d' 2>/dev/null)

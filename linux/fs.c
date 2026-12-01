@@ -8,13 +8,13 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-#include "host.h"
+#include "runtime.h"
 #include "fs.h"
 #include "syscall.h"
 
 static int mkdir_p(const char *path)
 {
-	char tmp[HOST_PATH_MAX];
+	char tmp[LINUX_PATH_MAX];
 	size_t n;
 	size_t i;
 
@@ -45,7 +45,7 @@ static int prefix(const char *path, const char *p)
 	       (path[n] == '\0' || path[n] == '/');
 }
 
-int host_guest_to_host(const char *guest, char *out, size_t cap)
+int guest_to_linux(const char *guest, char *out, size_t cap)
 {
 	if (!guest || !guest[0])
 		return -1;
@@ -57,11 +57,11 @@ int host_guest_to_host(const char *guest, char *out, size_t cap)
 	}
 	if (prefix(guest, "/ramfs") || prefix(guest, "/share") ||
 	    prefix(guest, "/data")) {
-		int n = snprintf(out, cap, "%s%s", host_root, guest);
+		int n = snprintf(out, cap, "%s%s", linux_root, guest);
 
 		return (n > 0 && (size_t)n < cap) ? 0 : -1;
 	}
-	/* Any other absolute path is a real host path (testdata pages,
+	/* Any other absolute path is a real Linux path (testdata pages,
 	 * /tmp files) and is passed through unchanged. */
 	snprintf(out, cap, "%s", guest);
 	return 0;
@@ -71,13 +71,13 @@ int host_guest_to_host(const char *guest, char *out, size_t cap)
  * pack mounts the UI fonts and icons on the target. */
 static void link_repo_dir(const char *root, const char *dir)
 {
-	char src[HOST_PATH_MAX];
-	char link[HOST_PATH_MAX];
+	char src[LINUX_PATH_MAX];
+	char link[LINUX_PATH_MAX];
 	struct stat st;
 
-	snprintf(src, sizeof(src), "%s/%s", host_repo, dir);
+	snprintf(src, sizeof(src), "%s/%s", linux_repo, dir);
 	if (access(src, R_OK) != 0) {
-		char cwd[HOST_PATH_MAX];
+		char cwd[LINUX_PATH_MAX];
 
 		if (getcwd(cwd, sizeof(cwd)))
 			snprintf(src, sizeof(src), "%s/%s", cwd, dir);
@@ -87,9 +87,9 @@ static void link_repo_dir(const char *root, const char *dir)
 		symlink(src, link);
 }
 
-int host_fs_init(const char *root)
+int linux_fs_init(const char *root)
 {
-	char path[HOST_PATH_MAX];
+	char path[LINUX_PATH_MAX];
 
 	if (mkdir_p(root) != 0)
 		return -1;
@@ -108,14 +108,14 @@ int host_fs_init(const char *root)
 	return 0;
 }
 
-int host_fs_stat(const char *path, unsigned int *size, unsigned int *is_dir)
+int linux_fs_stat(const char *path, unsigned int *size, unsigned int *is_dir)
 {
-	char host[HOST_PATH_MAX];
+	char real[LINUX_PATH_MAX];
 	struct stat st;
 
-	if (host_guest_to_host(path, host, sizeof(host)) != 0)
+	if (guest_to_linux(path, real, sizeof(real)) != 0)
 		return -1;
-	if (stat(host, &st) != 0)
+	if (stat(real, &st) != 0)
 		return -1;
 	if (size)
 		*size = (unsigned int)st.st_size;
@@ -124,16 +124,16 @@ int host_fs_stat(const char *path, unsigned int *size, unsigned int *is_dir)
 	return 0;
 }
 
-int host_fs_read(const char *path, void *buf, unsigned int max)
+int linux_fs_read(const char *path, void *buf, unsigned int max)
 {
-	char host[HOST_PATH_MAX];
+	char real[LINUX_PATH_MAX];
 	unsigned char *p = (unsigned char *)buf;
 	unsigned int done = 0;
 	int fd;
 
-	if (host_guest_to_host(path, host, sizeof(host)) != 0)
+	if (guest_to_linux(path, real, sizeof(real)) != 0)
 		return -1;
-	fd = open(host, O_RDONLY);
+	fd = open(real, O_RDONLY);
 	if (fd < 0)
 		return -1;
 	while (done < max) {
@@ -153,16 +153,16 @@ int host_fs_read(const char *path, void *buf, unsigned int max)
 	return (int)done;
 }
 
-int host_fs_write(const char *path, const void *buf, unsigned int len)
+int linux_fs_write(const char *path, const void *buf, unsigned int len)
 {
-	char host[HOST_PATH_MAX];
+	char real[LINUX_PATH_MAX];
 	const unsigned char *p = (const unsigned char *)buf;
 	unsigned int done = 0;
 	int fd;
 
-	if (host_guest_to_host(path, host, sizeof(host)) != 0)
+	if (guest_to_linux(path, real, sizeof(real)) != 0)
 		return -1;
-	fd = open(host, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	fd = open(real, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (fd < 0)
 		return -1;
 	while (done < len) {
@@ -182,48 +182,48 @@ int host_fs_write(const char *path, const void *buf, unsigned int len)
 	return done == len ? 0 : -1;
 }
 
-int host_fs_unlink(const char *path)
+int linux_fs_unlink(const char *path)
 {
-	char host[HOST_PATH_MAX];
+	char real[LINUX_PATH_MAX];
 
-	if (host_guest_to_host(path, host, sizeof(host)) != 0)
+	if (guest_to_linux(path, real, sizeof(real)) != 0)
 		return -1;
-	return unlink(host) == 0 ? 0 : -1;
+	return unlink(real) == 0 ? 0 : -1;
 }
 
-int host_fs_mkdir(const char *path)
+int linux_fs_mkdir(const char *path)
 {
-	char host[HOST_PATH_MAX];
+	char real[LINUX_PATH_MAX];
 
-	if (host_guest_to_host(path, host, sizeof(host)) != 0)
+	if (guest_to_linux(path, real, sizeof(real)) != 0)
 		return -1;
-	return mkdir(host, 0755) == 0 ? 0 : -1;
+	return mkdir(real, 0755) == 0 ? 0 : -1;
 }
 
-int host_fs_rmdir(const char *path)
+int linux_fs_rmdir(const char *path)
 {
-	char host[HOST_PATH_MAX];
+	char real[LINUX_PATH_MAX];
 
-	if (host_guest_to_host(path, host, sizeof(host)) != 0)
+	if (guest_to_linux(path, real, sizeof(real)) != 0)
 		return -1;
-	return rmdir(host) == 0 ? 0 : -1;
+	return rmdir(real) == 0 ? 0 : -1;
 }
 
-int host_fs_list(const char *path, unsigned int index, void *out)
+int linux_fs_list(const char *path, unsigned int index, void *out)
 {
-	char host[HOST_PATH_MAX];
+	char real[LINUX_PATH_MAX];
 	struct sys_dirent *de = (struct sys_dirent *)out;
 	struct dirent *d;
 	DIR *dir;
 	unsigned int n = 0;
 
-	if (host_guest_to_host(path, host, sizeof(host)) != 0)
+	if (guest_to_linux(path, real, sizeof(real)) != 0)
 		return -1;
-	dir = opendir(host);
+	dir = opendir(real);
 	if (!dir)
 		return -1;
 	while ((d = readdir(dir)) != 0) {
-		char full[HOST_PATH_MAX];
+		char full[LINUX_PATH_MAX];
 		struct stat st;
 
 		if (!strcmp(d->d_name, ".") || !strcmp(d->d_name, ".."))
@@ -232,7 +232,7 @@ int host_fs_list(const char *path, unsigned int index, void *out)
 			continue;
 		memset(de, 0, sizeof(*de));
 		snprintf(de->name, sizeof(de->name), "%s", d->d_name);
-		snprintf(full, sizeof(full), "%s/%s", host, d->d_name);
+		snprintf(full, sizeof(full), "%s/%s", real, d->d_name);
 		if (stat(full, &st) == 0) {
 			de->size = (unsigned int)st.st_size;
 			de->is_dir = S_ISDIR(st.st_mode) ? 1u : 0u;

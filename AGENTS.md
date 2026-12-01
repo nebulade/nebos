@@ -18,7 +18,7 @@ Targets i586 (first-gen Pentium); runs under QEMU or on real hardware.
 | `user/lib/<lib>/` | Ring-3 libraries: `libc`, `ngui`, `ufont`, `img`, `tls` (crypto incl. `wpa_crypto.c`), `uhttp`, `ujson`, `uwm` (`uwm_lib.c`), `wifi` (`wifi_store.c`, `wpa.c`); host tests live next to their library |
 | `tools/` | Host tools (`mkpack.c`, `mkrootfs.c`, `mkrtwtbl.c`, `mkcursors.c`, `mkicons.c`, `mkappicons.c`, `jsstrip.c`, `mkwoff.py`, `kexec_send.c`, `netkexec_send.c`, `netmonitor.c`, `flash.sh`, `xcursor_trim.py`), the QMP test scripts and `cursor_test.c` |
 | `assets/` | Imported assets: `assets/cursors/adwaita/` (the Adwaita 24 px Xcursor files), `assets/icons/adwaita/` (the Adwaita symbolic SVGs used as UI icons) and `assets/icons/apps/` (the full-colour GNOME app and file-manager SVG icons and their 96 px PNG renders), with README, source commits and licences |
-| `host/` | Linux SDL3 browser harness |
+| `linux/` | Linux SDL3 browser harness |
 
 The top-level `Makefile` builds everything.  Objects go to `build/`
 (mirroring the source paths, with `-MMD` header dependencies); the images and
@@ -101,7 +101,7 @@ make run-uefi   # boot usb-efi.img under OVMF (x86-64 UEFI; serial log in /tmp/o
 make test-uefi  # headless OVMF boot test (greps the serial log for the boot line)
 make test-install # installer test: clone, reinstall, install self, /data, BIOS/UEFI boot
 make rootfs     # build cmds.img (the 8 MB rootfs partition image)
-make browser-host # Linux SDL3 host harness (browser-host + host-curl); dev-only
+make browser-linux # Linux SDL3 harness (browser-linux + curl-linux); dev-only
 make nowm       # diagnostic kernel with no WM; the boot console stays visible
 make dev        # serial kernel + rootfs reload (KXE2)
 make kernel-dev # serial kernel-only reload (keeps the running rootfs)
@@ -132,12 +132,12 @@ make clean
   -fno-stack-protector -mno-sse -mno-sse2 -mno-mmx -O2`.  The ring-3 WM and
   viewer are per-object `-Os` with function sections, like the other size-
   sensitive GUIs, to keep the gzip rootfs pack small (its cap is 4 MB).
-- `make browser-host` is a development-only harness, not part of the images: it
+- `make browser-linux` is a development-only harness, not part of the images: it
   builds `browser.c`, ngui, the image/TLS stack and QuickJS as a 32-bit Linux
-  program against the same `SYS_*` ABI (`host/syscall.c`, an SDL3 window,
-  host files/sockets and `fork/exec` for `curl __serve`).  Run
-  `./browser-host [--size WxH] [--root DIR] URL|FILE`, or
-  `./browser-host --headless --wait 3000 --shot out.ppm URL` to render the
+  program against the same `SYS_*` ABI (`linux/syscall.c`, an SDL3 window,
+  Linux files/sockets and `fork/exec` for `curl __serve`).  Run
+  `./browser-linux [--size WxH] [--root DIR] URL|FILE`, or
+  `./browser-linux --headless --wait 3000 --shot out.ppm URL` to render the
   compat ladder without a display; `--keys 'clo{down}{enter}'` types into
   the headless window (100 ms per key from 300 ms after the first frame;
   `{enter} {esc} {tab} {bs} {del} {up} {down} {left} {right} {ctrl-l}
@@ -1706,7 +1706,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   parses the inherited CSS `cursor` (the keyword after the last comma;
   `br_style.cursor` is shape + 1, 0 = auto) and for `auto` uses a hand over
   links, the I-beam over text fields and `progress` while loading; the
-  gallery's Cursors section shows every shape; `browser-host` maps the
+  gallery's Cursors section shows every shape; `browser-linux` maps the
   shapes to SDL system cursors.
 - **UI icons**: ngui's icons are GNOME Adwaita symbolic icons
   (adwaita-icon-theme 51, LGPL-3 or CC-BY-SA-3.0).  `assets/icons/adwaita/`
@@ -1736,7 +1736,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   There is no line-drawn fallback: without
   the bundle an icon is left blank (the old procedural drawings cost ~2 KB
   of code per app and the floppy has a few hundred bytes to spare).
-  `browser-host` symlinks the repository's `icons/` into its `/ramfs` like
+  `browser-linux` symlinks the repository's `icons/` into its `/ramfs` like
   `fonts/`.
 - **App icons**: the start menu and the dock use full-colour GNOME app
   icons rather than symbolic masks.  `assets/icons/apps/` holds the upstream
@@ -2115,7 +2115,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `struct sys_spawn` carries a flags word: default parented, or
   `SYS_SPAWN_DETACH` to attach to the caller's parent (the session).  There
   is deliberately no old-ABI compatibility: the kernel, pack, `root.img`,
-  UEFI payload and host harness must be rebuilt together.  The browser and
+  UEFI payload and Linux harness must be rebuilt together.  The browser and
   gallery launchers spawn the real app parented and wait for it, so a
   terminal launch stays foreground and Ctrl-C/terminal close kills the app;
   files/disks/chat and the WiFi helpers use detached spawns.  They talk to the kernel through
@@ -3867,7 +3867,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
   under init or detach it to the session.  Kernel threads are roots.
 - **No syscall ABI compatibility for now** — `struct sys_spawn` grew a flags
   word and `TTY_MAX`/the tty API changed.  Rebuild the kernel, command pack,
-  `root.img`, UEFI payload and host harness together; an old rootfs or an
+  `root.img`, UEFI payload and Linux harness together; an old rootfs or an
   old command on `/share`/FAT is not expected to work.
 - **Ring-3 data segments** — when an IRET returns to ring 3, the CPU nulls
   DS/ES/FS/GS whose DPL is below CPL 3.  Every stub that loads 0x10 to run
@@ -4558,7 +4558,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     kernel commands are parented: closing the Disks window aborts them, and
     a mid-write install can leave P1/P2 intermediate (the MBR is written
     last).  There is no old `SYS_SPAWN` ABI compatibility: kernel, pack,
-    `root.img`, UEFI payload and host harness must be rebuilt together, and
+    `root.img`, UEFI payload and Linux harness must be rebuilt together, and
     `make kernel-dev` with an old rootfs is unsupported (the new kernel also
     needs `/ramfs/bin/init` for a WM).  `bootscan` is not a service; it is a
     kernel thread plus the log viewer.  The display server remains in the

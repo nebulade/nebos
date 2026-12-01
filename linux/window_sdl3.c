@@ -1,8 +1,8 @@
-/* SDL3 window backend for the host browser harness.
+/* SDL3 window backend for the Linux browser harness.
  *
  * SDL3 selects the Wayland driver on this desktop (and falls back to X11 if
  * it cannot connect); the browser still owns a plain RGB565 canvas and only
- * sees the generic win_* ABI through host/syscall.c. */
+ * sees the generic win_* ABI through linux/syscall.c. */
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -260,21 +260,21 @@ static void handle_event(SDL_Event *e)
 	}
 }
 
-int host_sdl_open(unsigned int w, unsigned int h, const char *title)
+int linux_sdl_open(unsigned int w, unsigned int h, const char *title)
 {
 	const char *drv;
 
 	if (inited)
 		return (win_w == (int)w && win_h == (int)h) ? 0 : -1;
 	if (!SDL_Init(SDL_INIT_VIDEO)) {
-		fprintf(stderr, "browser-host: SDL_Init: %s\n", SDL_GetError());
+		fprintf(stderr, "browser-linux: SDL_Init: %s\n", SDL_GetError());
 		return -1;
 	}
 	drv = SDL_GetCurrentVideoDriver();
 	snprintf(backend, sizeof(backend), "%s", drv ? drv : "?");
 	win = SDL_CreateWindow(title ? title : "Browser", (int)w, (int)h, 0);
 	if (!win) {
-		fprintf(stderr, "browser-host: SDL_CreateWindow: %s\n",
+		fprintf(stderr, "browser-linux: SDL_CreateWindow: %s\n",
 			SDL_GetError());
 		SDL_Quit();
 		return -1;
@@ -283,7 +283,7 @@ int host_sdl_open(unsigned int w, unsigned int h, const char *title)
 	if (!ren)
 		ren = SDL_CreateRenderer(win, "software");
 	if (!ren) {
-		fprintf(stderr, "browser-host: SDL_CreateRenderer: %s\n",
+		fprintf(stderr, "browser-linux: SDL_CreateRenderer: %s\n",
 			SDL_GetError());
 		SDL_DestroyWindow(win);
 		win = 0;
@@ -294,7 +294,7 @@ int host_sdl_open(unsigned int w, unsigned int h, const char *title)
 	tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB565,
 				SDL_TEXTUREACCESS_STREAMING, (int)w, (int)h);
 	if (!tex) {
-		fprintf(stderr, "browser-host: SDL_CreateTexture: %s\n",
+		fprintf(stderr, "browser-linux: SDL_CreateTexture: %s\n",
 			SDL_GetError());
 		SDL_DestroyRenderer(ren);
 		ren = 0;
@@ -325,12 +325,12 @@ int host_sdl_open(unsigned int w, unsigned int h, const char *title)
 	focused = 1;
 	inside = 1;
 	inited = 1;
-	fprintf(stderr, "browser-host: video driver=%s window=%ux%u\n",
+	fprintf(stderr, "browser-linux: video driver=%s window=%ux%u\n",
 		backend, w, h);
 	return 0;
 }
 
-void host_sdl_close(void)
+void linux_sdl_close(void)
 {
 	if (!inited)
 		return;
@@ -347,22 +347,22 @@ void host_sdl_close(void)
 	inited = 0;
 }
 
-void *host_sdl_fb(void)
+void *linux_sdl_fb(void)
 {
 	return fb;
 }
 
-unsigned int host_sdl_width(void)
+unsigned int linux_sdl_width(void)
 {
 	return (unsigned int)win_w;
 }
 
-unsigned int host_sdl_height(void)
+unsigned int linux_sdl_height(void)
 {
 	return (unsigned int)win_h;
 }
 
-void host_sdl_present(void)
+void linux_sdl_present(void)
 {
 	if (!inited || !tex)
 		return;
@@ -374,7 +374,7 @@ void host_sdl_present(void)
 	SDL_RenderPresent(ren);
 }
 
-void host_sdl_pump(unsigned int timeout_ms)
+void linux_sdl_pump(unsigned int timeout_ms)
 {
 	SDL_Event e;
 
@@ -393,7 +393,7 @@ void host_sdl_pump(unsigned int timeout_ms)
 		handle_event(&e);
 }
 
-int host_sdl_pointer(struct win_pointer *out)
+int linux_sdl_pointer(struct win_pointer *out)
 {
 	SDL_WindowFlags flags;
 
@@ -409,7 +409,7 @@ int host_sdl_pointer(struct win_pointer *out)
 	return 0;
 }
 
-int host_sdl_event(struct win_event *out)
+int linux_sdl_event(struct win_event *out)
 {
 	if (ev_tail == ev_head)
 		return 0;
@@ -418,7 +418,7 @@ int host_sdl_event(struct win_event *out)
 	return 1;
 }
 
-int host_sdl_scroll(struct win_scroll *out)
+int linux_sdl_scroll(struct win_scroll *out)
 {
 	if (!scroll_x && !scroll_y)
 		return 0;
@@ -428,14 +428,14 @@ int host_sdl_scroll(struct win_scroll *out)
 	return 1;
 }
 
-int host_sdl_key(void)
+int linux_sdl_key(void)
 {
 	return pop_key();
 }
 
 /* NebOS cursor shapes on the desktop's own cursor theme.  SDL has no
  * help/zoom/copy/... system cursors: those fall back to the arrow. */
-void host_sdl_set_cursor(int shape)
+void linux_sdl_set_cursor(int shape)
 {
 	static SDL_Cursor *cache[CURSOR_COUNT];
 	static int current = -1;
@@ -479,7 +479,7 @@ void host_sdl_set_cursor(int shape)
 	current = shape;
 }
 
-int host_sdl_screen(unsigned int *w, unsigned int *h)
+int linux_sdl_screen(unsigned int *w, unsigned int *h)
 {
 	SDL_Rect r;
 
@@ -493,17 +493,17 @@ int host_sdl_screen(unsigned int *w, unsigned int *h)
 	return 0;
 }
 
-int host_sdl_key_wait(unsigned int timeout_ms)
+int linux_sdl_key_wait(unsigned int timeout_ms)
 {
 	int k = pop_key();
 
 	if (k)
 		return k;
-	host_sdl_pump(timeout_ms);
+	linux_sdl_pump(timeout_ms);
 	return pop_key();
 }
 
-const char *host_sdl_backend(void)
+const char *linux_sdl_backend(void)
 {
 	return backend;
 }

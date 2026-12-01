@@ -1,4 +1,4 @@
-/* Host BSD-socket backend for the shared uhttp/TLS client. */
+/* Linux BSD-socket backend for the shared uhttp/TLS client. */
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -39,7 +39,7 @@ static unsigned long long deadline_ms(unsigned int timeout_ms)
 	return now + timeout_ms;
 }
 
-int host_net_dns(const char *name, unsigned char ip[4])
+int linux_net_dns(const char *name, unsigned char ip[4])
 {
 	struct addrinfo hints;
 	struct addrinfo *res = 0;
@@ -58,7 +58,7 @@ int host_net_dns(const char *name, unsigned char ip[4])
 	return 0;
 }
 
-int host_net_connect(const unsigned char mac[6], const unsigned char ip[4],
+int linux_net_connect(const unsigned char mac[6], const unsigned char ip[4],
 		     unsigned int port)
 {
 	struct sockaddr_in sa;
@@ -69,7 +69,7 @@ int host_net_connect(const unsigned char mac[6], const unsigned char ip[4],
 	socklen_t elen = sizeof(err);
 
 	(void)mac;
-	host_net_close();
+	linux_net_close();
 	fd = socket(AF_INET, SOCK_STREAM, 0);
 	if (fd < 0)
 		return -3;
@@ -121,7 +121,7 @@ int host_net_connect(const unsigned char mac[6], const unsigned char ip[4],
 	return 0;
 }
 
-int host_net_send(const void *buf, unsigned int len)
+int linux_net_send(const void *buf, unsigned int len)
 {
 	const unsigned char *p = (const unsigned char *)buf;
 	unsigned int done = 0;
@@ -157,7 +157,7 @@ int host_net_send(const void *buf, unsigned int len)
 	return 0;
 }
 
-int host_net_recv(void *buf, unsigned int max, unsigned int timeout_ms)
+int linux_net_recv(void *buf, unsigned int max, unsigned int timeout_ms)
 {
 	unsigned long long deadline = deadline_ms(timeout_ms);
 
@@ -197,7 +197,7 @@ int host_net_recv(void *buf, unsigned int max, unsigned int timeout_ms)
 	}
 }
 
-void host_net_close(void)
+void linux_net_close(void)
 {
 	if (tcp_fd >= 0) {
 		close(tcp_fd);
@@ -205,7 +205,7 @@ void host_net_close(void)
 	}
 }
 
-int host_net_peer_mss(void)
+int linux_net_peer_mss(void)
 {
 	int mss = 0;
 	socklen_t len = sizeof(mss);
@@ -217,7 +217,7 @@ int host_net_peer_mss(void)
 	return 1460;
 }
 
-void host_net_info(struct sys_netinfo *out)
+void linux_net_info(struct sys_netinfo *out)
 {
 	memset(out, 0, sizeof(*out));
 	out->present = 1;
@@ -232,6 +232,6 @@ void host_net_info(struct sys_netinfo *out)
 	out->mask[3] = 255;
 	out->dns[0] = 127;
 	out->dns[3] = 1;
-	snprintf(out->name, sizeof(out->name), "host");
-	snprintf(out->chip, sizeof(out->chip), "linux");
+	snprintf(out->name, sizeof(out->name), "linux");
+	snprintf(out->chip, sizeof(out->chip), "bsd-sockets");
 }

@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef JS_MU_HOST
+#ifdef JS_MU_LINUX
 #include <time.h>
 static unsigned int u_ticks_ms(void)
 {
@@ -35,7 +35,7 @@ static unsigned int u_ticks_ms(void)
 #endif
 #define JS_MU_STACK_MARGIN (64u * 1024u)
 
-#if defined(__i386__) && !defined(JS_MU_HOST)
+#if defined(__i386__) && !defined(JS_MU_LINUX)
 #define MU_OWN_STACK 1
 /* mu_stack_call(top, fn, arg): run fn(arg) with ESP at `top`.  EBP is
  * callee-saved, so it restores the caller's stack afterwards (a longjmp

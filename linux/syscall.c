@@ -1,4 +1,4 @@
-/* Host implementation of the tiny ring-3 syscall ABI.
+/* Linux implementation of the tiny ring-3 syscall ABI.
  *
  * This is the whole "platform abstraction layer": the browser, ngui, uhttp
  * and the image/font code keep calling u_syscall*(), but here they land in
@@ -11,7 +11,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "host.h"
+#include "runtime.h"
 #include "fs.h"
 #include "net.h"
 #include "proc.h"
@@ -23,7 +23,7 @@ static void *argp(int a)
 	return (void *)(uintptr_t)(unsigned int)a;
 }
 
-static unsigned int host_ticks(void)
+static unsigned int linux_ticks(void)
 {
 	struct timespec ts;
 
@@ -51,7 +51,7 @@ static int rtc_now(struct sys_datetime *dt)
 
 static int unsupported(int num)
 {
-	fprintf(stderr, "browser-host: unsupported syscall %d\n", num);
+	fprintf(stderr, "browser-linux: unsupported syscall %d\n", num);
 	return -1;
 }
 
@@ -84,9 +84,9 @@ int u_syscall3(int num, int a1, int a2, int a3)
 		return 0;
 	}
 	case SYS_GET_TICKS_MS:
-		return (int)host_ticks();
+		return (int)linux_ticks();
 	case SYS_SLEEP_MS:
-		host_window_pump((unsigned int)a1);
+		linux_window_pump((unsigned int)a1);
 		return 0;
 	case SYS_EXIT:
 		fflush(stdout);
@@ -95,20 +95,20 @@ int u_syscall3(int num, int a1, int a2, int a3)
 		return 0;
 
 	case SYS_READ_FILE:
-		return host_fs_read((const char *)argp(a1), argp(a2),
+		return linux_fs_read((const char *)argp(a1), argp(a2),
 				    (unsigned int)a3);
 	case SYS_WRITE_FILE:
-		return host_fs_write((const char *)argp(a1), argp(a2),
+		return linux_fs_write((const char *)argp(a1), argp(a2),
 				     (unsigned int)a3);
 	case SYS_LIST_DIR:
-		return host_fs_list((const char *)argp(a1), (unsigned int)a2,
+		return linux_fs_list((const char *)argp(a1), (unsigned int)a2,
 				    argp(a3));
 	case SYS_UNLINK:
-		return host_fs_unlink((const char *)argp(a1));
+		return linux_fs_unlink((const char *)argp(a1));
 	case SYS_MKDIR:
-		return host_fs_mkdir((const char *)argp(a1));
+		return linux_fs_mkdir((const char *)argp(a1));
 	case SYS_RMDIR:
-		return host_fs_rmdir((const char *)argp(a1));
+		return linux_fs_rmdir((const char *)argp(a1));
 
 	case SYS_GETCWD: {
 		char *buf = (char *)argp(a1);
@@ -118,12 +118,12 @@ int u_syscall3(int num, int a1, int a2, int a3)
 		return getcwd(buf, (size_t)a2) ? 0 : -1;
 	}
 	case SYS_CHDIR: {
-		char host[HOST_PATH_MAX];
+		char real[LINUX_PATH_MAX];
 
-		if (host_guest_to_host((const char *)argp(a1), host,
-				       sizeof(host)) != 0)
+		if (guest_to_linux((const char *)argp(a1), real,
+				       sizeof(real)) != 0)
 			return -1;
-		return chdir(host) == 0 ? 0 : -1;
+		return chdir(real) == 0 ? 0 : -1;
 	}
 	case SYS_FS_STAT: {
 		struct sys_stat *st = (struct sys_stat *)argp(a2);
@@ -131,7 +131,7 @@ int u_syscall3(int num, int a1, int a2, int a3)
 		if (!st)
 			return -1;
 		memset(st, 0, sizeof(*st));
-		if (host_fs_stat((const char *)argp(a1), &st->size,
+		if (linux_fs_stat((const char *)argp(a1), &st->size,
 				 &st->is_dir) != 0)
 			return -1;
 		return 0;
@@ -159,9 +159,9 @@ int u_syscall3(int num, int a1, int a2, int a3)
 		return -1;
 
 	case SYS_KEY_POLL:
-		return host_window_key();
+		return linux_window_key();
 	case SYS_WIN_KEY_WAIT:
-		return host_window_key_wait((unsigned int)a1);
+		return linux_window_key_wait((unsigned int)a1);
 
 	case SYS_WIN_CREATE: {
 		const struct win_create *in =
@@ -171,49 +171,49 @@ int u_syscall3(int num, int a1, int a2, int a3)
 
 		if (!in || !out)
 			return -1;
-		w = host_opts.width ? host_opts.width : (int)in->w;
-		h = host_opts.height ? host_opts.height : (int)in->h;
+		w = linux_opts.width ? linux_opts.width : (int)in->w;
+		h = linux_opts.height ? linux_opts.height : (int)in->h;
 		if (w <= 0 || h <= 0)
 			return -1;
-		if (host_window_open((unsigned int)w, (unsigned int)h,
+		if (linux_window_open((unsigned int)w, (unsigned int)h,
 				     in->title) != 0)
 			return -1;
-		out->fb = host_window_fb();
-		out->width = host_window_width();
-		out->height = host_window_height();
+		out->fb = linux_window_fb();
+		out->width = linux_window_width();
+		out->height = linux_window_height();
 		out->id = 1;
 		return 0;
 	}
 	case SYS_WIN_PRESENT:
-		host_window_present(0, 0, host_window_width(),
-				    host_window_height());
+		linux_window_present(0, 0, linux_window_width(),
+				    linux_window_height());
 		return 0;
 	case SYS_WIN_CLOSE:
-		host_window_close();
+		linux_window_close();
 		return 0;
 	case SYS_WIN_INFO: {
 		struct win_info *out = (struct win_info *)argp(a1);
 
-		if (!out || !host_window_fb())
+		if (!out || !linux_window_fb())
 			return -1;
-		out->fb = host_window_fb();
-		out->width = host_window_width();
-		out->height = host_window_height();
+		out->fb = linux_window_fb();
+		out->width = linux_window_width();
+		out->height = linux_window_height();
 		out->id = 1;
 		return 0;
 	}
 	case SYS_WIN_ACK_RESIZE:
 		return 0;
 	case SYS_WIN_POINTER:
-		return host_window_pointer((struct win_pointer *)argp(a1));
+		return linux_window_pointer((struct win_pointer *)argp(a1));
 	case SYS_WIN_EVENT:
-		return host_window_event((struct win_event *)argp(a1));
+		return linux_window_event((struct win_event *)argp(a1));
 	case SYS_WIN_SCROLL:
-		return host_window_scroll((struct win_scroll *)argp(a1));
+		return linux_window_scroll((struct win_scroll *)argp(a1));
 	case SYS_WIN_RESIZE_SELF:
 		return -1;
 	case SYS_WIN_SET_CURSOR:
-		return host_window_set_cursor((int)a1);
+		return linux_window_set_cursor((int)a1);
 	case SYS_WM_SET_CURSOR:
 		return -1;
 	case SYS_SCREEN_INFO: {
@@ -221,13 +221,13 @@ int u_syscall3(int num, int a1, int a2, int a3)
 
 		if (!out)
 			return -1;
-		return host_window_screen(&out->width, &out->height);
+		return linux_window_screen(&out->width, &out->height);
 	}
 
 	case SYS_TTY_CREATE:
-		return host_tty_create();
+		return linux_tty_create();
 	case SYS_TTY_READ:
-		return host_tty_read(a1, (char *)argp(a2),
+		return linux_tty_read(a1, (char *)argp(a2),
 				     (unsigned int)a3);
 	case SYS_SPAWN: {
 		const struct sys_spawn *sp =
@@ -235,12 +235,12 @@ int u_syscall3(int num, int a1, int a2, int a3)
 
 		if (!sp)
 			return -1;
-		return host_spawn(sp->path, sp->arg, (int)sp->tty, sp->cwd);
+		return linux_spawn(sp->path, sp->arg, (int)sp->tty, sp->cwd);
 	}
 	case SYS_ALIVE:
-		return host_alive((unsigned int)a1);
+		return linux_alive((unsigned int)a1);
 	case SYS_KILL:
-		return host_kill((unsigned int)a1);
+		return linux_kill((unsigned int)a1);
 	case SYS_GETPID:
 		return (int)getpid();
 
@@ -249,7 +249,7 @@ int u_syscall3(int num, int a1, int a2, int a3)
 
 		if (!out)
 			return 0;
-		host_net_info(out);
+		linux_net_info(out);
 		return 1;
 	}
 	case SYS_NET_CONFIGURED:
@@ -276,21 +276,21 @@ int u_syscall3(int num, int a1, int a2, int a3)
 		return 0;
 	}
 	case SYS_DNS_RESOLVE:
-		return host_net_dns((const char *)argp(a1),
+		return linux_net_dns((const char *)argp(a1),
 				    (unsigned char *)argp(a2));
 	case SYS_TCP_CONNECT:
-		return host_net_connect((const unsigned char *)argp(a1),
+		return linux_net_connect((const unsigned char *)argp(a1),
 					(const unsigned char *)argp(a2),
 					(unsigned int)a3);
 	case SYS_TCP_PEER_MSS:
-		return host_net_peer_mss();
+		return linux_net_peer_mss();
 	case SYS_TCP_SEND:
-		return host_net_send(argp(a1), (unsigned int)a2);
+		return linux_net_send(argp(a1), (unsigned int)a2);
 	case SYS_TCP_RECV:
-		return host_net_recv(argp(a1), (unsigned int)a2,
+		return linux_net_recv(argp(a1), (unsigned int)a2,
 				     (unsigned int)a3);
 	case SYS_TCP_CLOSE:
-		host_net_close();
+		linux_net_close();
 		return 0;
 	case SYS_NET_GET_IP: {
 		unsigned char *ip = (unsigned char *)argp(a1);
@@ -331,7 +331,7 @@ int u_syscall3(int num, int a1, int a2, int a3)
 		return 0;
 	}
 	case SYS_NET_PRINT_INFO:
-		fprintf(stderr, "browser-host: netdev host (linux)\n");
+		fprintf(stderr, "browser-linux: netdev linux (bsd sockets)\n");
 		return 0;
 	case SYS_NETLOG: {
 		const char *s = (const char *)argp(a1);
