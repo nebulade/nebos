@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>081 scripts inserted by script</title>
+<style>
+  body { background: #ffffff; color: #202020; font-family: sans-serif;
+         margin: 12px; font-size: 16px; }
+  #result { background: #ffc8c8; color: #000000; padding: 8px;
+            margin-top: 12px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>081 &mdash; scripts inserted by script</h1>
+<p>A script element created and inserted by script runs once: inline code
+at once (text, innerHTML or a text child added later), an external one
+after loading, followed by its load event.  Scripts parsed by innerHTML and
+non-JavaScript types never run, and innerHTML keeps raw script text.</p>
+<div id="result">running</div>
+<script>
+window.__nb081 = [];
+var log = __nb081;
+var a = document.createElement("script");
+a.text = "__nb081.push('text:' + (1 < 2))";
+document.head.appendChild(a);
+var b = document.createElement("script");
+b.innerHTML = "if (-1 < 0) __nb081.push('innerHTML')";
+document.head.appendChild(b);
+var c = document.createElement("script");
+document.head.appendChild(c);
+c.appendChild(document.createTextNode("__nb081.push('late child')"));
+var j = document.createElement("script");
+j.type = "application/json";
+j.text = "__nb081.push('json ran')";
+document.head.appendChild(j);
+var d = document.createElement("div");
+d.innerHTML = "<script>__nb081.push('parsed ran')<\/script><p>x</p>";
+document.body.appendChild(d);
+var raw = document.createElement("div");
+raw.innerHTML = "<script>if(a<b)c()<\/script>";
+log.push("raw:" + raw.firstChild.text);
+var e = document.createElement("script");
+e.src = "js/081-inserted.js";
+e.setAttribute("data-k", "ext");
+e.onload = function () {
+	log.push("onload");
+	var want = "text:true,innerHTML,late child,raw:if(a<b)c(),external:ext,onload";
+	var got = log.join(",");
+	var res = document.getElementById("result");
+	res.textContent = (got === want ? "INSERTED-OK " : "INSERTED-FAIL ") + got;
+	if (got === want)
+		res.style.background = "#c8f0c8";
+};
+document.head.appendChild(e);
+</script>
+</body>
+</html>

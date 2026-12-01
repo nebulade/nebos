@@ -62,6 +62,9 @@
 #define BR_NODE_VIEWBOX  4
 /* Node is not part of the document tree (created or removed at runtime). */
 #define BR_NODE_DETACHED 8
+/* <script> element: already started (parser- or innerHTML-created, or run
+ * once after a script inserted it); never run again. */
+#define BR_NODE_SCRIPT_DONE 16
 
 /* Extra attribute presence flags (data-collapse-*, state attributes).
  * Stored separately because struct br_style/selector matching needs them

@@ -2411,7 +2411,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   once, `check` is true), but a script-built face is not rendered.  The
   compatibility
   ladder is `testdata/browser/compat/`
-  (`make compat-serve`); pages 010–080 and 030a pass (036a needs the
+  (`make compat-serve`); pages 010–081 and 030a pass (036a needs the
   POST echo server).  Closed `<details>` are skipped and `<video>` gets a
   placeholder box.  Inline `<svg>` is rendered by `svg_raster.c/h`
   (freestanding, host test `make test-svg`): every path command including
@@ -2819,7 +2819,25 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   identical source (Spiegel repeats 27 placeholder SVGs 286 times), and an
   SVG image with no drawable element is one transparent pixel at its
   intrinsic layout size, so lazy-load placeholders no longer exhaust
-  `BR_MAX_IMAGES` or the pixel budget.  The timer table holds 1024 timers and a tick runs up to
+  `BR_MAX_IMAGES` or the pixel budget.  A `<script>` that a script creates
+  and inserts runs once, like in a browser (`scripts_inserted()` after
+  `appendChild`/`insertBefore`/`replaceChild`, which the prelude's
+  `append`/`before`/... also use): inline code at once inside the call
+  (`text`, `textContent`, raw-text `innerHTML`, or a text child added to
+  an empty inserted script), an external or module one from the next tick
+  after a blocking `host.load_script` fetch, with `currentScript` set and a
+  `load`/`error` event on the element afterwards (`dyn_scripts[]`, 64
+  queued).  Parser- and `innerHTML`-created scripts carry
+  `BR_NODE_SCRIPT_DONE` and never run this way, and non-JavaScript `type`s
+  (JSON, templates) are skipped.  The `innerHTML` fragment parser keeps
+  `<script>`/`<style>` bodies as raw text up to their end tag (Google Tag
+  Manager parses `<script>if(-1<x)...</script>` through a div), and
+  `script.text`/`a.text`/`title.text` are `textContent`.  `document.cookie`
+  reads and writes the helpers' shared jar (`/share/bcookies`,
+  `host.cookie`): a script's consent cookie goes out with the next request
+  (golem.de tests for cookies this way).  Reporting an error whose `stack`
+  getter throws again (DoubleVerify's TracedError on theverge.com) is
+  caught instead of reaching `mu_throw_value()`'s `abort()`.  The timer table holds 1024 timers and a tick runs up to
   32 due ones (heise's components each await `setTimeout(0)`).  fetch()/XHR are synchronous inside a Promise:
   `js_host_http` submits `X <method> <len> <ctype> <url>` to a helper and
   returns the status and body whatever the HTTP status (2 MB response, 16 KB
@@ -4047,6 +4065,12 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     an inert document (`.call(parsed, "body")`) answer for that document:
     DOMPurify used to get the page's real `<body>` and empty it.
     IndexedDB cannot store anything (every open fails).
+    `document.cookie` sees HttpOnly cookies too (the jar does not record
+    the flag), ignores `Domain`/`Expires` beyond the jar's rules, and local
+    pages have none.  There are no `<iframe>` documents, so consent managers
+    that render in an iframe (golem.de's Sourcepoint) wait forever.  The
+    64 MB heap can run out on very script-heavy pages (theverge.com's
+    bundle plus ad tags: `InternalError: out of memory`).
     Also missing: `document.implementation.createDocument`, canvas/2D/WebGL contexts
     (`<canvas>.getContext()` returns `null` for every type, like a browser
     with them disabled, so MapLibre on maps.nebulon.de reports "Failed to

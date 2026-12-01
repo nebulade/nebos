@@ -56,6 +56,10 @@ struct js_browser_host {
 	/* Same-document #fragment change: update the page URL in place
 	 * (history, address bar) without loading; 0 on success. */
 	int (*set_hash)(const char *url);
+	/* document.cookie: with `set` one cookie string is stored for the
+	 * page (returns 0); otherwise the page's Cookie header value is read
+	 * into out (returns its length).  Backed by the helpers' jar. */
+	int (*cookie)(const char *set, char *out, int cap);
 	const char *page_url;   /* location.href for every script on the page */
 	unsigned int width;     /* viewport size for window.inner* */
 	unsigned int height;

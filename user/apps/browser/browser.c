@@ -1633,6 +1633,43 @@ static char *js_host_load_script(const char *url, unsigned int *len)
 	return (char *)data;
 }
 
+/* document.cookie on the helpers' shared jar (/share/bcookies), so a cookie
+ * a script sets (a consent choice, golem.de's cookie test) goes out with the
+ * next request, and Set-Cookie responses are visible to scripts.  Re-read
+ * for every access, since the helpers write the file.  The jar does not
+ * record HttpOnly, so scripts also see those cookies.  Local pages have no
+ * cookies. */
+#define SHARE_COOKIES     "/share/bcookies"
+static int is_http(const char *u);
+static struct uhttp_jar js_cookie_jar;
+
+static int js_host_cookie(const char *set, char *out, int cap)
+{
+	static struct uhttp_url u;
+	int n;
+
+	if (!is_http(page_url) || uhttp_parse_url(page_url, &u) != 0) {
+		if (out && cap > 0)
+			out[0] = '\0';
+		return set ? -1 : 0;
+	}
+	n = u_syscall3(SYS_READ_FILE, (int)SHARE_COOKIES, (int)&js_cookie_jar,
+		       (int)sizeof(js_cookie_jar));
+	if (n != (int)sizeof(js_cookie_jar))
+		uhttp_jar_init(&js_cookie_jar);
+	if (set) {
+		if (uhttp_jar_set(&js_cookie_jar, u.host, u.path, set) == 1)
+			u_syscall3(SYS_WRITE_FILE, (int)SHARE_COOKIES,
+				   (int)&js_cookie_jar,
+				   (int)sizeof(js_cookie_jar));
+		return 0;
+	}
+	if (!out || cap <= 0)
+		return 0;
+	return (int)uhttp_jar_header(&js_cookie_jar, u.host, u.path, u.secure,
+				     out, (unsigned int)cap);
+}
+
 /* Web Storage lives in /share, outside the page heap that every navigation
  * resets: localStorage per origin for the boot, sessionStorage per origin
  * and browser window. */
@@ -1732,7 +1769,6 @@ static int js_host_storage(int kind, const char *set, char *out, int cap)
  * /data mount every disk access simply fails.  Both files are plaintext
  * bearer credentials, like /data/CHAT.CFG.  sessionStorage stays in RAM. */
 #define PERSIST_MS        3000u
-#define SHARE_COOKIES     "/share/bcookies"
 #define DATA_COOKIES      "/data/BCOOKIES.BIN"
 #define DATA_STORE        "/data/BSTORE.DAT"
 #define DATA_STORE_MAGIC  "NBLS1\n"
@@ -2380,6 +2416,7 @@ static void run_page_scripts(void)
 	host.computed = js_host_computed;
 	host.http = js_host_http;
 	host.load_script = js_host_load_script;
+	host.cookie = js_host_cookie;
 	host.storage = js_host_storage;
 	host.set_hash = js_host_set_hash;
 	host.page_url = page_url;

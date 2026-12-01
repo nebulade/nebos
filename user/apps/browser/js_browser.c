@@ -44,6 +44,14 @@ static jmp_buf panic_env;
 static int panic_armed;
 
 static void report_top(js_State *state);
+static void scripts_inserted(unsigned int handle);
+static void scripts_mark_done(unsigned int node);
+static void scripts_run_queued(void);
+static void document_cookie_get(js_State *state);
+static void document_cookie_set(js_State *state);
+#define DYN_SCRIPT_MAX 64
+static unsigned int dyn_scripts[DYN_SCRIPT_MAX];        /* node indexes */
+static int ndyn_scripts;
 
 static void report_cb(js_State *state, const char *message)
 {
@@ -1863,10 +1871,14 @@ static void node_hasattr(js_State *state)
 	js_pushboolean(state, node_attr(node, js_tostring(state, 1)) != 0);
 }
 
+
 static void node_appendchild(js_State *state)
 {
 	unsigned int node = node_of(js_currentfunctiondata(state));
 	unsigned int child = arg_node(state, 1);
+
+	int frag = child && child - 1 < D->nnode &&
+		   D->nodes[child - 1].type == BR_NODE_FRAGMENT;
 
 	if (br_append_child(D, node, child) != 0) {
 		js_pushnull(state);
@@ -1874,6 +1886,10 @@ static void node_appendchild(js_State *state)
 	}
 	if (host.changed)
 		host.changed();
+	scripts_inserted(frag ? node + 1 : child);
+	if (D->nodes[node].type == BR_NODE_ELEM &&
+	    D->nodes[node].tag == BR_TAG_SCRIPT)
+		scripts_inserted(node + 1);
 	push_node(state, child);
 }
 
@@ -1883,6 +1899,9 @@ static void node_insertbefore(js_State *state)
 	unsigned int child = arg_node(state, 1);
 	unsigned int before = 0;
 
+	int frag = child && child - 1 < D->nnode &&
+		   D->nodes[child - 1].type == BR_NODE_FRAGMENT;
+
 	if (!js_isnull(state, 2) && !js_isundefined(state, 2))
 		before = arg_node(state, 2);
 	if (br_insert_before(D, node, child, before) != 0) {
@@ -1891,6 +1910,7 @@ static void node_insertbefore(js_State *state)
 	}
 	if (host.changed)
 		host.changed();
+	scripts_inserted(frag ? node + 1 : child);
 	push_node(state, child);
 }
 
@@ -1918,6 +1938,7 @@ static void node_replacechild(js_State *state)
 	br_remove_child(D, node, old);
 	if (host.changed)
 		host.changed();
+	scripts_inserted(child);
 	push_node(state, old);
 }
 
@@ -2187,7 +2208,10 @@ static int node_has(js_State *state, void *p, const char *name)
 			js_pushnull(state);
 		return 1;
 	}
-	if (!strcmp(name, "textContent") || !strcmp(name, "innerText")) {
+	if (!strcmp(name, "textContent") || !strcmp(name, "innerText") ||
+	    (!strcmp(name, "text") && n->type == BR_NODE_ELEM &&
+	     (n->tag == BR_TAG_SCRIPT || n->tag == BR_TAG_A ||
+	      n->tag == BR_TAG_TITLE))) {
 		node_push_text(state, node);
 		return 1;
 	}
@@ -2585,7 +2609,18 @@ static int node_put(js_State *state, void *p, const char *name)
 
 	if (!D || node >= D->nnode)
 		return 0;
-	if (!strcmp(name, "textContent") || !strcmp(name, "innerText")) {
+	if (!strcmp(name, "textContent") || !strcmp(name, "innerText") ||
+	    (!strcmp(name, "text") && D->nodes[node].type == BR_NODE_ELEM &&
+	     (D->nodes[node].tag == BR_TAG_SCRIPT ||
+	      D->nodes[node].tag == BR_TAG_A ||
+	      D->nodes[node].tag == BR_TAG_TITLE)) ||
+	    (!strcmp(name, "innerHTML") &&
+	     D->nodes[node].type == BR_NODE_ELEM &&
+	     (D->nodes[node].tag == BR_TAG_SCRIPT ||
+	      D->nodes[node].tag == BR_TAG_STYLE))) {
+		/* script.text, and innerHTML of a raw-text element: the
+		 * text is not markup (Google Tag Manager sets inline code
+		 * with innerHTML, and `if (-1 < x)` became a tag). */
 		const char *text = js_tostring(state, -1);
 		unsigned int len = (unsigned int)strlen(text);
 
@@ -2595,6 +2630,9 @@ static int node_put(js_State *state, void *p, const char *name)
 		} else if (host.changed) {
 			host.changed();
 		}
+		if (D->nodes[node].type == BR_NODE_ELEM &&
+		    D->nodes[node].tag == BR_TAG_SCRIPT)
+			scripts_inserted(node + 1);
 		return 1;
 	}
 	if (!strcmp(name, "nodeValue") ||
@@ -2652,6 +2690,8 @@ static int node_put(js_State *state, void *p, const char *name)
 		char key[32];
 
 		br_set_inner_html(D, node, html, (unsigned int)strlen(html));
+		/* Scripts parsed by innerHTML never run (HTML spec). */
+		scripts_mark_done(node);
 		snprintf(key, sizeof(key), "html_%u", node + 1);
 		js_pushstring(state, html);
 		js_setregistry(state, key);
@@ -3567,8 +3607,9 @@ static void install_globals(js_State *state)
 	js_setproperty(state, -2, "readyState");
 	js_pushnull(state);
 	js_setproperty(state, -2, "currentScript");
-	js_pushstring(state, "");
-	js_setproperty(state, -2, "cookie");
+	js_newcfunction(state, document_cookie_get, "get cookie", 0);
+	js_newcfunction(state, document_cookie_set, "set cookie", 1);
+	js_defaccessor(state, -3, "cookie", 0);
 	push_page_href(state);
 	js_setproperty(state, -2, "URL");
 	js_defglobal(state, "document", JS_DONTENUM);
@@ -3989,6 +4030,16 @@ int js_browser_start(struct br_doc *doc, const struct js_browser_host *h)
 	memset(listeners, 0, sizeof(listeners));
 	nimap = 0;
 	imap_used = 0;
+	ndyn_scripts = 0;
+	{
+		/* The parser's scripts are the browser's to run. */
+		unsigned int i;
+
+		for (i = 0; i < D->nnode; i++)
+			if (D->nodes[i].type == BR_NODE_ELEM &&
+			    D->nodes[i].tag == BR_TAG_SCRIPT)
+				D->nodes[i].flags |= BR_NODE_SCRIPT_DONE;
+	}
 	memset(events, 0, sizeof(events));
 	memset(event_templates, 0, sizeof(event_templates));
 
@@ -4030,7 +4081,19 @@ static void report_top(js_State *state)
 	 * error runs JavaScript (toString), which would be interrupted too. */
 	js_setlimit(state, 0, 0);
 
+	/* Reading `stack` runs page code (a getter, a Proxy) and can throw
+	 * again -- a TracedError from DoubleVerify's ad tag on theverge.com
+	 * did.  Outside any try frame that was an abort(). */
+	if (js_try(state)) {
+		/* The throw unwound this frame: the error and the new
+		 * exception are on the stack. */
+		js_pop(state, 2);
+		if (host.report)
+			host.report("JavaScript error (unreadable error value)");
+		return;
+	}
 	js_getproperty(state, -1, "stack");
+	js_endtry(state);
 	if (js_isstring(state, -1)) {
 		/* QuickJS's stack is only the frames: lead with
 		 * "Name: message" like the MuJS reports did. */
@@ -4070,6 +4133,11 @@ void js_browser_tick(void)
 
 	if (!J)
 		return;
+	if (ndyn_scripts) {
+		scripts_run_queued();
+		if (!J)
+			return;
+	}
 	if (hash_pending) {
 		hash_pending = 0;
 		js_browser_event(JS_TARGET_WINDOW, "hashchange", 0, 0);
@@ -4122,6 +4190,207 @@ void js_browser_tick(void)
 			break;
 	}
 	js_runjobs(J);
+}
+
+/* ---- Script elements inserted by script ----
+ *
+ * A <script> created by createElement and inserted into the document runs
+ * once: an inline one at once, inside the insertion call (jQuery's
+ * globalEval appends a script with `text` and removes it again), an
+ * external or module one from the next tick, after a blocking fetch
+ * through host.load_script, followed by a `load` or `error` event on the
+ * element (script loaders, consent managers and ad tags wait for it;
+ * golem.de's consent page reported "The script could not be loaded").
+ * Parser-created and innerHTML-created scripts are marked started and never
+ * run this way. */
+
+static int node_connected(unsigned int node)
+{
+	unsigned int a = node, c;
+
+	if (node == 0)
+		return 1;
+	while (a && a < D->nnode && D->nodes[a].parent)
+		a = D->nodes[a].parent;
+	for (c = D->nodes[0].first; c; c = D->nodes[c].next)
+		if (c == a)
+			return 1;
+	return 0;
+}
+
+/* 1 classic, 2 module, 0 not JavaScript (JSON, templates, importmaps). */
+static int script_kind(unsigned int node)
+{
+	const char *t = br_find_attr(D, node, "type");
+	char low[48];
+	unsigned int i;
+
+	if (!t || !t[0])
+		return 1;
+	for (i = 0; t[i] && i + 1 < sizeof(low); i++)
+		low[i] = (char)(t[i] >= 'A' && t[i] <= 'Z' ? t[i] + 32 : t[i]);
+	low[i] = '\0';
+	if (!strcmp(low, "module"))
+		return 2;
+	if (strstr(low, "javascript") || strstr(low, "ecmascript"))
+		return 1;
+	return 0;
+}
+
+static void scripts_start(unsigned int node);
+
+static void scripts_walk(unsigned int root, int mark_only)
+{
+	unsigned int n = root;
+
+	if (root >= D->nnode)
+		return;
+	while (n) {
+		struct br_node *nd = &D->nodes[n];
+
+		if (nd->type == BR_NODE_ELEM && nd->tag == BR_TAG_SCRIPT &&
+		    !(nd->flags & BR_NODE_SCRIPT_DONE)) {
+			const char *src = br_find_attr(D, n, "src");
+
+			/* An empty inline script is not started yet: it runs
+			 * once text is added (scripts_inserted() from the
+			 * text/child setters). */
+			if (mark_only || (src && src[0]) || nd->first) {
+				nd->flags |= BR_NODE_SCRIPT_DONE;
+				if (!mark_only)
+					scripts_start(n);
+			}
+		}
+		/* pre-order within the subtree of root */
+		if (nd->first) {
+			n = nd->first;
+			continue;
+		}
+		while (n && n != root && !D->nodes[n].next)
+			n = D->nodes[n].parent;
+		if (!n || n == root)
+			break;
+		n = D->nodes[n].next;
+	}
+}
+
+static void scripts_mark_done(unsigned int node)
+{
+	if (D && node < D->nnode) {
+		unsigned int c;
+
+		for (c = D->nodes[node].first; c; c = D->nodes[c].next)
+			scripts_walk(c, 1);
+	}
+}
+
+static void scripts_start(unsigned int node)
+{
+	const char *src = br_find_attr(D, node, "src");
+	int kind = script_kind(node);
+
+	if (!kind)
+		return;
+	if ((src && src[0]) || kind == 2) {
+		if (ndyn_scripts < DYN_SCRIPT_MAX)
+			dyn_scripts[ndyn_scripts++] = node;
+		return;
+	}
+	{
+		unsigned int cap = D->text_used + 1;
+		char *buf = (char *)malloc(cap < 32 ? 32 : cap);
+
+		if (!buf)
+			return;
+		br_text_content(D, node, buf, cap < 32 ? 32 : cap);
+		if (buf[0]) {
+			/* Nested inside the calling script: a protected
+			 * call, errors are reported and do not propagate. */
+			if (js_ploadstring(J, "[inserted]", buf)) {
+				report_top(J);
+			} else {
+				js_pushundefined(J);
+				if (js_pcall(J, 0))
+					report_top(J);
+				else
+					js_pop(J, 1);
+			}
+		}
+		free(buf);
+	}
+}
+
+static void scripts_inserted(unsigned int handle)
+{
+	unsigned int node;
+
+	if (!handle || !D)
+		return;
+	node = handle - 1;
+	if (node >= D->nnode || !node_connected(node))
+		return;
+	scripts_walk(node, 0);
+}
+
+/* Fetch and run the queued external/module scripts (from the tick). */
+static void scripts_run_queued(void)
+{
+	while (ndyn_scripts > 0 && J && D) {
+		unsigned int node = dyn_scripts[0], len = 0;
+		const char *src;
+		char url[2048];
+		char *text = 0;
+		int kind, ok = 0, i;
+
+		for (i = 1; i < ndyn_scripts; i++)
+			dyn_scripts[i - 1] = dyn_scripts[i];
+		ndyn_scripts--;
+		if (node >= D->nnode)
+			continue;
+		kind = script_kind(node);
+		src = br_find_attr(D, node, "src");
+		if (src && src[0]) {
+			url_resolve(current_url, src, url, sizeof(url));
+			if (host.load_script)
+				text = host.load_script(
+					!strncmp(url, "file:///", 8) ? url + 7 :
+					url, &len);
+		} else {
+			unsigned int cap = D->text_used + 1;
+
+			snprintf(url, sizeof(url), "%s",
+				 current_url ? current_url : "[inline]");
+			text = (char *)malloc(cap < 32 ? 32 : cap);
+			if (text)
+				br_text_content(D, node, text,
+						cap < 32 ? 32 : cap);
+		}
+		if (text) {
+			js_browser_set_current_script(kind == 1 ? node : 0);
+			ok = (kind == 2 ? js_browser_run_module(text, url) :
+			      js_browser_run(text, url)) == 0;
+			js_browser_set_current_script(0);
+			free(text);
+		}
+		if (!J || !D)
+			return;
+		js_browser_event(node, ok || !(src && src[0]) ? "load" :
+				 "error", 0, 0);
+	}
+}
+
+static void document_cookie_get(js_State *state)
+{
+	char buf[4096];
+	int n = host.cookie ? host.cookie(0, buf, (int)sizeof(buf)) : 0;
+
+	js_pushlstring(state, buf, n > 0 ? n : 0);
+}
+
+static void document_cookie_set(js_State *state)
+{
+	if (host.cookie)
+		host.cookie(js_tostring(state, 1), 0, 0);
 }
 
 void js_browser_set_current_script(unsigned int node)

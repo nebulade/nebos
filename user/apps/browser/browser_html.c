@@ -1551,6 +1551,35 @@ int br_set_inner_html(struct br_doc *d, unsigned int node,
 			{
 				unsigned int tag = d->nodes[h - 1].tag;
 
+				/* Raw text: a <script>/<style> body runs to its
+				 * end tag verbatim (Google Tag Manager parses
+				 * '<script>if(-1<x)...</script>' through a div's
+				 * innerHTML and copies the text out). */
+				if (!selfclose && (tag == BR_TAG_SCRIPT ||
+						   tag == BR_TAG_STYLE)) {
+					const char *et = tag == BR_TAG_SCRIPT ?
+						"</script" : "</style";
+					unsigned int el = tag == BR_TAG_SCRIPT ?
+						8 : 7;
+					unsigned int bs = p < len ? p + 1 : len;
+					int q = find_ci(html, len, et, el, bs);
+					unsigned int be = q >= 0 ?
+						(unsigned int)q : len;
+
+					if (be > bs) {
+						unsigned int th = br_create_text(
+							d, html + bs, be - bs);
+
+						if (th)
+							br_append_child(d, h - 1, th);
+					}
+					i = q >= 0 ? find_tag_end(html,
+						(unsigned int)q + el, len) + 1 :
+					    len;
+					if (i > len)
+						i = len;
+					continue;
+				}
 				if (!selfclose && !br_tag_is_void(tag) &&
 				    sp < sizeof(stack) / sizeof(stack[0]))
 					stack[sp++] = h - 1;
