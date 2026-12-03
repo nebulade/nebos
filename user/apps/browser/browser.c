@@ -252,6 +252,7 @@ static int preload_loaded;
 static int preload_scroll;
 static int preload_rescan;
 static char post_status_text[BR_STATUS_MAX];
+static char load_timing[BR_STATUS_MAX];
 static int post_status_error;
 static unsigned int post_status_ttl;
 
@@ -745,6 +746,7 @@ static char *trim(char *s)
  * contiguous hole that GitHub's ~60 modules fragment away (late lazy
  * chunks failed with "out of memory").  read_url() uses it while set. */
 static unsigned char *script_scratch_buf;
+static int font_npre;    /* see font_prefetch() */
 static unsigned char *read_url_scratch;
 
 static unsigned char *script_scratch(void)
@@ -815,6 +817,7 @@ static void heap_clear(void)
 	anim_reset();           /* also drops the page-heap alpha buffer */
 	memset(font_faces, 0, sizeof(font_faces));
 	memset(font_pick, 0, sizeof(font_pick));
+	font_npre = 0;          /* prefetched font bodies were in that heap */
 	ngui_font_detach(&ui);
 	svg_cache_clear();
 	decode_arena = 0;        /* lives in the page heap too */
@@ -945,9 +948,8 @@ static int same_doc_fragment(const char *url)
 
 static void js_host_changed(void)
 {
-	/* Class/style/attribute mutations change computed styles, not just the
-	 * text: drop the per-node style cache before the next layout. */
-	br_reset_styles(&doc);
+	/* The mutation itself queued the style invalidation it needs
+	 * (browser_html.c, dirty_flush()); only the layout is stale. */
 	layout_valid = 0;
 	/* Script-built content (Angular's ng-repeat cards) brings new images
 	 * and inline background styles: rescan once the main loop is idle. */
@@ -1501,7 +1503,7 @@ static int fetch_script_text(const char *url, unsigned char **out,
 			     unsigned int errcap);
 
 struct fetch_worker;
-static struct fetch_worker *fetch_worker_alloc(void);
+static struct fetch_worker *fetch_worker_alloc(const char *url);
 static void fetch_worker_release(struct fetch_worker *w);
 static int fetch_worker_submit(struct fetch_worker *w, const char *url,
 			       unsigned int cap, const char *post,
@@ -2301,7 +2303,8 @@ static void prefetch_module_preloads(void)
 	while (done < count) {
 		struct fetch_worker *w;
 
-		while (next < count && (w = fetch_worker_alloc()) != 0) {
+		while (next < count &&
+		       (w = fetch_worker_alloc(urls[next])) != 0) {
 			if (fetch_worker_submit(w, urls[next], BR_SCRIPT_MAX, 0,
 						0, 0, 0, err,
 						sizeof(err)) != 0) {
@@ -2371,7 +2374,7 @@ static void script_submit_window(unsigned int *next, char *err,
 			(*next)++;
 			continue;
 		}
-		w = fetch_worker_alloc();
+		w = fetch_worker_alloc(script_urls[k]);
 		if (!w)
 			return;
 		if (fetch_worker_submit(w, script_urls[k], BR_SCRIPT_MAX,
@@ -2580,7 +2583,7 @@ static void run_page_scripts(void)
 				int tr = 0, rv;
 
 				if (!w) {
-					w = fetch_worker_alloc();
+					w = fetch_worker_alloc(script_urls[i]);
 					if (!w)
 						continue;
 					if (fetch_worker_submit(w,
@@ -3535,6 +3538,9 @@ struct fetch_worker {
 	unsigned int node;
 	int bg;
 	char url[BR_URL_MAX];
+	/* scheme://host[:port] the helper's kept-alive connection goes to
+	 * (the last request's final URL), "" when it has none. */
+	char origin[128];
 	struct fetch_meta m;
 };
 
@@ -3683,6 +3689,7 @@ static void fetch_worker_stop(struct fetch_worker *w)
 	w->busy = 0;
 	w->ready = 0;
 	w->image_job = 0;
+	w->origin[0] = '\0';
 	if (w->req[0]) {
 		u_syscall1(SYS_UNLINK, (int)w->done);
 		u_syscall1(SYS_UNLINK, (int)w->meta);
@@ -3777,6 +3784,7 @@ static int fetch_worker_start(struct fetch_worker *w, char *err,
 	if (w->pid > 0 && u_alive((unsigned int)w->pid))
 		return 0;
 	w->pid = -1;
+	w->origin[0] = '\0';
 	fetch_pool_init();
 	if (fetch_tty == -2) {
 		int t = u_tty_create();
@@ -3796,15 +3804,92 @@ static int fetch_worker_start(struct fetch_worker *w, char *err,
 	return 0;
 }
 
-static struct fetch_worker *fetch_worker_alloc(void)
+/* Length of the scheme://host[:port] prefix of an absolute URL, 0 when it
+ * has none. */
+static unsigned int url_origin_len(const char *url)
 {
-	int i;
+	const char *p = url, *q;
+
+	while (*p && *p != ':' && *p != '/')
+		p++;
+	if (p[0] != ':' || p[1] != '/' || p[2] != '/')
+		return 0;
+	q = p + 3;
+	while (*q && *q != '/' && *q != '?' && *q != '#')
+		q++;
+	return (unsigned int)(q - url);
+}
+
+static int origin_is(const char *origin, const char *url)
+{
+	unsigned int n = url_origin_len(url), i;
+
+	if (!n || !origin[0])
+		return 0;
+	for (i = 0; i < n; i++) {
+		char a = origin[i], b = url[i];
+
+		if (a >= 'A' && a <= 'Z')
+			a = (char)(a + 32);
+		if (b >= 'A' && b <= 'Z')
+			b = (char)(b + 32);
+		if (!a || a != b)
+			return 0;
+	}
+	return origin[n] == '\0';
+}
+
+static void worker_set_origin(struct fetch_worker *w, const char *url)
+{
+	unsigned int n = url ? url_origin_len(url) : 0;
+
+	if (!n || n >= sizeof(w->origin)) {
+		w->origin[0] = '\0';
+		return;
+	}
+	memcpy(w->origin, url, n);
+	w->origin[n] = '\0';
+}
+
+/* While set, image jobs leave the helper that is connected to the page's
+ * origin alone (when another one is idle): it fetches the page's own
+ * scripts next, and taking it for an image made the first script pay a
+ * new TCP/TLS handshake. */
+static int fetch_keep_page_conn;
+
+/* An idle helper for `url` (0 = any): first one whose kept-alive
+ * connection already goes to that origin, then one with no connection to
+ * lose, then any idle one (its connection is dropped).  Each helper keeps
+ * a single connection, so the choice decides whether the request pays a
+ * TCP/TLS handshake -- several round trips, and on the target seconds of
+ * X25519/P-256 arithmetic. */
+static struct fetch_worker *fetch_worker_alloc(const char *url)
+{
+	struct fetch_worker *best = 0;
+	int i, best_score = -1;
 
 	fetch_pool_init();
-	for (i = 0; i < FETCH_WORKERS; i++)
-		if (!fetch_workers[i].busy)
-			return &fetch_workers[i];
-	return 0;
+	for (i = 0; i < FETCH_WORKERS; i++) {
+		struct fetch_worker *c = &fetch_workers[i];
+		int score;
+
+		if (c->busy)
+			continue;
+		if (url && origin_is(c->origin, url))
+			score = 3;
+		else if (c->pid <= 0 || !c->origin[0])
+			score = 2;
+		else
+			score = 1;
+		if (fetch_keep_page_conn && c->origin[0] &&
+		    origin_is(c->origin, page_url))
+			score = 0;
+		if (score > best_score) {
+			best = c;
+			best_score = score;
+		}
+	}
+	return best;
 }
 
 /* A worker for a synchronous foreground fetch (the page, a module, a
@@ -3812,9 +3897,9 @@ static struct fetch_worker *fetch_worker_alloc(void)
  * newest image job (least progress) is abandoned: fetch_worker_stop()
  * re-arms its node, so a later scan loads it again.  Failing instead made
  * cloudron.io's catalogue XHR return status 0 while its icons loaded. */
-static struct fetch_worker *fetch_worker_alloc_fg(void)
+static struct fetch_worker *fetch_worker_alloc_fg(const char *url)
 {
-	struct fetch_worker *w = fetch_worker_alloc(), *victim = 0;
+	struct fetch_worker *w = fetch_worker_alloc(url), *victim = 0;
 	int i;
 
 	if (w)
@@ -3892,6 +3977,7 @@ static int fetch_worker_submit_req(struct fetch_worker *w, const char *url,
 	w->dec_h = dec_h;
 	w->dec_retried = 0;
 	s_copy(w->url, url, sizeof(w->url));
+	worker_set_origin(w, url);
 
 	s_append_dec(req, &n, w->seq, sizeof(req));
 	s_append(req, &n, " ", sizeof(req));
@@ -3998,9 +4084,13 @@ static int fetch_worker_read_meta(struct fetch_worker *w, char *err,
 		w->m.dec_ms = meta_uint(&p);
 	}
 	if (w->m.error) {
+		w->origin[0] = '\0';
 		s_copy(err, uhttp_error_string(w->m.error), errcap);
 		return -1;
 	}
+	/* After a redirect the connection is to the final host. */
+	if (w->m.final[0])
+		worker_set_origin(w, w->m.final);
 	w->ready = 1;
 	return 0;
 }
@@ -4119,9 +4209,15 @@ static void fetch_worker_release(struct fetch_worker *w)
 
 
 /* Blocking wait used by page/CSS/script fetches; keeps the UI alive. */
+/* Milliseconds the page load spent blocked in fetch_worker_wait(): the
+ * network share of the css/js phases in the "Loaded in" line. */
+static unsigned int prof_wait_ms;
+
 static int fetch_worker_wait(struct fetch_worker *w, char *err,
 			     unsigned int errcap)
 {
+	unsigned int t0 = u_ticks_ms();
+
 	for (;;) {
 		int rv;
 
@@ -4132,8 +4228,10 @@ static int fetch_worker_wait(struct fetch_worker *w, char *err,
 			return FETCH_ABORT;
 		}
 		rv = fetch_worker_poll(w, err, errcap);
-		if (rv != 0)
+		if (rv != 0) {
+			prof_wait_ms += u_ticks_ms() - t0;
 			return rv == 1 ? 0 : -1;
+		}
 		u_sleep_ms(10);
 	}
 }
@@ -4145,7 +4243,7 @@ static int fetch_remote(const char *url, unsigned int cap,
 			struct fetch_meta *m, int *truncated,
 			char *err, unsigned int errcap)
 {
-	struct fetch_worker *w = fetch_worker_alloc_fg();
+	struct fetch_worker *w = fetch_worker_alloc_fg(url);
 	int rv;
 
 	fetch_last_error = 0;
@@ -4799,7 +4897,7 @@ static int js_worker_http(const char *method, const char *url,
 			  unsigned int body_len, struct js_http_resp *r,
 			  char *err, int errcap)
 {
-	struct fetch_worker *w = fetch_worker_alloc_fg();
+	struct fetch_worker *w = fetch_worker_alloc_fg(url);
 	unsigned char *plain;
 	int rv, tr = 0;
 
@@ -4974,13 +5072,68 @@ static void font_cache_init(void)
 
 /* Read one font file (local path, boot cache or network) into a fresh
  * malloc'ed buffer.  Returns its length, or -1. */
+/* Web font bodies fetched in parallel before the faces are opened (one at
+ * a time they cost a round trip each: cloudron.io's four Font Awesome
+ * files took ~0.5 s).  font_fetch() takes a body from here; a failed one
+ * is reported there without asking the network again. */
+#define FONT_PRE_MAX BR_MAX_FACES
+static struct font_pre {
+	unsigned int hash;
+	unsigned int urllen;
+	unsigned char *buf;     /* malloc'd, with 512 bytes of slack */
+	int len;                /* > 0 body, < 0 failed */
+	char err[40];
+} font_pre[FONT_PRE_MAX];
+
+static void font_prefetch_free(void)
+{
+	int i;
+
+	for (i = 0; i < font_npre; i++)
+		if (font_pre[i].buf)
+			free(font_pre[i].buf);
+	font_npre = 0;
+}
+
+static struct font_pre *font_pre_find(const char *abs)
+{
+	unsigned int h = css_cache_hash(abs), n = s_len(abs);
+	int i;
+
+	for (i = 0; i < font_npre; i++)
+		if (font_pre[i].hash == h && font_pre[i].urllen == n)
+			return &font_pre[i];
+	return 0;
+}
+
 static int font_fetch(const char *abs, unsigned char **out)
 {
 	unsigned char *buf;
 	char path[96];
 	int rv;
+	struct font_pre *pre;
 
 	*out = 0;
+	pre = is_http(abs) ? font_pre_find(abs) : 0;
+	if (pre && pre->len < 0) {
+		u_puts("[font] failed: ");
+		u_puts(abs);
+		u_puts(" ");
+		u_puts(pre->err);
+		u_putc('\n');
+		return -1;
+	}
+	if (pre && pre->buf) {
+		buf = pre->buf;
+		rv = pre->len;
+		pre->buf = 0;
+		font_cache_path(abs, path, sizeof(path));
+		if (font_cache_count < FONT_CACHE_MAX &&
+		    u_syscall3(SYS_WRITE_FILE, (int)path, (int)buf, rv) >= 0)
+			font_cache_count++;
+		*out = buf;
+		return rv;
+	}
 	buf = (unsigned char *)malloc(UFONT_MAX_FILE + 512u);
 	if (!buf)
 		return -1;
@@ -5116,6 +5269,109 @@ static unsigned int font_weight_dist(const struct br_font_face_info *fi,
  * (bold, italic) combination, the loaded face CSS font matching picks;
  * layout reads only that table.  A family with no loaded face keeps
  * font_pick 0, and its text uses the built-in set. */
+/* Fetch the bodies of the used remote @font-face files on all helpers at
+ * once (the boot cache and local files need no network). */
+static void font_prefetch(int n)
+{
+	static char urls[FONT_PRE_MAX][BR_URL_MAX];
+	struct fetch_worker *slot[FONT_PRE_MAX];
+	int cnt = 0, id, next = 0, i;
+	char err[64];
+
+	font_prefetch_free();
+	for (id = 1; id <= n && cnt < FONT_PRE_MAX; id++) {
+		struct br_font_face_info fi;
+		const char *url = br_font_face_url(id);
+		const char *base = br_font_face_base(id);
+		char path[96];
+		struct sys_stat st;
+		int k, dup = 0;
+
+		if (br_font_face_info(id, &fi) != 0 || !fi.used || !url ||
+		    !url[0] ||
+		    resolve_link(base && base[0] ? base : page_url, url,
+				 urls[cnt], sizeof(urls[cnt])) != 0 ||
+		    !is_http(urls[cnt]))
+			continue;
+		font_cache_path(urls[cnt], path, sizeof(path));
+		if (u_stat(path, &st) == 0 && !st.is_dir && st.size > 0)
+			continue;
+		for (k = 0; k < cnt; k++)
+			if (s_eq(urls[k], urls[cnt]))
+				dup = 1;
+		if (dup)
+			continue;
+		font_pre[cnt].hash = css_cache_hash(urls[cnt]);
+		font_pre[cnt].urllen = s_len(urls[cnt]);
+		font_pre[cnt].buf = 0;
+		font_pre[cnt].len = 0;
+		font_pre[cnt].err[0] = '\0';
+		slot[cnt] = 0;
+		cnt++;
+	}
+	font_npre = cnt;
+	if (cnt < 2)
+		return;         /* nothing to overlap: font_fetch() asks */
+	for (i = 0; i < cnt; i++) {
+		struct fetch_worker *w;
+		int rv, tr = 0;
+
+		/* Keep every idle helper busy with the next fonts. */
+		for (; next < cnt; next++) {
+			struct fetch_worker *nw = fetch_worker_alloc(urls[next]);
+
+			if (!nw)
+				break;
+			if (fetch_worker_submit(nw, urls[next], UFONT_MAX_FILE,
+						0, 0, 0, 0, err,
+						sizeof(err)) != 0) {
+				fetch_worker_release(nw);
+				break;
+			}
+			slot[next] = nw;
+		}
+		w = slot[i];
+		if (!w)
+			continue;       /* font_fetch() fetches it itself */
+		rv = fetch_worker_wait(w, err, sizeof(err));
+		if (rv == FETCH_ABORT) {
+			fetch_worker_release(w);
+			for (i++; i < next; i++)
+				if (slot[i])
+					fetch_worker_release(slot[i]);
+			return;
+		}
+		if (rv == 0 && fetch_worker_status(w) >= 300) {
+			snprintf(font_pre[i].err, sizeof(font_pre[i].err),
+				 "HTTP %d", fetch_worker_status(w));
+			font_pre[i].len = -1;
+		} else if (rv == 0) {
+			unsigned char *buf =
+				(unsigned char *)malloc(UFONT_MAX_FILE + 512u);
+
+			if (buf) {
+				rv = fetch_worker_read_body(w, buf,
+						UFONT_MAX_FILE, image_io_buf,
+						BR_PAGE_COMP_MAX, &tr, err,
+						sizeof(err));
+				if (rv > 0 && !tr) {
+					/* Shrinks in place in the arena. */
+					unsigned char *fit = (unsigned char *)
+						realloc(buf, (unsigned int)rv +
+							512u);
+
+					font_pre[i].buf = fit ? fit : buf;
+					font_pre[i].len = rv;
+				} else {
+					free(buf);
+				}
+			}
+		}
+		fetch_worker_release(w);
+		slot[i] = 0;
+	}
+}
+
 static void load_font_faces(void)
 {
 	int n = br_font_face_count(), pass, id;
@@ -5124,6 +5380,7 @@ static void load_font_faces(void)
 	memset(font_pick, 0, sizeof(font_pick));
 	if (n > BR_MAX_FACES)
 		n = BR_MAX_FACES;
+	font_prefetch(n);
 	for (pass = 0; pass < 4; pass++) {
 		for (id = 1; id <= n; id++) {
 			struct br_font_face_info fi;
@@ -5175,6 +5432,7 @@ static void load_font_faces(void)
 			font_pick[id - 1][combo] = (unsigned char)best;
 		}
 	}
+	font_prefetch_free();    /* bodies of faces that were not opened */
 }
 
 /* Remote scripts are cached under /share for the current boot, like the
@@ -5657,7 +5915,7 @@ static int load_stylesheets(void)
 
 		if (!remote[next])
 			continue;
-		w = fetch_worker_alloc();
+		w = fetch_worker_alloc(urls[next]);
 		if (!w)
 			break;
 		if (fetch_worker_submit(w, urls[next], BR_CSS_MAX, 0, 0, 0, 0,
@@ -5687,7 +5945,7 @@ static int load_stylesheets(void)
 			int tr = 0;
 
 			if (!w) {
-				w = fetch_worker_alloc();
+				w = fetch_worker_alloc(urls[i]);
 				if (!w) {
 					rv = -1;
 					goto css_failed;
@@ -5727,7 +5985,7 @@ static int load_stylesheets(void)
 
 				if (!remote[next])
 					continue;
-				nw = fetch_worker_alloc();
+				nw = fetch_worker_alloc(urls[next]);
 				if (!nw)
 					break;
 				if (fetch_worker_submit(nw, urls[next],
@@ -6499,7 +6757,7 @@ static int preload_fill_jobs(void)
 							}
 							continue;
 						}
-						w = fetch_worker_alloc();
+						w = fetch_worker_alloc(url);
 						if (!w)
 							return started;
 						preload_node = i + 1;
@@ -6623,7 +6881,7 @@ static int preload_fill_jobs(void)
 			continue;
 		}
 
-		w = fetch_worker_alloc();
+		w = fetch_worker_alloc(url);
 		if (!w)
 			return started;
 		preload_node = i + 1;
@@ -6841,6 +7099,7 @@ static void load_page(const char *url, int local, int push)
 	/* Phase timings for the status line: where a slow load spends it. */
 	unsigned int t_start = u_ticks_ms(), t_fetch = 0, t_parse = 0;
 	unsigned int t_css = 0, t_paint = 0, t_js = 0, t_mark;
+	unsigned int w_css = 0, w_js = 0;
 	int upgraded = nav_https_upgraded;
 	int retried = 0;
 	int rv;
@@ -6985,9 +7244,11 @@ static void load_page(const char *url, int local, int push)
 		s_copy(page_title, doc.title[0] ? doc.title : page_url,
 		       sizeof(page_title));
 		t_mark = u_ticks_ms();
+		w_css = prof_wait_ms;
 		if (load_stylesheets() == FETCH_ABORT)
 			return;
 		t_css = u_ticks_ms() - t_mark;
+		w_css = prof_wait_ms - w_css;
 		if (pending_action)
 			return;
 	}
@@ -7011,14 +7272,71 @@ static void load_page(const char *url, int local, int push)
 	 * fetch the external script bodies in parallel, and the remaining
 	 * images start as soon as the script phase ends. */
 	preload_max_jobs = 1;
+	fetch_keep_page_conn = 1;
 	preload_fill_jobs();
+	fetch_keep_page_conn = 0;
 	preload_wait = 0;
 	t_mark = u_ticks_ms();
+	w_js = prof_wait_ms;
 	run_page_scripts();
 	t_js = u_ticks_ms() - t_mark;
+	w_js = prof_wait_ms - w_js;
 	preload_max_jobs = FETCH_WORKERS;
 	if (pending_action)
 		return;
+
+	/* "Loaded in 2410 ms: page 84 (headers 69), parse 40, css 310 (net
+	 * 250), paint 220, js 1750 (net 900)" -- the phases of this load, and
+	 * how much of the css/js phases was spent waiting for the network. */
+	load_timing[0] = '\0';
+	if (page_total_ms) {
+		unsigned int n = 0;
+		static const char *const names[] = {
+			", parse ", ", css ", ", paint ", ", js "
+		};
+		unsigned int vals[4], nets[4];
+		int k;
+
+		vals[0] = t_parse;
+		vals[1] = t_css;
+		vals[2] = t_paint;
+		vals[3] = t_js;
+		nets[0] = nets[2] = 0;
+		nets[1] = w_css;
+		nets[3] = w_js;
+		(void)page_first_ms;
+		if (starts_with(page_url, "https://"))
+			s_append(load_timing, &n, "HTTPS (not verified), ",
+				 sizeof(load_timing));
+		s_append(load_timing, &n, "Loaded in ", sizeof(load_timing));
+		s_append_dec(load_timing, &n, u_ticks_ms() - t_start,
+			     sizeof(load_timing));
+		s_append(load_timing, &n, " ms: page ", sizeof(load_timing));
+		s_append_dec(load_timing, &n, t_fetch, sizeof(load_timing));
+		s_append(load_timing, &n, " (headers ", sizeof(load_timing));
+		s_append_dec(load_timing, &n, page_open_ms,
+			     sizeof(load_timing));
+		s_append(load_timing, &n, ")", sizeof(load_timing));
+		for (k = 0; k < 4; k++) {
+			s_append(load_timing, &n, names[k],
+				 sizeof(load_timing));
+			s_append_dec(load_timing, &n, vals[k],
+				     sizeof(load_timing));
+			if (nets[k]) {
+				s_append(load_timing, &n, " (net ",
+					 sizeof(load_timing));
+				s_append_dec(load_timing, &n, nets[k],
+					     sizeof(load_timing));
+				s_append(load_timing, &n, ")",
+					 sizeof(load_timing));
+			}
+		}
+		/* The same line on the private tty: browser-linux prints it,
+		 * NebOS drains and discards it. */
+		u_puts("[load] ");
+		u_puts(load_timing);
+		u_puts("\n");
+	}
 
 	post_status_text[0] = '\0';
 	post_status_error = 0;
@@ -7036,44 +7354,9 @@ static void load_page(const char *url, int local, int push)
 		s_copy(post_status_text, "Page truncated by the parser",
 		       sizeof(post_status_text));
 		post_status_ttl = 6000;
-	} else if (page_total_ms) {
-		/* "Loaded in 2410 ms: page 84 (headers 69), parse 40, css 310,
-		 * paint 220, js 1750" -- the phases of this load. */
-		unsigned int n = 0;
-		static const char *const names[] = {
-			", parse ", ", css ", ", paint ", ", js "
-		};
-		unsigned int vals[4];
-		int k;
-
-		vals[0] = t_parse;
-		vals[1] = t_css;
-		vals[2] = t_paint;
-		vals[3] = t_js;
-		(void)page_first_ms;
-		if (starts_with(page_url, "https://"))
-			s_append(post_status_text, &n,
-				 "HTTPS (not verified), ",
-				 sizeof(post_status_text));
-		s_append(post_status_text, &n, "Loaded in ",
-			 sizeof(post_status_text));
-		s_append_dec(post_status_text, &n, u_ticks_ms() - t_start,
-			     sizeof(post_status_text));
-		s_append(post_status_text, &n, " ms: page ",
-			 sizeof(post_status_text));
-		s_append_dec(post_status_text, &n, t_fetch,
-			     sizeof(post_status_text));
-		s_append(post_status_text, &n, " (headers ",
-			 sizeof(post_status_text));
-		s_append_dec(post_status_text, &n, page_open_ms,
-			     sizeof(post_status_text));
-		s_append(post_status_text, &n, ")", sizeof(post_status_text));
-		for (k = 0; k < 4; k++) {
-			s_append(post_status_text, &n, names[k],
-				 sizeof(post_status_text));
-			s_append_dec(post_status_text, &n, vals[k],
-				     sizeof(post_status_text));
-		}
+	} else if (load_timing[0]) {
+		s_copy(post_status_text, load_timing,
+		       sizeof(post_status_text));
 		post_status_ttl = 12000;
 	} else if (starts_with(page_url, "https://")) {
 		s_copy(post_status_text, "HTTPS: certificate NOT verified",

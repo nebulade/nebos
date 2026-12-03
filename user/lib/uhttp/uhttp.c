@@ -1021,13 +1021,20 @@ int uhttp_read(struct uhttp *h, void *vbuf, unsigned int max,
 				(void)reader_getc(h, timeout_ms); /* LF */
 				h->chunk_state = 0;
 			} else {
+				/* Trailer lines after the last chunk, ended by an
+				 * empty line: that empty line is the normal end of
+				 * the response and keeps the connection reusable.
+				 * Treating it like a dropped socket closed every
+				 * keep-alive connection after a chunked response,
+				 * so the next request paid a new TCP/TLS handshake. */
 				char line[64];
 				int hl = reader_readline(h, line, sizeof(line),
 							 timeout_ms);
 
 				if (hl <= 0) {
 					h->eof = 1;
-					h->peer_close = 1;
+					if (hl < 0)
+						h->peer_close = 1;
 					break;
 				}
 			}

@@ -331,6 +331,12 @@ struct br_script {
 	unsigned int node;      /* the <script> element (document.currentScript) */
 };
 
+#define BR_DIRTY_MAX 256
+/* br_doc.sel_flags: selector features that widen a mutation's reach. */
+#define BR_SELF_SIB  1  /* + / ~ or a forward structural pseudo-class */
+#define BR_SELF_BACK 2  /* :nth-last-*, :last-of-type, :only-of-type */
+#define BR_SELF_HAS  4  /* :has(): an ancestor can depend on anything */
+
 struct br_doc {
 	struct br_node *nodes;
 	unsigned int nnode;
@@ -380,6 +386,16 @@ struct br_doc {
 	struct br_script scripts[BR_MAX_SCRIPTS];
 	unsigned short nscripts;
 	unsigned short scripts_truncated;
+	/* Style invalidation queued by DOM mutations and applied by the next
+	 * cascade (dirty_flush() in browser_html.c): only the nodes a change
+	 * can affect lose their cached style, not the whole document. */
+	struct br_dirty {
+		unsigned short node, a, b;
+		unsigned char kind;
+	} dirty[BR_DIRTY_MAX];
+	unsigned short ndirty;
+	unsigned char dirty_all;    /* queue overflowed: reset everything */
+	unsigned char sel_flags;    /* BR_SELF_*: what the rules depend on */
 };
 
 void br_doc_init(struct br_doc *d);

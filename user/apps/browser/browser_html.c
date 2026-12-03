@@ -6,8 +6,28 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int is_space(char c);
-static int is_ident(char c);
+/* Character classes for the HTML/CSS scanners: a table lookup the
+ * compiler inlines (the browser is -Os, which left these as calls; the
+ * selector matcher made hundreds of millions of them on a script-heavy
+ * page). */
+#define CH_SPACE 1
+#define CH_IDENT 2
+static const unsigned char ch_class[256] = {
+	[' '] = CH_SPACE, ['\t'] = CH_SPACE, ['\n'] = CH_SPACE,
+	['\r'] = CH_SPACE, ['\f'] = CH_SPACE,
+	['a' ... 'z'] = CH_IDENT, ['A' ... 'Z'] = CH_IDENT,
+	['0' ... '9'] = CH_IDENT, ['-'] = CH_IDENT, ['_'] = CH_IDENT,
+};
+
+static inline __attribute__((always_inline)) int is_space(char c)
+{
+	return ch_class[(unsigned char)c] & CH_SPACE;
+}
+
+static inline __attribute__((always_inline)) int is_ident(char c)
+{
+	return ch_class[(unsigned char)c] & CH_IDENT;
+}
 
 /* ---- storage (one document per process) ----
  *
@@ -192,6 +212,8 @@ static unsigned int s_len(const char *s);
 
 static unsigned char tag_hash_idx[TAG_HASH_SIZE];
 static int tag_hash_ready;
+/* tag -> its one name (no tag has two), for compound_match(). */
+static const char *tag_name_of[BR_TAG_MAX];
 
 static unsigned int tag_hash_key(const char *name, unsigned int len)
 {
@@ -217,6 +239,8 @@ static void tag_hash_build(void)
 		while (tag_hash_idx[h] != 0xFF)
 			h = (h + 1) & (TAG_HASH_SIZE - 1);
 		tag_hash_idx[h] = (unsigned char)i;
+		if (tag_names[i].tag < BR_TAG_MAX)
+			tag_name_of[tag_names[i].tag] = tag_names[i].name;
 	}
 	tag_hash_ready = 1;
 }
@@ -1014,6 +1038,9 @@ static void doc_reset(struct br_doc *d)
 	d->ndecls = 0;
 	d->ncontent = 0;
 	d->npe_rules = 0;
+	d->ndirty = 0;
+	d->dirty_all = 0;
+	d->sel_flags = 0;
 	rule_index_reset(d);
 	d->title[0] = '\0';
 	d->inline_css_len = 0;
@@ -1241,6 +1268,199 @@ static int node_detached(struct br_doc *d, unsigned int node)
 	return 0;
 }
 
+/* ---- Style invalidation ------------------------------------------------
+ *
+ * A DOM mutation queues what it changed; the next cascade drops the cached
+ * style of only the nodes the change can reach.  Selectors look at a node's
+ * ancestors (inheritance and descendant combinators: the node's subtree),
+ * its earlier siblings (+, ~ and the forward structural pseudo-classes: the
+ * later siblings' subtrees) and, for :last-child/:only-child, its neighbours.
+ * :nth-last-*, :last-of-type and :only-of-type reach every sibling, and
+ * :has() any ancestor, so a sheet with those widens the scope (:has to the
+ * whole document).  This replaced a full reset on every mutation, which
+ * made a script-heavy page recascade the whole tree hundreds of times. */
+#define DIRTY_ATTR    1   /* attributes of `node` */
+#define DIRTY_SUBTREE 2   /* children of `node` replaced */
+#define DIRTY_INSERT  3   /* `node` inserted */
+#define DIRTY_REMOVED 4   /* a child left `node`; a/b = old prev/next + 1 */
+
+static void dirty_add(struct br_doc *d, unsigned int node, unsigned int a,
+		      unsigned int b, unsigned char kind)
+{
+	struct br_dirty *e;
+
+	if (d->dirty_all || node >= d->nnode)
+		return;
+	if (d->ndirty) {
+		e = &d->dirty[d->ndirty - 1];
+		if (e->node == node && e->kind == kind && e->a == a &&
+		    e->b == b)
+			return;
+	}
+	if (d->ndirty >= BR_DIRTY_MAX) {
+		d->dirty_all = 1;
+		return;
+	}
+	e = &d->dirty[d->ndirty++];
+	e->node = (unsigned short)node;
+	e->a = (unsigned short)a;
+	e->b = (unsigned short)b;
+	e->kind = kind;
+}
+
+static void inval_one(struct br_doc *d, unsigned int n)
+{
+	if (n < d->nnode) {
+		d->nodes[n].style_valid = 0;
+		d->nodes[n].pe_state = 0;
+	}
+}
+
+/* `n` and every node below it, iteratively (deep trees). */
+static void inval_subtree(struct br_doc *d, unsigned int n)
+{
+	unsigned int c;
+
+	if (n >= d->nnode)
+		return;
+	inval_one(d, n);
+	c = d->nodes[n].first;
+	while (c && c < d->nnode) {
+		inval_one(d, c);
+		if (d->nodes[c].first) {
+			c = d->nodes[c].first;
+			continue;
+		}
+		while (c != n && !d->nodes[c].next) {
+			c = d->nodes[c].parent;
+			if (c >= d->nnode || (c == 0 && n != 0))
+				return;
+		}
+		if (c == n)
+			return;
+		c = d->nodes[c].next;
+	}
+}
+
+static void inval_following(struct br_doc *d, unsigned int n)
+{
+	unsigned int c;
+
+	if (n >= d->nnode)
+		return;
+	for (c = d->nodes[n].next; c && c < d->nnode; c = d->nodes[c].next)
+		inval_subtree(d, c);
+}
+
+static void inval_children(struct br_doc *d, unsigned int p)
+{
+	unsigned int c;
+
+	if (p >= d->nnode)
+		return;
+	for (c = d->nodes[p].first; c && c < d->nnode; c = d->nodes[c].next)
+		inval_subtree(d, c);
+}
+
+static void dirty_flush(struct br_doc *d)
+{
+	unsigned int i;
+
+	if (d->dirty_all || (d->sel_flags & BR_SELF_HAS)) {
+		br_reset_styles(d);
+		return;
+	}
+	for (i = 0; i < d->ndirty; i++) {
+		const struct br_dirty *e = &d->dirty[i];
+		unsigned int n = e->node, p, c, prev = 0;
+
+		if (n >= d->nnode)
+			continue;
+		switch (e->kind) {
+		case DIRTY_ATTR:
+			inval_subtree(d, n);
+			if (d->sel_flags & BR_SELF_SIB)
+				inval_following(d, n);
+			break;
+		case DIRTY_SUBTREE:
+			inval_subtree(d, n);
+			break;
+		case DIRTY_INSERT:
+			inval_subtree(d, n);
+			p = d->nodes[n].parent;
+			if (p >= d->nnode)
+				break;
+			inval_one(d, p);
+			if (d->sel_flags & BR_SELF_BACK) {
+				inval_children(d, p);
+				break;
+			}
+			for (c = d->nodes[p].first; c && c != n;
+			     c = d->nodes[c].next)
+				prev = c;
+			if (prev)
+				inval_subtree(d, prev);
+			if (d->sel_flags & BR_SELF_SIB)
+				inval_following(d, n);
+			break;
+		case DIRTY_REMOVED:
+			inval_one(d, n);
+			if (d->sel_flags & BR_SELF_BACK) {
+				inval_children(d, n);
+				break;
+			}
+			if (e->a && e->a - 1u < d->nnode)
+				inval_subtree(d, e->a - 1u);
+			if (e->b && e->b - 1u < d->nnode) {
+				inval_subtree(d, e->b - 1u);
+				if (d->sel_flags & BR_SELF_SIB)
+					inval_following(d, e->b - 1u);
+			}
+			break;
+		}
+	}
+	d->ndirty = 0;
+}
+
+static int sel_contains(const char *s, unsigned int n, const char *w)
+{
+	unsigned int i, k;
+
+	for (i = 0; i < n; i++) {
+		for (k = 0; w[k] && i + k < n && s[i + k] == w[k]; k++)
+			;
+		if (!w[k])
+			return 1;
+	}
+	return 0;
+}
+
+/* What a selector's match can depend on beyond the node and its ancestors. */
+static unsigned char sel_classify(const char *s, unsigned int n)
+{
+	unsigned char f = 0;
+	unsigned int i, br = 0;
+
+	for (i = 0; i < n; i++) {
+		if (s[i] == '[')
+			br++;
+		else if (s[i] == ']' && br)
+			br--;
+		else if (!br && (s[i] == '+' || s[i] == '~'))
+			f |= BR_SELF_SIB;
+	}
+	if (sel_contains(s, n, ":has("))
+		f |= BR_SELF_HAS;
+	if (sel_contains(s, n, ":nth-last") ||
+	    sel_contains(s, n, ":last-of-type") ||
+	    sel_contains(s, n, ":only-of-type"))
+		f |= BR_SELF_BACK | BR_SELF_SIB;
+	if (sel_contains(s, n, ":nth-") || sel_contains(s, n, ":first-") ||
+	    sel_contains(s, n, ":only-child"))
+		f |= BR_SELF_SIB;
+	return f;
+}
+
 int br_node_detached(struct br_doc *d, unsigned int node)
 {
 	return !d || node >= d->nnode || node_detached(d, node);
@@ -1318,6 +1538,7 @@ int br_set_text_content(struct br_doc *d, unsigned int node,
 	d->nodes[node].first = d->nodes[node].last = 0;
 	d->nodes[node].style_valid = 0;
 	d->nodes[node].pe_state = 0;
+	dirty_add(d, node, 0, 0, DIRTY_SUBTREE);
 	if (len == 0)
 		return 0;
 	if (d->text_used + len + 1 > BR_TEXT_SIZE) {
@@ -1352,6 +1573,9 @@ int br_set_text_node(struct br_doc *d, unsigned int node,
 	n = &d->nodes[node];
 	if (n->type != BR_NODE_TEXT && n->type != BR_NODE_COMMENT)
 		return -1;
+	/* :empty of the parent can change. */
+	if (!(n->flags & BR_NODE_DETACHED))
+		dirty_add(d, n->parent, 0, 0, DIRTY_SUBTREE);
 	if (d->text_used + len + 1 > BR_TEXT_SIZE) {
 		d->truncated = 1;
 		return -1;
@@ -1405,6 +1629,10 @@ static void node_unlink(struct br_doc *d, unsigned int handle)
 		c = d->nodes[c].next;
 	}
 	if (c == node) {
+		if (!(d->nodes[node].flags & BR_NODE_DETACHED))
+			dirty_add(d, parent, prev && prev != node ? prev + 1 : 0,
+				  d->nodes[node].next ?
+				  d->nodes[node].next + 1u : 0, DIRTY_REMOVED);
 		if (prev)
 			d->nodes[prev].next = d->nodes[node].next;
 		else
@@ -1459,6 +1687,7 @@ int br_set_inner_html(struct br_doc *d, unsigned int node,
 	d->nodes[node].first = d->nodes[node].last = 0;
 	d->nodes[node].style_valid = 0;
 	d->nodes[node].pe_state = 0;
+	dirty_add(d, node, 0, 0, DIRTY_SUBTREE);
 
 	while (i < len) {
 		if (html[i] != '<') {
@@ -1715,6 +1944,7 @@ int br_append_child(struct br_doc *d, unsigned int parent,
 	else
 		d->nodes[parent].first = (unsigned short)(child - 1);
 	d->nodes[parent].last = (unsigned short)(child - 1);
+	dirty_add(d, child - 1, 0, 0, DIRTY_INSERT);
 	return 0;
 }
 
@@ -1763,6 +1993,7 @@ int br_insert_before(struct br_doc *d, unsigned int parent,
 		d->nodes[prev].next = (unsigned short)(child - 1);
 	else
 		d->nodes[parent].first = (unsigned short)(child - 1);
+	dirty_add(d, child - 1, 0, 0, DIRTY_INSERT);
 	return 0;
 }
 
@@ -1928,6 +2159,7 @@ int br_set_attr(struct br_doc *d, unsigned int node, const char *name,
 	n->extra_len = (unsigned short)(d->attrs_used - start);
 	n->style_valid = 0;
 	n->pe_state = 0;
+	dirty_add(d, node, 0, 0, DIRTY_ATTR);
 	attr_note_known(d, n, name, value, len);
 	/* A script that sets a style/class (Angular's ng-style) or a new src
 	 * after the first image scan re-arms the node for the loader; -2
@@ -1985,6 +2217,7 @@ int br_remove_attr(struct br_doc *d, unsigned int node, const char *name)
 	n->extra_len = (unsigned short)(d->attrs_used - start);
 	n->style_valid = 0;
 	n->pe_state = 0;
+	dirty_add(d, node, 0, 0, DIRTY_ATTR);
 	attr_note_known(d, n, name, "", 0);
 	if (found)
 		clear_attr_flag(n, name);
@@ -2070,32 +2303,6 @@ static int match_selector(struct br_doc *d, unsigned int node,
 	return len && sel_match(d, node, sel, len);
 }
 
-static int query_add(unsigned int *out, unsigned int max,
-		     unsigned int *count, unsigned int node)
-{
-	unsigned int i;
-
-	for (i = 0; i < *count; i++)
-		if (out[i] == node + 1)
-			return 0;
-	if (*count < max)
-		out[(*count)++] = node + 1;
-	return 0;
-}
-
-static void query_walk(struct br_doc *d, unsigned int node,
-		       const char *sel, unsigned int len, unsigned int *out,
-		       unsigned int max, unsigned int *count)
-{
-	unsigned int c;
-
-	if (d->nodes[node].type == BR_NODE_ELEM &&
-	    match_selector(d, node, sel, len))
-		query_add(out, max, count, node);
-	for (c = d->nodes[node].first; c; c = d->nodes[c].next)
-		query_walk(d, c, sel, len, out, max, count);
-}
-
 int br_matches(struct br_doc *d, unsigned int node, const char *selector)
 {
 	unsigned int len;
@@ -2119,43 +2326,8 @@ int br_matches(struct br_doc *d, unsigned int node, const char *selector)
 	return 0;
 }
 
-unsigned int br_query_all(struct br_doc *d, unsigned int root,
-			  const char *selector, unsigned int *out,
-			  unsigned int max)
-{
-	unsigned int count = 0, i = 0, len, start, end;
-
-	if (!d || !selector || !out || max == 0)
-		return 0;
-	len = text_len(selector);
-	while (sel_list_next(selector, len, &i, &start, &end)) {
-		if (root == 0) {
-			unsigned int n;
-
-			for (n = 1; n < d->nnode; n++)
-				if (d->nodes[n].type == BR_NODE_ELEM &&
-				    !node_detached(d, n) &&
-				    match_selector(d, n, selector + start,
-						   end - start))
-					query_add(out, max, &count, n);
-		} else if (root <= d->nnode) {
-			unsigned int c;
-
-			for (c = d->nodes[root - 1].first; c;
-			     c = d->nodes[c].next)
-				query_walk(d, c, selector + start,
-					   end - start, out, max, &count);
-		}
-	}
-	return count;
-}
-
 /* ---- attribute parsing ---- */
 
-static int is_space(char c)
-{
-	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
-}
 
 static int str_eq(const char *a, const char *b);
 
@@ -8054,6 +8226,7 @@ static void parse_css(struct br_doc *d, const char *s, unsigned int len)
 				if (np <= 0 || !off)
 					continue;
 				r = &d->rules[d->nrules++];
+				d->sel_flags |= sel_classify(sel, k);
 				r->sel_off = off;
 				r->key_off = store_attr(d, sel + parts[np - 1].st,
 							parts[np - 1].en -
@@ -8228,6 +8401,8 @@ void br_reset_styles(struct br_doc *d)
 {
 	unsigned int i;
 
+	d->ndirty = 0;
+	d->dirty_all = 0;
 	for (i = 0; i < d->nnode; i++) {
 		d->nodes[i].style_valid = 0;
 		d->nodes[i].pe_state = 0;
@@ -8269,11 +8444,6 @@ static int id_eq(struct br_doc *d, unsigned int node, const char *id,
 	return s[len] == '\0';
 }
 
-static int is_ident(char c)
-{
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-	       (c >= '0' && c <= '9') || c == '-' || c == '_';
-}
 
 static int attr_is(const char *name, unsigned int nlen, const char *lit)
 {
@@ -8800,16 +8970,25 @@ static int compound_match(struct br_doc *d, unsigned int node, const char *s,
 		unsigned int tag;
 
 		i = sel_ident(s, i, len, buf, 32, &bl);
-		tag = br_tag_from_name(buf);
-		if (tag == BR_TAG_UNKNOWN) {
+		tag = d->nodes[node].tag;
+		if (!tag_hash_ready)
+			tag_hash_build();
+		if (tag != BR_TAG_UNKNOWN && tag < BR_TAG_MAX &&
+		    tag_name_of[tag]) {
+			/* Tag names are unique: the selector names this
+			 * element's tag or another one. */
+			const char *tn = tag_name_of[tag];
+
+			if (!ci_eq_n(tn, buf, bl) || tn[bl] != '\0')
+				return 0;
+		} else {
 			const char *raw = attr_ptr(d,
 						   d->nodes[node].name_off);
 
-			if (d->nodes[node].tag != BR_TAG_UNKNOWN ||
-			    !ci_eq_n(raw, buf, bl) || raw[bl] != '\0')
+			if (tag != BR_TAG_UNKNOWN ||
+			    !ci_eq_n(raw, buf, bl) || raw[bl] != '\0' ||
+			    br_tag_from_name(buf) != BR_TAG_UNKNOWN)
 				return 0;
-		} else if (tag != d->nodes[node].tag) {
-			return 0;
 		}
 	}
 	if (i >= len)
@@ -9030,6 +9209,137 @@ static int sel_match(struct br_doc *d, unsigned int node, const char *s,
 {
 	return selector_match(d, node, s, len, 0);
 }
+
+/* One querySelectorAll() selector, split once: the per-node work is then
+ * a cheap test of the rightmost compound's leading tag/class/id before the
+ * full match, instead of re-parsing the selector text for every node. */
+struct query_sel {
+	const char *s;
+	struct sel_part parts[SEL_PARTS];
+	int np;
+	unsigned int tag;       /* BR_TAG_UNKNOWN: no tag test */
+	char key[64];           /* first .class or #id of the rightmost part */
+	unsigned int key_len;
+	char key_kind;          /* '.', '#' or 0 */
+	int dedupe;             /* a later selector of a list: skip repeats */
+};
+
+static int query_sel_init(struct query_sel *q, const char *s,
+			  unsigned int len)
+{
+	unsigned int i, e, bl;
+	char buf[64];
+
+	while (len > 0 && s[0] == ' ') {
+		s++;
+		len--;
+	}
+	while (len > 0 && s[len - 1] == ' ')
+		len--;
+	q->s = s;
+	q->np = len ? sel_split(s, len, q->parts) : 0;
+	q->tag = BR_TAG_UNKNOWN;
+	q->key_kind = 0;
+	q->key_len = 0;
+	if (q->np <= 0)
+		return 0;
+	i = q->parts[q->np - 1].st;
+	e = q->parts[q->np - 1].en;
+	if (i < e && (is_ident(s[i]) || s[i] == '\\')) {
+		i = sel_ident(s, i, e, buf, 32, &bl);
+		q->tag = br_tag_from_name(buf);
+	}
+	if (i < e && (s[i] == '.' || s[i] == '#')) {
+		char kind = s[i];
+
+		sel_ident(s, i + 1, e, q->key, sizeof(q->key), &bl);
+		if (bl && bl < sizeof(q->key)) {
+			q->key_kind = kind;
+			q->key_len = bl;
+		}
+	}
+	return 1;
+}
+
+static int query_sel_match(struct br_doc *d, unsigned int node,
+			   const struct query_sel *q)
+{
+	const struct sel_part *r = &q->parts[q->np - 1];
+
+	if (q->tag != BR_TAG_UNKNOWN && d->nodes[node].tag != q->tag)
+		return 0;
+	if (q->key_kind == '.' && !class_has(d, node, q->key, q->key_len))
+		return 0;
+	if (q->key_kind == '#' && !id_eq(d, node, q->key, q->key_len))
+		return 0;
+	if (!compound_match(d, node, q->s + r->st, r->en - r->st))
+		return 0;
+	return sel_from(d, node, q->s, q->parts, q->np - 1);
+}
+
+static void query_add(unsigned int *out, unsigned int max,
+		      unsigned int *count, unsigned int node, int dedupe)
+{
+	unsigned int i;
+
+	if (dedupe)
+		for (i = 0; i < *count; i++)
+			if (out[i] == node + 1)
+				return;
+	if (*count < max)
+		out[(*count)++] = node + 1;
+}
+
+/* Document order, iteratively: every element below `top`. */
+static void query_walk(struct br_doc *d, unsigned int top,
+		       const struct query_sel *q, unsigned int *out,
+		       unsigned int max, unsigned int *count)
+{
+	unsigned int c = d->nodes[top].first;
+
+	while (c && c < d->nnode) {
+		if (d->nodes[c].type == BR_NODE_ELEM &&
+		    query_sel_match(d, c, q))
+			query_add(out, max, count, c, q->dedupe);
+		if (d->nodes[c].first) {
+			c = d->nodes[c].first;
+			continue;
+		}
+		while (c != top && !d->nodes[c].next) {
+			c = d->nodes[c].parent;
+			if (c >= d->nnode || (c == 0 && top != 0))
+				return;
+		}
+		if (c == top)
+			return;
+		c = d->nodes[c].next;
+	}
+}
+
+unsigned int br_query_all(struct br_doc *d, unsigned int root,
+			  const char *selector, unsigned int *out,
+			  unsigned int max)
+{
+	unsigned int count = 0, i = 0, len, start, end, nsel = 0;
+	struct query_sel q;
+
+	if (!d || !selector || !out || max == 0)
+		return 0;
+	len = text_len(selector);
+	while (sel_list_next(selector, len, &i, &start, &end)) {
+		if (!query_sel_init(&q, selector + start, end - start))
+			continue;
+		q.dedupe = nsel++ > 0;
+		/* root 0 is the document: everything attached below node 0
+		 * (node 0 itself is not a result, as before). */
+		if (root == 0)
+			query_walk(d, 0, &q, out, max, &count);
+		else if (root <= d->nnode)
+			query_walk(d, root - 1, &q, out, max, &count);
+	}
+	return count;
+}
+
 
 /* Specificity as a*100 + b*10 + c (ids, classes/attributes/pseudo-classes,
  * types/pseudo-elements); :is/:not/:has take their most specific argument
@@ -9802,6 +10112,8 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	short best[PROP_COUNT], best_imp[PROP_COUNT];
 	unsigned int i;
 
+	if (d->ndirty || d->dirty_all)
+		dirty_flush(d);
 	if (!cascade_pe && d->nodes[node].style_valid) {
 		*out = d->nodes[node].style;
 		return;
@@ -10146,6 +10458,8 @@ unsigned int br_pseudo(struct br_doc *d, unsigned int node, int pe,
 	const char *c;
 	unsigned int len = 0;
 
+	if (d->ndirty || d->dirty_all)
+		dirty_flush(d);
 	if (out) {
 		out->content = 0;
 		out->display = BR_DISPLAY_NONE;

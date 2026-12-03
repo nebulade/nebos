@@ -2249,7 +2249,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   the app.  The launcher forwards its argument and cwd.
   `uhttp.c/h` is the shared ring-3 HTTP client extracted from curl: URL
   parsing/resolution (unsafe path bytes are percent-encoded; path
-  normalization stops at `?`/`#`), redirects, chunked decoding, timeouts
+  normalization stops at `?`/`#`), redirects, chunked decoding (the empty
+  line after the last chunk is a clean end, so the connection stays
+  reusable: treating it as a dropped socket closed every keep-alive
+  connection after a chunked response), timeouts
   and TLS; curl,
   the browser and chat use it.  `browser_html.c/h` is a tolerant HTML tree + the
   CSS subset: external `<link rel=stylesheet>` sheets (in document order,
@@ -2536,7 +2539,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   TCP/TLS connection (TLS stays per-process).  Idle helpers stay warm across
   navigations, so a same-origin load reuses the TCP/TLS connection and a
   cross-origin job just drops the old one in `uhttp_open`; only busy helpers
-  are killed when the page changes.  A synchronous foreground fetch (the page,
+  are killed when the page changes.  Each worker remembers the origin its
+  connection is open to (`fetch_worker.origin`, from the request URL or the
+  final URL after a redirect), and `fetch_worker_alloc(url)` prefers an idle
+  worker already connected to the job's origin, then a cold one, then any;
+  the pre-script image/preload batch leaves the page's own warm connection
+  for the stylesheets and scripts that follow (`fetch_keep_page_conn`).
+  Used `@font-face` files are downloaded on all helpers in parallel before
+  they are opened (`font_prefetch()`).  A synchronous foreground fetch (the page,
   a module, a script's `fetch()`/XHR) that finds every helper busy takes
   the newest image job's helper (`fetch_worker_alloc_fg()`; the image node
   is re-armed and loads later) instead of failing with "network busy".  The helpers' DNS/TLS log lines (and the
@@ -2551,8 +2561,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   sends `Accept-Encoding: gzip`; the browser inflates with a
   progress hook that pumps the UI.  While loading, the status bar reports
   the page fetch (headers and first-byte milliseconds); when the load is
-  done it shows `Loaded in N ms: page P (headers H), parse, css, paint, js`
-  for 12 s, the phase breakdown to read before optimizing a page.  QuickJS
+  done it shows `Loaded in N ms: page P (headers H), parse, css C (net X),
+  paint, js J (net Y)` for 12 s (and prints it as a `[load]` line), the
+  phase breakdown to read before optimizing a page; `net` is the time the
+  phase spent waiting for fetch helpers (`prof_wait_ms`).  QuickJS
   is compiled `-O1` (`QJS_CFLAGS`): faster than `-Os` and `-O2` on the
   store's scripts and ~170 KB smaller than `-O2`.  Page, CSS and
   image buffers come from the ring-3 libc heap; so does the DOM: a node
@@ -2785,7 +2797,20 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `<base href>` for resolving page resources, and `NodeList`/`HTMLCollection` that accept the arrays
   the DOM returns (`Array.prototype.item`/`namedItem` stand in for their
   methods).  `querySelectorAll`/`getElementsBy*` return every match (a
-  `BR_MAX_NODES` result buffer; the cap used to be 256).  Reflected
+  `BR_MAX_NODES` result buffer; the cap used to be 256), in document order:
+  the selector is split once per query (`struct query_sel`), each element
+  is first tested against the rightmost compound's tag and leading
+  class/id, and the walk follows the tree instead of testing every arena
+  node for detachment.  Computed styles are cached per node and a DOM
+  mutation no longer resets the whole cache: `br_set_attr`/
+  `br_append_child`/`node_unlink`/... queue what changed (`br_doc.dirty`,
+  256 entries, overflow = full reset) and the next cascade
+  (`dirty_flush()`) drops only the affected nodes: the node's subtree, the
+  later siblings' subtrees when a rule uses `+`/`~` or a forward
+  structural pseudo-class, all siblings for `:nth-last-*`/`:last-of-type`/
+  `:only-of-type`, and the whole document when any rule uses `:has()`
+  (`br_doc.sel_flags`, set as the rules are parsed).  heise.de used to
+  recascade the whole page after each of ~900 mutations.  Reflected
   `src`/`href`/`action` are absolute URLs and `attributes` is an iterable
   array.  Element classes share the wrappers' prototype (a patch to
   `Element.prototype` reaches every element) while the document,
@@ -4174,8 +4199,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     (no synthetic bold/oblique); a family is resolved when its rule is
     parsed, so an `@font-face` in a later sheet than the rule that names it,
     or a family named only in a `style` attribute or a per-element
-    `var()` re-expansion, is not loaded; faces are fetched one at a time,
-    and `FontFace`/`document.fonts.add()` faces are not rendered.
+    `var()` re-expansion, is not loaded; a page's faces are fetched in
+    parallel (up to four at once) but must all arrive before layout, and `FontFace`/`document.fonts.add()` faces are not rendered.
     Pages that need multi-row grid templates, `color-mix()` or full
     transforms can still lay out imperfectly.  Remote `<img>` decodes in the
     fetch helper at its CSS/attribute box (the helper request carries
