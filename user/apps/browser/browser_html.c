@@ -30,6 +30,7 @@ static inline __attribute__((always_inline)) int is_ident(char c)
 }
 
 static void split_cache_clear(void);
+static void anc_filter_invalidate(void);
 
 /* ---- storage (one document per process) ----
  *
@@ -996,6 +997,7 @@ void br_doc_init(struct br_doc *d)
 	d->attrs_used = 1;      /* offset 0 = "no attribute" */
 	d->attrs[0] = '\0';
 	split_cache_clear();
+	anc_filter_invalidate();
 	d->nvars = 0;
 	d->nlayers = 0;
 	d->root = 0;
@@ -1038,6 +1040,7 @@ static void doc_reset(struct br_doc *d)
 	d->attrs_used = 1;
 	d->attrs[0] = '\0';
 	split_cache_clear();
+	anc_filter_invalidate();
 	d->nrules = 0;
 	d->ndecls = 0;
 	d->ncontent = 0;
@@ -1293,6 +1296,7 @@ static void dirty_add(struct br_doc *d, unsigned int node, unsigned int a,
 {
 	struct br_dirty *e;
 
+	anc_filter_invalidate();
 	if (d->dirty_all || node >= d->nnode)
 		return;
 	if (d->ndirty) {
@@ -7957,6 +7961,8 @@ struct sel_part {
 static unsigned int selector_specificity(const char *s, unsigned int len);
 static int css_selector_supported(const char *s, unsigned int len);
 static int sel_split(const char *s, unsigned int len, struct sel_part *p);
+static void rule_anc_keys(struct br_rule *r, const char *sel,
+			  const struct sel_part *p, int np);
 static int sel_list_next(const char *s, unsigned int len, unsigned int *pos,
 			 unsigned int *st, unsigned int *en);
 
@@ -8236,6 +8242,7 @@ static void parse_css(struct br_doc *d, const char *s, unsigned int len)
 					continue;
 				r = &d->rules[d->nrules++];
 				d->sel_flags |= sel_classify(sel, k);
+				rule_anc_keys(r, sel, parts, np);
 				r->sel_off = off;
 				r->key_off = store_attr(d, sel + parts[np - 1].st,
 							parts[np - 1].en -
@@ -9574,6 +9581,146 @@ static int cascade_rank(unsigned int layer, unsigned int spec, int important)
 static struct rule_match rule_matches[RULE_MATCH_MAX];
 static unsigned int nrule_matches;
 
+/* ---- Ancestor filter ----
+ *
+ * A descendant or child selector (`.nav .item`, `#main > p`) whose key
+ * matches still has to walk every ancestor up to the root before it can
+ * fail.  The element's ancestors' classes, ids and tags go into a 1024-bit
+ * Bloom filter (cached for the last parent: siblings are cascaded one
+ * after another), and a rule records up to two keys its ancestor compounds
+ * require; a key that is certainly absent rejects the rule without the
+ * walk.  Hashes are case-insensitive like class_has(), so a filter can
+ * only err towards "maybe present".  Any DOM mutation drops the cache. */
+static unsigned int anc_bits[32];
+static int anc_for = -2;               /* first ancestor the bits describe */
+
+static void anc_filter_invalidate(void)
+{
+	anc_for = -2;
+}
+
+static unsigned int anc_tag_key(unsigned int tag)
+{
+	return (tag + 1u) * 0x9E3779B1u;
+}
+
+static void anc_add(unsigned int h)
+{
+	anc_bits[(h & 1023u) >> 5] |= 1u << (h & 31u);
+	anc_bits[((h >> 10) & 1023u) >> 5] |= 1u << ((h >> 10) & 31u);
+}
+
+static int anc_maybe(unsigned int h)
+{
+	return (anc_bits[(h & 1023u) >> 5] & (1u << (h & 31u))) &&
+	       (anc_bits[((h >> 10) & 1023u) >> 5] &
+		(1u << ((h >> 10) & 31u)));
+}
+
+static void anc_filter_for(struct br_doc *d, int pc)
+{
+	unsigned int i;
+
+	if (pc == anc_for)
+		return;
+	for (i = 0; i < 32; i++)
+		anc_bits[i] = 0;
+	anc_for = pc;
+	for (; pc >= 0; pc = sel_parent(d, (unsigned int)pc)) {
+		const struct br_node *n = &d->nodes[pc];
+		const char *cls = attr_ptr(d, n->class_off);
+		const char *id = attr_ptr(d, n->id_off);
+
+		if (n->tag != BR_TAG_UNKNOWN)
+			anc_add(anc_tag_key(n->tag));
+		if (id[0])
+			anc_add(rule_hash32(id, s_len(id)));
+		i = 0;
+		while (cls[i]) {
+			unsigned int st;
+
+			while (cls[i] && is_space(cls[i]))
+				i++;
+			st = i;
+			while (cls[i] && !is_space(cls[i]))
+				i++;
+			if (i > st)
+				anc_add(rule_hash32(cls + st, i - st));
+		}
+	}
+}
+
+/* The key a compound certainly needs: its #id, else its first .class,
+ * else a known tag; 0 when it has none (`*`, `[x]`, `:root`). */
+static unsigned int compound_key(const char *s, unsigned int len)
+{
+	unsigned int i = 0, tagk = 0, clsk = 0, n, e;
+	char buf[96];
+
+	if (i < len && (is_ident(s[i]) || s[i] == '\\')) {
+		unsigned int tag;
+
+		i = sel_ident(s, i, len, buf, 32, &n);
+		tag = n < 32 ? br_tag_from_name(buf) : BR_TAG_UNKNOWN;
+		if (tag != BR_TAG_UNKNOWN)
+			tagk = anc_tag_key(tag);
+	}
+	while (i < len) {
+		if (s[i] == '(' || s[i] == '[') {
+			i = sel_skip_group(s, i, len);
+			continue;
+		}
+		if (s[i] == '\\') {
+			i += 2;
+			continue;
+		}
+		if (s[i] == '#' || s[i] == '.') {
+			char c = s[i];
+
+			e = sel_ident(s, i + 1, len, buf, sizeof(buf), &n);
+			if (n && n + 1 < sizeof(buf)) {
+				if (c == '#')
+					return rule_hash32(buf, n);
+				if (!clsk)
+					clsk = rule_hash32(buf, n);
+			}
+			i = e;
+			continue;
+		}
+		i++;
+	}
+	return clsk ? clsk : tagk;
+}
+
+static void rule_anc_keys(struct br_rule *r, const char *sel,
+			  const struct sel_part *p, int np)
+{
+	int j;
+
+	r->nanc = 0;
+	/* Compounds reached through ' '/'>' only are ancestors of the
+	 * element; stop at the first sibling combinator. */
+	for (j = np - 2; j >= 0 && r->nanc < 2; j--) {
+		unsigned int k;
+
+		if (p[j + 1].comb != ' ' && p[j + 1].comb != '>')
+			break;
+		k = compound_key(sel + p[j].st, p[j].en - p[j].st);
+		if (k)
+			r->anc[r->nanc++] = k;
+	}
+}
+
+static int anc_reject(const struct br_rule *r)
+{
+	unsigned int i;
+
+	for (i = 0; i < r->nanc; i++)
+		if (!anc_maybe(r->anc[i]))
+			return 1;
+	return 0;
+}
+
 /* ::before/::after (bit pe) rules declaring `content` that the element
  * cascade saw match: br_pseudo() skips its own cascade for the others. */
 static unsigned char cascade_pe_seen;
@@ -9599,6 +9746,8 @@ static void rule_try(struct br_doc *d, unsigned int node, unsigned int idx)
 	struct br_rule *r = &d->rules[idx];
 	int spec;
 
+	if (r->nanc && anc_reject(r))
+		return;
 	if (r->pe != cascade_pe) {
 		if (!cascade_pe && r->pe_content &&
 		    !(cascade_pe_seen & r->pe) && rule_sel_match(d, node, r))
@@ -9652,6 +9801,7 @@ static void rule_collect(struct br_doc *d, unsigned int node)
 
 	nrule_matches = 0;
 	cascade_pe_seen = 0;
+	anc_filter_for(d, sel_parent(d, node));
 	rule_scan_list(d, node, d->rule_any, 0);
 	if (tag < BR_TAG_MAX)
 		rule_scan_list(d, node, d->rule_tag[tag], 0);

@@ -321,6 +321,11 @@ struct br_rule {
 	 * universal list): a bucket scan skips the other names in the
 	 * bucket without parsing their selectors. */
 	unsigned int key_hash;
+	/* Keys (class/id hash, or a tag) that ancestor compounds of a
+	 * descendant/child selector require: checked against the element's
+	 * ancestor filter before the ancestor walk. */
+	unsigned int anc[2];
+	unsigned char nanc;
 };
 
 /* An inline <script> body.  off/len index script_src, the buffer passed to

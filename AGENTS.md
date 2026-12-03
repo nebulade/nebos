@@ -2338,7 +2338,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   rule keeping the full 32-bit hash of its class/id (`br_rule.key_hash`)
   so a bucket scan skips the other names without parsing their selectors;
   `selector_match()` keeps the split of arena-resident selectors in a
-  512-entry cache (`split_cache`, cleared by `doc_reset`), and an absent
+  512-entry cache (`split_cache`, cleared by `doc_reset`); a descendant or
+  child selector records up to two keys (id, first class or known tag) its
+  ancestor compounds require (`br_rule.anc`), and the cascade rejects it
+  without walking the ancestors when the element's ancestor Bloom filter
+  (1024 bits of class/id/tag hashes, cached for the last parent, dropped
+  on every DOM mutation; `anc_filter_for()`) lacks one; and an absent
   attribute's flag fallback (`attr_present()`) picks its candidate by
   name length.  `class`/`style` attributes keep up to
   2 KB (`BR_CLASS_MAX`): Tailwind class lists are 300-600 bytes, and the old
