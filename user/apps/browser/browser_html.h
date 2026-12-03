@@ -40,7 +40,7 @@
 #define BR_RULE_DEFINES_SCOPED 2
 #define BR_MAX_CONTENT   512
 #define BR_TAG_MAX       128
-#define BR_RULE_HASH     256
+#define BR_RULE_HASH     1024
 #define BR_DECLS         48
 #define BR_TITLE_MAX     96
 #define BR_MAX_SCRIPTS   96
@@ -317,6 +317,10 @@ struct br_rule {
 	unsigned short raw_len;
 	unsigned int raw_off;
 	unsigned int d_off;         /* first declaration in d->decls */
+	/* Full hash of the class/id the rule is indexed under (0: tag or
+	 * universal list): a bucket scan skips the other names in the
+	 * bucket without parsing their selectors. */
+	unsigned int key_hash;
 };
 
 /* An inline <script> body.  off/len index script_src, the buffer passed to

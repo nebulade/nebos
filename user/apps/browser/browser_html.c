@@ -29,6 +29,8 @@ static inline __attribute__((always_inline)) int is_ident(char c)
 	return ch_class[(unsigned char)c] & CH_IDENT;
 }
 
+static void split_cache_clear(void);
+
 /* ---- storage (one document per process) ----
  *
  * The node/text/attribute arenas are allocated from the ring-3 heap, not
@@ -993,6 +995,7 @@ void br_doc_init(struct br_doc *d)
 	d->ndecls = 0;
 	d->attrs_used = 1;      /* offset 0 = "no attribute" */
 	d->attrs[0] = '\0';
+	split_cache_clear();
 	d->nvars = 0;
 	d->nlayers = 0;
 	d->root = 0;
@@ -1034,6 +1037,7 @@ static void doc_reset(struct br_doc *d)
 	d->text_used = 0;
 	d->attrs_used = 1;
 	d->attrs[0] = '\0';
+	split_cache_clear();
 	d->nrules = 0;
 	d->ndecls = 0;
 	d->ncontent = 0;
@@ -7852,7 +7856,7 @@ int br_media_matches(const char *query)
 	return media_list_matches(query, s_len(query));
 }
 
-static unsigned int rule_hash(const char *s, unsigned int len)
+static unsigned int rule_hash32(const char *s, unsigned int len)
 {
 	unsigned int h = 2166136261u, i;
 
@@ -7864,8 +7868,9 @@ static unsigned int rule_hash(const char *s, unsigned int len)
 		h ^= (unsigned char)c;
 		h *= 16777619u;
 	}
-	return h % BR_RULE_HASH;
+	return h;
 }
+
 
 /* Index a parsed rule by the most selective component of its rightmost
  * compound selector.  br_style_for() then only visits rules that can
@@ -7883,6 +7888,8 @@ static void rule_index_add(struct br_doc *d, unsigned int idx,
 	char cname[96], iname[96];
 	unsigned int i, clen = 0, ilen = 0;
 	unsigned short *head;
+
+	d->rules[idx].key_hash = 0;
 
 	for (i = 0; i < len; i++) {
 		if (key[i] == '\\') {
@@ -7911,11 +7918,13 @@ static void rule_index_add(struct br_doc *d, unsigned int idx,
 			i = e - 1;
 		}
 	}
-	if (ilen)
-		head = &d->rule_bucket[rule_hash(iname, ilen)];
-	else if (clen)
-		head = &d->rule_bucket[rule_hash(cname, clen)];
-	else if (len == 5 && ci_eq_n(key, ":root", 5))
+	if (ilen) {
+		d->rules[idx].key_hash = rule_hash32(iname, ilen);
+		head = &d->rule_bucket[d->rules[idx].key_hash % BR_RULE_HASH];
+	} else if (clen) {
+		d->rules[idx].key_hash = rule_hash32(cname, clen);
+		head = &d->rule_bucket[d->rules[idx].key_hash % BR_RULE_HASH];
+	} else if (len == 5 && ci_eq_n(key, ":root", 5))
 		head = &d->rule_tag[BR_TAG_HTML];
 	else if (len && is_ident(key[0])) {
 		char name[16];
@@ -8469,32 +8478,46 @@ static int attr_present(struct br_doc *d, unsigned int node,
 {
 	struct br_node *n = &d->nodes[node];
 
-	if (attr_is(name, nlen, "data-collapse-target"))
-		return (n->attr_flags & BR_ATTR_COLLAPSE_TARGET) != 0;
-	if (attr_is(name, nlen, "data-collapse-trigger"))
-		return (n->attr_flags & BR_ATTR_COLLAPSE_TRIGGER) != 0;
-	if (attr_is(name, nlen, "is-open"))
-		return (n->attr_flags & BR_ATTR_IS_OPEN) != 0;
-	if (attr_is(name, nlen, "disabled"))
-		return (n->attr_flags & BR_ATTR_DISABLED) != 0;
-	if (attr_is(name, nlen, "open"))
-		return (n->attr_flags & BR_ATTR_OPEN) != 0;
-	if (attr_is(name, nlen, "inert"))
-		return (n->attr_flags & BR_ATTR_INERT) != 0;
-	if (attr_is(name, nlen, "hidden"))
-		return (n->flags & BR_NODE_HIDDEN) != 0;
-	if (attr_is(name, nlen, "href"))
-		return attr_ptr(d, n->href_off)[0] != 0;
-	if (attr_is(name, nlen, "class"))
-		return attr_ptr(d, n->class_off)[0] != 0;
-	if (attr_is(name, nlen, "id"))
-		return attr_ptr(d, n->id_off)[0] != 0;
-	if (attr_is(name, nlen, "src"))
-		return attr_ptr(d, n->src_off)[0] != 0;
-	if (attr_is(name, nlen, "alt"))
-		return attr_ptr(d, n->alt_off)[0] != 0;
-	if (attr_is(name, nlen, "rel"))
-		return attr_ptr(d, n->rel_off)[0] != 0;
+	/* Called for every absent attribute a selector tests: pick the
+	 * candidate by length before comparing names. */
+#define AP(lit, expr) \
+	do { if (ci_eq_n(name, lit, nlen)) return (expr); } while (0)
+	switch (nlen) {
+	case 2:
+		AP("id", attr_ptr(d, n->id_off)[0] != 0);
+		break;
+	case 3:
+		AP("src", attr_ptr(d, n->src_off)[0] != 0);
+		AP("alt", attr_ptr(d, n->alt_off)[0] != 0);
+		AP("rel", attr_ptr(d, n->rel_off)[0] != 0);
+		break;
+	case 4:
+		AP("open", (n->attr_flags & BR_ATTR_OPEN) != 0);
+		AP("href", attr_ptr(d, n->href_off)[0] != 0);
+		break;
+	case 5:
+		AP("inert", (n->attr_flags & BR_ATTR_INERT) != 0);
+		AP("class", attr_ptr(d, n->class_off)[0] != 0);
+		break;
+	case 6:
+		AP("hidden", (n->flags & BR_NODE_HIDDEN) != 0);
+		break;
+	case 7:
+		AP("is-open", (n->attr_flags & BR_ATTR_IS_OPEN) != 0);
+		break;
+	case 8:
+		AP("disabled", (n->attr_flags & BR_ATTR_DISABLED) != 0);
+		break;
+	case 20:
+		AP("data-collapse-target",
+		   (n->attr_flags & BR_ATTR_COLLAPSE_TARGET) != 0);
+		break;
+	case 21:
+		AP("data-collapse-trigger",
+		   (n->attr_flags & BR_ATTR_COLLAPSE_TRIGGER) != 0);
+		break;
+	}
+#undef AP
 	return 0;
 }
 
@@ -9199,19 +9222,69 @@ static int sel_from(struct br_doc *d, unsigned int node, const char *s,
 
 /* Match one complex selector.  right_done: the caller already matched the
  * rightmost compound (the rule index key). */
+/* Split selectors, keyed by their address in the attribute arena (rule
+ * selectors and the :is()/:not() arguments inside them never change while
+ * the document lives; doc_reset clears the cache).  The cascade matches
+ * the same few hundred rules against every element. */
+#define SPLIT_CACHE       512
+#define SPLIT_CACHE_PARTS 8
+static struct split_ent {
+	const char *s;
+	unsigned short len;
+	signed char np;
+	struct sel_part parts[SPLIT_CACHE_PARTS];
+} split_cache[SPLIT_CACHE];
+
+static void split_cache_clear(void)
+{
+	unsigned int i;
+
+	for (i = 0; i < SPLIT_CACHE; i++)
+		split_cache[i].s = 0;
+}
+
 static int selector_match(struct br_doc *d, unsigned int node, const char *s,
 			  unsigned int len, int right_done)
 {
 	struct sel_part parts[SEL_PARTS];
-	int np = sel_split(s, len, parts);
+	const struct sel_part *pp = parts;
+	int np;
 
+	if (s >= d->attrs && s < d->attrs + d->attrs_used && len < 0xFFFF) {
+		struct split_ent *e = &split_cache[
+			(((unsigned int)(s - d->attrs) >> 1) ^ (len * 31u)) %
+			SPLIT_CACHE];
+
+		if (e->s == s && e->len == len) {
+			int k;
+
+			/* Copied: a nested match (:is, :has) may reuse
+			 * the slot while this one still walks it. */
+			np = e->np;
+			for (k = 0; k < np; k++)
+				parts[k] = e->parts[k];
+		} else {
+			np = sel_split(s, len, parts);
+			if (np <= SPLIT_CACHE_PARTS) {
+				int k;
+
+				e->s = s;
+				e->len = (unsigned short)len;
+				e->np = (signed char)np;
+				for (k = 0; k < np; k++)
+					e->parts[k] = parts[k];
+			}
+		}
+	} else {
+		np = sel_split(s, len, parts);
+	}
 	if (np <= 0)
 		return 0;
 	if (!right_done &&
-	    !compound_match(d, node, s + parts[np - 1].st,
-			    parts[np - 1].en - parts[np - 1].st))
+	    !compound_match(d, node, s + pp[np - 1].st,
+			    pp[np - 1].en - pp[np - 1].st))
 		return 0;
-	return sel_from(d, node, s, parts, np - 1);
+	return sel_from(d, node, s, pp, np - 1);
 }
 
 static int sel_match(struct br_doc *d, unsigned int node, const char *s,
@@ -9545,21 +9618,29 @@ static void rule_try(struct br_doc *d, unsigned int node, unsigned int idx)
 	}
 }
 
+/* `want`: the full hash of the class/id whose bucket this is (0 for the
+ * tag and universal lists); rules filed under another name are skipped. */
 static void rule_scan_list(struct br_doc *d, unsigned int node,
-			   unsigned short head)
+			   unsigned short head, unsigned int want)
 {
 	while (head != 0xFFFF) {
-		rule_try(d, node, head);
+		unsigned int kh = d->rules[head].key_hash;
+
+		if (!want || !kh || kh == want)
+			rule_try(d, node, head);
 		head = d->rule_next[head];
 	}
 }
 
-static void rule_scan_class(struct br_doc *d, unsigned int node,
-			    const char *cls, unsigned int len)
+static void rule_scan_name(struct br_doc *d, unsigned int node,
+			   const char *name, unsigned int len)
 {
-	if (len)
-		rule_scan_list(d, node,
-			       d->rule_bucket[rule_hash(cls, len)]);
+	unsigned int h;
+
+	if (!len)
+		return;
+	h = rule_hash32(name, len);
+	rule_scan_list(d, node, d->rule_bucket[h % BR_RULE_HASH], h);
 }
 
 static void rule_collect(struct br_doc *d, unsigned int node)
@@ -9571,12 +9652,11 @@ static void rule_collect(struct br_doc *d, unsigned int node)
 
 	nrule_matches = 0;
 	cascade_pe_seen = 0;
-	rule_scan_list(d, node, d->rule_any);
+	rule_scan_list(d, node, d->rule_any, 0);
 	if (tag < BR_TAG_MAX)
-		rule_scan_list(d, node, d->rule_tag[tag]);
+		rule_scan_list(d, node, d->rule_tag[tag], 0);
 	if (id[0])
-		rule_scan_list(d, node,
-			       d->rule_bucket[rule_hash(id, s_len(id))]);
+		rule_scan_name(d, node, id, s_len(id));
 	i = 0;
 	while (cls[i]) {
 		unsigned int st, n;
@@ -9588,7 +9668,7 @@ static void rule_collect(struct br_doc *d, unsigned int node)
 			i++;
 		n = i - st;
 		if (n)
-			rule_scan_class(d, node, cls + st, n);
+			rule_scan_name(d, node, cls + st, n);
 	}
 	/* Rules must cascade in document order even though the index visits
 	 * them in bucket order. */
