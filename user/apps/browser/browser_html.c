@@ -9311,6 +9311,14 @@ struct query_sel {
 	char key[64];           /* first .class or #id of the rightmost part */
 	unsigned int key_len;
 	char key_kind;          /* '.', '#' or 0 */
+	/* A custom element name (`a-teaser`): only BR_TAG_UNKNOWN nodes
+	 * with that raw name can match. */
+	char raw_tag[32];
+	unsigned int raw_len;
+	/* `[name...]` leading the rightmost part: the attribute must exist. */
+	char attr[32];
+	unsigned int attr_len;
+	int exact;              /* the pre-tests decide the whole match */
 	int dedupe;             /* a later selector of a list: skip repeats */
 };
 
@@ -9331,6 +9339,9 @@ static int query_sel_init(struct query_sel *q, const char *s,
 	q->tag = BR_TAG_UNKNOWN;
 	q->key_kind = 0;
 	q->key_len = 0;
+	q->raw_len = 0;
+	q->attr_len = 0;
+	q->exact = 0;
 	if (q->np <= 0)
 		return 0;
 	i = q->parts[q->np - 1].st;
@@ -9338,6 +9349,35 @@ static int query_sel_init(struct query_sel *q, const char *s,
 	if (i < e && (is_ident(s[i]) || s[i] == '\\')) {
 		i = sel_ident(s, i, e, buf, 32, &bl);
 		q->tag = br_tag_from_name(buf);
+		if (q->tag == BR_TAG_UNKNOWN && bl && bl < 32) {
+			memcpy(q->raw_tag, buf, bl);
+			q->raw_len = bl;
+		}
+		if (i == e && q->np == 1 &&
+		    (q->tag != BR_TAG_UNKNOWN || q->raw_len))
+			q->exact = 1;
+	}
+	if (i < e && s[i] == '[') {
+		/* The name as compound_match() reads it (lower-cased). */
+		unsigned int j = i + 1, ge = sel_skip_group(s, i, e), k = 0;
+
+		while (j < ge && is_space(s[j]))
+			j++;
+		while (j < ge && (is_ident(s[j]) || s[j] == ':') &&
+		       k + 1 < sizeof(q->attr)) {
+			char ch = s[j++];
+
+			q->attr[k++] = (ch >= 'A' && ch <= 'Z') ?
+				(char)(ch + 32) : ch;
+		}
+		q->attr[k] = '\0';
+		if (k && j < ge && (is_ident(s[j]) || s[j] == ':'))
+			k = 0;          /* too long: no pre-test */
+		q->attr_len = k;
+		/* `[name]` alone: presence is the whole test. */
+		if (k && j + 1 == ge && s[j] == ']' && ge == e &&
+		    q->np == 1 && i == q->parts[0].st)
+			q->exact = 1;
 	}
 	if (i < e && (s[i] == '.' || s[i] == '#')) {
 		char kind = s[i];
@@ -9358,6 +9398,19 @@ static int query_sel_match(struct br_doc *d, unsigned int node,
 
 	if (q->tag != BR_TAG_UNKNOWN && d->nodes[node].tag != q->tag)
 		return 0;
+	if (q->raw_len) {
+		const char *raw = attr_ptr(d, d->nodes[node].name_off);
+
+		if (d->nodes[node].tag != BR_TAG_UNKNOWN ||
+		    !ci_eq_n(raw, q->raw_tag, q->raw_len) ||
+		    raw[q->raw_len] != '\0')
+			return 0;
+	}
+	if (q->attr_len && !br_find_attr(d, node, q->attr) &&
+	    !attr_present(d, node, q->attr, q->attr_len))
+		return 0;
+	if (q->exact)
+		return 1;
 	if (q->key_kind == '.' && !class_has(d, node, q->key, q->key_len))
 		return 0;
 	if (q->key_kind == '#' && !id_eq(d, node, q->key, q->key_len))

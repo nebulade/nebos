@@ -2569,8 +2569,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   ten idle seconds, and the browser stops them at once when its window loses
   focus, so raw commands can acquire the NIC.  A page fetch that fails with a
   DNS error is torn down and tried once more after half a second.  The helper
-  sends `Accept-Encoding: gzip`; the browser inflates with a
-  progress hook that pumps the UI.  While loading, the status bar reports
+  sends `Accept-Encoding: gzip`; the browser inflates a complete body
+  with the whole-buffer `inflate_gzip_mem()` and falls back to the
+  streaming inflater (with a progress hook that pumps the UI) only for a
+  truncated body or one over the cap, where it keeps the decoded prefix.  While loading, the status bar reports
   the page fetch (headers and first-byte milliseconds); when the load is
   done it shows `Loaded in N ms: page P (headers H), parse, css C (net X),
   paint, js J (net Y)` for 12 s (and prints it as a `[load]` line), the
@@ -2810,8 +2812,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   methods).  `querySelectorAll`/`getElementsBy*` return every match (a
   `BR_MAX_NODES` result buffer; the cap used to be 256), in document order:
   the selector is split once per query (`struct query_sel`), each element
-  is first tested against the rightmost compound's tag and leading
-  class/id, and the walk follows the tree instead of testing every arena
+  is first tested against the rightmost compound's tag (a custom-element
+  name only against unknown-tag nodes with that raw name), leading
+  class/id or leading `[attr]` presence, a selector that is only a tag or
+  only `[attr]` needs no further test, and the walk follows the tree instead of testing every arena
   node for detachment.  Computed styles are cached per node and a DOM
   mutation no longer resets the whole cache: `br_set_attr`/
   `br_append_child`/`node_unlink`/... queue what changed (`br_doc.dirty`,
@@ -3098,7 +3102,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   and the image decoders) are a separate fast path: 10-bit Huffman lookup
   tables in the caller's `struct inflate` workspace, the output buffer as
   the LZ77 history, and one checksum pass at the end (the 3.7 MB pack went
-  from ~1.1 s to ~0.25 s in QEMU).  The streaming API (`inflate_gzip`
+  from ~1.1 s to ~0.25 s in QEMU).  A truncated stream fails as soon as
+  the decoder has consumed more than the 4 bytes of zero padding its bit
+  buffer may hold (`fz.over`); it used to decode the padding as literals
+  and matches until the output buffer was full.  The streaming API (`inflate_gzip`
   with a source/sink and progress hook) keeps the bit-at-a-time decoder.  `img_sniff()` is a
   cheap header probe; `img_decode()` returns `struct img_image`; its
   `struct img_options` carries `max_pixels` and optional `max_w`/`max_h`

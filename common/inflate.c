@@ -712,6 +712,13 @@ static int fz_codes(struct fz *f, const struct fhuff *lit,
 		unsigned int len, d;
 		unsigned char *out, *src;
 
+		/* Past the input the decoder reads zero padding, which
+		 * decodes as literals or matches: without this test a
+		 * truncated stream filled the whole output buffer before it
+		 * failed.  The bit buffer holds at most 4 bytes, so more
+		 * padding than that has been consumed. */
+		if (f->over > 4)
+			return -1;
 		if (sym < 256) {
 			if (sym < 0 || f->out >= f->out_end)
 				return -1;

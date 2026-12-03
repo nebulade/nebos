@@ -271,7 +271,7 @@ static unsigned char font_pick[BR_MAX_FACES][4];
 #define image_file_buf (image_io_buf)
 #define image_comp_buf (image_io_buf + BR_IMG_FILE_MAX)
 #define BR_PAGE_COMP_MAX (2u * BR_IMG_FILE_MAX)
-static struct inflate image_inflate_ws;
+static struct inflate image_inflate_ws __attribute__((aligned(16)));
 
 #if BR_CSS_MAX + BR_CSS_COMP_MAX > 2u * BR_IMG_FILE_MAX
 #error "CSS scratch must fit in image_io_buf"
@@ -3456,6 +3456,20 @@ static int inflate_trunc(const unsigned char *src, unsigned int len,
 	unsigned int got = 0;
 	int r;
 
+	/* A complete body that fits decodes with the table-driven whole-buffer
+	 * inflater, several times faster than the streaming one (GitHub's
+	 * script bundles spent most of their CSS/JS phase CPU here).  The
+	 * streaming path below stays for truncated input and bodies over
+	 * `cap`, where it keeps the prefix it could decode. */
+	if ((gzip ? inflate_gzip_mem(src, len, dst, cap, &got,
+				     &image_inflate_ws) :
+		    inflate_zlib_mem(src, len, dst, cap, &got,
+				     &image_inflate_ws)) == 0) {
+		*outlen = got;
+		*truncated = 0;
+		return 0;
+	}
+	got = 0;
 	in.p = src;
 	in.len = len;
 	in.more = 0;
