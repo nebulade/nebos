@@ -2414,7 +2414,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   once, `check` is true), but a script-built face is not rendered.  The
   compatibility
   ladder is `testdata/browser/compat/`
-  (`make compat-serve`); pages 010–081 and 030a pass (036a needs the
+  (`make compat-serve`); pages 010–082 and 030a pass (036a needs the
   POST echo server).  Closed `<details>` are skipped and `<video>` gets a
   placeholder box.  Inline `<svg>` is rendered by `svg_raster.c/h`
   (freestanding, host test `make test-svg`): every path command including
@@ -2810,7 +2810,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   structural pseudo-class, all siblings for `:nth-last-*`/`:last-of-type`/
   `:only-of-type`, and the whole document when any rule uses `:has()`
   (`br_doc.sel_flags`, set as the rules are parsed).  heise.de used to
-  recascade the whole page after each of ~900 mutations.  Reflected
+  recascade the whole page after each of ~900 mutations.  The element
+  cascade also tests the `::before`/`::after` rules that declare `content`
+  (`br_rule.pe_content`; a per-element `var()` block counts) and, when none
+  matches, marks both pseudo-elements absent in `pe_state`, so
+  `br_pseudo()` runs its own cascade only for elements that can have one:
+  Tailwind's `*, ::before, ::after { ... }` used to cost two extra full
+  cascades per element (spiegel.de: 42,000 pseudo cascades, now 4).  Reflected
   `src`/`href`/`action` are absolute URLs and `attributes` is an iterable
   array.  Element classes share the wrappers' prototype (a patch to
   `Element.prototype` reaches every element) while the document,

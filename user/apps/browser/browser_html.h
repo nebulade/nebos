@@ -311,6 +311,9 @@ struct br_rule {
 	 * defines a custom property whose value depends on the element (see
 	 * br_style_for); raw_off/raw_len keep the unexpanded block. */
 	unsigned char var_scope;
+	/* A ::before/::after rule that declares `content` (or may, through
+	 * a per-element var() block): only these can create the box. */
+	unsigned char pe_content;
 	unsigned short raw_len;
 	unsigned int raw_off;
 	unsigned int d_off;         /* first declaration in d->decls */

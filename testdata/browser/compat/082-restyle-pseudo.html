@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>082 restyle after DOM changes, ::before/::after</title>
+<style>
+  *, ::before, ::after { box-sizing: border-box; }
+  body { background: #ffffff; color: #202020; font-family: sans-serif;
+         margin: 12px; font-size: 16px; }
+  #result { background: #ffc8c8; color: #000000; padding: 8px;
+            margin-top: 12px; white-space: pre-wrap; }
+  .exp { color: #707070; font-size: 13px; }
+  .q::before { content: "\201C"; color: #c00000; }
+  .q::after { content: "\201D"; color: #c00000; }
+  .n::before { content: attr(data-n) ". "; font-weight: bold; }
+  .icon::before { content: ""; display: inline-block; width: 12px;
+                  height: 12px; background: #0060c0; margin-right: 6px; }
+  .box::after { color: #008000; }
+  .box.on::after { content: " [on]"; }
+  .later::after { content: " (later)"; }
+  /* restyle probes */
+  .a + .b { color: rgb(255, 0, 0); }
+  #u li:first-child { color: rgb(0, 0, 255); }
+  #u li:last-child { color: rgb(0, 128, 0); }
+  .p .c { color: rgb(200, 0, 200); }
+  p.e:empty { display: none; }
+</style>
+</head>
+<body>
+<h1>082 &mdash; restyle after DOM changes, ::before/::after</h1>
+<p>Each line shows the generated content it expects in grey.  The probes
+below change classes, insert and remove nodes and fill an empty element,
+then read the computed styles that depend on siblings, structure and
+ancestors.</p>
+<p class="q">Quoted text <span class="exp">expect red curly quotes</span></p>
+<p class="n" data-n="7">Numbered <span class="exp">expect bold "7. " before</span></p>
+<p class="icon">Icon item <span class="exp">expect a blue square before</span></p>
+<p id="box" class="box">Toggled box <span class="exp">expect green " [on]" after</span></p>
+<p id="later">Plain <span class="exp">expect " (later)" after</span></p>
+<div id="x" class="a">x</div><div id="y" class="b">y</div>
+<ul id="u"><li id="l1">1</li><li id="l2">2</li></ul>
+<div id="pp"><span id="cc" class="c">c</span></div>
+<p id="e" class="e"></p>
+<div id="result">running</div>
+<script>
+function g(id) { return getComputedStyle(document.getElementById(id)); }
+var log = [];
+document.body.offsetWidth;
+log.push("y:" + g("y").color, "l1:" + g("l1").color, "e:" + g("e").display);
+document.getElementById("box").className = "box on";
+document.getElementById("later").className = "later";
+document.getElementById("x").className = "z";
+document.getElementById("pp").className = "p";
+var f = document.createElement("li");
+f.id = "lf";
+f.textContent = "0";
+var u = document.getElementById("u");
+u.insertBefore(f, document.getElementById("l1"));
+u.removeChild(document.getElementById("l2"));
+document.getElementById("e").textContent = "filled";
+document.body.offsetWidth;
+log.push("y:" + g("y").color, "lf:" + g("lf").color, "l1:" + g("l1").color,
+	 "cc:" + g("cc").color, "e:" + g("e").display);
+var want = "y:rgb(255, 0, 0),l1:rgb(0, 0, 255),e:none," +
+	   "y:rgb(32, 32, 32),lf:rgb(0, 0, 255),l1:rgb(0, 128, 0)," +
+	   "cc:rgb(200, 0, 200),e:block";
+/* The canvas is RGB565: compare colours by their top bits. */
+function norm(s) {
+	return s.replace(/rgb\((\d+), (\d+), (\d+)\)/g, function (m, r, gg, b) {
+		return "rgb(" + (r >> 3) + "," + (gg >> 2) + "," + (b >> 3) + ")";
+	});
+}
+var got = log.join(",");
+var res = document.getElementById("result");
+var ok = norm(got) === norm(want);
+res.textContent = (ok ? "RESTYLE-OK " : "RESTYLE-FAIL ") + got;
+if (ok)
+	res.style.background = "#c8f0c8";
+</script>
+</body>
+</html>

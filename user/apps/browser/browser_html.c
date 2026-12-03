@@ -8249,6 +8249,16 @@ static void parse_css(struct br_doc *d, const char *s, unsigned int len)
 					d->ndecls += nd;
 				}
 				r->d_off = doff;
+				r->pe_content = 0;
+				if (pe) {
+					r->pe_content = (unsigned char)
+						((scope_flags &
+						  BR_RULE_USES_SCOPED) != 0);
+					for (k = 0; k < nd; k++)
+						if (decls[k].prop ==
+						    PROP_CONTENT)
+							r->pe_content = 1;
+				}
 				rule_index_add(d, d->nrules - 1,
 					       attr_ptr(d, r->key_off),
 					       s_len(attr_ptr(d, r->key_off)));
@@ -9491,22 +9501,38 @@ static int cascade_rank(unsigned int layer, unsigned int spec, int important)
 static struct rule_match rule_matches[RULE_MATCH_MAX];
 static unsigned int nrule_matches;
 
+/* ::before/::after (bit pe) rules declaring `content` that the element
+ * cascade saw match: br_pseudo() skips its own cascade for the others. */
+static unsigned char cascade_pe_seen;
+
+static int rule_sel_match(struct br_doc *d, unsigned int node,
+			  const struct br_rule *r)
+{
+	const char *key = attr_ptr(d, r->key_off);
+	int key_ok = 0;
+
+	if (key[0]) {
+		if (!compound_match(d, node, key, s_len(key)))
+			return 0;
+		key_ok = 1;
+	}
+	return (r->single && key_ok) ||
+	       selector_match(d, node, attr_ptr(d, r->sel_off),
+			      s_len(attr_ptr(d, r->sel_off)), key_ok);
+}
+
 static void rule_try(struct br_doc *d, unsigned int node, unsigned int idx)
 {
 	struct br_rule *r = &d->rules[idx];
-	const char *key = attr_ptr(d, r->key_off);
-	int spec, key_ok = 0;
+	int spec;
 
-	if (r->pe != cascade_pe)
+	if (r->pe != cascade_pe) {
+		if (!cascade_pe && r->pe_content &&
+		    !(cascade_pe_seen & r->pe) && rule_sel_match(d, node, r))
+			cascade_pe_seen |= r->pe;
 		return;
-	if (key[0]) {
-		if (!compound_match(d, node, key, s_len(key)))
-			return;
-		key_ok = 1;
 	}
-	if (!(r->single && key_ok) &&
-	    !selector_match(d, node, attr_ptr(d, r->sel_off),
-			    s_len(attr_ptr(d, r->sel_off)), key_ok))
+	if (!rule_sel_match(d, node, r))
 		return;
 	spec = (int)r->spec;
 	if (nrule_matches < RULE_MATCH_MAX) {
@@ -9544,6 +9570,7 @@ static void rule_collect(struct br_doc *d, unsigned int node)
 	unsigned int i;
 
 	nrule_matches = 0;
+	cascade_pe_seen = 0;
 	rule_scan_list(d, node, d->rule_any);
 	if (tag < BR_TAG_MAX)
 		rule_scan_list(d, node, d->rule_tag[tag]);
@@ -10111,6 +10138,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	unsigned int tag;
 	short best[PROP_COUNT], best_imp[PROP_COUNT];
 	unsigned int i;
+	unsigned char pe_seen;
 
 	if (d->ndirty || d->dirty_all)
 		dirty_flush(d);
@@ -10375,6 +10403,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	}
 
 	rule_collect(d, node);
+	pe_seen = cascade_pe_seen;
 	css_env_build(d);
 	for (i = 0; i < nrule_matches; i++) {
 		struct br_rule *r = &d->rules[rule_matches[i].idx];
@@ -10447,6 +10476,14 @@ void br_style_for(struct br_doc *d, unsigned int node,
 		return;
 	d->nodes[node].style = *out;
 	d->nodes[node].style_valid = 1;
+	/* No ::before/::after rule with `content` matches: mark the
+	 * pseudo-elements checked and absent (br_pseudo's pe_state bits). */
+	if (!(pe_seen & 1))
+		d->nodes[node].pe_state = (unsigned char)
+			((d->nodes[node].pe_state & ~3) | 1);
+	if (!(pe_seen & 2))
+		d->nodes[node].pe_state = (unsigned char)
+			((d->nodes[node].pe_state & ~12) | 4);
 }
 
 unsigned int br_pseudo(struct br_doc *d, unsigned int node, int pe,
