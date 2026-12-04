@@ -7513,7 +7513,7 @@ static void load_home(int push)
 			"https://example.com/</a> (TLS, not verified)</li>"
 			"</ul></div>"
 			"<p>Type a URL in the bar above.  Esc closes the "
-			"window, Ctrl+L focuses the address bar.</p>"
+			"window, Ctrl+L selects the address bar.</p>"
 			"<pre>javascript: inline + external scripts (limited DOM)\nforms: not supported"
 			"\nimages: PNG JPEG GIF BMP TGA PNM ICO</pre>"
 			"</body></html>";
@@ -15805,6 +15805,17 @@ static void sug_changed(void)
 		sug_inline();
 }
 
+/* Ctrl+L: focus the address bar with its whole text selected, so typing
+ * replaces the URL at once (the field's Ctrl+A selection). */
+static void url_focus_select_all(void)
+{
+	ngui_set_focus(&ui, ID_URL);
+	url_in.anchor = 0;
+	url_in.cursor = url_in.len;
+	url_in.dragging = 0;
+	ngui_invalidate(&ui);
+}
+
 /* Keys for the list, taken off the queue before the text field sees them.
  * Only a leading run is handled; the rest goes to the field. */
 static void sug_keys(void)
@@ -15812,7 +15823,10 @@ static void sug_keys(void)
 	int k;
 
 	while ((k = ngui_key_peek(&ui)) != 0) {
-		if ((k == NGUI_KEY_DOWN || k == NGUI_KEY_UP) && sug_n) {
+		if (k == 0x0C) {        /* Ctrl+L again: reselect the URL */
+			ngui_key(&ui);
+			url_focus_select_all();
+		} else if ((k == NGUI_KEY_DOWN || k == NGUI_KEY_UP) && sug_n) {
 			ngui_key(&ui);
 			if (!sug_open) {
 				sug_open = 1;
@@ -16601,8 +16615,10 @@ static void handle_keys(unsigned int *action)
 			}
 			break;
 		case NGUI_KEY_TAB:
-		case 0x0C:              /* Ctrl+L */
 			ngui_set_focus(&ui, ID_URL);
+			break;
+		case 0x0C:              /* Ctrl+L */
+			url_focus_select_all();
 			break;
 		case 0x12:              /* Ctrl+R */
 			*action |= ACT_RELOAD;

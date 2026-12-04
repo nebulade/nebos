@@ -2528,7 +2528,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   after merging the current file in (max visits, newest title), and
   `persist_tick()` copies it to `/data/BHIST.DAT` (8.3, plaintext
   `NBHIST1\n` then `<visits> <stamp> <url>\t<title>\n`); startup reads
-  `/share` first, else `/data`.  While the address bar has the focus a
+  `/share` first, else `/data`.  Ctrl+L focuses the address bar with its
+  whole URL selected (again while it has the focus), so typing replaces
+  it.  While the address bar has the focus a
   dropdown lists up to six entries: an empty bar shows the top sites, typing
   ranks prefixes of the URL (also without scheme or `www.`) over URL and
   then title substrings, plus visits and recency.  Typing at the end also
