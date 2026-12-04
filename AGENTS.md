@@ -2336,11 +2336,23 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   the content after it.  Rules are indexed by their unescaped class
   (`.md\:flex` under `md:flex`) in `BR_RULE_HASH` (1024) buckets, each
   rule keeping the full 32-bit hash of its class/id (`br_rule.key_hash`)
-  so a bucket scan skips the other names without parsing their selectors;
+  so a bucket scan skips the other names without parsing their selectors.
+  A key compound without a class/id goes to its tag list, else (salted
+  hashes in the same buckets) under its custom-element or constant-less
+  tag name (`kbd`, `relative-time`, visited only by unknown-tag elements
+  with that raw name) or under the attribute its first top-level
+  `[name...]` tests (visited once per distinct attribute name the element
+  carries, `attr_filter_for()`); only `*`, pseudo-class-only and similar
+  keys stay in the universal list.  Every rule with such an attribute is
+  also screened against a 64-bit filter of the element's attribute names
+  (extra attributes, the known offsets and the parser's flag attributes),
+  which took heise's rule tries from 3.5 M to 1.2 M per load;
   `selector_match()` keeps the split of arena-resident selectors in a
   512-entry cache (`split_cache`, cleared by `doc_reset`); a descendant or
   child selector records up to two keys (id, first class or known tag) its
-  ancestor compounds require (`br_rule.anc`), and the cascade rejects it
+  ancestor compounds require (`br_rule.anc`; a compound left of ' '/'>'
+  counts even behind a sibling combinator, as in Tailwind's
+  `.space-y-6 > :not([hidden]) ~ :not([hidden])`), and the cascade rejects it
   without walking the ancestors when the element's ancestor Bloom filter
   (1024 bits of class/id/tag hashes, cached for the last parent, dropped
   on every DOM mutation; `anc_filter_for()`) lacks one; and an absent
@@ -2425,7 +2437,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   once, `check` is true), but a script-built face is not rendered.  The
   compatibility
   ladder is `testdata/browser/compat/`
-  (`make compat-serve`); pages 010–082 and 030a pass (036a needs the
+  (`make compat-serve`); pages 010–083 and 030a pass (036a needs the
   POST echo server).  Closed `<details>` are skipped and `<video>` gets a
   placeholder box.  Inline `<svg>` is rendered by `svg_raster.c/h`
   (freestanding, host test `make test-svg`): every path command including

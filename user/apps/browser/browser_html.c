@@ -7884,6 +7884,40 @@ static unsigned int sel_skip_group(const char *s, unsigned int i,
 static unsigned int sel_ident(const char *s, unsigned int i, unsigned int len,
 			      char *out, unsigned int cap, unsigned int *olen);
 
+/* Bucket key of a rule whose key compound names an unknown tag: salted,
+ * so `kbd` and `.kbd` file under different keys. */
+static unsigned int rule_tag_hash(const char *name, unsigned int len)
+{
+	unsigned int h = rule_hash32(name, len) ^ 0x5bd1e995u;
+
+	return h ? h : 1;
+}
+
+/* Bucket key of a rule filed under the attribute its key compound tests. */
+static unsigned int rule_attr_hash(unsigned int attr_key)
+{
+	unsigned int h = attr_key ^ 0x27d4eb2du;
+
+	return h ? h : 1;
+}
+
+/* The attribute name `[name...]` tests, read exactly as compound_match()
+ * reads it; s points just past '['.  0 when there is none. */
+static unsigned int sel_attr_key(const char *s, unsigned int len)
+{
+	unsigned int j = 0, k = 0;
+
+	while (j < len && is_space(s[j]))
+		j++;
+	while (j < len && (is_ident(s[j]) || s[j] == ':') && k + 1 < 32) {
+		j++;
+		k++;
+	}
+	if (!k)
+		return 0;
+	return rule_hash32(s + j - k, k) | 1u;
+}
+
 static void rule_index_add(struct br_doc *d, unsigned int idx,
 			   const char *key, unsigned int len)
 {
@@ -7894,12 +7928,16 @@ static void rule_index_add(struct br_doc *d, unsigned int idx,
 	unsigned short *head;
 
 	d->rules[idx].key_hash = 0;
+	d->rules[idx].attr_key = 0;
 
 	for (i = 0; i < len; i++) {
 		if (key[i] == '\\') {
 			i++;
 			continue;
 		}
+		if (key[i] == '[' && !d->rules[idx].attr_key)
+			d->rules[idx].attr_key = sel_attr_key(key + i + 1,
+							     len - i - 1);
 		if (key[i] == '(' || key[i] == '[') {
 			/* :not(.x) / [href="a.b"] must not pick a bucket */
 			i = sel_skip_group(key, i, len) - 1;
@@ -7931,21 +7969,33 @@ static void rule_index_add(struct br_doc *d, unsigned int idx,
 	} else if (len == 5 && ci_eq_n(key, ":root", 5))
 		head = &d->rule_tag[BR_TAG_HTML];
 	else if (len && is_ident(key[0])) {
-		char name[16];
-		unsigned int n = 0, tag;
+		char name[32];
+		unsigned int n, e, tag;
 
-		while (n < len && n + 1 < sizeof(name) && is_ident(key[n])) {
-			name[n] = key[n];
-			n++;
-		}
-		name[n] = '\0';
+		/* The same name compound_match() compares. */
+		e = sel_ident(key, 0, len, name, sizeof(name), &n);
+		name[n < sizeof(name) ? n : sizeof(name) - 1] = '\0';
 		tag = br_tag_from_name(name);
-		if (tag != BR_TAG_UNKNOWN && tag < BR_TAG_MAX)
+		if (tag != BR_TAG_UNKNOWN && tag < BR_TAG_MAX) {
 			head = &d->rule_tag[tag];
-		else
+		} else if (n + 1 < sizeof(name) && (e >= len ||
+						      key[e] != '|')) {
+			/* A custom element (or a tag with no constant, kbd):
+			 * only an element with that raw name can match. */
+			d->rules[idx].key_hash = rule_tag_hash(name, n);
+			head = &d->rule_bucket[d->rules[idx].key_hash %
+					       BR_RULE_HASH];
+		} else {
 			head = &d->rule_any;
+		}
 	} else {
 		head = &d->rule_any;
+	}
+	if (head == &d->rule_any && d->rules[idx].attr_key) {
+		/* `[data-x]`, `[role=button]`: only elements that carry the
+		 * attribute visit this bucket (rule_collect). */
+		d->rules[idx].key_hash = rule_attr_hash(d->rules[idx].attr_key);
+		head = &d->rule_bucket[d->rules[idx].key_hash % BR_RULE_HASH];
 	}
 	d->rule_next[idx] = *head;
 	*head = (unsigned short)idx;
@@ -9751,13 +9801,14 @@ static void rule_anc_keys(struct br_rule *r, const char *sel,
 	int j;
 
 	r->nanc = 0;
-	/* Compounds reached through ' '/'>' only are ancestors of the
-	 * element; stop at the first sibling combinator. */
+	/* A compound left of ' '/'>' is an ancestor of the compound to its
+	 * right, and that one is the element, an ancestor of it or a
+	 * sibling of one (`.a > b ~ c`: .a is c's parent too). */
 	for (j = np - 2; j >= 0 && r->nanc < 2; j--) {
 		unsigned int k;
 
 		if (p[j + 1].comb != ' ' && p[j + 1].comb != '>')
-			break;
+			continue;
 		k = compound_key(sel + p[j].st, p[j].en - p[j].st);
 		if (k)
 			r->anc[r->nanc++] = k;
@@ -9772,6 +9823,90 @@ static int anc_reject(const struct br_rule *r)
 		if (!anc_maybe(r->anc[i]))
 			return 1;
 	return 0;
+}
+
+/* The names of the element's attributes, as a 64-bit Bloom filter:
+ * everything br_find_attr() or attr_present() can report present.  A
+ * rule whose key compound tests an attribute the filter certainly lacks
+ * cannot match (Tailwind/GitHub style sheets put hundreds of `[x]` and
+ * `[x=y]` rules in the universal list). */
+static unsigned int attr_bits[2];
+
+static void attr_bits_add(unsigned int h)
+{
+	attr_bits[(h >> 5) & 1u] |= 1u << (h & 31u);
+	attr_bits[(h >> 11) & 1u] |= 1u << ((h >> 6) & 31u);
+}
+
+static int attr_maybe(unsigned int h)
+{
+	return (attr_bits[(h >> 5) & 1u] & (1u << (h & 31u))) &&
+	       (attr_bits[(h >> 11) & 1u] & (1u << ((h >> 6) & 31u)));
+}
+
+/* The distinct name hashes behind attr_bits, for the attribute buckets. */
+#define ATTR_NAMES_MAX 64
+static unsigned int attr_names[ATTR_NAMES_MAX];
+static unsigned int nattr_names;
+static int attr_names_full;
+
+static void attr_bits_name(const char *name)
+{
+	unsigned int h = rule_hash32(name, s_len(name)) | 1u, i;
+
+	attr_bits_add(h);
+	for (i = 0; i < nattr_names; i++)
+		if (attr_names[i] == h)
+			return;
+	if (nattr_names < ATTR_NAMES_MAX)
+		attr_names[nattr_names++] = h;
+	else
+		attr_names_full = 1;
+}
+
+static void attr_filter_for(struct br_doc *d, unsigned int node)
+{
+	const struct br_node *n = &d->nodes[node];
+	const char *p = d->attrs + n->extra_off, *end = p + n->extra_len;
+
+	attr_bits[0] = attr_bits[1] = 0;
+	nattr_names = 0;
+	attr_names_full = 0;
+	while (p + 1 < end) {
+		attr_bits_name(p);
+		p += text_len(p) + 1;
+		if (p >= end)
+			break;
+		p += text_len(p) + 1;
+	}
+	if (n->id_off)
+		attr_bits_name("id");
+	if (n->class_off)
+		attr_bits_name("class");
+	if (n->style_off)
+		attr_bits_name("style");
+	if (n->href_off)
+		attr_bits_name("href");
+	if (n->src_off)
+		attr_bits_name("src");
+	if (n->alt_off)
+		attr_bits_name("alt");
+	if (n->rel_off)
+		attr_bits_name("rel");
+	if (n->attr_flags & BR_ATTR_OPEN)
+		attr_bits_name("open");
+	if (n->attr_flags & BR_ATTR_INERT)
+		attr_bits_name("inert");
+	if (n->flags & BR_NODE_HIDDEN)
+		attr_bits_name("hidden");
+	if (n->attr_flags & BR_ATTR_IS_OPEN)
+		attr_bits_name("is-open");
+	if (n->attr_flags & BR_ATTR_DISABLED)
+		attr_bits_name("disabled");
+	if (n->attr_flags & BR_ATTR_COLLAPSE_TARGET)
+		attr_bits_name("data-collapse-target");
+	if (n->attr_flags & BR_ATTR_COLLAPSE_TRIGGER)
+		attr_bits_name("data-collapse-trigger");
 }
 
 /* ::before/::after (bit pe) rules declaring `content` that the element
@@ -9800,6 +9935,8 @@ static void rule_try(struct br_doc *d, unsigned int node, unsigned int idx)
 	int spec;
 
 	if (r->nanc && anc_reject(r))
+		return;
+	if (r->attr_key && !attr_maybe(r->attr_key))
 		return;
 	if (r->pe != cascade_pe) {
 		if (!cascade_pe && r->pe_content &&
@@ -9855,9 +9992,35 @@ static void rule_collect(struct br_doc *d, unsigned int node)
 	nrule_matches = 0;
 	cascade_pe_seen = 0;
 	anc_filter_for(d, sel_parent(d, node));
+	attr_filter_for(d, node);
 	rule_scan_list(d, node, d->rule_any, 0);
-	if (tag < BR_TAG_MAX)
+	if (tag != BR_TAG_UNKNOWN && tag < BR_TAG_MAX) {
 		rule_scan_list(d, node, d->rule_tag[tag], 0);
+	} else if (d->nodes[node].type == BR_NODE_ELEM) {
+		const char *raw = attr_ptr(d, d->nodes[node].name_off);
+		unsigned int h, rl = s_len(raw);
+
+		if (rl && rl < 32) {
+			h = rule_tag_hash(raw, rl);
+			rule_scan_list(d, node,
+				       d->rule_bucket[h % BR_RULE_HASH], h);
+		}
+	}
+	if (attr_names_full) {
+		/* More distinct attribute names than the list holds: visit
+		 * every attribute bucket (never seen on real pages). */
+		for (i = 0; i < d->nrules; i++)
+			if (d->rules[i].attr_key && d->rules[i].key_hash ==
+			    rule_attr_hash(d->rules[i].attr_key))
+				rule_try(d, node, i);
+	} else {
+		for (i = 0; i < nattr_names; i++) {
+			unsigned int h = rule_attr_hash(attr_names[i]);
+
+			rule_scan_list(d, node,
+				       d->rule_bucket[h % BR_RULE_HASH], h);
+		}
+	}
 	if (id[0])
 		rule_scan_name(d, node, id, s_len(id));
 	i = 0;

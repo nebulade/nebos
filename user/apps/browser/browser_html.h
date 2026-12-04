@@ -326,6 +326,10 @@ struct br_rule {
 	 * ancestor filter before the ancestor walk. */
 	unsigned int anc[2];
 	unsigned char nanc;
+	/* Hash of an attribute the key compound tests with `[name...]`
+	 * (0: none): checked against the element's attribute-name filter
+	 * before the selector is parsed. */
+	unsigned int attr_key;
 };
 
 /* An inline <script> body.  off/len index script_src, the buffer passed to

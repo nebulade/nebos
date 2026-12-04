@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>083 rule index: tag-less names, attributes, sibling chains</title>
+<style>
+  body { background: #ffffff; color: #202020; font-family: sans-serif;
+         margin: 12px; font-size: 16px; }
+  #result { background: #ffc8c8; color: #000000; padding: 8px;
+            margin-top: 12px; white-space: pre-wrap; }
+  /* Rules keyed by a name with no tag constant, or by an attribute. */
+  kbd { color: rgb(0, 0, 255); }
+  x-card { display: block; color: rgb(0, 128, 0); }
+  X-Badge { color: rgb(200, 0, 200); }
+  [data-k] { color: rgb(255, 0, 0); }
+  [role=button] { color: rgb(0, 128, 128); }
+  [hidden] { display: none; }
+  [data-late="1"] { color: rgb(128, 64, 0); }
+  .wrap svg path { fill: rgb(0, 0, 255); }
+  /* Ancestor keys behind a sibling combinator. */
+  .stack > :not([hidden]) ~ :not([hidden]) { margin-top: 10px;
+                                             color: rgb(0, 64, 128); }
+  /* A class rule must still beat a matching attribute rule only by
+   * specificity and order, not by which list it was filed in. */
+  .cls[data-k] { color: rgb(64, 64, 64); }
+</style>
+</head>
+<body>
+<h1>083 &mdash; rule index: tag-less names, attributes, sibling chains</h1>
+<p>The cascade files rules by class, id, tag, custom-element name or
+attribute.  Each probe reads a computed style that only one of those
+paths can supply.</p>
+<p><kbd id="kb">Ctrl</kbd> <x-card id="xc">card</x-card>
+<x-badge id="xb">badge</x-badge></p>
+<p id="dk" data-k="">data-k</p>
+<p id="dc" class="cls" data-k>cls + data-k</p>
+<p id="rb" role="button">role</p>
+<p id="hd" hidden>hidden</p>
+<p id="lt">late attribute</p>
+<div class="wrap"><svg width="20" height="20" viewBox="0 0 20 20"><path
+ id="pa" d="M0 0h20v20H0z"/></svg></div>
+<div class="stack"><p id="s1">one</p><p id="s2">two</p></div>
+<div class="nostack"><p id="n1">one</p><p id="n2">two</p></div>
+<div id="result">running</div>
+<script>
+function g(id) { return getComputedStyle(document.getElementById(id)); }
+document.getElementById("lt").setAttribute("data-late", "1");
+document.body.offsetWidth;
+var got = [
+	"kb:" + g("kb").color, "xc:" + g("xc").color, "xb:" + g("xb").color,
+	"dk:" + g("dk").color, "dc:" + g("dc").color, "rb:" + g("rb").color,
+	"hd:" + g("hd").display, "lt:" + g("lt").color,
+	"pa:" + g("pa").fill, "s1:" + g("s1").color, "s2:" + g("s2").color,
+	"n2:" + g("n2").color
+].join(",");
+var want = "kb:rgb(0, 0, 255),xc:rgb(0, 128, 0),xb:rgb(200, 0, 200)," +
+	   "dk:rgb(255, 0, 0),dc:rgb(64, 64, 64),rb:rgb(0, 128, 128)," +
+	   "hd:none,lt:rgb(128, 64, 0),pa:rgb(0, 0, 255)," +
+	   "s1:rgb(32, 32, 32),s2:rgb(0, 64, 128),n2:rgb(32, 32, 32)";
+/* The canvas is RGB565: compare colours by their top bits. */
+function norm(s) {
+	return s.replace(/rgb\((\d+), (\d+), (\d+)\)/g, function (m, r, gg, b) {
+		return "rgb(" + (r >> 3) + "," + (gg >> 2) + "," + (b >> 3) + ")";
+	});
+}
+var res = document.getElementById("result");
+var ok = norm(got) === norm(want);
+res.textContent = (ok ? "INDEX-OK " : "INDEX-FAIL ") + got;
+if (ok)
+	res.style.background = "#c8f0c8";
+</script>
+</body>
+</html>
