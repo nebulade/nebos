@@ -3510,9 +3510,17 @@ static void nb_storage(js_State *state)
 		js_pushundefined(state);
 		return;
 	}
-	buf = (char *)malloc(JS_STORAGE_MAX);
-	n = buf && host.storage ?
-	    host.storage(kind, 0, buf, (int)JS_STORAGE_MAX) : -1;
+	/* Allocate what the store holds (a size query), not the 1 MB cap:
+	 * this runs once per document on a page heap that may be full. */
+	n = host.storage ? host.storage(kind, 0, 0, 0) : 0;
+	if (n == 0) {
+		js_pushstring(state, "");
+		return;
+	}
+	if (n < 0 || n > (int)JS_STORAGE_MAX)
+		n = (int)JS_STORAGE_MAX;
+	buf = (char *)malloc((unsigned int)n);
+	n = buf ? host.storage(kind, 0, buf, n) : -1;
 	if (n > 0)
 		js_pushlstring(state, buf, n);
 	else

@@ -180,7 +180,7 @@ struct sys_bootlog {
 #define SYS_CPUFREQ_OFF   4
 
 /* Per-process anonymous heap (see sys_mem.c).  One growable arena at
- * USER_HEAP_BASE (0x60000000), at most USER_HEAP_MAX (64 MB), freed when the
+ * USER_HEAP_BASE (0x60000000), at most USER_HEAP_MAX (128 MB), freed when the
  * process exits.  SYS_MEM_ALLOC returns the base address, or <0.  Ring-3
  * commands use malloc/free (libc/malloc.c); these syscalls are the libc
  * backend (libc/ucmd_mem.c) and are not called by application code. */

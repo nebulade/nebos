@@ -1,12 +1,12 @@
 /* mmap backing for the ring-3 allocator reused by the Linux browser.
  *
- * libc/malloc.c reserves a 64 MB arena (its HEAP_MAX_BYTES) and grows it in
+ * libc/malloc.c reserves a 128 MB arena (its HEAP_MAX_BYTES) and grows it in
  * place; reserve the whole range PROT_NONE up front so the grow is a
  * mprotect and the arena can never move. */
 #include <stddef.h>
 #include <sys/mman.h>
 
-#define LINUX_ARENA_BYTES (64u * 1024u * 1024u)
+#define LINUX_ARENA_BYTES (128u * 1024u * 1024u)
 
 static unsigned char *base;
 

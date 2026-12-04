@@ -51,7 +51,8 @@ struct js_browser_host {
 	char *(*load_script)(const char *url, unsigned int *len);
 	/* Web Storage for this page's origin; kind 0 = local, 1 = session.
 	 * With `set` the text is stored (returns 0); otherwise it is read into
-	 * out (returns its length, or -1). */
+	 * out (returns its length, or -1).  With neither set nor out it
+	 * returns the buffer size a read needs (0 = empty, -2 = unknown). */
 	int (*storage)(int kind, const char *set, char *out, int cap);
 	/* Same-document #fragment change: update the page URL in place
 	 * (history, address bar) without loading; 0 on success. */

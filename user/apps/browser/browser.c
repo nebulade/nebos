@@ -1567,6 +1567,8 @@ static void script_error(const char *what, const char *url, const char *why)
 #define JS_HTTP_MAX      (2u * 1024u * 1024u)
 #define JS_HTTP_POST_MAX (256u * 1024u)
 
+static int file_size(const char *path);
+
 /* struct fetch_meta / fetch_worker internals come later in the file. */
 static int js_worker_http(const char *method, const char *url,
 			  const char *ctype, const char *body,
@@ -1584,15 +1586,18 @@ static int js_host_http(const char *method, const char *url,
 	}
 	if (url[0] == '/') {
 		/* Local file: GET only. */
-		unsigned char *buf = (unsigned char *)malloc(JS_HTTP_MAX + 1);
-		int rv;
+		int fs = file_size(url), rv;
+		unsigned char *buf;
 
+		if (fs > (int)JS_HTTP_MAX)
+			fs = (int)JS_HTTP_MAX;
+		buf = (unsigned char *)malloc(fs > 0 ? (unsigned int)fs + 1 : 1u);
 		if (!buf) {
 			s_copy(err, "out of memory", (unsigned int)errcap);
 			return -1;
 		}
-		rv = u_syscall3(SYS_READ_FILE, (int)url, (int)buf,
-				(int)JS_HTTP_MAX);
+		rv = fs > 0 ? u_syscall3(SYS_READ_FILE, (int)url, (int)buf, fs) :
+		     fs;     /* missing (-1) or empty (0) */
 		r->status = rv < 0 ? 404 : 200;
 		r->len = rv < 0 ? 0 : (unsigned int)rv;
 		buf[r->len] = '\0';
@@ -1699,6 +1704,18 @@ static void js_origin_path(const char *origin, char *out, unsigned int cap)
 	s_append_dec(out, &n, script_cache_hash(origin), cap);
 }
 
+/* Size of a file in bytes, or -1 when it is missing or a directory: lets a
+ * reader allocate what the file holds instead of its format's cap, which
+ * matters when the page heap is nearly full (tagesschau.de). */
+static int file_size(const char *path)
+{
+	struct sys_stat st;
+
+	if (u_syscall2(SYS_FS_STAT, (int)path, (int)&st) != 0 || st.is_dir)
+		return -1;
+	return (int)st.size;
+}
+
 static void js_storage_path(int kind, char *out, unsigned int cap)
 {
 	char origin[JS_ORIGIN_MAX];
@@ -1744,6 +1761,14 @@ static int js_host_storage(int kind, const char *set, char *out, int cap)
 		}
 		return u_syscall3(SYS_WRITE_FILE, (int)path, (int)set,
 				  (int)strlen(set)) < 0 ? -1 : 0;
+	}
+	if (!out) {
+		/* Size query: what a read needs, or -2 when the store is
+		 * only on /data yet (the caller then uses its cap). */
+		rv = file_size(path);
+		if (rv >= 0)
+			return rv + 1;
+		return kind ? 0 : -2;
 	}
 	rv = u_syscall3(SYS_READ_FILE, (int)path, (int)out, cap - 1);
 	if (rv < 0 && !kind) {
@@ -1864,14 +1889,16 @@ static int store_next(const char *buf, unsigned int len, unsigned int *pos,
 
 static int store_load(char **out)
 {
-	char *buf = (char *)malloc(DATA_STORE_MAX + 1);
-	int n;
+	int n = file_size(DATA_STORE);
+	char *buf;
 
+	if (n < 0 || n > (int)DATA_STORE_MAX)
+		n = n < 0 ? 0 : (int)DATA_STORE_MAX;
+	buf = (char *)malloc((unsigned int)n + 1);
 	*out = buf;
 	if (!buf)
 		return -1;
-	n = u_syscall3(SYS_READ_FILE, (int)DATA_STORE, (int)buf,
-		       (int)DATA_STORE_MAX);
+	n = u_syscall3(SYS_READ_FILE, (int)DATA_STORE, (int)buf, n);
 	if (n < (int)s_len(DATA_STORE_MAGIC) ||
 	    !starts_with(buf, DATA_STORE_MAGIC))
 		return 0;
@@ -1905,15 +1932,27 @@ static void persist_store_flush(void)
 {
 	char *old, *nb, path[48];
 	unsigned int pos = s_len(DATA_STORE_MAGIC), oo, ol, d, dl, e, nn = 0;
-	int n = store_load(&old), i, w;
+	int n = store_load(&old), i, w, sz[PERSIST_DIRTY_MAX];
+	unsigned int cap = s_len(DATA_STORE_MAGIC) + (n > 0 ? (unsigned int)n : 0);
+	char *data;
 
-	nb = (char *)malloc(DATA_STORE_MAX + 1);
+	/* Size the new file from the old one plus the dirty origins' files,
+	 * not the 1 MB cap: this runs every few seconds on a busy page. */
+	for (i = 0; i < persist_ndirty; i++) {
+		js_origin_path(persist_dirty[i], path, sizeof(path));
+		sz[i] = file_size(path);
+		if (sz[i] > 0)
+			cap += s_len(persist_dirty[i]) + (unsigned int)sz[i] + 24;
+	}
+	if (cap > DATA_STORE_MAX)
+		cap = DATA_STORE_MAX;
+	nb = (char *)malloc(cap + 1);
 	if (n < 0 || !nb) {
 		free(old);
 		free(nb);
 		return;
 	}
-	s_append(nb, &nn, DATA_STORE_MAGIC, DATA_STORE_MAX);
+	s_append(nb, &nn, DATA_STORE_MAGIC, cap);
 	/* Untouched origins first, in their old order. */
 	while (n > 0 && store_next(old, (unsigned int)n, &pos, &oo, &ol, &d,
 				   &dl, &e)) {
@@ -1923,7 +1962,7 @@ static void persist_store_flush(void)
 			if (s_len(persist_dirty[i]) == ol &&
 			    !memcmp(persist_dirty[i], old + oo, ol))
 				dirty = 1;
-		if (dirty || nn + (e - oo) > DATA_STORE_MAX)
+		if (dirty || nn + (e - oo) > cap)
 			continue;
 		memcpy(nb + nn, old + oo, e - oo);
 		nn += e - oo;
@@ -1933,25 +1972,30 @@ static void persist_store_flush(void)
 		char num[12];
 		unsigned int k = 0;
 
-		js_origin_path(persist_dirty[i], path, sizeof(path));
-		w = u_syscall3(SYS_READ_FILE, (int)path, (int)old,
-			       (int)DATA_STORE_MAX);
-		if (w <= 2)     /* missing or "{}" */
+		if (sz[i] <= 2)     /* missing or "{}" */
 			continue;
-		s_append_dec(num, &k, (unsigned int)w, sizeof(num));
-		if (nn + s_len(persist_dirty[i]) + k + (unsigned int)w + 3 >
-		    DATA_STORE_MAX) {
-			set_status("Saved site data is full; a site's "
-				   "localStorage was not saved", 1, 6000);
+		js_origin_path(persist_dirty[i], path, sizeof(path));
+		data = nn + s_len(persist_dirty[i]) + 24 + (unsigned int)sz[i] <=
+		       cap ? (char *)malloc((unsigned int)sz[i] + 1) : 0;
+		w = data ? u_syscall3(SYS_READ_FILE, (int)path, (int)data,
+				      sz[i]) : -1;
+		if (w <= 2) {
+			free(data);
+			if (!data)
+				set_status("Saved site data is full; a site's "
+					   "localStorage was not saved", 1,
+					   6000);
 			continue;
 		}
-		s_append(nb, &nn, persist_dirty[i], DATA_STORE_MAX);
+		s_append_dec(num, &k, (unsigned int)w, sizeof(num));
+		s_append(nb, &nn, persist_dirty[i], cap);
 		nb[nn++] = '\n';
-		s_append(nb, &nn, num, DATA_STORE_MAX);
+		s_append(nb, &nn, num, cap);
 		nb[nn++] = '\n';
-		memcpy(nb + nn, old, (unsigned int)w);
+		memcpy(nb + nn, data, (unsigned int)w);
 		nn += (unsigned int)w;
 		nb[nn++] = '\n';
+		free(data);
 	}
 	u_syscall3(SYS_WRITE_FILE, (int)DATA_STORE, (int)nb, (int)nn);
 	persist_ndirty = 0;
@@ -4913,6 +4957,7 @@ static int js_worker_http(const char *method, const char *url,
 {
 	struct fetch_worker *w = fetch_worker_alloc_fg(url);
 	unsigned char *plain;
+	unsigned int cap;
 	int rv, tr = 0;
 
 	if (!w) {
@@ -4937,7 +4982,17 @@ static int js_worker_http(const char *method, const char *url,
 	r->status = w->m.status;
 	s_copy(r->ctype, w->m.ctype, sizeof(r->ctype));
 	s_copy(r->url, w->m.final[0] ? w->m.final : url, sizeof(r->url));
-	plain = (unsigned char *)malloc(JS_HTTP_MAX + 1);
+	/* A plain body is exactly the helper's file; a compressed one is
+	 * inflated into the full cap and trimmed afterwards. */
+	cap = JS_HTTP_MAX;
+	if (!contains_ci(w->m.encoding, "gzip") &&
+	    !contains_ci(w->m.encoding, "deflate")) {
+		int fs = w->m.len ? file_size(w->body) : 0;
+
+		if (fs >= 0 && (unsigned int)fs < cap)
+			cap = (unsigned int)fs;
+	}
+	plain = (unsigned char *)malloc(cap + 1);
 	if (!plain) {
 		fetch_worker_release(w);
 		s_copy(err, "out of memory", (unsigned int)errcap);
@@ -4946,7 +5001,7 @@ static int js_worker_http(const char *method, const char *url,
 	if (w->m.len == 0) {
 		rv = 0;     /* 204, an empty 200: no body file */
 	} else {
-		rv = fetch_worker_read_body(w, plain, JS_HTTP_MAX,
+		rv = fetch_worker_read_body(w, plain, cap,
 					    image_io_buf, BR_PAGE_COMP_MAX,
 					    &tr, err, (unsigned int)errcap);
 	}
@@ -4956,6 +5011,13 @@ static int js_worker_http(const char *method, const char *url,
 		return -1;
 	}
 	plain[rv] = '\0';
+	if ((unsigned int)rv < cap) {
+		unsigned char *fit = (unsigned char *)realloc(plain,
+							      (unsigned int)rv + 1);
+
+		if (fit)
+			plain = fit;
+	}
 	r->body = (char *)plain;
 	r->len = (unsigned int)rv;
 	return 0;
@@ -7179,6 +7241,15 @@ static void load_page(const char *url, int local, int push)
 	}
 	if (rv == FETCH_ABORT)
 		return;
+	/* The body stays for the page's lifetime (inline <script> bodies are
+	 * offsets into it, doc.script_src); give the unused rest of its
+	 * BR_PAGE_MAX buffer back to the page heap. */
+	if (rv == 0 && body && len + 1 < BR_PAGE_MAX) {
+		unsigned char *fit = (unsigned char *)realloc(body, len + 1);
+
+		if (fit)
+			body = fit;
+	}
 	t_fetch = u_ticks_ms() - t_start;
 	/* Capture the page timing before CSS/script/image fetches overwrite the
 	 * shared fetch_meta block. */

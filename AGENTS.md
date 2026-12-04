@@ -2063,8 +2063,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   slot at `0x4FC00000`, just below `USER_WIN_BASE`, is the kernel's kmap
   window (supervisor-only).  `SYS_MEM_ALLOC`/`SYS_MEM_GROW`/`SYS_MEM_FREE`
   (`sys_mem.c/h`) map/grow/delete a single anonymous arena at
-  `USER_HEAP_BASE` (`0x60000000`), capped at 64 MB (`USER_HEAP_MAX`; the
-  browser's DOM arenas plus the QuickJS heap need ~30 MB before images); the initial allocation is
+  `USER_HEAP_BASE` (`0x60000000`), capped at 128 MB (`USER_HEAP_MAX`; the
+  browser's DOM arenas plus the QuickJS heap need ~30 MB before images, and
+  tagesschau.de peaked at ~59 MB live and ran out of the old 64 MB cap);
+  pages are mapped only as the heap grows, so the cap costs nothing until
+  used; the initial allocation is
   zeroed but pages appended by `SYS_MEM_GROW` are not (decoders initialize
   what they use), which keeps large image arenas fast to map.  The reaper
   frees it with the rest of the process and `top` counts its pages.  Ring-3
@@ -2082,7 +2085,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   reference it.  `malloc` is a boundary-tag first-fit allocator with
   immediate coalescing: 16-byte aligned, `calloc` zeroes, `realloc` grows in
   place when the next block is free, and the heap maps 64 KB lazily then
-  grows in page-rounded steps with 64 KB slack up to the 64 MB arena cap.
+  grows in page-rounded steps with 64 KB slack up to the 128 MB arena cap.
   `heap_reset()` (`ucmd_heap.h`) discards every allocation and unmaps the
   arena for page-scoped apps such as the browser.  There are no threads, so
   there is no lock; application code uses this heap, and the libc backend is
@@ -2613,7 +2616,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   tables in `browser.c` (`node_tables_alloc()`: boxes, block heights, list
   markers, paint state) are page-heap too, which took ~1 MB out of the
   browser's BSS (the ELF image window is 4 MB).  Page bodies are capped at
-  2 MB and CSS sheets at 832 KB, 24 sheets (`BR_MAX_SHEETS`); `<link>`s
+  2 MB (the buffer is trimmed to the body after the fetch; it lives with
+  the page because inline scripts point into it) and CSS sheets at 832 KB, 24 sheets (`BR_MAX_SHEETS`); `<link>`s
   that are `alternate`, `disabled` or whose `media` does not match are
   skipped, and a full rule table is logged as `[css] rule table full`.  Each image gets
   an `img_estimate()`-sized decode arena, freed as soon as the scaled bitmap
@@ -2916,12 +2920,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   32 due ones (heise's components each await `setTimeout(0)`).  fetch()/XHR are synchronous inside a Promise:
   `js_host_http` submits `X <method> <len> <ctype> <url>` to a helper and
   returns the status and body whatever the HTTP status (2 MB response,
+  allocated at the body file's size unless it is compressed, then trimmed;
   256 KB request body, `JS_HTTP_POST_MAX`/`FETCH_POST_MAX`; heise's ad
   script POSTs 20 KB).  Web Storage is stored in `/share/bls<origin-hash>`
   (local) and `/share/bss<pid>-<origin-hash>` (session, per window), read
   once per document up to 1 MB an origin (`JS_STORAGE_MAX`; heise keeps
   ~190 KB, and the old 32 KB read truncated the JSON, so every visit
-  started with an empty store),
+  started with an empty store) into a buffer of the stored size (a
+  `host.storage` size query; `file_size()` stats the file),
   outside the page heap that navigation resets.  The helpers share one
   jar, `/share/bcookies`: `h.jar` is attached before every request
   (`uhttp_init()` after a POST clears it, which made the request after the
@@ -2932,7 +2938,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   the browser also persists the helpers' cookie jar (`/share/bcookies` ->
   `/data/BCOOKIES.BIN`) and localStorage (every origin in one
   `/data/BSTORE.DAT`: `NBLS1\n` then `<origin>\n<len>\n<json>\n` records,
-  1 MB cap for all origins together) across reboots: `persist_restore()` seeds `/share` from disk
+  1 MB cap for all origins together; the loads and the rewrite allocate
+  the file sizes, not the cap) across reboots: `persist_restore()` seeds `/share` from disk
   at start (a store missing from `/share` is looked up on disk on first
   use, and a cleared store is kept as `{}` so it cannot reappear), and
   `persist_tick()` in the main loop writes back what changed at most every
@@ -3979,7 +3986,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    4 GB board the PCI hole leaves ~3-3.5 GB usable.  Highmem only backs
    ring-3 pages, so the 1 GB lowmem zone (kernel structures, canvases,
    contiguous buffers) can still run out first.  One process is still capped
-   by `USER_HEAP_MAX` (64 MB) and the 4 MB image/stack window; raising that
+   by `USER_HEAP_MAX` (128 MB) and the 4 MB image/stack window; raising that
    needs demand paging (`[USER_BASE, IOMAP_BASE)` is free for it now that
    MMIO lives in the ioremap window).  The window is 1 GB of 4 KB pages
    with 96 mapping records and no unmap: a driver that keeps remapping
@@ -4039,7 +4046,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     orientation is applied but ICC/gamma is ignored; animated GIF frames are
     composited (the viewer plays them), but APNG/WebP remain unsupported.  The
     whole file is read into memory (4 MB cap in the viewer) and very large
-    photos still need DCT-scaled/streamed decode before they fit the 64 MB
+    photos still need DCT-scaled/streamed decode before they fit the 128 MB
     arena.
 15. `img_draw()`'s box-filter downscale runs on the CPU.  The browser now
     caches a display-size bitmap per image (`br_image.disp`) and paints 1:1;
@@ -4151,8 +4158,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     the flag), ignores `Domain`/`Expires` beyond the jar's rules, and local
     pages have none.  There are no `<iframe>` documents, so consent managers
     that render in an iframe (golem.de's Sourcepoint) wait forever.  The
-    64 MB heap can run out on very script-heavy pages (theverge.com's
-    bundle plus ad tags: `InternalError: out of memory`).
+    128 MB heap can still run out on a page heavier than tagesschau.de or
+    theverge.com (both needed more than the old 64 MB: `InternalError: out
+    of memory`).
     Also missing: `document.implementation.createDocument`, canvas/2D/WebGL contexts
     (`<canvas>.getContext()` returns `null` for every type, like a browser
     with them disabled, so MapLibre on maps.nebulon.de reports "Failed to
@@ -4348,7 +4356,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     the ME/BIOS to have enabled thermal reporting; the EC and DTS readings
     cover the package temperature.
 
-25. Ring-3 libc heap limits: one process owns the single 64 MB `SYS_MEM_*`
+25. Ring-3 libc heap limits: one process owns the single 128 MB `SYS_MEM_*`
     arena, there is no `free()`-to-page unmap (only `heap_reset()`), no
     threads/locking and no double-free recovery beyond the block magic; a
     pointer into the middle of a block or a stale pointer is silently
@@ -4356,7 +4364,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     coalescing, so a pathological small/large lifetime mix can still
     fragment; the terminal, browser, viewer, websrv and curl use it for a
     handful of large buffers.  Commands allocate through `libc.a`; the raw
-    `SYS_MEM_*` calls are backend-only.  Near-64 MB requests fail because the
+    `SYS_MEM_*` calls are backend-only.  Near-128 MB requests fail because the
     block headers are charged to the same cap.  The `libc.a` members are only
     pulled into commands that reference them; the legacy pack still needs
     every added byte checked against `CMDS_GZ_MAX`.
