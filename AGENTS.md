@@ -2447,7 +2447,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   once, `check` is true), but a script-built face is not rendered.  The
   compatibility
   ladder is `testdata/browser/compat/`
-  (`make compat-serve`); pages 010–083 and 030a pass (036a needs the
+  (`make compat-serve`); pages 010–084 and 030a pass (036a needs the
   POST echo server).  Closed `<details>` are skipped and `<video>` gets a
   placeholder box.  Inline `<svg>` is rendered by `svg_raster.c/h`
   (freestanding, host test `make test-svg`): every path command including
@@ -2863,7 +2863,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   non-configurable property twice.  `document.currentScript` was one node
   off (the previous sibling) before.  A node wrapper resolves names through the C
   hook, then its own expandos (the backing object), then its real
-  prototype chain with the wrapper as receiver (`js_mu.c`), so prototype
+  prototype chain with the wrapper as receiver (`js_mu.c`).  The exception
+  is a name a prototype between the wrapper and the one it was created
+  with (`mu_ud.proto0`) defines, i.e. a Custom Element subclass: its
+  accessor wins over the hook for get, `in` and set, as a class accessor
+  shadows HTMLElement's in a browser (heise's `<a-opt-in>` normalizes
+  `type="YouTube"` to its vendor key `Youtube` in a `get type()`; the
+  hook's reflected `type` made akwa.js throw "YouTube is not a defined
+  vendor").  So prototype
   getters/setters see the element and a Custom Element upgrade's prototype
   takes effect; an accessor defined on the element itself (GitHub's
   Catalyst attribute properties) also runs with the element as `this`.
@@ -2908,9 +2915,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   caught instead of reaching `mu_throw_value()`'s `abort()`.  The timer table holds 1024 timers and a tick runs up to
   32 due ones (heise's components each await `setTimeout(0)`).  fetch()/XHR are synchronous inside a Promise:
   `js_host_http` submits `X <method> <len> <ctype> <url>` to a helper and
-  returns the status and body whatever the HTTP status (2 MB response, 16 KB
-  request body).  Web Storage is stored in `/share/bls<origin-hash>`
-  (local) and `/share/bss<pid>-<origin-hash>` (session, per window),
+  returns the status and body whatever the HTTP status (2 MB response,
+  256 KB request body, `JS_HTTP_POST_MAX`/`FETCH_POST_MAX`; heise's ad
+  script POSTs 20 KB).  Web Storage is stored in `/share/bls<origin-hash>`
+  (local) and `/share/bss<pid>-<origin-hash>` (session, per window), read
+  once per document up to 1 MB an origin (`JS_STORAGE_MAX`; heise keeps
+  ~190 KB, and the old 32 KB read truncated the JSON, so every visit
+  started with an empty store),
   outside the page heap that navigation resets.  The helpers share one
   jar, `/share/bcookies`: `h.jar` is attached before every request
   (`uhttp_init()` after a POST clears it, which made the request after the
@@ -2921,7 +2932,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   the browser also persists the helpers' cookie jar (`/share/bcookies` ->
   `/data/BCOOKIES.BIN`) and localStorage (every origin in one
   `/data/BSTORE.DAT`: `NBLS1\n` then `<origin>\n<len>\n<json>\n` records,
-  192 KB cap) across reboots: `persist_restore()` seeds `/share` from disk
+  1 MB cap for all origins together) across reboots: `persist_restore()` seeds `/share` from disk
   at start (a store missing from `/share` is looked up on disk on first
   use, and a cleared store is kept as `{}` so it cannot reappear), and
   `persist_tick()` in the main loop writes back what changed at most every

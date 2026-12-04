@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>084 custom element accessors and large Web Storage</title>
+<style>
+  body { background: #ffffff; color: #202020; font-family: sans-serif;
+         margin: 12px; font-size: 16px; }
+  #result { background: #ffc8c8; color: #000000; padding: 8px;
+            margin-top: 12px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>084 &mdash; custom element accessors, large Web Storage</h1>
+<p>A custom element class's getters and setters shadow the built-in
+reflected properties of the same name (<code>type</code>,
+<code>src</code>, <code>title</code>), as they do in a browser; an
+element without one keeps the reflected value.  localStorage keeps a
+value larger than 32 KB.</p>
+<x-opt id="o1" type="YouTube" src="a.png" title="t"></x-opt>
+<x-plain id="o2" type="YouTube"></x-plain>
+<input id="in" type="checkbox">
+<div id="result">running</div>
+<script>
+var log = [];
+class XOpt extends HTMLElement {
+	get type() {
+		var t = this.getAttribute("type");
+		return t[0].toUpperCase() + t.slice(1).toLowerCase();
+	}
+	get src() { return "src:" + this.getAttribute("src"); }
+	set title(v) { this.setAttribute("data-title", "set:" + v); }
+	get title() { return "title:" + this.getAttribute("data-title"); }
+}
+customElements.define("x-opt", XOpt);
+class XPlain extends HTMLElement {}
+customElements.define("x-plain", XPlain);
+var o1 = document.getElementById("o1"), o2 = document.getElementById("o2");
+o1.title = "z";
+log.push(o1.type, o1.src, o1.title, "type" in o1,
+	 String(o2.getAttribute("type")), document.getElementById("in").type);
+var big = new Array(40001).join("x");
+localStorage.setItem("big084", big);
+log.push(localStorage.getItem("big084").length);
+localStorage.removeItem("big084");
+var got = log.join(","),
+    want = "Youtube,src:a.png,title:set:z,true,YouTube,checkbox,40000";
+var res = document.getElementById("result");
+var ok = got === want;
+res.textContent = (ok ? "ACCESSORS-OK " : "ACCESSORS-FAIL ") + got;
+if (ok)
+	res.style.background = "#c8f0c8";
+</script>
+</body>
+</html>

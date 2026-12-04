@@ -101,6 +101,7 @@ struct mu_ud {
 	js_Put put;
 	js_Delete del;
 	JSValue backing;        /* expando properties (jQuery data, ...) */
+	void *proto0;           /* the prototype it was created with */
 };
 
 static JSClassID mu_ud_class;
@@ -437,6 +438,45 @@ static JSValue mu_ud_inherited_get(JSContext *ctx, struct mu_ud *u,
 	return v;
 }
 
+/* 1 when a prototype between the wrapper and the one it was created with
+ * defines the name: a Custom Element subclass (`get type()` on heise's
+ * <a-opt-in>) must win over the hook's reflected attribute of the same
+ * name, as a class accessor shadows HTMLElement's in a browser.  Only a
+ * chain that reaches proto0 counts; -1 on exception. */
+static int mu_ud_subclass_has(JSContext *ctx, struct mu_ud *u,
+			      JSValueConst obj, JSAtom atom)
+{
+	JSValue p = JS_GetPrototype(ctx, obj);
+	int found = 0, depth;
+
+	for (depth = 0; depth < 16; depth++) {
+		JSValue next;
+		int r;
+
+		if (JS_IsException(p))
+			return -1;
+		if (!JS_IsObject(p) || JS_VALUE_GET_PTR(p) == u->proto0) {
+			int ok = JS_IsObject(p) && found;
+
+			JS_FreeValue(ctx, p);
+			return ok;
+		}
+		if (!found) {
+			r = JS_GetOwnProperty(ctx, 0, p, atom);
+			if (r < 0) {
+				JS_FreeValue(ctx, p);
+				return -1;
+			}
+			found = r;
+		}
+		next = JS_GetPrototype(ctx, p);
+		JS_FreeValue(ctx, p);
+		p = next;
+	}
+	JS_FreeValue(ctx, p);
+	return 0;
+}
+
 static JSValue mu_ud_get(JSContext *ctx, JSValueConst obj, JSAtom atom,
 			 JSValueConst receiver)
 {
@@ -446,6 +486,11 @@ static JSValue mu_ud_get(JSContext *ctx, JSValueConst obj, JSAtom atom,
 
 	if (!u)
 		return JS_UNDEFINED;
+	r = mu_ud_subclass_has(ctx, u, obj, atom);
+	if (r < 0)
+		return JS_EXCEPTION;
+	if (r > 0)
+		return mu_ud_inherited_get(ctx, u, obj, atom, receiver);
 	r = mu_ud_lookup(ctx, u, atom, &v);
 	if (r < 0)
 		return JS_EXCEPTION;
@@ -462,6 +507,9 @@ static int mu_ud_has(JSContext *ctx, JSValueConst obj, JSAtom atom)
 
 	if (!u)
 		return 0;
+	r = mu_ud_subclass_has(ctx, u, obj, atom);
+	if (r)
+		return r;
 	r = mu_ud_lookup(ctx, u, atom, &v);
 	if (r < 0)
 		return -1;
@@ -493,6 +541,20 @@ static int mu_ud_set(JSContext *ctx, JSValueConst obj, JSAtom atom,
 	(void)receiver;
 	if (!u)
 		return 0;
+	r = mu_ud_subclass_has(ctx, u, obj, atom);
+	if (r < 0)
+		return -1;
+	if (r > 0) {
+		/* The subclass's setter runs with the element as `this`. */
+		JSValue proto = JS_GetPrototype(ctx, obj);
+
+		if (JS_IsException(proto))
+			return -1;
+		r = JS_SetPropertyInternal(ctx, proto, atom,
+					   JS_DupValue(ctx, value), obj, flags);
+		JS_FreeValue(ctx, proto);
+		return r;
+	}
 	if (u->put) {
 		mu_push(J, JS_DupValue(ctx, value));
 		r = mu_hook(J, u->put, u->data, atom, savetop);
@@ -680,6 +742,7 @@ void js_newuserdatax(js_State *J, const char *tag, void *data,
 	u->put = put;
 	u->del = del;
 	u->backing = JS_NewObjectProto(J->ctx, proto);
+	u->proto0 = JS_IsObject(proto) ? JS_VALUE_GET_PTR(proto) : 0;
 	JS_FreeValue(J->ctx, proto);
 	JS_SetOpaque(obj, u);
 	mu_push(J, obj);

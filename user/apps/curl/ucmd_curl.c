@@ -63,7 +63,7 @@ static const struct uhttp_hooks hooks = {
 /* ---- headless fetch helper for the browser ---------------------------- */
 
 #define FETCH_PATH_MAX 32
-#define FETCH_POST_MAX 16384u
+#define FETCH_POST_MAX (256u * 1024u)
 #define FETCH_MAX   (4u * 1024u * 1024u)
 
 /* Each browser worker gets its own set of /share files; slot -1 keeps the

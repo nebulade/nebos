@@ -3495,7 +3495,7 @@ static void nb_http(js_State *state)
 	free(r.body);
 }
 
-#define JS_STORAGE_MAX (32u * 1024u)
+#define JS_STORAGE_MAX (1024u * 1024u)
 
 /* __nb_storage(kind) -> text, __nb_storage(kind, text) stores it. */
 static void nb_storage(js_State *state)

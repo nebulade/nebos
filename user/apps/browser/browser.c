@@ -1565,7 +1565,7 @@ static void script_error(const char *what, const char *url, const char *why)
 /* Largest fetch()/XHR response body (the helper's FETCH_MAX) and request
  * body (FETCH_POST_MAX in ucmd_curl.c). */
 #define JS_HTTP_MAX      (2u * 1024u * 1024u)
-#define JS_HTTP_POST_MAX (16u * 1024u)
+#define JS_HTTP_POST_MAX (256u * 1024u)
 
 /* struct fetch_meta / fetch_worker internals come later in the file. */
 static int js_worker_http(const char *method, const char *url,
@@ -1774,7 +1774,7 @@ static int js_host_storage(int kind, const char *set, char *out, int cap)
 #define DATA_COOKIES      "/data/BCOOKIES.BIN"
 #define DATA_STORE        "/data/BSTORE.DAT"
 #define DATA_STORE_MAGIC  "NBLS1\n"
-#define DATA_STORE_MAX    (192u * 1024u)
+#define DATA_STORE_MAX    (1024u * 1024u)
 #define PERSIST_DIRTY_MAX 8
 
 static unsigned int persist_due;
