@@ -30,6 +30,11 @@ struct ufont_face {
 	const unsigned char *cmap12;
 	unsigned int cmap12_len;
 	unsigned int cmap12_groups;
+
+	/* hmtx advance (font units) of codepoints 0..255, filled on first
+	 * use; 0xFFFF = not looked up yet.  Text measurement asks for these
+	 * millions of times per page, and each lookup was a cmap search. */
+	unsigned short adv_units[256];
 };
 
 /* Parse the sfnt directory and fill the face; 0 on success. */
@@ -40,6 +45,10 @@ int ufont_ttf_glyph_index(const struct ufont_face *f, unsigned int cp);
 
 /* Advance in 26.6 pixels. */
 int ufont_ttf_advance(const struct ufont_face *f, int glyph, int px);
+
+/* ufont_ttf_advance(f, ufont_ttf_glyph_index(f, cp), px), cached for
+ * codepoints below 256. */
+int ufont_ttf_cp_advance(const struct ufont_face *f, unsigned int cp, int px);
 
 /* Bitmap box relative to the pen origin (x right, y down from baseline).
  * Returns 0 on success; w/h are 0 for an empty glyph. */

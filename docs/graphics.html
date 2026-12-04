@@ -645,7 +645,9 @@
 			unwraps by inflating each table; per family the browser keeps one
 			face per weight/style and picks the nearest one at layout. Its
 			arena is 3&nbsp;MB instead of the default 512&nbsp;KB so web fonts
-			fit beside the built-in set. Missing fonts fall back to the 8×16 bitmap. The browser
+			fit beside the built-in set. Each face caches the advance widths of
+			codepoints 0–255 on first use, so measuring text skips the character-map
+			search. Missing fonts fall back to the 8×16 bitmap. The browser
 			detaches the font arena before <code>heap_reset()</code> and
 			reattaches after <code>heap_start()</code>; terminal content and
 			the old <code>edit</code> command keep the bitmap cells.

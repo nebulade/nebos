@@ -209,9 +209,8 @@ int ufont_text_width(const struct ufont_face *f, int px,
 	}
 	while (i < n) {
 		unsigned int cp = next_cp(s, &i, n, utf8);
-		int glyph = ufont_ttf_glyph_index(f, cp);
 
-		total += ufont_ttf_advance(f, glyph, px);
+		total += ufont_ttf_cp_advance(f, cp, px);
 	}
 	return (total + 32) >> 6;
 }
@@ -225,7 +224,7 @@ int ufont_advance_cp(const struct ufont_face *f, int px, unsigned int cp)
 {
 	if (!f)
 		return 0;
-	return ufont_ttf_advance(f, ufont_ttf_glyph_index(f, cp), px);
+	return ufont_ttf_cp_advance(f, cp, px);
 }
 
 unsigned int ufont_utf8_next(const char *s, int *i, int n)

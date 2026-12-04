@@ -9237,11 +9237,19 @@ static int sel_parent(struct br_doc *d, unsigned int node)
 	return -1;
 }
 
-static int sel_from(struct br_doc *d, unsigned int node, const char *s,
+/* Match compounds p[0..k-1] leftwards from node, which matched p[k].
+ * Returns 1 on a match, 0 when this candidate fails and -1 when the match
+ * fails completely: a descendant combinator walked to the root without a
+ * match.  Every candidate an outer loop would try next is an ancestor of
+ * this one or a sibling sharing its ancestors, so it would fail the same
+ * way (WebKit's SelectorFailsCompletely).  `.a .b .c` used to rescan the
+ * ancestor chain once per ancestor matching .b. */
+static int sel_walk(struct br_doc *d, unsigned int node, const char *s,
 		    const struct sel_part *p, int k)
 {
 	unsigned int c, pl;
 	const char *ps;
+	int r;
 
 	if (k == 0)
 		return 1;
@@ -9251,30 +9259,44 @@ static int sel_from(struct br_doc *d, unsigned int node, const char *s,
 	case '>': {
 		int pc = sel_parent(d, node);
 
-		return pc >= 0 && compound_match(d, (unsigned int)pc, ps, pl) &&
-		       sel_from(d, (unsigned int)pc, s, p, k - 1);
+		if (pc < 0)
+			return -1;
+		if (!compound_match(d, (unsigned int)pc, ps, pl))
+			return 0;
+		return sel_walk(d, (unsigned int)pc, s, p, k - 1);
 	}
 	case '+':
 		c = sel_prev_elem(d, node);
-		return c && compound_match(d, c, ps, pl) &&
-		       sel_from(d, c, s, p, k - 1);
+		if (!c || !compound_match(d, c, ps, pl))
+			return 0;
+		return sel_walk(d, c, s, p, k - 1);
 	case '~':
 		for (c = sel_prev_elem(d, node); c; c = sel_prev_elem(d, c))
-			if (compound_match(d, c, ps, pl) &&
-			    sel_from(d, c, s, p, k - 1))
-				return 1;
+			if (compound_match(d, c, ps, pl)) {
+				r = sel_walk(d, c, s, p, k - 1);
+				if (r)
+					return r;
+			}
 		return 0;
 	default: {
 		int pc;
 
 		for (pc = sel_parent(d, node); pc >= 0;
 		     pc = sel_parent(d, (unsigned int)pc))
-			if (compound_match(d, (unsigned int)pc, ps, pl) &&
-			    sel_from(d, (unsigned int)pc, s, p, k - 1))
-				return 1;
-		return 0;
+			if (compound_match(d, (unsigned int)pc, ps, pl)) {
+				r = sel_walk(d, (unsigned int)pc, s, p, k - 1);
+				if (r)
+					return r;
+			}
+		return -1;
 	}
 	}
+}
+
+static int sel_from(struct br_doc *d, unsigned int node, const char *s,
+		    const struct sel_part *p, int k)
+{
+	return sel_walk(d, node, s, p, k) > 0;
 }
 
 /* Match one complex selector.  right_done: the caller already matched the
@@ -9734,8 +9756,16 @@ static void anc_filter_for(struct br_doc *d, int pc)
 		const char *cls = attr_ptr(d, n->class_off);
 		const char *id = attr_ptr(d, n->id_off);
 
-		if (n->tag != BR_TAG_UNKNOWN)
+		if (n->tag != BR_TAG_UNKNOWN) {
 			anc_add(anc_tag_key(n->tag));
+		} else if (n->type == BR_NODE_ELEM) {
+			const char *raw = attr_ptr(d, n->name_off);
+			unsigned int rl = s_len(raw);
+
+			/* A custom element: `a-teaser *` needs one above. */
+			if (rl && rl < 32)
+				anc_add(rule_tag_hash(raw, rl));
+		}
 		if (id[0])
 			anc_add(rule_hash32(id, s_len(id)));
 		i = 0;
@@ -9754,7 +9784,8 @@ static void anc_filter_for(struct br_doc *d, int pc)
 }
 
 /* The key a compound certainly needs: its #id, else its first .class,
- * else a known tag; 0 when it has none (`*`, `[x]`, `:root`). */
+ * else its tag or custom-element name; 0 when it has none (`*`, `[x]`,
+ * `:root`). */
 static unsigned int compound_key(const char *s, unsigned int len)
 {
 	unsigned int i = 0, tagk = 0, clsk = 0, n, e;
@@ -9764,9 +9795,11 @@ static unsigned int compound_key(const char *s, unsigned int len)
 		unsigned int tag;
 
 		i = sel_ident(s, i, len, buf, 32, &n);
-		tag = n < 32 ? br_tag_from_name(buf) : BR_TAG_UNKNOWN;
+		tag = br_tag_from_name(buf);
 		if (tag != BR_TAG_UNKNOWN)
 			tagk = anc_tag_key(tag);
+		else if (n + 1 < 32 && (i >= len || s[i] != '|'))
+			tagk = rule_tag_hash(buf, n);
 	}
 	while (i < len) {
 		if (s[i] == '(' || s[i] == '[') {

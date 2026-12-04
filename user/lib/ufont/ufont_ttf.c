@@ -119,6 +119,8 @@ int ufont_ttf_load(struct ufont_face *f, const unsigned char *data,
 	if (be32(head + 12) != 0x5F0F3CF5u)   /* head.magicNumber */
 		return -1;
 
+	for (i = 0; i < 256; i++)
+		f->adv_units[i] = 0xFFFFu;
 	f->data = data;
 	f->len = len;
 	f->upem = be16(head + 18);
@@ -298,17 +300,46 @@ static const unsigned char *glyph_data(const struct ufont_face *f, int glyph,
 	return f->glyf + a;
 }
 
-int ufont_ttf_advance(const struct ufont_face *f, int glyph, int px)
+static unsigned int advance_units(const struct ufont_face *f, int glyph)
 {
-	unsigned int units;
-
 	if (glyph < 0 || glyph >= f->num_glyphs)
 		glyph = 0;
 	if (glyph >= f->num_hmetrics)
 		glyph = f->num_hmetrics - 1;
-	units = be16(f->hmtx + glyph * 4u);
+	return be16(f->hmtx + glyph * 4u);
+}
+
+static int scale_advance(const struct ufont_face *f, unsigned int units,
+			 int px)
+{
 	return (int)((units * (unsigned int)px * 64u + (unsigned int)f->upem / 2u)
 		     / (unsigned int)f->upem);
+}
+
+int ufont_ttf_advance(const struct ufont_face *f, int glyph, int px)
+{
+	return scale_advance(f, advance_units(f, glyph), px);
+}
+
+int ufont_ttf_cp_advance(const struct ufont_face *f, unsigned int cp, int px)
+{
+	unsigned int units;
+
+	if (cp < 256u) {
+		/* The cache is not part of the face's identity: writing it
+		 * through a const face is fine. */
+		unsigned short *c = ((struct ufont_face *)f)->adv_units;
+
+		units = c[cp];
+		if (units == 0xFFFFu) {
+			units = advance_units(f, ufont_ttf_glyph_index(f, cp));
+			if (units != 0xFFFFu)
+				c[cp] = (unsigned short)units;
+		}
+	} else {
+		units = advance_units(f, ufont_ttf_glyph_index(f, cp));
+	}
+	return scale_advance(f, units, px);
 }
 
 static int load_simple(const struct ufont_face *f, const unsigned char *g,

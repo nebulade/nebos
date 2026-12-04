@@ -1104,7 +1104,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   1 MB (`UFONT_MAX_FILE`).  `ufont_woff.c` (linked only into the browser
   and the host test, because it needs `inflate`) rebuilds the sfnt from a
   WOFF 1.0 file's per-table zlib streams; WOFF2 is detected
-  (`ufont_is_woff2`) but not decoded.  `ngui_font_attach/detach` (ngui) and `usurf_font_attach`
+  (`ufont_is_woff2`) but not decoded.  Each face caches the hmtx advance of codepoints 0..255
+  (`ufont_face.adv_units`, filled on first use), so text measurement
+  skips the cmap search per character (the browser measures ~10 M
+  characters per heise load).  `ngui_font_attach/detach` (ngui) and `usurf_font_attach`
   (`uwm_lib`) load faces and leave the 8×16 bitmap fallback when they are
   absent.  The **browser calls `ngui_font_detach` before `heap_reset()` and
   reattaches after `heap_start()`**, because its page heap is reset on every
@@ -2352,10 +2355,17 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   child selector records up to two keys (id, first class or known tag) its
   ancestor compounds require (`br_rule.anc`; a compound left of ' '/'>'
   counts even behind a sibling combinator, as in Tailwind's
-  `.space-y-6 > :not([hidden]) ~ :not([hidden])`), and the cascade rejects it
+  `.space-y-6 > :not([hidden]) ~ :not([hidden])`, and a custom-element
+  name is a key too: heise's ~30 `a-teaser *` rules each walked every
+  element's ancestors, 3.2 M compound tests per load), and the cascade rejects it
   without walking the ancestors when the element's ancestor Bloom filter
-  (1024 bits of class/id/tag hashes, cached for the last parent, dropped
-  on every DOM mutation; `anc_filter_for()`) lacks one; and an absent
+  (1024 bits of class/id/tag/custom-element hashes, cached for the last
+  parent, dropped
+  on every DOM mutation; `anc_filter_for()`) lacks one.  The ancestor
+  walk itself (`sel_walk()`) stops as soon as a descendant combinator
+  has walked to the root without a match, since every candidate an outer
+  combinator would try next has the same or fewer ancestors (WebKit's
+  "fails completely"); and an absent
   attribute's flag fallback (`attr_present()`) picks its candidate by
   name length.  `class`/`style` attributes keep up to
   2 KB (`BR_CLASS_MAX`): Tailwind class lists are 300-600 bytes, and the old
