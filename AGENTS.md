@@ -4877,3 +4877,29 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     unreachable and `floppy.img` must be flashed.  In BIOS setup enable the
     external/USB drive boot entry and pick the stick in the *hard disk* boot
     list, not only in the device list.
+
+49. Sony VAIO PCG-7D1M (the `PCG-7D1M` chassis of the VGN-FS315 series,
+    Pentium M "Dothan" 1.73 GHz, family 6 model 0xD, i915PM/ICH6M, UEFI-less
+    BIOS): boots to the desktop from USB, from a `nebos.iso` El Torito 1.44 MB
+    floppy-emulation CD and from an internal disk installed from the running
+    image.
+    The host bridge and PCIe root port are `8086:2590`/`2591`, the LPC
+    bridge is `8086:2641`, and the ICH6M provides four UHCI (`2658`..`265B`)
+    and one EHCI (`265C`) controller, so PS/2 and USB input and USB storage
+    work.  The wired NIC at `06:08.0` is the 82562 PRO/100 VE (LOM),
+    `8086:1068` (the PCG-7H1M's sibling is `1092`), driven by the same
+    `e100.c`; the GPU is the GeForce Go 6400 at `01:00.0` (`10DE:0168`,
+    NV44M) and uses the VBE LFB only.  Three conveniences are absent because
+    the kernel has no ACPI interpreter or driver for the path: the
+    PRO/Wireless 2200BG at `06:04.0` (`8086:4220`) is the pre-iwlwifi
+    `ipw2200` design, so it needs its own driver family plus
+    `ipw2200` firmware and `wifi` finds no card; the battery is an ACPI
+    control-method battery, so `powerinfo` and the top-bar battery icon stay
+    empty; and the panel backlight is a Sony/GeForce Go path rather than the
+    Intel PWM `backlight.c` drives, so `backlight` and the brightness keys do
+    nothing.  `cpuinfo` prints `temp unavailable (no supported sensor)`: the
+    Pentium M predates the Intel DTS (`IA32_THERM_STATUS`) and its
+    temperature lives in an ACPI thermal zone.  The CardBus bridge, FireWire
+    and MS/SD reader (`104C:AC8E`/`802E`/`AC8F`) have no drivers, none of
+    which is needed to boot.  EIST is present (`cpuid` ext `EST`; the
+    `cpuinfo` TSC sample reads ~1587 MHz against the 1.73 GHz nameplate).

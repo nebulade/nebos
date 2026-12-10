@@ -1250,7 +1250,8 @@ run-e1000: floppy.img root.img
 
 # Intel e100 (8255x / PRO/100) variant: QEMU's i82559C exercises the e100
 # driver's SCB command blocks, RFD ring, EEPROM and MDI code.  The Sony VAIO
-# PCG-7H1M's 8086:1092 82562GT is the same MAC with an integrated PHY.
+# PCG-7H1M's 8086:1092 82562GT and the PCG-7D1M's 8086:1068 82562 PRO/100 VE
+# are the same MAC with an integrated PHY.
 E100_DEV ?= i82559c
 run-e100: floppy.img root.img
 	qemu-system-i386 -M pc -m $(QEMU_MEM) -device pci-ohci -device usb-mouse -device usb-kbd \

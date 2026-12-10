@@ -2,8 +2,9 @@
  *
  * The 8255x family covers the 82557/82558/82559/82550/82551 MACs and the
  * 82562 integrated PHY parts, including the 82562GT "PRO/100 VE" that the
- * Sony VAIO PCG-7H1M (Centrino Duo, i945PM) exposes as 8086:1092.  QEMU's
- * eepro100 models (i82557a..i82562) program the same register set.
+ * Sony VAIO PCG-7H1M (Centrino Duo, i945PM) exposes as 8086:1092 and the
+ * 82562 PRO/100 VE (LOM) of the PCG-7D1M (Pentium M, i915PM) as 8086:1068.
+ * QEMU's eepro100 models (i82557a..i82562) program the same register set.
  *
  * The register file is BAR0: a 4 KB memory window with the SCB (status /
  * command / pointer / port), the EEPROM bit-bang port and the MDI (PHY)

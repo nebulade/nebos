@@ -178,7 +178,11 @@
 			Chromebook (Intel 7265D/3165), the Yoga 720 (Intel 8265) and the
 			ThinkPad X201 (Intel 6200/6300), or a Realtek RTL8821AU USB stick
 			when one is plugged in, see the
-			<a href="drivers.html#wifi">driver page</a>). It is last in the
+			<a href="drivers.html#wifi">driver page</a>). Older Intel parts
+			such as the PRO/Wireless 2200BG (<code>8086:4220</code>) of the
+			Sony VAIO PCG-7D1M and the 3945ABG (<code>8086:4222</code>) of the
+			PCG-7H1M are pre-iwlwifi designs with their own driver families and
+			firmware and are not probed. It is last in the
 			registry, so the boot probe only makes it active when nothing
 			wired is present (a later <code>wifi connect</code> can still select
 			it over a wired NIC whose cable is unplugged), and it reports
@@ -231,7 +235,7 @@
 				<tbody>
 					<tr><td><span class="file">e1000e.c</span></td><td>Intel 82540EM, 82577LM, 82578, 82579</td><td>PCI MMIO</td><td>PCI INTx disabled before MMIO; PCH D0; skips the global MAC reset while the link is up; extended RX descriptors only when <code>RFCTL.EXTEN</code> reads back set; the 82540EM (<code>0x100E</code>) is pinned to legacy descriptors, because it has no RFCTL but QEMU stores the register, so EXTEN reads back set.</td></tr>
 					<tr><td><span class="file">r8168.c</span></td><td>RTL8111/8168 family (RTL8111E on the 970A-DS3P)</td><td>PCIe MMIO</td><td>C+ mode, 64-entry RX ring, polled; an RX overflow re-arms the ring only after the frames in it were read.</td></tr>
-					<tr><td><span class="file">e100.c</span></td><td>Intel 8255x: 82557/82558/82559, 82550/82551, 82562 (the 82562GT "PRO/100 VE" of the Sony VAIO PCG-7H1M, <code>8086:1092</code>), QEMU <code>i82557a..i82562</code></td><td>PCI MMIO</td><td>SCB command blocks with one TBD per TxCB (plus a zero-length spare entry for the extended TCB path), a 32-entry RFD list in simplified memory mode with a size-0 end-of-list marker, MDI PHY discovery and autonegotiation, and a bit-banged 93C46 EEPROM read (the address width is discovered from the dummy zero) for the MAC. ICH 10 Mb/s half-duplex TX workaround. <code>make run-e100</code> uses QEMU's <code>i82559c</code>.</td></tr>
+					<tr><td><span class="file">e100.c</span></td><td>Intel 8255x: 82557/82558/82559, 82550/82551, 82562 (the 82562GT "PRO/100 VE" of the Sony VAIO PCG-7H1M, <code>8086:1092</code>, and the 82562 PRO/100 VE LOM of the PCG-7D1M, <code>8086:1068</code>), QEMU <code>i82557a..i82562</code></td><td>PCI MMIO</td><td>SCB command blocks with one TBD per TxCB (plus a zero-length spare entry for the extended TCB path), a 32-entry RFD list in simplified memory mode with a size-0 end-of-list marker, MDI PHY discovery and autonegotiation, and a bit-banged 93C46 EEPROM read (the address width is discovered from the dummy zero) for the MAC. ICH 10 Mb/s half-duplex TX workaround. <code>make run-e100</code> uses QEMU's <code>i82559c</code>.</td></tr>
 					<tr><td><span class="file">ne2000.c</span></td><td>RTL8029</td><td>ISA / QEMU PCI</td><td>Simple DP8390 path used by <code>make run-net</code>.</td></tr>
 					<tr><td><span class="file">asix.c</span></td><td>AX88772</td><td>USB bulk</td><td>Runs over the USB core; usable on EHCI/xHCI dongles.</td></tr>
 					<tr><td><span class="file">rndis.c</span></td><td>Android USB tethering, QEMU <code>usb-net</code></td><td>USB control + bulk</td><td>RNDIS INIT/QUERY/packet filter; presents the phone's tethering link as an Ethernet netdev.</td></tr>
