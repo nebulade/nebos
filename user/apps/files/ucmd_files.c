@@ -1846,6 +1846,9 @@ static void draw_sidebar(struct ngui *g, struct ngui_rect r,
 			ngui_fill_rect(g, (struct ngui_rect){ r.x + 1, row_y,
 						       r.w - 2, FM_ROW_H - 1 },
 				       g->theme.panel_alt);
+		if (hot)
+			ngui_hot_rect(g, (struct ngui_rect){ r.x, row_y,
+						    r.w, FM_ROW_H - 1 });
 		ngui_icon(g, (struct ngui_rect){ r.x + 8, row_y + 3, 16, 16 },
 			  NGUI_ICON_HOME, g->theme.icon_folder);
 		ngui_text(g, r.x + 32, row_y + 3, "Volumes", g->theme.text);
@@ -1880,6 +1883,9 @@ static void draw_sidebar(struct ngui *g, struct ngui_rect r,
 			ngui_fill_rect(g, (struct ngui_rect){ r.x + 1, row_y,
 						       r.w - 2, FM_ROW_H - 1 },
 				       g->theme.panel_alt);
+		if (hot)
+			ngui_hot_rect(g, (struct ngui_rect){ r.x, row_y,
+						    r.w, FM_ROW_H - 1 });
 		ngui_icon(g, (struct ngui_rect){ r.x + 8, row_y + 3, 16, 16 },
 			  NGUI_ICON_DISK, g->theme.icon_disk);
 		{
@@ -2067,6 +2073,9 @@ static void draw_details(struct ngui *g, struct ngui_rect r,
 	list_scroll.content_h = (int)(entry_count * FM_ROW_H);
 	ngui_scroll_begin(g, r, &list_scroll);
 	ngui_scroll_wheel(g, r, &list_scroll);
+	/* The empty area has no hover feedback; a row under the pointer
+	 * records its own rect below and takes over. */
+	ngui_hot_rect(g, r);
 	row_w = r.w;
 
 	if (g->pressed && g->press_x >= r.x && g->press_x < r.x + row_w &&
@@ -2100,6 +2109,9 @@ static void draw_details(struct ngui *g, struct ngui_rect r,
 			ngui_fill_rect(g, (struct ngui_rect){ r.x, y, row_w,
 						       FM_ROW_H - 1 },
 				       g->theme.panel_alt);
+		if ((int)i == hover_idx)
+			ngui_hot_rect(g, (struct ngui_rect){ r.x, y, row_w,
+						   FM_ROW_H - 1 });
 		if (drag_active && (int)i == drop_idx && e->is_dir &&
 		    !e->is_mount && !e->sel) {
 			ngui_fill_rect(g, (struct ngui_rect){ r.x, y, row_w,
@@ -2263,6 +2275,9 @@ static void draw_grid(struct ngui *g, struct ngui_rect r,
 	list_scroll.content_h = (int)rows * FM_CELL_H + 2 * FM_GRID_PAD;
 	ngui_scroll_begin(g, r, &list_scroll);
 	ngui_scroll_wheel(g, r, &list_scroll);
+	/* Empty grid space: no hover feedback; a hovered cell records its
+	 * own rect below. */
+	ngui_hot_rect(g, r);
 
 	if (g->pressed && g->press_x >= r.x && g->press_x < r.x + r.w &&
 	    g->press_y >= r.y && g->press_y < r.y + r.h) {
@@ -2303,6 +2318,8 @@ static void draw_grid(struct ngui *g, struct ngui_rect r,
 			ngui_fill_round_rect(g, cell, 8, 8, 8, 8,
 					     drop ? g->theme.button_down :
 					     g->theme.panel_alt);
+		if ((int)i == hover_idx)
+			ngui_hot_rect(g, cell);
 		if (e->is_dir || e->is_mount)
 			ngui_app_icon(g, iconr, APP_ICON_FOLDER);
 		else
@@ -2413,6 +2430,8 @@ static void draw_menu(struct ngui *g)
 		if (i == menu_hover && menu_enabled[i])
 			ngui_fill_round_rect(g, rr, 4, 4, 4, 4,
 					     g->theme.selection);
+		if (i == menu_hover)
+			ngui_hot_rect(g, rr);
 		ngui_text(g, rr.x + 8,
 			  rr.y + (rr.h - ngui_text_line_height(g, g->font_px,
 							      0)) / 2,

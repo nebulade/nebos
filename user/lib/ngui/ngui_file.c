@@ -688,8 +688,10 @@ static int fd_frame(struct ngui *ui, struct ngui_file_dialog *fd)
 		ngui_text_ellipsis(ui,
 			(struct ngui_rect){ rr.x + 28, rr.y, name_w, rr.h },
 			rr.x + 28, rr.y + 3, e->name, ui->theme.text);
-		if (hot)
+		if (hot) {
 			ui->hot = fd->id_base + FD_ID_ROW + i;
+			ngui_hot_rect(ui, rr);
+		}
 
 		if (ui->pressed && ngui_rect_contains(&rr, ui->press_x,
 						      ui->press_y)) {

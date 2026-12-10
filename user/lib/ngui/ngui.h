@@ -13,6 +13,9 @@
 
 #define NGUI_INPUT_MAX 512
 #define NGUI_MOTION_REDRAW_MS 33
+/* Upper bound for the hover repaint interval on a slow CPU: ngui_begin()
+ * stretches the interval by twice the measured frame cost. */
+#define NGUI_MOTION_REDRAW_MAX_MS 200
 
 /* Corner radius shared by cards, tiles, list rows and dialogs. */
 #define NGUI_RADIUS 6
@@ -303,6 +306,20 @@ struct ngui {
 	 * once 33 ms have passed, so the final hover state still appears. */
 	unsigned int motion_ms;
 	int motion_pending;
+	/* The topmost region painted as hovered under the pointer in the last
+	 * drawn frame.  Motion that stays inside it cannot change any hover
+	 * feedback, so ngui_begin() skips the repaint instead of redrawing the
+	 * whole window for every mouse report.  Widgets record themselves with
+	 * ngui_hot_rect(); whatever is not recorded falls back to the throttled
+	 * repaint. */
+	struct ngui_rect hot_region;
+	int hot_region_valid;
+	struct ngui_rect hot_painted;
+	int hot_painted_valid;
+	/* Smoothed cost of one drawn frame, in ms.  A slow CPU raises the hover
+	 * repaint interval so crossing widgets stays affordable. */
+	unsigned int frame_ms;
+	unsigned int frame_t0;
 	/* A press this window received (the pointer capture) is still held:
 	 * motion keeps redrawing outside the window, so a scrollbar or
 	 * selection drag follows the pointer past the window edge. */
@@ -619,6 +636,12 @@ int  ngui_dialog_message(struct ngui_dialog *d, const struct ngui_message *m);
  * unconditionally for the current frame. */
 int  ngui_cursor_rect(struct ngui *ui, struct ngui_rect r, int shape);
 void ngui_set_cursor(struct ngui *ui, int shape);
+/* Record the hover-sensitive region under the pointer: a redraw is needed
+ * when the pointer enters or leaves it, but not while it moves inside, so
+ * ngui_begin() skips the full-window repaint there.  Later calls (widgets
+ * painted on top) win.  A widget that draws hover feedback or sets a cursor
+ * should call this; anything not recorded keeps the throttled repaint. */
+void ngui_hot_rect(struct ngui *ui, struct ngui_rect r);
 void ngui_input_set(struct ngui_input *in, const char *s);
 /* Copy a field's real value out (a secret field's '*' mask is bypassed). */
 void ngui_input_value(const struct ngui_input *in, char *out,

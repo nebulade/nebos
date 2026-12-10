@@ -3213,8 +3213,10 @@ static void draw_message(struct msg *m, int x, int y, int width)
 		chat_preview_draw(m, tx, y, tw);
 		if (m->preview_url &&
 		    ngui_rect_contains(&clip, ui.mouse_x, ui.mouse_y) &&
-		    ngui_rect_contains(&pr, ui.mouse_x, ui.mouse_y))
+		    ngui_rect_contains(&pr, ui.mouse_x, ui.mouse_y)) {
 			ngui_set_cursor(&ui, CURSOR_POINTER);
+			ngui_hot_rect(&ui, pr);
+		}
 		if (m->preview_url && (ui.pressed & 1) && press_over)
 			s_copy(preview_press_id, m->id,
 			       sizeof(preview_press_id));
@@ -3253,6 +3255,9 @@ static void draw_timeline(struct ngui_rect r)
 	ngui_scroll_begin(&ui, r, &tl_scroll);
 	if (ngui_scroll_wheel(&ui, r, &tl_scroll))
 		last_input_ms = u_ticks_ms();
+	/* The timeline is inert except for the preview cards, which record
+	 * their own rect below; motion over the messages needs no repaint. */
+	ngui_hot_rect(&ui, r);
 	scrolls = total > r.h;
 	width = r.w;
 	/* Scrolling to the very top pages in older history by itself (the

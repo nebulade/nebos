@@ -312,6 +312,9 @@ static void draw(void)
 	}
 	ngui_scroll_begin(&ui, body, &sc);
 	ngui_scroll_wheel(&ui, body, &sc);
+	/* The log body is inert text: motion over it cannot change anything,
+	 * so record it as one hover region (the strip marks itself later). */
+	ngui_hot_rect(&ui, body);
 
 	max = sc.content_h - sc.view_h;
 	if (max < 0)

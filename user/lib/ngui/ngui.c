@@ -220,6 +220,7 @@ int ngui_begin(struct ngui *ui)
 	struct win_scroll ws;
 	struct win_event ev;
 	unsigned int now;
+	unsigned int motion_interval;
 	int want = ui->dirty;
 	int i, k;
 
@@ -323,6 +324,12 @@ int ngui_begin(struct ngui *ui)
 		u_win_select(-1);
 
 	now = u_ticks_ms();
+	/* A full frame on a slow CPU can cost far more than the poll
+	 * interval; stretch the hover repaint interval by the measured frame
+	 * cost so a sweep across widgets cannot saturate the machine. */
+	motion_interval = NGUI_MOTION_REDRAW_MS + ui->frame_ms * 2;
+	if (motion_interval > NGUI_MOTION_REDRAW_MAX_MS)
+		motion_interval = NGUI_MOTION_REDRAW_MAX_MS;
 	if (ui->anim_at && (int)(now - ui->anim_at) >= 0) {
 		ui->anim_at = 0;
 		want = 1;
@@ -352,24 +359,29 @@ int ngui_begin(struct ngui *ui)
 		   (ui->mouse_x != ui->last_mouse_x ||
 		    ui->mouse_y != ui->last_mouse_y)) {
 		/* Hover feedback needs a repaint, but not one per mouse
-		 * report: while the pointer keeps moving, redraw at most every
-		 * 33 ms and remember that a final frame is still due.  A held
-		 * button is a drag, which stays at full rate. */
-		if (ui->buttons) {
+		 * report, and not at all while the pointer stays inside the
+		 * region painted as hovered last frame (its highlight and
+		 * cursor cannot change).  A held button is a drag, which
+		 * stays at full rate. */
+		if (ui->buttons || ui->held) {
 			ui->motion_ms = now;
 			ui->motion_pending = 0;
 			want = 1;
+		} else if (ui->inside && ui->hot_painted_valid &&
+			   ngui_rect_contains(&ui->hot_painted,
+					      ui->mouse_x, ui->mouse_y)) {
+			ui->motion_pending = 0;
 		} else {
 			ui->motion_pending = 1;
 			if ((unsigned int)(now - ui->motion_ms) >=
-			    NGUI_MOTION_REDRAW_MS) {
+			    motion_interval) {
 				ui->motion_ms = now;
 				ui->motion_pending = 0;
 				want = 1;
 			}
 		}
 	} else if (ui->motion_pending &&
-		   (unsigned int)(now - ui->motion_ms) >= NGUI_MOTION_REDRAW_MS) {
+		   (unsigned int)(now - ui->motion_ms) >= motion_interval) {
 		ui->motion_ms = now;
 		ui->motion_pending = 0;
 		want = 1;
@@ -386,6 +398,13 @@ int ngui_begin(struct ngui *ui)
 		want = 1;
 	if (want)
 		ui->motion_pending = 0;
+	/* The widgets of the frame record the regions they paint hovered;
+	 * whatever stays unrecorded keeps the old repaint-on-motion
+	 * behaviour.  Reset for every call, not only a requested frame: an
+	 * app may draw anyway (redraw_now()), and the frame cost needs a
+	 * start time in either case. */
+	ui->hot_region_valid = 0;
+	ui->frame_t0 = now;
 	ui->cursor_frame = want;
 	if (want)
 		ui->cursor = CURSOR_DEFAULT;
@@ -397,6 +416,18 @@ void ngui_set_cursor(struct ngui *ui, int shape)
 	ui->cursor = shape;
 }
 
+void ngui_hot_rect(struct ngui *ui, struct ngui_rect r)
+{
+	if (!ui->inside || !ngui_rect_contains(&r, ui->mouse_x, ui->mouse_y))
+		return;
+	if (ui->nclip > 0 &&
+	    !ngui_rect_contains(&ui->clip[ui->nclip - 1], ui->mouse_x,
+				ui->mouse_y))
+		return;
+	ui->hot_region = r;
+	ui->hot_region_valid = 1;
+}
+
 int ngui_cursor_rect(struct ngui *ui, struct ngui_rect r, int shape)
 {
 	if (!ui->inside || !ngui_rect_contains(&r, ui->mouse_x, ui->mouse_y))
@@ -406,13 +437,20 @@ int ngui_cursor_rect(struct ngui *ui, struct ngui_rect r, int shape)
 				ui->mouse_y))
 		return 0;
 	ui->cursor = shape;
+	ngui_hot_rect(ui, r);
 	return 1;
 }
 
 void ngui_end_ex(struct ngui *ui, int present)
 {
+	int drawn;
+
 	if (ui->win_select >= 0 && u_win_select(ui->win_select) != 0)
 		present = 0, ui->cursor_frame = 0;
+	/* Only a frame that reached the screen sets the hover record; an app
+	 * that polled without drawing keeps the previous one.  (A frame drawn
+	 * without ngui_begin() returning 1, like redraw_now(), still counts.) */
+	drawn = present;
 	/* The open dropdown popup belongs above every widget, so it is
 	 * painted now rather than where the control sits in the draw order. */
 	if (ui->dropdown && ui->dropdown->open)
@@ -427,6 +465,18 @@ void ngui_end_ex(struct ngui *ui, int present)
 	if (ui->win_select >= 0)
 		u_win_select(-1);
 	ui->cursor_frame = 0;
+	/* Commit the frame: the region painted as hovered under the pointer
+	 * (motion inside it needs no repaint) and what the frame cost, which
+	 * sets the hover repaint interval of the next frames. */
+	if (drawn) {
+		unsigned int dt = u_ticks_ms() - ui->frame_t0;
+
+		ui->hot_painted = ui->hot_region;
+		ui->hot_painted_valid = ui->hot_region_valid;
+		if (dt > 1000)
+			dt = 1000;
+		ui->frame_ms = (ui->frame_ms * 3 + dt) / 4;
+	}
 
 	if (ui->clicked && !ui->focus_claimed)
 		ui->focus = 0;
@@ -1868,8 +1918,10 @@ int ngui_button(struct ngui *ui, unsigned int id, struct ngui_rect r,
 		ngui_text(ui, tx, ty, label, ui->theme.text);
 		ngui_pop_clip(ui);
 	}
-	if (hot)
+	if (hot) {
 		ui->hot = id;
+		ngui_hot_rect(ui, r);
+	}
 	return fired;
 }
 
@@ -1929,8 +1981,10 @@ static int ngui_menu_item_common(struct ngui *ui, unsigned int id,
 			ngui_text(ui, r.x + r.w - 8 - sw, ty, shortcut, fg);
 	}
 	ngui_pop_clip(ui);
-	if (hot)
+	if (hot) {
 		ui->hot = id;
+		ngui_hot_rect(ui, r);
+	}
 	return fired;
 }
 
@@ -2060,6 +2114,8 @@ int ngui_tabs(struct ngui *ui, struct ngui_tabs *t, struct ngui_rect r,
 			ngui_fill_rect(ui, tr, ui->theme.panel_alt);
 		else if (hot || t->press == i + 1)
 			ngui_fill_rect(ui, tr, ui->theme.button);
+		if (hot)
+			ngui_hot_rect(ui, tr);
 		color = (i == t->active || hot) ? ui->theme.text :
 			ui->theme.text_dim;
 		ngui_text(ui, x + 10, ty, label, color);
@@ -2201,8 +2257,10 @@ int ngui_dropdown(struct ngui *ui, unsigned int id, struct ngui_dropdown *d,
 	d->sel = *selected;
 	if (d->open)
 		ui->dropdown = d;
-	if (hot)
+	if (hot) {
 		ui->hot = id;
+		ngui_hot_rect(ui, r);
+	}
 
 	bg = d->open ? ui->theme.button_down :
 	     (hot ? ui->theme.button_hot : ui->theme.button);
@@ -2254,6 +2312,8 @@ static void dropdown_paint(struct ngui *ui, struct ngui_dropdown *d)
 		row = rect_make(list.x + 1,
 				list.y + DROPDOWN_PAD + i * DROPDOWN_ROW_H,
 				list.w - 2, DROPDOWN_ROW_H);
+		if (i == hot_row)
+			ngui_hot_rect(ui, row);
 		if (i == d->sel) {
 			bg = ui->theme.selection;
 			fg = NGUI_RGB(255, 255, 255);
@@ -2446,8 +2506,10 @@ int ngui_sidebar(struct ngui *ui, struct ngui_sidebar *s, struct ngui_rect r,
 							  row.y + row.h / 2 - 2,
 							  4, 4),
 						2, 2, 2, 2, ui->theme.accent);
-				if (hot)
+				if (hot) {
 					ngui_set_cursor(ui, CURSOR_POINTER);
+					ngui_hot_rect(ui, row);
+				}
 			}
 		}
 		y += h;
@@ -2543,8 +2605,10 @@ static int ngui_list_row_common(struct ngui *ui, unsigned int id,
 	}
 	ngui_pop_clip(ui);
 
-	if (hot)
+	if (hot) {
 		ui->hot = id;
+		ngui_hot_rect(ui, r);
+	}
 	return fired;
 }
 
@@ -2615,8 +2679,10 @@ int ngui_tile(struct ngui *ui, unsigned int id, struct ngui_rect r,
 	if (subtitle && subtitle[0])
 		ngui_text_utf8(ui, r.x + 14, r.y + 27, subtitle, sub_fg);
 	ngui_pop_clip(ui);
-	if (hot)
+	if (hot) {
 		ui->hot = id;
+		ngui_hot_rect(ui, r);
+	}
 	return fired;
 }
 
@@ -2664,8 +2730,10 @@ int ngui_slider(struct ngui *ui, unsigned int id, struct ngui_slider *s,
 		if (ui->active == id)
 			ui->active = 0;
 	}
-	if (hot)
+	if (hot) {
 		ui->hot = id;
+		ngui_hot_rect(ui, r);
+	}
 	if (hot || s->dragging)
 		ngui_set_cursor(ui, CURSOR_POINTER);
 
@@ -2835,8 +2903,10 @@ int ngui_icon_button(struct ngui *ui, unsigned int id, struct ngui_rect r,
 	ngui_fill_rect(ui, r, bg);
 	button_bevel(ui, r, bg, hot, ui->active == id);
 	ngui_icon(ui, r, icon, ui->theme.text);
-	if (hot)
+	if (hot) {
 		ui->hot = id;
+		ngui_hot_rect(ui, r);
+	}
 	return fired;
 }
 
@@ -3577,8 +3647,12 @@ void ngui_scroll_end(struct ngui *ui, struct ngui_rect r,
 		s->bar_hot ? ui->theme.text_dim : ui->theme.border;
 	ngui_fill_round_rect(ui, thumb, bw / 2, bw / 2, bw / 2, bw / 2,
 			     color);
-	if (s->bar_hot)
+	if (s->bar_hot) {
 		ngui_set_cursor(ui, CURSOR_DEFAULT);
+		/* The strip sits over the content: motion along it must not
+		 * repaint the pane below. */
+		ngui_hot_rect(ui, scroll_hit_rect(&r));
+	}
 }
 
 int ngui_scroll_wheel(struct ngui *ui, struct ngui_rect r,
@@ -4311,7 +4385,9 @@ int ngui_text_area(struct ngui *ui, unsigned int id, struct ngui_rect r,
 	ngui_scroll_end(ui, view, &ta->scroll);
 	ngui_frame(ui, r, ui->focus == id ? ui->theme.accent :
 					ui->theme.border);
-	if (ui->inside && ngui_rect_contains(&r, ui->mouse_x, ui->mouse_y))
+	if (ui->inside && ngui_rect_contains(&r, ui->mouse_x, ui->mouse_y)) {
 		ui->hot = id;
+		ngui_hot_rect(ui, r);
+	}
 	return result;
 }

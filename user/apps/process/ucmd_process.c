@@ -1088,6 +1088,9 @@ static void draw_table(struct ngui *u, struct ngui_rect list)
 	table_scroll.content_h = (int)nrows * ROW_H;
 	ngui_scroll_begin(u, list, &table_scroll);
 	ngui_scroll_wheel(u, list, &table_scroll);
+	/* Empty space below the rows has no hover feedback; the row under the
+	 * pointer records its own rect below. */
+	ngui_hot_rect(u, list);
 	if (page_req) {
 		int page = table_scroll.view_h - 22;
 
@@ -1129,6 +1132,9 @@ static void draw_table(struct ngui *u, struct ngui_rect list)
 
 		y = list.y + (int)i * ROW_H - table_scroll.offset;
 		draw_process_row(u, &list, (int)i, y, selected, hover);
+		if (hover)
+			ngui_hot_rect(u, (struct ngui_rect){ list.x, y,
+						     list.w, ROW_H - 1 });
 	}
 	ngui_scroll_end(u, list, &table_scroll);
 }

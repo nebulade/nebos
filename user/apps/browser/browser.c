@@ -15902,6 +15902,7 @@ static void draw_suggest(struct ngui_rect page)
 	if (ui.inside && ngui_rect_contains(&r, ui.mouse_x, ui.mouse_y)) {
 		hover = (ui.mouse_y - r.y - 1) / SUG_ROW_H;
 		ngui_set_cursor(&ui, CURSOR_POINTER);
+		ngui_hot_rect(&ui, r);
 	}
 	ngui_fill_rect(&ui, r, ui.theme.border);
 	for (i = 0; i < rows; i++) {
@@ -15913,6 +15914,8 @@ static void draw_suggest(struct ngui_rect page)
 				    i == hover ? ui.theme.panel_alt :
 				    ui.theme.panel;
 
+		if (i == hover)
+			ngui_hot_rect(&ui, rr);
 		ngui_fill_rect(&ui, rr, bg);
 		ngui_text_ellipsis(&ui, tr, tr.x, rr.y + 2,
 				   e->title[0] ? e->title : e->url,
@@ -16432,8 +16435,10 @@ static void draw_downloads(struct ngui_rect page)
 		return;
 	dl_panel_layout(page);
 	if (ui.inside && ngui_rect_contains(&dl_panel_rect, ui.mouse_x,
-					    ui.mouse_y))
+					    ui.mouse_y)) {
 		ngui_set_cursor(&ui, CURSOR_DEFAULT);
+		ngui_hot_rect(&ui, dl_panel_rect);
+	}
 	if (dl_history_count() > 0 && ui.inside &&
 	    ngui_rect_contains(&dl_clear_rect, ui.mouse_x, ui.mouse_y))
 		ngui_set_cursor(&ui, CURSOR_POINTER);
@@ -16449,6 +16454,8 @@ static void draw_downloads(struct ngui_rect page)
 							  ui.mouse_x,
 							  ui.mouse_y);
 
+		if (hot)
+			ngui_hot_rect(&ui, dl_clear_rect);
 		ngui_text(&ui, dl_clear_rect.x + (dl_clear_rect.w - cw) / 2,
 			  dl_clear_rect.y + 1, "Clear",
 			  hot ? ui.theme.accent : ui.theme.text_dim);
@@ -16492,6 +16499,8 @@ static void draw_downloads(struct ngui_rect page)
 			icon_color = ui.theme.accent;
 		}
 		ngui_fill_rect(&ui, rr, hot ? ui.theme.panel_alt : ui.theme.panel);
+		if (hot)
+			ngui_hot_rect(&ui, rr);
 		ngui_icon(&ui, (struct ngui_rect){rr.x + 7, rr.y + 8, 20, 20},
 			  icon, icon_color);
 		ngui_text_ellipsis(&ui, rr, rr.x + 34, rr.y + 3, name,
@@ -16511,11 +16520,13 @@ static void draw_downloads(struct ngui_rect page)
 	}
 }
 
+static void page_hover_events(void);
+
 /* Mouse cursor over the page: the hovered node's CSS `cursor` (inherited);
  * for `auto`, a hand over links, the I-beam over text fields, and the
  * progress arrow anywhere on the page while it is still loading.  The
  * toolbar's URL field sets its own I-beam through ngui. */
-static void page_cursor(void)
+static int page_cursor_shape(void)
 {
 	int hover = page_hover_node();
 	struct br_style st;
@@ -16523,30 +16534,68 @@ static void page_cursor(void)
 	if (!hover) {
 		if (page_loading && ui.inside &&
 		    ngui_rect_contains(&page_rect, ui.mouse_x, ui.mouse_y))
-			ngui_set_cursor(&ui, CURSOR_PROGRESS);
-		return;
+			return CURSOR_PROGRESS;
+		return -1;
 	}
 	style_for_node((unsigned int)hover, &st);
-	if (st.cursor != BR_CURSOR_AUTO) {
-		ngui_set_cursor(&ui, (int)st.cursor - 1);
-		return;
-	}
-	if (br_href(&doc, (unsigned int)hover)) {
-		ngui_set_cursor(&ui, CURSOR_POINTER);
-		return;
-	}
+	if (st.cursor != BR_CURSOR_AUTO)
+		return (int)st.cursor - 1;
+	if (br_href(&doc, (unsigned int)hover))
+		return CURSOR_POINTER;
 	if (form_is_control((unsigned int)hover)) {
 		int k = form_kind_of((unsigned int)hover);
 
 		if (form_disabled((unsigned int)hover))
-			ngui_set_cursor(&ui, CURSOR_DEFAULT);
-		else if (k == FORM_TEXT || k == FORM_PASSWORD ||
-			 k == FORM_TEXTAREA)
-			ngui_set_cursor(&ui, CURSOR_TEXT);
-		return;
+			return CURSOR_DEFAULT;
+		if (k == FORM_TEXT || k == FORM_PASSWORD ||
+		    k == FORM_TEXTAREA)
+			return CURSOR_TEXT;
+		return -1;
 	}
 	if (page_loading)
-		ngui_set_cursor(&ui, CURSOR_PROGRESS);
+		return CURSOR_PROGRESS;
+	return -1;
+}
+
+static void page_cursor(void)
+{
+	int shape = page_cursor_shape();
+
+	if (shape >= 0)
+		ngui_set_cursor(&ui, shape);
+}
+
+/* Pointer motion that did not repaint the page (the page is recorded as one
+ * inert hover region): keep the DOM hover events and the cursor shape live
+ * without redrawing a whole page per mouse report. */
+static void page_idle_hover(void)
+{
+	static int last_x = -1, last_y = -1;
+	static unsigned int last_ms;
+	unsigned int now;
+	int shape;
+
+	if (!layout_valid || !ui.inside || ui.buttons || ctx_open ||
+	    dl_panel_open)
+		return;
+	if (ui.mouse_x == last_x && ui.mouse_y == last_y)
+		return;
+	now = u_ticks_ms();
+	if (last_x != -1 && (unsigned int)(now - last_ms) < 30)
+		return;
+	last_ms = now;
+	last_x = ui.mouse_x;
+	last_y = ui.mouse_y;
+	page_hover_events();
+	if (ui.mouse_x < page_rect.x ||
+	    ui.mouse_x >= page_rect.x + page_rect.w - 12 ||
+	    ui.mouse_y < page_rect.y ||
+	    ui.mouse_y >= page_rect.y + page_rect.h)
+		return;
+	shape = page_cursor_shape();
+	if (shape >= 0 && shape != ui.cursor_sent &&
+	    u_win_set_cursor(shape) == 0)
+		ui.cursor_sent = shape;
 }
 
 static void draw(unsigned int *action)
@@ -16566,6 +16615,12 @@ static void draw(unsigned int *action)
 	draw_page(page);
 	draw_status(status);
 	page_cursor();
+	/* The page is one inert hover region: motion over it cannot change
+	 * anything but the cursor and the DOM hover events, which
+	 * page_idle_hover() keeps live without a repaint.  The suggestion
+	 * list, download panel and context menu draw after this and record
+	 * their own regions on top. */
+	ngui_hot_rect(&ui, page);
 	if (sug_visible())
 		draw_suggest(page);
 	else
@@ -17337,12 +17392,15 @@ static void draw_context(void)
 		    ui.mouse_y < ctx_y + 1 + ctx_n * CTX_ROW_H)
 			hover = (ui.mouse_y - ctx_y - 1) / CTX_ROW_H;
 		ngui_set_cursor(&ui, CURSOR_DEFAULT);
+		ngui_hot_rect(&ui, r);
 	}
 	ngui_fill_rect(&ui, r, ui.theme.border);
 	for (i = 0; i < ctx_n; i++) {
 		struct ngui_rect rr = {ctx_x + 1,
 			ctx_y + 1 + i * CTX_ROW_H, ctx_w - 2, CTX_ROW_H};
 
+		if (i == hover)
+			ngui_hot_rect(&ui, rr);
 		ngui_fill_rect(&ui, rr, i == hover ? ui.theme.selection :
 			       ui.theme.panel);
 		ngui_text(&ui, rr.x + 10,
@@ -17568,6 +17626,7 @@ void _start(const char *arg)
 			ngui_invalidate(&ui);
 		}
 		if (!ngui_begin(&ui)) {
+			page_idle_hover();
 			/* A queued navigation (e.g. Enter in the URL bar during
 			 * a slow fetch) must be handled even when this frame
 			 * needs no redraw. */

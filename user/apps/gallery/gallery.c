@@ -1823,6 +1823,9 @@ static void draw_body(struct ngui *g, struct ngui_rect body)
 	page.content_h = sec_content_h;
 	ngui_fill_rect(g, body, g->theme.bg);
 	ngui_scroll_begin(g, body, &page);
+	/* Inert text and empty space: the interactive demos inside record
+	 * their own regions when the pointer is over them. */
+	ngui_hot_rect(g, body);
 	/* Leave wheel scroll for the nested pane when the pointer is over it;
 	 * the rect comes from the previous frame, before this one redraws it. */
 	if (!(scroll_pane_valid &&

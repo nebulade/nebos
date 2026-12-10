@@ -904,7 +904,19 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `hide_bar` suppresses it entirely).  While a press the window received is
   held (`ui->held`), `ngui_begin()` redraws on pointer motion even outside
   the window, so scrollbar, slider and selection drags follow the pointer
-  past the window edge.  Rounded rectangles (`ngui_fill_round_rect` and
+  past the window edge.  Pointer motion otherwise repaints only when it can
+  change a hover state: widgets record the region painted as hovered under
+  the pointer (`ngui_hot_rect()`; buttons, menu/list rows, tabs, sidebar
+  rows, the slider, text fields/areas, dropdown popup rows, file-dialog rows
+  and the apps' inert content panes - bootscan's log body, the Files list and
+  grid, the browser page, the chat timeline, the gallery body), and a motion
+  that stays inside the recorded region is skipped.  Anything not recorded
+  keeps the throttled repaint.  The interval is raised by twice the measured
+  frame cost (`NGUI_MOTION_REDRAW_MS` up to `NGUI_MOTION_REDRAW_MAX_MS` =
+  200 ms), so crossing widgets on a slow CPU stays affordable.  The browser
+  keeps the page's hover cursor and DOM `mouseover`/`mouseout` live from
+  `page_idle_hover()`, because no page frame is drawn for that motion.
+  Rounded rectangles (`ngui_fill_round_rect` and
   `ngui_frame_round`) are antialiased: every corner row is sampled with four
   sub-scanlines, partial edge pixels blend over the canvas, and the progress
   shimmer only tints pixels fully inside the fill, so scrollbar pills, slider

@@ -478,6 +478,29 @@
 			While a press the window received is held (<code>ui-&gt;held</code>),
 			pointer motion keeps redrawing outside the window, so a scrollbar,
 			slider or selection drag follows the pointer past the window edge.
+			Otherwise pointer motion only repaints when it can change a hover
+			state. During each drawn frame a widget records the region it
+			painted as hovered under the pointer with
+			<code>ngui_hot_rect()</code> (buttons, menu and list rows, tabs,
+			sidebar rows, the slider, text fields and areas, dropdown popup
+			rows, file-dialog rows, and the apps' inert content panes: the
+			bootscan log body, the Files list and icon grid, the browser page,
+			the chat timeline and the gallery body). Later calls win, so the
+			innermost widget under the pointer is the record, and
+			<code>ngui_begin()</code> skips the whole-window repaint while the
+			pointer stays inside it. Anything an app does not record keeps the
+			old throttled repaint, so a widget that was forgotten simply costs
+			what it cost before. The hover interval is also raised by twice the
+			measured frame cost (<code>NGUI_MOTION_REDRAW_MS</code>, capped at
+			<code>NGUI_MOTION_REDRAW_MAX_MS</code> = 200 ms), so crossing
+			widgets on a slow CPU cannot saturate it. The browser records one
+			region for the whole page and keeps the link/form cursor and the
+			DOM <code>mouseover</code>/<code>mouseout</code> events live from
+			<code>page_idle_hover()</code>, which runs when no frame is drawn.
+			This matters on a Pentium-class machine: before it, moving the
+			pointer over any ngui window redrew the whole window every 33 ms,
+			and the WM composited and flushed it each time, which took a slow
+			CPU to 100%.
 			The WM process itself is special: it maps the screen shadow at
 			<code>0x58000000</code> and each front canvas at
 			<code>0x59000000 + index × 4 MB</code>, which is how it composites

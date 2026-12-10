@@ -519,6 +519,7 @@ static int settings_row(unsigned int id, struct ngui_rect r,
 	if (hot) {
 		ui.hot = id;
 		ngui_set_cursor(&ui, CURSOR_POINTER);
+		ngui_hot_rect(&ui, r);
 	}
 	return fired;
 }
