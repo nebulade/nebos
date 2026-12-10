@@ -212,6 +212,37 @@
 			<span class="file">ramfs.c</span> takes a private page-allocated
 			copy and releases the boot region.</p>
 		</div>
+
+		<h3>CD-ROM — the same path with no CD loader</h3>
+		<p>
+			Nothing in the chain speaks El Torito or ATAPI: there is no CD boot
+			loader, and <span class="file">ata.c</span> recognises an ATAPI
+			device (IDENTIFY word 0 bit 15) and stops at it instead of driving
+			the PACKET command, so a CD never becomes a block device either.
+			<code>nebos.iso</code> therefore leaves the BIOS to do the work: the
+			disc carries <code>floppy.img</code> as an El Torito media-type-2
+			entry, and the firmware presents that boot image as a 1.44 MB floppy
+			on drive <code>0x00</code>. <span class="file">boot.S</span> then
+			takes its usual CHS branch (<code>DL&nbsp;&lt;&nbsp;0x80</code>) and
+			<span class="file">vesa_stage.S</span> reads the pack the same way,
+			which is why both hard-code 18 sectors per track and why the boot
+			image must be exactly 1,474,560 bytes — the unpadded
+			<code>final.bin</code> is not accepted. The path is validated on a
+			real drive: the Sony VAIO PCG-7D1M's DVD drive boots
+			<code>nebos.iso</code> through this emulation.
+		</p>
+		<p>
+			The trade-off is that the CD inherits everything about a floppy
+			boot: the lite pack only (no <code>bin/browser.app</code>, WiFi
+			firmware, cursor bundle or <code>install/kernel.bin</code>), the
+			browser from <code>root.img</code>, and a disc that is otherwise
+			unused because there is no ISO9660 driver to read the rest of it.
+			<code>make iso</code> builds the image and <code>make run-cd</code>
+			boots it in QEMU; <code>wodim -v dev=/dev/sr0 nebos.iso</code> burns
+			it. The firmware must implement floppy emulation (nearly all boards
+			that can boot ATAPI CDs do), and an old drive that cannot read
+			CD-R will fail before any NebOS code runs.
+		</p>
 	</section>
 
 	<section id="uefi">
@@ -321,11 +352,17 @@
 			WiFi firmware), which now ends past the first 1.44 MB: a BIOS that
 			boots the stick as a CHS-only floppy can no longer read all of it.
 		</p>
+		<p>
+			<code>nebos.iso</code> is not a fourth layout: it wraps
+			<code>floppy.img</code> in an El Torito 1.44 MB floppy-emulation
+			boot entry, so it inherits the lite pack and the CD carries no
+			second copy of anything.
+		</p>
 
 		<figure class="figure">
-			<svg viewBox="0 0 920 342" role="img" aria-labelledby="images-title images-desc">
+			<svg viewBox="0 0 920 418" role="img" aria-labelledby="images-title images-desc">
 				<title id="images-title">NebOS disk image layouts</title>
-				<desc id="images-desc">Floppy image: boot sector, kernel, rootfs, padding to 1.44 MB. USB image: MBR and boot partition, rootfs at LBA 1088, 9 MB total. Dual-boot image: the same 9 MB plus an 8 MB EFI system partition at LBA 18432.</desc>
+				<desc id="images-desc">Floppy image: boot sector, kernel, rootfs, padding to 1.44 MB. CD image: the same floppy image as an El Torito 1.44 MB emulated boot image, the rest of the disc unused. USB image: MBR and boot partition, rootfs at LBA 1088, 9 MB total. Dual-boot image: the same 9 MB plus an 8 MB EFI system partition at LBA 18432.</desc>
 
 				<text class="svg-text" x="12" y="30">floppy.img</text>
 				<text class="svg-tiny" x="908" y="30" text-anchor="end">1.44 MB</text>
@@ -337,36 +374,45 @@
 				<text class="svg-tiny" x="440" y="59">rootfs.bin (lite)</text>
 				<text class="svg-tiny" x="654" y="59">zero padding</text>
 
-				<text class="svg-text" x="12" y="106">usb.img</text>
-				<text class="svg-tiny" x="908" y="106" text-anchor="end">9 MB</text>
-				<rect class="svg-box amber" x="160" y="118" width="184" height="24" rx="3"/>
-				<rect class="svg-box green" x="416" y="118" width="474" height="24" rx="3"/>
-				<text class="svg-tiny" x="176" y="135">P1 · boot + kernel</text>
-				<text class="svg-tiny" x="424" y="135">partition 2 · rootfs · LBA 1088 · 8 MB</text>
+				<text class="svg-text" x="12" y="106">nebos.iso</text>
+				<text class="svg-tiny" x="908" y="106" text-anchor="end">1.8 MB</text>
+				<rect class="svg-box accent" x="160" y="118" width="14" height="24" rx="3"/>
+				<rect class="svg-box blue" x="178" y="118" width="460" height="24" rx="3"/>
+				<rect class="svg-box" x="642" y="118" width="248" height="24" rx="3"/>
+				<text class="svg-tiny" x="186" y="135">boot image · floppy.img · 1.44 MB emulated</text>
+				<text class="svg-tiny" x="650" y="135">unused (no ISO9660 driver)</text>
 
-				<text class="svg-text" x="12" y="182">usb-efi.img</text>
-				<text class="svg-tiny" x="908" y="182" text-anchor="end">17 MB</text>
+				<text class="svg-text" x="12" y="182">usb.img</text>
+				<text class="svg-tiny" x="908" y="182" text-anchor="end">9 MB</text>
 				<rect class="svg-box amber" x="160" y="194" width="184" height="24" rx="3"/>
-				<rect class="svg-box green" x="416" y="194" width="250" height="24" rx="3"/>
-				<rect class="svg-box accent" x="670" y="194" width="220" height="24" rx="3"/>
-				<text class="svg-tiny" x="176" y="211">partition 1</text>
-				<text class="svg-tiny" x="424" y="211">partition 2 · rootfs</text>
-				<text class="svg-tiny" x="678" y="211">partition 3 · FAT16 ESP</text>
+				<rect class="svg-box green" x="416" y="194" width="474" height="24" rx="3"/>
+				<text class="svg-tiny" x="176" y="211">P1 · boot + kernel</text>
+				<text class="svg-tiny" x="424" y="211">partition 2 · rootfs · LBA 1088 · 8 MB</text>
 
-				<text class="svg-text" x="12" y="258">rootfs container</text>
-				<text class="svg-tiny" x="908" y="258" text-anchor="end">8 MB cmds.img</text>
-				<rect class="svg-box amber" x="160" y="270" width="56" height="26" rx="3"/>
-				<rect class="svg-box green" x="220" y="270" width="670" height="26" rx="3"/>
-				<text class="svg-tiny" x="172" y="288">header</text>
-				<text class="svg-tiny" x="232" y="288">gzip command pack</text>
+				<text class="svg-text" x="12" y="258">usb-efi.img</text>
+				<text class="svg-tiny" x="908" y="258" text-anchor="end">17 MB</text>
+				<rect class="svg-box amber" x="160" y="270" width="184" height="24" rx="3"/>
+				<rect class="svg-box green" x="416" y="270" width="250" height="24" rx="3"/>
+				<rect class="svg-box accent" x="670" y="270" width="220" height="24" rx="3"/>
+				<text class="svg-tiny" x="176" y="287">partition 1</text>
+				<text class="svg-tiny" x="424" y="287">partition 2 · rootfs</text>
+				<text class="svg-tiny" x="678" y="287">partition 3 · FAT16 ESP</text>
 
-				<line class="svg-line" x1="160" y1="314" x2="890" y2="314"/>
-				<text class="svg-tiny" x="160" y="334">Schematic, not to scale. Floppy images carry the lite pack (no firmware); the USB rootfs carries the full pack.</text>
+				<text class="svg-text" x="12" y="334">rootfs container</text>
+				<text class="svg-tiny" x="908" y="334" text-anchor="end">8 MB cmds.img</text>
+				<rect class="svg-box amber" x="160" y="346" width="56" height="26" rx="3"/>
+				<rect class="svg-box green" x="220" y="346" width="670" height="26" rx="3"/>
+				<text class="svg-tiny" x="172" y="364">header</text>
+				<text class="svg-tiny" x="232" y="364">gzip command pack</text>
+
+				<line class="svg-line" x1="160" y1="390" x2="890" y2="390"/>
+				<text class="svg-tiny" x="160" y="410">Schematic, not to scale. Floppy images carry the lite pack (no firmware); the USB rootfs carries the full pack.</text>
 			</svg>
 			<figcaption>
-				<strong>Three images, one source tree.</strong> Partition 1 has
-				an empty BPB, so neither UEFI firmware nor VFS mounts the raw
-				kernel blob as a FAT volume and overwrites it.
+				<strong>Four images, one source tree.</strong> The CD is the
+				floppy image in an El Torito wrapper, not a fourth layout.
+				Partition 1 has an empty BPB, so neither UEFI firmware nor VFS
+				mounts the raw kernel blob as a FAT volume and overwrites it.
 			</figcaption>
 		</figure>
 
@@ -377,6 +423,7 @@
 				</thead>
 				<tbody>
 					<tr><td><code>floppy.img</code></td><td>1.44 MB</td><td>Floppy boot; boot sector + kernel + appended rootfs.</td></tr>
+					<tr><td><code>nebos.iso</code></td><td>1.8 MB</td><td>BIOS CD boot; <code>floppy.img</code> as an El Torito media-type-2 (1.44 MB floppy emulation) entry. Lite pack only, and the firmware must implement the emulation.</td></tr>
 					<tr><td><code>usb.img</code></td><td>9 MB</td><td>Legacy BIOS USB/IDE disk; MBR, boot partition at LBA 63, rootfs at LBA 1088.</td></tr>
 					<tr><td><code>usb-efi.img</code></td><td>17 MB</td><td>Dual boot; adds an 8 MB FAT16 ESP at LBA 18432 with <code>BOOTX64.EFI</code>. UEFI boot needs Secure Boot disabled (the loader is unsigned).</td></tr>
 					<tr><td><code>final.bin</code></td><td>Varies</td><td>Raw boot sector + kernel + rootfs, written directly to a device.</td></tr>
@@ -489,6 +536,7 @@
 		<h2>Failure modes to know</h2>
 		<ul>
 			<li><strong>No VBE mode.</strong> The legacy stage cannot produce a framebuffer; the kernel may start headless or the boot stops in the stage.</li>
+			<li><strong>CD that does not boot.</strong> The firmware implements no El Torito floppy emulation (the boot sector then never runs), the drive cannot read CD-R, or the boot image is not exactly 1,474,560 bytes.  A kernel that starts but leaves the boot console up without a WM (<code>ramfs: no boot pack</code>, <code>mm: bitmap ... at 0x00900000</code>, then <code>init: /ramfs/bin/init not found</code>) means the emulated image is short or damaged: <code>vesa_stage.S</code>'s <code>Loading rootfs [...]...</code> line ends in <code> failed</code> after the chunks it could read.</li>
 			<li><strong>Pack larger than the cap.</strong> The compressed pack is capped at 4 MB: <code>PACK_MAX</code> in <span class="file">vesa_stage.S</span>, <code>CMDS_GZ_MAX</code> in the Makefile and the embedded-pack check in <span class="file">boot/efi/main.c</span> must agree. Hot reloads stage kernel + pack, or a raw runtime pack, in at most <code>KEXEC_MAX</code> (8 MB, <span class="file">kexec.h</span>), matching the 8 MB ramfs cap. The full pack is about 3.2 MB today (7265D + 8265 firmware), inflating to about 7.3 MB and adding roughly a second to the boot.</li>
 			<li><strong>PIT not ticking.</strong> <code>kernel_main</code> prints <code>*** PIT NOT TICKING ***</code> and halts; no process scheduling is possible.</li>
 			<li><strong>UEFI Secure Boot.</strong> The unsigned <code>BOOTX64.EFI</code> is rejected before any NebOS code runs.  Some firmware (the Insyde-based Framework and ThinkPad T14 among them) does not even create a boot option for an untrusted removable loader, so the symptom is that the stick never appears in the one-time boot menu (F12) &mdash; not just a failed boot.  Disable it before booting: Framework <em>F2 &rarr; Security &rarr; Secure Boot</em>, ThinkPad <em>F1 &rarr; Security &rarr; Secure Boot</em>.  <code>make flash</code> prints the same warning.  There is no signed loader yet; booting with Secure Boot on needs a Microsoft-signed shim and is not implemented.</li>

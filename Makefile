@@ -12,8 +12,8 @@
 #
 # Intermediate objects go to build/ (mirroring the source paths).  The images
 # and the artifacts the dev workflow uses (kernel.elf, kernel.bin, floppy.img,
-# usb.img, usb-efi.img, BOOTX64.EFI, cmds.pack, browser.elf, ...) stay at the
-# top level, so every make target and command line works as before.
+# nebos.iso, usb.img, usb-efi.img, BOOTX64.EFI, cmds.pack, browser.elf, ...)
+# stay at the top level, so every make target and command line works as before.
 
 CC      = gcc
 AS      = as
@@ -71,9 +71,9 @@ EFI_LDFLAGS = -nostdlib -Wl,--subsystem,10 -Wl,-e,efi_main \
               -Wl,--image-base,0x0 -Wl,--dynamicbase \
               -Wl,--enable-reloc-section -Wl,--no-insert-timestamp
 
-.PHONY: all clean run run-smp run-floppy run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-install test-net-install run-serial floppy usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors fonts appicons kernel-dev kernel-net-dev rootfs nowm
+.PHONY: all clean run run-smp run-floppy run-cd run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-install test-net-install run-serial floppy iso usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors fonts appicons kernel-dev kernel-net-dev rootfs nowm
 
-all: floppy.img usb.img final.bin root.img image.bin
+all: floppy.img usb.img final.bin nebos.iso root.img image.bin
 
 # ---- Generic compile rules -------------------------------------------------
 #
@@ -267,6 +267,47 @@ final.bin: boot.bin kernel.bin rootfs.bin
 	dd if=/dev/zero bs=1 count=$$PAD 2>/dev/null >> $@; \
 	cat rootfs.bin >> $@; \
 	rm -f $@.boot.tmp
+
+
+# ---- Bootable CD-ROM (El Torito 1.44 MB floppy emulation) -----------------
+#
+# There is no CD boot path in the boot chain: boot.S picks CHS for DL < 0x80
+# and EDD for fixed disks, mbr.S loads an MBR partition, and neither the
+# loader nor the kernel speaks ATAPI (ata.c logs an ATAPI device and stops at
+# it; it is not a CD driver).  El Torito's floppy emulation needs none of that:
+# the BIOS presents the ISO's boot image as a 1.44 MB floppy on drive 0x00, so
+# the existing CHS code in boot.S and vesa_stage.S runs unchanged.  That is the
+# whole trick, and it is why the boot image must be exactly 1474560 bytes --
+# floppy.img/image.bin, not the unpadded final.bin (genisoimage only accepts a
+# 1.2/1.44/2.88 MB image for a media-type-2 entry, and boot.S hard-codes 18
+# sectors per track anyway).
+#
+# Only the lite pack fits in the emulated image, so a CD boot has no
+# bin/browser.app, WiFi firmware, cursor bundle or install/kernel.bin, exactly
+# like a floppy boot; the rest of the disc is unused (no ISO9660 driver).
+#
+#   make iso       build nebos.iso
+#   make run-cd    boot it in QEMU (root.img as the second floppy)
+#   wodim -v dev=/dev/sr0 nebos.iso
+#
+# The tool is optional so `make all` keeps working on a host without cdrkit:
+# absent genisoimage/mkisofs the target prints a note and builds nothing.
+ISO_TOOL ?= $(shell command -v genisoimage 2>/dev/null || \
+		    command -v mkisofs 2>/dev/null)
+
+nebos.iso: floppy.img
+	@if [ -z "$(ISO_TOOL)" ]; then \
+		echo "note: genisoimage/mkisofs not found; leaving $@ alone"; \
+	else \
+		rm -rf $@.root && \
+		mkdir -p $@.root && \
+		cp floppy.img $@.root/floppy.img && \
+		$(ISO_TOOL) -quiet -o $@ -V NEBOS -b floppy.img -c boot.cat \
+			$@.root > /dev/null; \
+		rc=$$?; rm -rf $@.root; exit $$rc; \
+	fi
+
+iso: nebos.iso
 
 
 # ---- UEFI loader and dual-boot USB image -------------------------------
@@ -1131,6 +1172,12 @@ run-floppy: floppy.img root.img
 	qemu-system-i386 -M pc -m $(QEMU_MEM) -device pci-ohci -device usb-mouse -drive file=floppy.img,format=raw,if=floppy -drive file=root.img,format=raw,if=floppy 2>/dev/null || \
 	qemu-system-x86_64 -M pc -m $(QEMU_MEM) -device pci-ohci -device usb-mouse -drive file=floppy.img,format=raw,if=floppy -drive file=root.img,format=raw,if=floppy
 
+# CD-ROM boot: El Torito 1.44 MB floppy emulation (see nebos.iso above), so the
+# BIOS hands the emulated image to the same CHS path a real floppy uses.
+run-cd: nebos.iso root.img
+	qemu-system-i386 -M pc -m $(QEMU_MEM) -boot d -device pci-ohci -device usb-mouse -cdrom nebos.iso -drive file=root.img,format=raw,if=floppy 2>/dev/null || \
+	qemu-system-x86_64 -M pc -m $(QEMU_MEM) -boot d -device pci-ohci -device usb-mouse -cdrom nebos.iso -drive file=root.img,format=raw,if=floppy
+
 run-usb: usb.img root.img
 	qemu-system-i386 -M pc -m $(QEMU_MEM) -boot c -device pci-ohci -device usb-mouse -drive file=usb.img,format=raw,if=ide -drive file=root.img,format=raw,if=floppy 2>/dev/null || \
 	qemu-system-x86_64 -M pc -m $(QEMU_MEM) -boot c -device pci-ohci -device usb-mouse -drive file=usb.img,format=raw,if=ide -drive file=root.img,format=raw,if=floppy
@@ -1400,7 +1447,8 @@ net-install: kernel.bin rootfs-full.bin netkexec_send
 clean:
 	rm -rf $(B) linux/build
 	rm -f kernel.elf kernel.bin boot.bin mbr.bin boot.bin.tmp image.bin \
-	      floppy.img usb.img usb-efi.img esp.img final.bin root.img \
+	      floppy.img nebos.iso nebos.iso.root usb.img usb-efi.img esp.img \
+	      final.bin root.img \
 	      BOOTX64.EFI browser.elf gallery.elf *.boot.tmp \
 	      cmds.pack cmds-lite.pack cmds_pack_gz.bin cmds_lite_gz.bin \
 	      rootfs.bin rootfs-full.bin cmds.img \

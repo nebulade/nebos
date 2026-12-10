@@ -84,10 +84,11 @@ Rules:
 Toolchain: `gcc` (32-bit multilib), `as`/`ld`/`objcopy`, `mtools` (`mcopy`/`mkfs.fat`), `qemu`.
 
 ```sh
-make all        # floppy.img usb.img final.bin root.img
+make all        # floppy.img usb.img final.bin nebos.iso root.img
 make run        # boot floppy.img + root.img in QEMU (fallback: qemu-system-x86_64)
 make run-smp    # same with -smp 4 (BSP + 3 APs, the Atom 330 topology)
 make run-usb    # boot usb.img as an IDE disk
+make run-cd     # boot nebos.iso as an ATAPI CD-ROM (El Torito 1.44 MB emulation)
 make run-uhci   # like `make run` but with a UHCI controller + USB mouse
 make run-ehci   # EHCI + UHCI companion: high-speed storage on EHCI, HID on UHCI
 make run-ehci-asix # pass through a real ASIX AX88772 dongle on EHCI
@@ -96,6 +97,7 @@ make run-e100   # like `make run` + QEMU i82559C on slirp (e100 driver; E100_DEV
 make run-rndis  # xHCI + QEMU usb-net RNDIS tethering device on slirp (rndis netdev)
 make run-ahci   # like `make run` + an ICH9 AHCI controller and a 512 MB SATA disk (sata0)
 make run-amd    # QEMU Opteron_G5 (FX-6350 family 15h model 2), 6 CPUs, OHCI + e1000
+make iso        # nebos.iso: El Torito 1.44 MB floppy-emulation CD image (lite pack)
 make test-amd   # headless AMD boot check (IOAPIC mask, 6 CPUs, PIT)
 make uefi       # build BOOTX64.EFI and the dual-boot usb-efi.img
 make run-uefi   # boot usb-efi.img under OVMF (x86-64 UEFI; serial log in /tmp/opencode)
@@ -174,6 +176,16 @@ make clean
 - `root.img` is a second FAT12 floppy holding the disk fallback copies of the
   browser/gallery (`BROWSER`, `GALLERY`) and its `DEMO.HTM`/`JS.HTM` test
   pages plus `PIC.BMP`, and a few test files; it requires `mtools` to build.
+- `nebos.iso` is `floppy.img` burned as a bootable CD: an El Torito media-type-2
+  (1.44 MB floppy emulation) entry with no separate loader, so the BIOS hands
+  the emulated image to the normal CHS path.  It is built by `make iso` (also
+  part of `make all`) with `genisoimage` or `mkisofs`; when neither is installed
+  the target prints a note and builds nothing, so `make all` still works.  The
+  boot image must be exactly 1,474,560 bytes, so `final.bin` (unpadded) is not
+  accepted.  Only the lite pack fits, and `root.img` must be attached as a
+  second floppy for the browser fallback (`make run-cd` does that).  Burning:
+  `wodim -v dev=/dev/sr0 nebos.iso`; old ATAPI drives often cannot read CD-R at
+  all, and the image is unsigned/unverified like every other target.
 - UEFI needs `x86_64-w64-mingw32-gcc` (the 64-bit loader) and, for the QEMU
   targets, an OVMF firmware (`OVMF=/path/to/OVMF.4m.fd` overrides the default).
   `make all` does not build the UEFI image, so a machine without mingw still
@@ -228,6 +240,13 @@ and `make net-dev`/`kernel-net-dev` reload over the network.  `bootlog save
    sector per call (the old behaviour), three tries, then `Disk read error`.
    Jumps to the stage with the boot drive still in DL (do not clobber DX).
    The 512-byte sector has only a few bytes left before the partition table.
+   There is no CD/ATAPI boot path anywhere in the chain: no El Torito loader,
+   and `ata.c` logs an ATAPI device and stops instead of driving PACKET
+   (`A0h`/`A1h`).  `nebos.iso` (`make iso`) boots a CD anyway through El
+   Torito's 1.44 MB *floppy emulation*: the BIOS presents the image's boot
+   sector as drive `0x00` with 1.44 MB geometry, so this CHS path and
+   `vesa_stage.S` run unchanged.  The emulated image is `floppy.img`, so a CD
+   boot has the lite pack's limits and the rest of the disc stays unusable.
 2. `vesa_stage.S` — real-mode VESA stage. Probes INT 15h E820 into `0x1000`,
    enables A20, reads the `NBROOT1` rootfs header at the boot sector's
    `pack_lba` field and copies the gzip pack directly to `PACK_HIGH_ADDR`
@@ -4818,6 +4837,20 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `0x9C000` wall (see item 21).  The Disks app's GPT view is still the
     protective MBR entry (mounted ext/FAT volumes do appear in the mount
     list).
+
+47. CD-ROM limits: `nebos.iso` is `floppy.img` in an El Torito 1.44 MB
+    floppy-emulation entry, so the CD is a floppy boot in every respect - the
+    lite pack only (no `bin/browser.app`, WiFi firmware, cursor bundle or
+    `install/kernel.bin`), the browser from `root.img`, and a 1.29 MB payload
+    with ~180 KB of headroom inside the emulated image.  The firmware must
+    implement El Torito emulation (media type 2); a board that only supports
+    no-emulation CD boot ignores the entry and falls through to the next
+    device.  An ATAPI drive that cannot read CD-R fails before any NebOS code
+    runs.  There is no ATAPI PACKET driver and no ISO9660 driver, so the rest
+    of the disc is unreadable and a CD never appears in `storage`/`disks`
+    (`ata.c` recognises the device and stops).  `make iso` needs
+    `genisoimage`/`mkisofs` and silently builds nothing when neither is
+    installed; the ISO is not part of any boot-path or ABI guarantee.
 
 48. Sony VAIO PCG-7H1M (Centrino Duo T2300, i945PM, UEFI-less BIOS): the
     wired NIC works.  `0A:08.0` is the Intel 82562GT "PRO/100 VE"

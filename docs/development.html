@@ -93,9 +93,10 @@
 			compiler-generated header dependencies (<code>-MMD</code>); the images
 			and the files the dev workflow sends or inspects
 			(<code>kernel.elf</code>, <code>kernel.bin</code>, <code>floppy.img</code>,
-			<code>usb.img</code>, <code>usb-efi.img</code>, <code>BOOTX64.EFI</code>,
-			<code>cmds.pack</code>, <code>cmds_pack_gz.bin</code>,
-			<code>browser.elf</code>, <code>gallery.elf</code>) stay at the top level.
+			<code>nebos.iso</code>, <code>usb.img</code>, <code>usb-efi.img</code>,
+			<code>BOOTX64.EFI</code>, <code>cmds.pack</code>,
+			<code>cmds_pack_gz.bin</code>, <code>browser.elf</code>,
+			<code>gallery.elf</code>) stay at the top level.
 		</p>
 		<div class="table-wrap">
 			<table>
@@ -135,7 +136,7 @@
 		<figure class="figure">
 			<svg viewBox="0 0 920 360" role="img" aria-labelledby="build-title build-desc">
 				<title id="build-title">NebOS build pipeline</title>
-				<desc id="build-desc">Kernel sources become kernel.bin and boot.bin; ring-3 sources become cmds.pack and a gzip rootfs; the UEFI loader embeds kernel, pack and trampoline. The outputs feed floppy, USB and dual-boot images.</desc>
+				<desc id="build-desc">Kernel sources become kernel.bin and boot.bin; ring-3 sources become cmds.pack and a gzip rootfs; the UEFI loader embeds kernel, pack and trampoline. The outputs feed floppy, CD (El Torito), USB and dual-boot images.</desc>
 
 				<rect class="svg-box blue" x="20" y="20" width="250" height="64" rx="9"/>
 				<text class="svg-text" x="40" y="46">kernel sources</text>
@@ -206,9 +207,10 @@
 					<tr><th>Target</th><th>What it does</th></tr>
 				</thead>
 				<tbody>
-					<tr><td><code>make all</code></td><td>Build <code>floppy.img</code>, <code>usb.img</code>, <code>final.bin</code> and <code>root.img</code>.</td></tr>
+					<tr><td><code>make all</code></td><td>Build <code>floppy.img</code>, <code>usb.img</code>, <code>final.bin</code>, <code>nebos.iso</code> and <code>root.img</code>.</td></tr>
 					<tr><td><code>make run</code> / <code>run-smp</code></td><td>Boot the floppy in QEMU, optionally with four CPUs (Atom 330 topology).</td></tr>
 					<tr><td><code>make run-usb</code></td><td>Boot <code>usb.img</code> as an IDE disk.</td></tr>
+					<tr><td><code>make iso</code> / <code>run-cd</code></td><td>Build <code>nebos.iso</code> (the floppy image as an El Torito 1.44 MB floppy-emulation boot image, via <code>genisoimage</code>/<code>mkisofs</code>; the target is a note-only no-op when neither is installed) and boot it as a QEMU CD-ROM with <code>root.img</code> attached as the second floppy. Burn with <code>wodim -v dev=/dev/sr0 nebos.iso</code>.</td></tr>
 					<tr><td><code>make run-uhci</code> / <code>run-ehci</code> / <code>run-xhci</code></td><td>Exercise the USB backends with a mouse/keyboard; the EHCI target also attaches a USB mass-storage disk, and the installer test covers EHCI and xHCI storage.</td></tr>
 					<tr><td><code>make run-ehci-asix</code> / <code>run-xhci-asix</code></td><td>Pass through a real ASIX AX88772 dongle.</td></tr>
 					<tr><td><code>make run-net</code></td><td>Add a PCI NE2000 on QEMU's slirp network with host port 8080 forwarded.</td></tr>

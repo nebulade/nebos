@@ -37,7 +37,8 @@
 		<p class="lede">
 			NebOS is a from-scratch, freestanding 32-bit x86 operating system
 			written in C and assembly. It targets a first-generation Pentium,
-			boots from a floppy, a USB disk or x86-64 UEFI firmware, and carries
+			boots from a floppy, a CD (El Torito floppy emulation), a USB disk
+			or x86-64 UEFI firmware, and carries
 			its own scheduler, filesystems, window manager, TCP/IP stack and
 			ring-3 command pack.
 		</p>
@@ -187,7 +188,7 @@
 		<div class="grid">
 			<a class="card" href="boot.html">
 				<h3>Boot &amp; firmware</h3>
-				<p>BIOS boot sector, VESA stage, MBR, UEFI loader, kexec trampoline and the boot-info block.</p>
+				<p>BIOS boot sector, VESA stage, MBR, UEFI loader, kexec trampoline, the boot-info block, and the CD image that boots through El Torito floppy emulation.</p>
 				<span class="card-tag">boot.html</span>
 			</a>
 			<a class="card" href="memory.html">

@@ -4,6 +4,7 @@ build/
 *.bin
 *.elf
 *.img
+*.iso
 *.pack
 BOOTX64.EFI
 kexec_send
