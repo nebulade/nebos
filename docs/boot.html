@@ -167,9 +167,16 @@
 			image to flash.  The read uses EDD (<code>AH=42h</code>); when the
 			BIOS refuses it, the MBR prints <code>CHS </code> and reads the same
 			LBA with <code>AH=02h</code> using the geometry
-			<code>AH=08h</code> reports.  Both failing prints
-			<code>boot sector read failed</code> and halts, so a machine with no
-			other console shows exactly where the chain stopped.
+			<code>AH=08h</code> reports.  Some BIOSes boot a fixed disk with
+			<code>DL=0</code> (or leave DL unset); when a
+			<code>DL &lt; 0x80</code> read does not yield a NebOS boot sector,
+			the MBR probes drive <code>0x80</code>, accepts it only if the boot
+			sector carries the <code>NEBOS</code> OEM name, prints
+			<code>d80</code> and passes <code>DL=0x80</code> on.  A
+			<code>DL &gt;= 0x80</code> is never re-probed, so a normal boot is
+			unchanged.  Everything failing prints <code>read failed</code> and
+			halts, so a machine with no other console shows exactly where the
+			chain stopped.
 		</p>
 
 		<h3><span class="file">vesa_stage.S</span> — the real-mode setup</h3>
@@ -401,6 +408,26 @@
 			chain; a clone of <code>usb.img</code> is BIOS-only. Runtime
 			<code>cmds-dev</code> pack updates are not part of the clone.
 		</p>
+		<p>
+			<strong>Installing onto a blank disk.</strong>
+			<code>install &lt;target&gt; self</code> and the KXI2 network install
+			(<code>make net-install</code>) also accept a disk that has no NebOS
+			layout at all. They build one from two image-builder sectors the pack
+			carries: <code>install/mbr.bin</code> (the MBR template with the
+			active P1 at LBA 63 and P2 at LBA 1088) and
+			<code>install/boot.bin</code> (the raw <code>boot.S</code> sector,
+			patched to <code>kernel_lba</code> 64, <code>pack_lba</code> 1088 and
+			the exact <code>kernel_sectors</code>). P2, the kernel and the boot
+			sector are written first and the MBR with its new
+			<code>/data</code> entry last, so an interrupted fresh install cannot
+			boot. Both templates are in the lite pack as well as the full one, so
+			a CD/floppy-booted board with no USB storage at all can still be
+			network-installed onto an empty HDD; <code>install self</code> from
+			that boot cannot run (the lite pack has no
+			<code>install/kernel.bin</code>). The result is BIOS-only: a fresh
+			install creates no ESP, so UEFI boot needs a cloned
+			<code>usb-efi.img</code> instead.
+		</p>
 	</section>
 
 	<section id="init">
@@ -487,7 +514,7 @@
 			<li><code>kernel/kernel.c</code> — init order</li>
 			<li><code>kernel/init.c</code>, <code>kernel/init.h</code> — PID-1 init bootstrap and restart</li>
 			<li><code>kernel/bootcon.c</code>, <code>common/font_8x16.c</code> — direct-to-LFB boot console, its text log, the always-on COM1 capture and the <code>bootscan</code> thread's serial ring (the three <code>SYS_BOOTLOG</code> sources)</li>
-			<li><code>kernel/install.c</code>, <code>kernel/install.h</code> — clone, self-update and net-install writer</li>
+			<li><code>kernel/install.c</code>, <code>kernel/install.h</code> — clone, self-update, fresh-layout and net-install writer</li>
 			<li><code>include/rootfs.h</code> — installed image geometry</li>
 			<li><code>kernel/kernel.ld</code> — image limits</li>
 			<li><code>Makefile</code> — image sizes and layout rules</li>

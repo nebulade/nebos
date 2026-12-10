@@ -82,6 +82,10 @@ def rd32(p):
     return p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24)
 
 
+def rd16(p):
+    return p[0] | (p[1] << 8)
+
+
 def image_used(data):
     """Used image length from the MBR's highest partition end."""
     if len(data) < 512 or data[510:512] != b"\x55\xaa":
@@ -336,6 +340,47 @@ def main():
         print("KEEP.TXT after self:", "ok" if file_data3 == "persistent data\n"
               else "FAILED")
 
+        # A *blank* target: `install self` must create the whole BIOS-only
+        # layout (MBR, P1 boot sector, kernel, P2 rootfs, new /data) from the
+        # packed image templates, and the result must boot.
+        fresh = os.path.join(work, "fresh.img")
+        fresh_log = os.path.join(work, "live4.log")
+        sock4 = os.path.join(work, "qmp4.sock")
+        fresh_boot_log = os.path.join(work, "fresh-boot.log")
+        with open(fresh, "wb") as f:
+            f.truncate(64 * 1024 * 1024)
+        result4 = run_live_install(live, src, fresh, xhci, sock4, fresh_log,
+                                   cmd="install ide1 self")
+        print("install self on blank disk:", result4 or "TIMEOUT")
+        fdata = open(fresh, "rb").read()
+        # Compare against the kernel baked into the live image (the pack's
+        # install/kernel.bin is the same build), not the host file, which a
+        # concurrent rebuild would change.
+        src_boot = src_data[63 * 512:63 * 512 + 512]
+        ksectors = rd16(src_boot[0x3E:0x40])
+        fp1 = fdata[0x1BE:0x1BE + 16]
+        fp2 = fdata[0x1CE:0x1CE + 16]
+        fp4 = fdata[0x1EE:0x1EE + 16]
+        fboot = fdata[63 * 512:63 * 512 + 512]
+        fresh_ok = (fdata[510:512] == b"\x55\xaa" and
+                    fp1[0] == 0x80 and fp1[4] == 0x06 and
+                    rd32(fp1[8:12]) == 63 and rd32(fp1[12:16]) == 1024 and
+                    fp2[4] == 0x7F and rd32(fp2[8:12]) == 1088 and
+                    rd32(fp2[12:16]) == 16384 and
+                    rd32(fp4[8:12]) == DATA_LBA and
+                    rd32(fp4[12:16]) == len(fdata) // 512 - DATA_LBA and
+                    fboot[3:8] == b"NEBOS" and
+                    rd16(fboot[0x40:0x42]) == 64 and
+                    rd32(fboot[0x42:0x46]) == 1088 and
+                    rd16(fboot[0x3E:0x40]) == ksectors and
+                    fdata[64 * 512:(64 + ksectors) * 512] ==
+                    src_data[64 * 512:(64 + ksectors) * 512] and
+                    fdata[1088 * 512:1088 * 512 + 7] == b"NBROOT1" and
+                    p4_label(fdata) == "NEBOSDATA")
+        print("fresh layout:", "ok" if fresh_ok else "BAD")
+        fresh_boot = run_boot(fresh, fresh_boot_log, uefi=False)
+        print("fresh target BIOS boot:", "ok" if fresh_boot else "FAILED")
+
         bios = run_boot(target, bios_log, uefi=False)
         print("target BIOS boot:", "ok" if bios else "FAILED")
         print("target /data mount:", "ok" if serial_has(bios_log, "vfs: data FAT")
@@ -355,6 +400,8 @@ def main():
 
         ok = bool(result1 == "install: done" and result2 == "install: done" and
                   result3 in ("install: done", "install: self done") and
+                  result4 in ("install: done", "install: self done") and
+                  fresh_ok and fresh_boot and
                   clone and clone2 and clone3 and p1_mbr and p4_ok and
                   p4_kept and p4_kept3 and file_ok and
                   file_data == "persistent data\n" and file_ok3 and

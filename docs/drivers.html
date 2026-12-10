@@ -186,7 +186,9 @@
 				AHCI, SDHCI and USB MSC are polled; a FAT operation takes a
 				non-preemptible section and <code>format_busy</code> keeps a
 				destructive format/install exclusive. The installer clones the
-				MBR and every used sector of the source image.
+				MBR and every used sector of the source image, or writes the
+				running image and creates a fresh BIOS-only layout on a blank
+				disk.
 			</figcaption>
 		</figure>
 

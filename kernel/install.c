@@ -1,14 +1,20 @@
-/* install: clone the live NebOS image onto a storage device.
+/* install: put a NebOS image on a storage device.
  *
- * The source is the running install medium as a block device.  A USB stick
- * needs the USB mass-storage driver (usb0); an internal image can be read
- * from IDE/SATA/eMMC directly.  The installer copies the image's used
- * sectors (MBR through the end of the last partition), writes the target's
- * MBR last and verifies the copy with a checksum.  The cloned image keeps
- * both boot paths: the MBR/legacy chain and (when present) the ESP/UEFI
- * chain.
+ * `install <target> <source>` clones the running install medium as a block
+ * device.  A USB stick needs the USB mass-storage driver (usb0); an internal
+ * image can be read from IDE/SATA/eMMC directly.  The installer copies the
+ * image's used sectors (MBR through the end of the last partition), writes
+ * the target's MBR last and verifies the copy with a checksum.  The cloned
+ * image keeps both boot paths: the MBR/legacy chain and (when present) the
+ * ESP/UEFI chain.
  *
- * Usage: install <target> [source]
+ * `install <target> self` and the KXI2 network install write the *running*
+ * image.  On a disk without a NebOS layout they create one from the
+ * image-builder sectors the pack carries (install/mbr.bin, install/boot.bin):
+ * MBR, P1 boot sector, kernel, P2 rootfs and a freshly formatted /data on
+ * P4.  That layout is BIOS-only; a UEFI ESP only comes from a clone.
+ *
+ * Usage: install <target> [source|self]
  */
 
 #include "blkdev.h"
@@ -36,6 +42,14 @@
 #define KERNEL_LBA_OFF   0x40
 #define KERNEL_SEC_OFF   0x3E
 #define ESP_TYPE         0xEFu
+
+/* The image-builder sectors, packed by the Makefile (both packs).  They are
+ * what lets a fresh install create the USB/HDD layout without a source
+ * device: `mbr.bin` carries the P1/P2 partition table, `boot.bin` is the
+ * geometry-independent P1 boot sector (kernel_lba/pack_lba fields). */
+#define MBR_TEMPLATE_PATH  "/ramfs/install/mbr.bin"
+#define BOOT_TEMPLATE_PATH "/ramfs/install/boot.bin"
+#define NEBOS_P1_SECTORS   1024u	/* MBR partition 1: boot + kernel */
 
 static unsigned char sector0[512];
 static unsigned char copy_buf[INSTALL_CHUNK * 512];
@@ -303,6 +317,46 @@ static void zero_bytes(unsigned char *dst, unsigned int n)
 		dst[i] = 0;
 }
 
+/* Read one 512-byte image-builder sector out of the pack.  The templates
+ * only exist in a pack built by this Makefile; an old or lite pack without
+ * them simply cannot create a layout (the caller says so). */
+static int load_template(const char *path, unsigned char *out)
+{
+	struct vfs_file f;
+	struct vfs_mount *m = 0;
+	int r = -1;
+
+	if (vfs_load_file(path, &f, &m) != 0)
+		return -1;
+	if (f.size >= 512u) {
+		copy_bytes(out, (const unsigned char *)f.data, 512);
+		r = 0;
+	}
+	vfs_release_file(m, &f);
+	return r;
+}
+
+/* A template sector must look like what the image builders produce, so a
+ * truncated/corrupt pack entry fails before any disk write. */
+static int boot_template_ok(const unsigned char *boot)
+{
+	return boot[510] == 0x55 && boot[511] == 0xAA &&
+	       boot[3] == 'N' && boot[4] == 'E' && boot[5] == 'B' &&
+	       boot[6] == 'O' && boot[7] == 'S' &&
+	       get16(boot + KERNEL_SEC_OFF) != 0;
+}
+
+static int mbr_template_ok(const unsigned char *mbr)
+{
+	const unsigned char *p1 = mbr + MBR_PART_OFF;
+
+	return mbr[510] == 0x55 && mbr[511] == 0xAA &&
+	       p1[0] == 0x80 && p1[4] == 0x06 &&
+	       get32(p1 + 8) == NEBOS_BOOT_LBA &&
+	       get32(p1 + 12) >= NEBOS_P1_SECTORS &&
+	       get32(mbr + MBR_PART_OFF + MBR_PART_SIZE + 8) == ROOTFS_LBA;
+}
+
 static int str_eq(const char *a, const char *b)
 {
 	unsigned int i = 0;
@@ -533,15 +587,21 @@ static int verify_region(blk_dev_t *d, unsigned int lba,
 	return 0;
 }
 
-/* Shared P1/P2 writer for `install self` and the network install path. */
+/* Shared P1/P2 writer for `install self` and the network install path.
+ *
+ * On a NebOS disk only P2, the kernel and the boot sector's size field are
+ * rewritten, so an update cannot disturb the MBR or /data.  A disk without
+ * the layout gets one built from the packed templates: MBR, P1 boot sector,
+ * kernel, rootfs and (always) a formatted /data on P4. */
 static int write_os_image(blk_dev_t *d, const void *kernel,
 			  unsigned int ksize, const struct rootfs_hdr *hdr,
 			  const void *pack, unsigned int psize,
 			  int ensure_data)
 {
-	unsigned char boot[512], mbr[512], data_entry[MBR_PART_SIZE];
+	unsigned char boot[512], mbr[512], old_mbr[512];
+	unsigned char data_entry[MBR_PART_SIZE];
 	unsigned int used = 0, ksectors;
-	int has_esp = 0, created = 0;
+	int has_esp = 0, created = 0, fresh = 0, wrote_mbr = 0;
 
 	if (!d || !d->present || d->kind == BLK_FLOPPY || !kernel || !ksize ||
 	    !hdr || !pack || !psize)
@@ -564,14 +624,40 @@ static int write_os_image(blk_dev_t *d, const void *kernel,
 		io_putstr("install: rootfs does not fit partition 2\n");
 		return -1;
 	}
+
 	if (!check_nebos_image(d, &used, &has_esp, mbr)) {
-		io_putstr("install: target is not an installed NebOS disk\n");
-		io_putstr("install: run `install <target> <source>` from USB first\n");
-		return -1;
-	}
-	if (blk_read(d, NEBOS_BOOT_LBA, boot, 1) != 0) {
-		io_putstr("install: cannot read the target boot sector\n");
-		return -1;
+		/* No layout yet: build one.  The data volume is part of a new
+		 * install (a disk may also have one left from a previous
+		 * layout, which the old MBR below preserves). */
+		fresh = 1;
+		ensure_data = 1;
+		if (load_template(MBR_TEMPLATE_PATH, mbr) != 0 ||
+		    load_template(BOOT_TEMPLATE_PATH, boot) != 0 ||
+		    !mbr_template_ok(mbr) || !boot_template_ok(boot)) {
+			io_putstr("install: this pack has no usable image templates\n");
+			io_putstr("install: boot the full image or run `make net-dev` first\n");
+			return -1;
+		}
+		/* boot.S is written for the raw image: point it at the P1
+		 * partition (boot sector 63, kernel 64, rootfs 1088). */
+		put16(boot + KERNEL_LBA_OFF, NEBOS_KERNEL_LBA);
+		put32(boot + PACK_LBA_OFF, ROOTFS_LBA);
+		/* The rootfs volume is type 0x7F in usb.img; the bare MBR
+		 * template carries its dummy 0x21 marker. */
+		mbr[MBR_PART_OFF + MBR_PART_SIZE + 4] = 0x7F;
+		/* Keep a /data volume a previous layout left behind. */
+		if (blk_read(d, 0, old_mbr, 1) == 0)
+			detect_data_partition(d, old_mbr,
+					      mbr + MBR_PART_OFF +
+					      3 * MBR_PART_SIZE);
+		used = ROOTFS_LBA + 1u + (psize + 511u) / 512u;
+		io_putstr("install: target has no NebOS layout; "
+			  "creating one (BIOS only)\n");
+	} else {
+		if (blk_read(d, NEBOS_BOOT_LBA, boot, 1) != 0) {
+			io_putstr("install: cannot read the target boot sector\n");
+			return -1;
+		}
 	}
 	if (format_busy && process_is_alive(format_owner_pid)) {
 		io_putstr("install: another format/install is in progress\n");
@@ -605,9 +691,13 @@ static int write_os_image(blk_dev_t *d, const void *kernel,
 		goto fail;
 	}
 
-	if (ensure_data && created) {
-		copy_bytes(mbr + MBR_PART_OFF + 3 * MBR_PART_SIZE,
-			   data_entry, MBR_PART_SIZE);
+	/* A fresh layout always writes its MBR (with the /data entry); an
+	 * in-place update writes it only when /data had to be created. */
+	wrote_mbr = fresh || created;
+	if (wrote_mbr) {
+		if (ensure_data)
+			copy_bytes(mbr + MBR_PART_OFF + 3 * MBR_PART_SIZE,
+				   data_entry, MBR_PART_SIZE);
 		if (write_chunk(d, 0, mbr, 1) != 0) {
 			install_fail("MBR write failed", 0);
 			goto fail;
@@ -647,7 +737,7 @@ static int write_os_image(blk_dev_t *d, const void *kernel,
 			}
 		}
 	}
-	if (created) {
+	if (wrote_mbr) {
 		if (read_chunk(d, 0, copy_buf, 1) != 0) {
 			install_fail("MBR read-back failed", 0);
 			goto fail;
@@ -664,7 +754,7 @@ static int write_os_image(blk_dev_t *d, const void *kernel,
 		}
 	}
 
-	if (created)
+	if (wrote_mbr)
 		vfs_remount_device(d);
 
 	format_busy = 0;
@@ -672,10 +762,15 @@ static int write_os_image(blk_dev_t *d, const void *kernel,
 	put_size(used);
 	io_putstr(" image written to ");
 	io_putstr(d->name);
-	if (ensure_data)
+	if (fresh)
+		io_putstr(", BIOS-only layout created");
+	else if (ensure_data && created)
+		io_putstr(", /data created");
+	else if (ensure_data)
 		io_putstr(", /data kept");
 	io_putchar('\n');
-	serial_puts(SERIAL_COM1, "install: image written\n");
+	serial_puts(SERIAL_COM1, fresh ? "install: layout written\n" :
+					 "install: image written\n");
 	return 0;
 
 fail:
@@ -700,6 +795,8 @@ static int install_self(const char *target_name)
 	if (vfs_load_file("/ramfs/install/kernel.bin", &kf, &km) != 0) {
 		io_putstr("install: /ramfs/install/kernel.bin is missing\n");
 		io_putstr("install: the floppy/lite pack has no running kernel image\n");
+		io_putstr("install: use `make net-install` (writes kernel.bin from "
+			  "the host) or boot the full image\n");
 		return -1;
 	}
 	if (!ramfs_boot_image(&pack, &psize, &gz) || !pack || !psize) {
@@ -730,13 +827,15 @@ static int install_self(const char *target_name)
 		vfs_release_file(km, &kf);
 		return -1;
 	}
-	if (!check_nebos_image(target, 0, 0, mbr)) {
-		io_putstr("install: target is not an installed NebOS disk\n");
-		io_putstr("install: run `install <target> <source>` from USB first\n");
-		vfs_release_file(km, &kf);
-		return -1;
-	}
+	/* The target may be blank: write_os_image() then creates the layout
+	 * from the packed image templates.  Read its MBR here only for the
+	 * /data question in the confirmation. */
+	if (blk_read(target, 0, mbr, 1) != 0)
+		zero_bytes(mbr, sizeof(mbr));
 	have_data = detect_data_partition(target, mbr, 0);
+	if (!check_nebos_image(target, 0, 0, 0))
+		io_putstr("install: no NebOS layout on this target; a new "
+			  "BIOS-only one will be created\n");
 
 	io_putstr("install: source running image, kernel ");
 	put_size((kf.size + 511u) / 512u);
@@ -768,7 +867,7 @@ static int install_self(const char *target_name)
 	r = write_os_image(target, kf.data, kf.size, &hdr, pack, psize, 1);
 	vfs_release_file(km, &kf);
 	if (r == 0) {
-		io_putstr("install: done; /data kept or created.\n");
+		io_putstr("install: done; remove the install medium and reboot.\n");
 		serial_puts(SERIAL_COM1, "install: self done\n");
 	}
 	return r;
@@ -839,6 +938,8 @@ void program_install_main(const char *arg)
 
 	if (!arg) {
 		io_putstr("install: usage install <target> [source|self]\n");
+		io_putstr("install:   self = write the running image (a blank disk "
+			  "gets a new BIOS-only layout)\n");
 		list_devices();
 		return;
 	}
@@ -898,7 +999,12 @@ void program_install_main(const char *arg)
 	if (!source) {
 		if (!explicit_source) {
 			io_putstr("install: no NebOS install source found\n");
-			io_putstr("install: the USB stick must be visible as a block device\n");
+			io_putstr("install: use `install <target> self` to write the "
+				  "running image (creates a layout on a blank disk)\n");
+			io_putstr("install: or `make net-install "
+				  "NETINSTALL_TARGET=<dev>` from the host\n");
+			io_putstr("install: a USB stick source must be visible as a "
+				  "block device\n");
 			list_devices();
 		}
 		return;

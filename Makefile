@@ -71,7 +71,7 @@ EFI_LDFLAGS = -nostdlib -Wl,--subsystem,10 -Wl,-e,efi_main \
               -Wl,--image-base,0x0 -Wl,--dynamicbase \
               -Wl,--enable-reloc-section -Wl,--no-insert-timestamp
 
-.PHONY: all clean run run-smp run-floppy run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-install run-serial floppy usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors fonts appicons kernel-dev kernel-net-dev rootfs nowm
+.PHONY: all clean run run-smp run-floppy run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-install test-net-install run-serial floppy usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors fonts appicons kernel-dev kernel-net-dev rootfs nowm
 
 all: floppy.img usb.img final.bin root.img image.bin
 
@@ -941,7 +941,7 @@ PACK_FILES = $(foreach a,$(UCMDS),bin/$(a)=$(call app,$(a)).elf) \
              $(ICON_FILE)=$(ICON_FILE) \
              $(APPICON_FILE)=$(APPICON_FILE)
 PACK_DEPS = $(UCMD_ELFS) $(HELLO_ELF) browser.elf gallery.elf $(FONT_FILES) \
-            $(ICON_FILE) $(APPICON_FILE) mkpack
+            $(ICON_FILE) $(APPICON_FILE) mbr.bin boot.bin mkpack
 PACK_CURSOR_FILES = $(CURSOR_FILE)=$(CURSOR_FILE)
 # The browser (~500 KB gzip) is in the full pack only: a floppy boot runs it
 # from BROWSER on root.img, which the bin/browser launcher already tries.
@@ -950,6 +950,12 @@ PACK_BROWSER_FILES = bin/browser.app=browser.elf
 # `install self` reads the flat kernel from the full pack.  The lite/floppy
 # pack deliberately omits it (no room on a 1.44 MB disk).
 PACK_INSTALL_FILES = install/kernel.bin=kernel.bin
+
+# The image-builder sectors let `install <target> self` and `net-install`
+# create a fresh layout on a blank disk (MBR + P1 boot sector).  One sector
+# each, so both packs carry them: a CD/floppy-booted board can be
+# net-installed straight to an empty HDD without any USB device.
+PACK_BOOT_TEMPLATES = install/mbr.bin=mbr.bin install/boot.bin=boot.bin
 
 # WiFi firmware (kernel/iwl_trans.c): the Intel 7265D/3165 (Chromebook, MVM),
 # the 8265 (Yoga 720, 8000 MVM) and the 6200/6300 (ThinkPad X201, DVM).
@@ -1001,13 +1007,13 @@ firmware/rtl8821a.tbl: mkrtwtbl
 
 cmds.pack: $(PACK_DEPS) $(WIFI_FW_FILE) $(CURSOR_FILE) kernel.bin
 	./mkpack $@ $(PACK_FILES) $(PACK_BROWSER_FILES) $(PACK_CURSOR_FILES) \
-	    $(PACK_INSTALL_FILES) \
+	    $(PACK_INSTALL_FILES) $(PACK_BOOT_TEMPLATES) \
 	    $(PACK_FW_FILES)
 
 # The floppy images cannot hold the ~1 MB firmware: they get the same pack
 # without firmware/* (and without the cursor bundle or bin/browser.app).
 cmds-lite.pack: $(PACK_DEPS)
-	./mkpack $@ $(PACK_FILES)
+	./mkpack $@ $(PACK_FILES) $(PACK_BOOT_TEMPLATES)
 
 # The boot-time rootfs is gzip-compressed; the raw cmds.pack is still what
 # cmds-dev/net-cmds send for a runtime replacement.  Prefer libdeflate's
@@ -1280,6 +1286,12 @@ test-usb: floppy.img root.img
 test-install: usb-efi.img
 	python3 tools/qmp_install_test.py
 
+# Network install onto a blank disk: boot the lite floppy image (no
+# install/kernel.bin), `netkexec_send --install` kernel.bin + rootfs-full.bin,
+# then verify the created MBR/P1/P2/P4 layout and boot the target.
+test-net-install: floppy.img rootfs-full.bin kernel.bin netkexec_send
+	python3 tools/qmp_netinstall_test.py
+
 scp-final: final.bin
 	scp final.bin root@192.168.0.136:
 	ssh root@192.168.0.136 dd if=final.bin of=/dev/fd0 bs=512
@@ -1374,7 +1386,9 @@ kernel-net-dev: kernel.bin netkexec_send
 
 # Persistent update: write P1/P2 on the target disk (P4/data is untouched),
 # then jump into the new kernel.  TARGET=auto picks the only non-USB NebOS
-# disk; use NETINSTALL_TARGET=mmc0/sata0/... to override.
+# disk; use NETINSTALL_TARGET=mmc0/sata0/... to override.  A blank disk must
+# be named explicitly: the board then creates the MBR, P1 boot sector, kernel,
+# rootfs and a new /data from the pack's image templates.
 NETINSTALL_TARGET ?= auto
 net-install: kernel.bin rootfs-full.bin netkexec_send
 	@entry=$$(nm kernel.elf | awk '/ T kernel_entry$$/{print $$1}'); \

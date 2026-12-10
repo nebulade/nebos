@@ -221,12 +221,13 @@
 					<tr><td><code>make nowm</code></td><td>Diagnostic kernel with the WM disabled; the boot console stays visible.</td></tr>
 					<tr><td><code>make dev</code> / <code>kernel-dev</code></td><td>Serial reload of kernel + rootfs, or kernel only (keep the running rootfs). The spawn/tty ABI is not backward compatible and the new kernel needs <code>/ramfs/bin/init</code> for a WM, so do one full <code>make dev</code> after this change; later kernel-only reloads with that rootfs are fine.</td></tr>
 					<tr><td><code>make net-dev</code> / <code>kernel-net-dev</code></td><td>RAM-only network reload of kernel + rootfs, or kernel only.</td></tr>
-					<tr><td><code>make net-install</code></td><td>Persist kernel + full rootfs to P1/P2 over UDP, keeping <code>/data</code>; <code>NETINSTALL_TARGET=auto</code> selects the internal NebOS disk.</td></tr>
+					<tr><td><code>make net-install</code></td><td>Persist kernel + full rootfs to P1/P2 over UDP, keeping <code>/data</code>; a named blank target gets the whole BIOS-only layout (MBR, boot sector, kernel, rootfs, new <code>/data</code>). <code>NETINSTALL_TARGET=auto</code> selects the internal NebOS disk.</td></tr>
 					<tr><td><code>make cmds-dev</code> / <code>net-cmds</code></td><td>Replace <code>/ramfs</code> at runtime over serial or UDP.</td></tr>
 					<tr><td><code>make monitor</code> / <code>netmon</code></td><td>Open the serial console, or listen to the UDP console mirror.</td></tr>
 					<tr><td><code>make flash</code></td><td>Write the dual-boot image to a USB stick (needs mingw and prompts for the device).  UEFI targets need Secure Boot disabled: the loader is unsigned and firmware may hide the stick from the boot menu entirely.  The script warns and refuses 4K-native sticks.</td></tr>
 					<tr><td><code>make test-usb</code></td><td>Headless QEMU mouse/keyboard regression tests using QMP and screen dumps.</td></tr>
-					<tr><td><code>make test-install</code></td><td>Boots the dual image with a USB mass-storage source and a blank target, types <code>install ide1</code>, verifies the clone and boots the target in BIOS and UEFI.</td></tr>
+					<tr><td><code>make test-install</code></td><td>Boots the dual image with a USB mass-storage source and a blank target, types <code>install ide1</code>, verifies the clone and boots the target in BIOS and UEFI.  A second blank disk is then installed with <code>install ide1 self</code>, which exercises the fresh-layout writer.</td></tr>
+					<tr><td><code>make test-net-install</code></td><td>Boots the lite floppy image (no <code>install/kernel.bin</code>) with a blank disk and an e1000 on slirp, runs <code>netkexec_send --install</code>, verifies the created MBR/P1/P2/P4 layout and boots the target.</td></tr>
 					<tr><td><code>make test-images</code> / <code>test-images-asan</code></td><td>Host image-decoder and blit tests, including reduced-IDCT JPEG decode against a box-filtered reference; AddressSanitizer variant included.</td></tr>
 					<tr><td><code>make test-crypto</code></td><td>Host vectors for SHA-256, ChaCha20-Poly1305, X25519, AES-128-GCM, P-256, the TLS 1.2 PRF and TLS helpers.</td></tr>
 					<tr><td><code>make test-wpa</code></td><td>Host vectors for the WPA2 supplicant: SHA-1, RFC 6070 PBKDF2, the 802.11 PSK and PRF examples, FIPS-197 AES, RFC 3394 unwrap, plus a simulated 4-way handshake, group rekey, replay and wrong-passphrase case.</td></tr>
@@ -300,10 +301,14 @@
 			(<code>rootfs-full.bin</code>) and a 16-byte target name; the board
 			writes P2, the P1 kernel, patches the exact
 			<code>kernel_sectors</code>, verifies the result, acks
-			<code>ACK_INSTALLED</code> and jumps. It never touches P4
-			(<code>/data</code>) or the MBR, so it is the persistent counterpart
-			to the RAM-only <code>net-dev</code>. <code>NETINSTALL_TARGET=auto</code>
-			selects the only non-USB NebOS disk.
+			<code>ACK_INSTALLED</code> and jumps. On an installed disk it never
+			touches P4 (<code>/data</code>) or the MBR, so it is the persistent
+			counterpart to the RAM-only <code>net-dev</code>. A target with no
+			NebOS layout gets one created from the pack's
+			<code>install/mbr.bin</code> and <code>install/boot.bin</code>
+			(BIOS-only, with a new <code>/data</code>), which is how a machine
+			without usable USB storage is installed. <code>NETINSTALL_TARGET=auto</code>
+			selects the only non-USB NebOS disk; a blank one must be named.
 		</p>
 		<pre><code>make net-dev                    # RAM-only kernel + rootfs to 192.168.178.240
 make net-dev BOARD_IP=192.168.178.42

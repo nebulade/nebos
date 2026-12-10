@@ -7,11 +7,20 @@
  * references (scratch, partition table, messages) are relative to the
  * relocated copy via reloc_shift.
  *
- * This machine may be serial-less, so it says two things before it jumps:
- * how the firmware handed the stick over ("MBR hdd" = the BIOS booted it as a
- * hard disk with DL=0x80, "MBR fdd" = floppy/ZIP emulation with DL<0x80, where
- * the partition table is not reachable and the floppy image must be flashed
- * instead), and, if the EDD read is refused, that it fell back to CHS.
+ * This machine may be serial-less, so it says how the firmware handed the
+ * stick over and, if the passed drive number did not reach the disk, which
+ * one it found:
+ *
+ *   "MBR hdd"  DL >= 0x80: the firmware booted it as a hard disk
+ *   "MBR fdd"  DL <  0x80: floppy/ZIP emulation
+ *   "CHS "     the EDD read (AH=42h) was refused, so the read fell back to
+ *              AH=02h with the geometry AH=08h reports
+ *   "d80"      the passed DL did not reach the disk (some BIOSes boot a
+ *              fixed disk with DL=0 or leave DL unset), so the MBR found the
+ *              boot sector under drive 0x80.  Only a NebOS boot sector is
+ *              accepted, and a DL >= 0x80 is never re-probed, so a working
+ *              boot and unrelated disks are unaffected.
+ *   "read failed"  no path produced a NebOS boot sector.
  */
 
 .code16
@@ -47,14 +56,11 @@ mbr_start:
 relocated:
 	/* Save boot drive and say how the firmware booted us. */
 	movb  %dl, boot_drive+reloc_shift
-	cmpb  $0x80, %dl
-	jb    say_fdd
 	movw  $hdd_msg+reloc_shift, %si
-	jmp   say_drive
-say_fdd:
+	cmpb  $0x80, %dl
+	jae   1f
 	movw  $fdd_msg+reloc_shift, %si
-say_drive:
-	call  print_string
+1:	call  print_string
 
 	/* Find active partition */
 	movw  $part_table+reloc_shift, %si
@@ -75,38 +81,31 @@ find_active:
 found_active:
 	/* Load boot sector from partition start LBA */
 	movl  8(%si), %eax        /* LBA start of partition */
-	movl  %eax, part_lba+reloc_shift
+	movl  %eax, dap+8+reloc_shift
 
-	/* Read boot sector to 0x7C00 */
-	pushw %ds
-	popw  %es
-	movw  $0x7C00, %bx
+	/* First the drive number the firmware passed. */
+	movb  boot_drive+reloc_shift, %al
+	movb  %al, cur_drive+reloc_shift
+	call  read_boot
+	jnc   boot_ok
 
-read_boot_sector:
-	movl  part_lba+reloc_shift, %eax
-	call  read_sector_lba
-	jnc   check_signature
-
-	/* No EDD on this firmware/drive (some BIOSes have no LBA path for
-	 * USB): retry with CHS, converting the LBA with the geometry the
-	 * BIOS reports. */
-	movw  $chs_msg+reloc_shift, %si
-	call  print_string
-	movb  boot_drive+reloc_shift, %dl
-	xorw  %ax, %ax
-	int   $0x13                /* reset the drive first */
-	movw  $0x7C00, %bx
-	call  read_sector_chs
+	/* Some BIOSes boot a fixed disk with DL=0 (or leave DL unset), so the
+	 * passed number does not address the disk.  Probe the hard-disk number
+	 * then; a DL >= 0x80 is never re-probed and only a NebOS boot sector is
+	 * accepted, so no working boot or unrelated disk is affected. */
+	cmpb  $0x80, boot_drive+reloc_shift
+	jae   read_error
+	movb  $0x80, cur_drive+reloc_shift
+	call  read_boot
 	jc    read_error
+	movw  $d80_msg+reloc_shift, %si
+	call  print_string
 
-check_signature:
-	/* Check boot signature */
-	movw  $0x7DFE, %si
-	cmpw  $0xAA55, (%si)
-	jne   read_error
-
-	/* Jump to boot sector */
-	movb  boot_drive+reloc_shift, %dl
+boot_ok:
+	/* Jump to the boot sector with the drive number that actually worked. */
+	movb  cur_drive+reloc_shift, %al
+	movb  %al, boot_drive+reloc_shift
+	movb  %al, %dl
 	ljmp  $0x0000, $0x7C00
 
 read_error:
@@ -114,48 +113,64 @@ read_error:
 	call  print_string
 	jmp   halt
 
-/* Read one sector from LBA using INT 0x13 AH=0x42 (DS = 0) */
-read_sector_lba:
-	/* %eax = LBA, %es:%bx = buffer */
-	movw  $0x500, %di
-	movb  $0x10, (%di)        /* packet size */
-	movb  $0, 1(%di)          /* reserved */
-	movw  $1, 2(%di)          /* count = 1 */
-	movw  %bx, 4(%di)         /* buffer offset */
-	movw  %es, 6(%di)         /* buffer segment */
-	movl  %eax, 8(%di)        /* LBA */
-	movl  $0, 12(%di)         /* LBA high = 0 */
+/* Read the boot sector from dap's LBA on cur_drive to 0x7C00 and check that
+ * it is a NebOS boot sector.  CF set on failure.  Tries EDD (AH=42h) first,
+ * then CHS (AH=02h) with the geometry AH=08h reports, for the same drive. */
+read_boot:
+	call  read_lba
+	jnc   rb_check
+	movw  $chs_msg+reloc_shift, %si
+	call  print_string
+	movb  cur_drive+reloc_shift, %dl
+	xorw  %ax, %ax
+	int   $0x13                /* reset the drive first */
+	call  read_chs
+	jc    rb_fail
+rb_check:
+	/* 55AA, and the NEBOS OEM name at 3..7 (see boot.S), so a random
+	 * partition boot sector is never executed. */
+	cmpw  $0xAA55, 0x7DFE
+	jne   rb_fail
+	cmpl  $0x4F42454E, 0x7C03     /* "NEBO" */
+	jne   rb_fail
+	cmpb  $0x53, 0x7C07           /* "S" */
+	jne   rb_fail
+	clc
+	ret
+rb_fail:
+	stc
+	ret
 
-	movw  $0x500, %si         /* DS:SI -> disk address packet */
+/* Read one sector from the LBA in the packet using INT 0x13 AH=0x42 (DS=0) */
+read_lba:
+	movw  $dap+reloc_shift, %si
+	movb  cur_drive+reloc_shift, %dl
 	movb  $0x42, %ah
-	movb  boot_drive+reloc_shift, %dl
 	int   $0x13
 	ret
 
-/* Read the sector at part_lba with INT 0x13 AH=0x02, using the geometry
- * INT 0x13 AH=0x08 reports for this drive.  CF set on failure. */
-read_sector_chs:
-	movb  boot_drive+reloc_shift, %dl
+/* Read the sector with INT 0x13 AH=0x02, using the geometry INT 0x13 AH=0x08
+ * reports for this drive.  CF set on failure. */
+read_chs:
+	movb  cur_drive+reloc_shift, %dl
 	movb  $0x08, %ah
 	int   $0x13
 	jc    chs_fail
 	movb  %cl, %al
 	andb  $0x3F, %al
-	movb  %al, spt_w+reloc_shift
-	movb  $0, spt_w+1+reloc_shift
+	movb  %al, spt_b+reloc_shift
 	incb  %dh
-	movb  %dh, heads_w+reloc_shift
-	movb  $0, heads_w+1+reloc_shift
-	cmpw  $0, spt_w+reloc_shift
+	movb  %dh, heads_b+reloc_shift
+	cmpb  $0, %al
 	je    chs_fail
 
-	movl  part_lba+reloc_shift, %eax
+	movl  dap+8+reloc_shift, %eax
 	xorw  %dx, %dx
-	divw  spt_w+reloc_shift  /* ax = track, dx = sector - 1 */
+	divw  spt_b+reloc_shift  /* ax = track, dx = sector - 1 */
 	incw  %dx
 	movw  %dx, %cx           /* cl = sector number (1-based) */
 	xorw  %dx, %dx
-	divw  heads_w+reloc_shift /* ax = cylinder, dx = head */
+	divw  heads_b+reloc_shift /* ax = cylinder, dx = head */
 	movb  %dl, %dh           /* DH = head */
 	movb  %al, %bl           /* cyl low, saved before BX is reused */
 	movb  %ah, %al
@@ -163,9 +178,12 @@ read_sector_chs:
 	shlb  $6, %al
 	orb   %al, %cl           /* CL = sector | cylinder bits 8..9 */
 	movb  %bl, %ch           /* CH = cylinder bits 0..7 */
-	movw  $0x0201, %ax       /* read one sector */
+	movb  $1, %al
 	movw  $0x7C00, %bx
-	movb  boot_drive+reloc_shift, %dl
+	pushw %ds                 /* ES = DS = 0: the read buffer */
+	popw  %es
+	movb  cur_drive+reloc_shift, %dl
+	movb  $0x02, %ah
 	int   $0x13
 	ret
 chs_fail:
@@ -192,21 +210,33 @@ halt:
 1:	hlt
 	jmp   1b
 
+	/* Disk address packet for the EDD read: one sector to 0000:7C00; the
+	 * LBA is filled in when the active partition is found. */
+dap:
+	.byte 0x10, 0            /* packet size, reserved */
+	.word 1                  /* sector count */
+	.word 0x7C00             /* buffer offset */
+	.word 0x0000             /* buffer segment */
+	.long 0                  /* LBA */
+	.long 0                  /* LBA high */
+
 boot_drive:
 	.byte 0
-part_lba:
-	.long 0
-spt_w:
+cur_drive:
+	.byte 0
+spt_b:
 	.word 0
-heads_w:
+heads_b:
 	.word 0
 
 hdd_msg:
-	.asciz "MBR hdd\r\n"      /* DL >= 0x80: USB hard disk */
+	.asciz "MBR hdd\r\n"      /* DL >= 0x80: hard disk / USB HDD */
 fdd_msg:
-	.asciz "MBR fdd\r\n"      /* floppy/ZIP emulation: no partition table */
+	.asciz "MBR fdd\r\n"      /* floppy/ZIP emulation */
+d80_msg:
+	.asciz "d80\r\n"
 no_boot_msg:
-	.asciz "no active part"
+	.asciz "noact"
 chs_msg:
 	.asciz "CHS "
 read_err_msg:

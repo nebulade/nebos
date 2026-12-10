@@ -7,7 +7,10 @@
  * scan).  A device can be formatted or have NebOS installed on it: those run
  * the privileged `format -y` / `install -y` kernel commands on a private tty
  * and show their output, after this window asked for confirmation.  The
- * `storage` command remains the text view. */
+ * install uses the clone form when another NebOS disk is attached (it keeps
+ * the EFI ESP) and `install -y <dev> self` otherwise, which writes the
+ * running image and lets the kernel create the BIOS layout on a blank disk.
+ * The `storage` command remains the text view. */
 
 #include <stdio.h>
 #include <string.h>
@@ -1147,9 +1150,24 @@ static void draw_format_dialog(void)
 	start_job("format", arg, line);
 }
 
+/* The clone form of `install` needs another NebOS block device to read the
+ * image from.  A CD or floppy boot has none (a CD is not a block device at
+ * all), so the install then writes the running image instead and the kernel
+ * creates the boot layout on a blank disk. */
+static int clone_source_exists(int self_index)
+{
+	int i;
+
+	for (i = 0; i < ndisks; i++)
+		if (i != self_index && disks[i].bd.present && disks[i].nebos)
+			return 1;
+	return 0;
+}
+
 static void draw_install_dialog(void)
 {
-	static const char *const btns_new[2] = { "Cancel", "Install" };
+	static const char *const btns_install[2] = { "Cancel", "Install" };
+	static const char *const btns_update[2] = { "Cancel", "Update" };
 	static const char *const btns_upd[3] = {
 		"Cancel", "Reinstall", "Update"
 	};
@@ -1157,7 +1175,7 @@ static void draw_install_dialog(void)
 	const struct disk *d = &disks[dlg_disk];
 	struct ngui_rect r = ngui_dialog_body(&dlg);
 	char line[96], arg[48], size[16];
-	int mode = 0, res;
+	int mode = 0, res, clone = clone_source_exists(dlg_disk);
 
 	snprintf(line, sizeof(line), "Install NebOS on %s", d->bd.name);
 	dialog_title(g, &r, line);
@@ -1170,26 +1188,48 @@ static void draw_install_dialog(void)
 			    g->theme.text);
 		dialog_line(g, &r, "Update writes the running kernel and rootfs "
 			    "to partitions 1-2.", g->theme.text_dim);
-		dialog_line(g, &r, "Reinstall clones the live image "
-			    "(partitions 1-3).", g->theme.text_dim);
-		dialog_line(g, &r, "Both keep the /data partition.",
-			    g->theme.success);
-		res = ngui_dialog_buttons(&dlg, ID_DLG_BTN, btns_upd, 3, 2);
-		if (res == 1)
-			mode = 1;
-		else if (res == 2)
-			mode = 2;
-	} else {
+		if (clone) {
+			dialog_line(g, &r, "Reinstall clones the live image "
+				    "(partitions 1-3).", g->theme.text_dim);
+			dialog_line(g, &r, "Both keep the /data partition.",
+				    g->theme.success);
+			res = ngui_dialog_buttons(&dlg, ID_DLG_BTN, btns_upd, 3, 2);
+			if (res == 1)
+				mode = 1;
+			else if (res == 2)
+				mode = 2;
+		} else {
+			dialog_line(g, &r, "No other NebOS disk is attached to "
+				    "clone from.", g->theme.text_dim);
+			dialog_line(g, &r, "This keeps the /data partition.",
+				    g->theme.success);
+			res = ngui_dialog_buttons(&dlg, ID_DLG_BTN, btns_update,
+						  2, 1);
+			if (res == 1)
+				mode = 2;
+		}
+	} else if (clone) {
 		dialog_line(g, &r, "Clones the live NebOS image (boot, rootfs, "
 			    "EFI) and", g->theme.text_dim);
 		dialog_line(g, &r, "creates a /data partition on the rest of the "
 			    "disk.", g->theme.text_dim);
 		dialog_line(g, &r, "Everything else on this device is erased.",
 			    g->theme.warning);
-		res = ngui_dialog_buttons_ex(&dlg, ID_DLG_BTN, btns_new, 2, -1,
+		res = ngui_dialog_buttons_ex(&dlg, ID_DLG_BTN, btns_install, 2, -1,
 					     1);
 		if (res == 1)
 			mode = 1;
+	} else {
+		dialog_line(g, &r, "Writes the running NebOS image and creates "
+			    "the", g->theme.text_dim);
+		dialog_line(g, &r, "boot, rootfs and /data partitions (BIOS boot "
+			    "only).", g->theme.text_dim);
+		dialog_line(g, &r, "Everything else on this device is erased.",
+			    g->theme.warning);
+		res = ngui_dialog_buttons_ex(&dlg, ID_DLG_BTN, btns_install, 2, -1,
+					     1);
+		if (res == 1)
+			mode = 2;
 	}
 	if (res == 0 || res == NGUI_DIALOG_CANCEL) {
 		dialog = DLG_NONE;
@@ -1199,8 +1239,13 @@ static void draw_install_dialog(void)
 		return;
 	snprintf(arg, sizeof(arg), "-y %s%s", d->bd.name,
 		 mode == 2 ? " self" : "");
-	snprintf(line, sizeof(line), "%s NebOS on %s",
-		 mode == 2 ? "Updating" : "Installing", d->bd.name);
+	if (d->nebos)
+		snprintf(line, sizeof(line), "Updating NebOS on %s", d->bd.name);
+	else if (mode == 2)
+		snprintf(line, sizeof(line), "Installing running image on %s",
+			 d->bd.name);
+	else
+		snprintf(line, sizeof(line), "Installing NebOS on %s", d->bd.name);
 	start_job("install", arg, line);
 }
 

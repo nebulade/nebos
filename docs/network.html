@@ -414,7 +414,13 @@
 			the board writes P2, then the P1 kernel, patches the exact
 			<code>kernel_sectors</code>, verifies the disk, sends
 			<code>ACK_INSTALLED</code>/<code>ACK_INSTALL_FAIL</code>, and jumps.
-			It never touches P4 (<code>/data</code>) or the MBR. On the host,
+			On an installed disk it never touches P4 (<code>/data</code>) or the
+			MBR. A named target without the NebOS layout gets one created from
+			the pack's <code>install/mbr.bin</code> and
+			<code>install/boot.bin</code> (BIOS-only, with a new
+			<code>/data</code>), which is the route for a board that cannot use
+			USB storage; <code>NETINSTALL_TARGET=auto</code> still only picks
+			installed disks, so a blank one must be named. On the host,
 			<code>make netmon</code>, <code>make net-dev</code> and
 			<code>make net-install</code> wrap these protocols.
 		</p>

@@ -101,6 +101,7 @@ make uefi       # build BOOTX64.EFI and the dual-boot usb-efi.img
 make run-uefi   # boot usb-efi.img under OVMF (x86-64 UEFI; serial log in /tmp/opencode)
 make test-uefi  # headless OVMF boot test (greps the serial log for the boot line)
 make test-install # installer test: clone, reinstall, install self, /data, BIOS/UEFI boot
+make test-net-install # net-install onto a blank disk: creates MBR/P1/P2/P4, boots it
 make rootfs     # build cmds.img (the 8 MB rootfs partition image)
 make browser-linux # Linux SDL3 harness (browser-linux + curl-linux); dev-only
 make nowm       # diagnostic kernel with no WM; the boot console stays visible
@@ -198,7 +199,9 @@ make clean
   emulation — where the partition table is unreachable, so flash
   `floppy.img` instead (`make flash FLASH_IMG=floppy.img USB=/dev/sdX`; it is
   a plain 1.44 MB superfloppy with no MBR) — and `CHS ` when EDD was
-  refused and the read fell back to `AH=02h`.  `make flash` needs the mingw
+  refused and the read fell back to `AH=02h`.  A `DL=0` hard-disk handoff
+  (some BIOSes do not set DL) makes the MBR probe drive 0x80 and print
+  `d80` once it found the boot sector.  `make flash` needs the mingw
   toolchain because it builds `usb-efi.img`.  `BOOTX64.EFI` is unsigned: Secure Boot must be
   disabled on a UEFI target (Framework `F2 > Security > Secure Boot`,
   ThinkPad `F1 > Security > Secure Boot`).  Insyde-based firmware can drop an
@@ -291,8 +294,13 @@ and `make net-dev`/`kernel-net-dev` reload over the network.  `bootlog save
    reachable and `floppy.img` has to be flashed instead.  The read uses EDD
    (`AH=42h`); if the BIOS refuses it, the MBR prints `CHS ` and retries the
    same LBA with `AH=02h`, converting it with the geometry `AH=08h` reports.
-   A failure prints `boot sector read failed` and halts, so a machine with no
-   other console says exactly where it stopped.
+   Some BIOSes boot a fixed disk with `DL=0` (or leave DL unset), so when a
+   `DL < 0x80` read does not produce a NebOS boot sector the MBR probes drive
+   `0x80`, accepts it only if the boot sector carries the `NEBOS` OEM name,
+   prints `d80` and passes `DL=0x80` on to the boot sector.  A `DL >= 0x80` is
+   never re-probed, so a normal hard-disk/USB-HDD boot is unchanged.  A
+   failure prints `read failed` and halts, so a machine with no other console
+   says exactly where it stopped.
 5. **UEFI (`boot/efi/`)** — an x86-64 PE32+ `BOOTX64.EFI` loads from the ESP. It
    picks the best GOP mode (preferring one that fits the kernel's 1920x1080
    desktop; a high-DPI panel that only exposes a larger native mode is
@@ -335,7 +343,7 @@ a Pentium 1 (and a Pentium II board without ACPI) on the UP path.
 | `0x6C00`  | AP trampoline real-mode stack top (grows down) |
 | `0x6F00`  | AP startup info block (CR3, stack top, C entry, CPU index; +16: the AP's CR0 at wake-up, written back by the trampoline) |
 | `0x60000` | No longer a rootfs staging area: the legacy stage copies each 16 KB chunk straight to `0x900000`.  The kernel BSS/boot stack may use this range |
-| `_end`    | Kernel end (linker symbol; `kernel.ld` keeps `_end <= 0x9C000`, currently about `0x985e0`, leaving the top of the low-memory gap and the EBDA untouched).  BSS and the boot stack may extend past `0x60000` |
+| `_end`    | Kernel end (linker symbol; `kernel.ld` keeps `_end <= 0x9C000`, currently about `0x995e0`, leaving the top of the low-memory gap and the EBDA untouched).  BSS and the boot stack may extend past `0x60000` |
 | (in-image) | Bootstrap/protected-mode stack: 8 KB `.stack` NOLOAD section, `__boot_stack_top`/`__boot_stack_bottom` (travels with the kernel) |
 | `0x900000`| Legacy boot-time rootfs pack written directly by `vesa_stage.S` (reserved by `mm_init` until `ramfs_init` takes its copy, then freed); `mm_init` places the frame bitmap in the first RAM after it (the `mm: bitmap ...` boot line reports the actual address, at most `0xD00000`); process stacks and kexec staging also start here |
 | `0x100000`| VGA shadow buffer (`VGA_SHADOW_BASE`, `vga.h`) |
@@ -1296,9 +1304,21 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `install <target> self` writes the retained gzip boot image and the
   kernel bundled at `/ramfs/install/kernel.bin` to P1/P2, patches the boot
   sector's exact `kernel_sectors`, keeps an existing P4 and creates/formats
-  it when absent.  It refuses a raw runtime pack (`cmds-dev`/`net-cmds`/
-  `kernel-dev`); use `net-install` for that.  `target=auto` picks the only
-  non-USB NebOS disk.
+  it when absent.  A target without the NebOS layout (blank HDD, or a disk
+  that was never installed) gets one created from the two image-builder
+  sectors the pack carries, `install/mbr.bin` and `install/boot.bin`: the
+  MBR template (P1 active at LBA 63, P2 at 1088) with P2 typed `0x7F` and an
+  existing `NEBOSDATA` P4 merged in, and the raw `boot.S` sector with
+  `kernel_lba` 64 / `pack_lba` 1088 and the real `kernel_sectors`.  P2,
+  kernel, boot sector are written first and the MBR **last**, so an
+  interrupted fresh install is not bootable.  The result is BIOS-only (no
+  ESP) and always has /data.  It refuses a raw runtime pack
+  (`cmds-dev`/`net-cmds`/`kernel-dev`); use `net-install` for that.  From a
+  lite (floppy/CD) boot `install self` cannot run (no
+  `/ramfs/install/kernel.bin`), but the templates are in both packs, so
+  `make net-install NETINSTALL_TARGET=<dev>` creates the same fresh layout
+  over the network.  `target=auto` picks the only non-USB NebOS disk, so a
+  fresh install always names its target.
 - **Storage manager / mount policies**: `ucmd_disks.c` (`disks`, the
   start menu's `Disks` entry and the `Disks` button in the `files` toolbar) is the ngui view of storage; the
   `storage` command stays the text view.  It lists the present block
@@ -1331,7 +1351,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   draws an `ngui_progress_bar` from the `format: N%` lines; `install` has no
   numeric progress, so its bar appears only when a successful job finishes.
   A warning that happens to contain "failed" (a cache flush) is not a
-  failure.
+  failure.  The install dialog clones (`install -y <dev>`, which keeps the
+  ESP) when another NebOS disk is attached, and otherwise runs `install -y
+  <dev> self`: a CD/floppy boot has no source block device, and `self` writes
+  the running image, letting the kernel create the BIOS-only layout on a
+  blank disk.  An installed disk therefore offers *Update* plus *Reinstall*
+  with a clone source, and only *Update* without one; a blank disk's
+  *Install* is the clone or the `self` form, with the dialog text saying
+  which.
 - **`/share`**: `share.c/h` — writable, page-backed in-memory filesystem for
   network uploads (the netbooted board may have no writable disk).  Entries
   are full relative paths (like the pack ramfs) plus explicit directory
@@ -3280,7 +3307,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
 `cd [path]`, `ls [path]`, `cat <path>`, `save <path> <text>`, `rm <path>`,
 `mkdir <path>`, `rmdir <path>`, `hello`, `acpidump` (writes the mapped
 DSDT to `/share/DSDT.BIN`), `reboot`, `poweroff`,
-`display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb`, `touchpad [probe] [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional] [invert on|off]`, `lspci [id]`, `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `bootscan` (the live boot-log window with Boot/Serial/Scan tabs), `bootlog [save <path>]` (the boot console text), `seriallog save <path>|show` (the newest COM1 capture), `sched`, `format [-y] <device> [size] [ext4]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `ext4` writes the ext4-lite formatter instead of FAT; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
+`display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb`, `touchpad [probe] [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional] [invert on|off]`, `lspci [id]`, `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `bootscan` (the live boot-log window with Boot/Serial/Scan tabs), `bootlog [save <path>]` (the boot console text), `seriallog save <path>|show` (the newest COM1 capture), `sched`, `format [-y] <device> [size] [ext4]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `ext4` writes the ext4-lite formatter instead of FAT; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; a target without the NebOS layout gets one created, BIOS-only; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
 `ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `spin [ms]`, `membench` (ring-3 speed check: TSC, ALU, heap/BSS memcpy, syscall rates), `backlight [0-100|up|down]` (also `probe`), `keytest` (raw scancode tap), `help`, `clear`, `serial test`, `kexec`, `dbg`, `service [list|status <name>|start|stop|restart|kill <name>|logs <name>|logtail <name>|--gui]` (init's client; `websrv` is the first service and holds the raw NIC receiver while running), `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), `textedit [file]` (Notepad-like plain-text editor; start menu/dock *Textedit*), `browser [url|file]` (disk app launcher; waits for the app so a terminal launch is foreground), and `chat [config-path]` (Cloudron Chat client).
 
 Network: `netinfo`, `netrecv`, `netsend`, `netip [a.b.c.d]`, `dhcp` (re-run the
@@ -3384,7 +3411,9 @@ font subsets live in the pack under `fonts/`, the WiFi firmware under
 `firmware/`, the mouse cursors at `cursors/adwaita24.cur` (full pack only),
 the UI icons at `icons/adwaita16.icn` and the full-colour app icons at
 `icons/apps96.icn` (both packs), and the flat kernel at `install/kernel.bin` (full pack only;
-`install self` reads it).  The floppy images use `cmds-lite.pack` (no
+`install self` reads it) plus the image-builder sectors `install/mbr.bin` and
+`install/boot.bin` (both packs: they let `install self` and `net-install`
+create a layout on a blank disk).  The floppy images use `cmds-lite.pack` (no
 firmware, cursor bundle, `install/kernel.bin` or `bin/browser.app`, to stay
 inside 1.44 MB; the browser launcher falls back to `BROWSER` on `root.img`).
 
@@ -4135,9 +4164,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     state and the USB mass-storage diagnostics bring it to 0x8fe60.
     The xHCI hub-slot/interval diagnostics and endpoint recovery bring it
     to 0x8fea0.  The ext2/3/4 driver, ext4 formatter, GPT reader and the
-    wider VFS name/path buffers bring `_end` to 0x985e0.  The OHCI HCCA page
+    wider VFS name/path buffers bring `_end` to 0x995e0.  The OHCI HCCA page
     adds 4 KB of uncached BSS (one page instead of a page-allocator HCCA);
-    the build is about 14 KB below the `0x9C000` wall.
+    the build is about 10 KB below the `0x9C000` wall.
     The WM and `sys_wm.o` build with `-Os` because their extra settings code
     otherwise pushed the `.data` end across a page boundary and moved the
     4 KB-aligned BSS by a whole page; the visible-frame geometry puts
@@ -4493,9 +4522,14 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     last).  IDE, SATA and eMMC sources work without USB, but a target smaller
     than the image (plus a 1 MiB data partition) is refused.
     `install self` requires the full pack's `/ramfs/install/kernel.bin` and a
-    gzip boot image; it refuses a raw runtime pack (use `net-install`).
-    `net-install` needs an already-installed target (it does not create the
-    boot sector/ESP) and a host that can reach the board.
+    gzip boot image; it refuses a raw runtime pack (use `net-install`).  A
+    blank/foreign target is accepted by both `install self` and `net-install`:
+    they build the BIOS-only layout (MBR, P1 boot sector, kernel, P2 rootfs,
+    new /data) from the pack's `install/mbr.bin` and `install/boot.bin`.  That
+    is not a clone: there is no UEFI ESP (use the `<source>` form from a USB
+    image for one), and the templates must be in the *running* pack, so an
+    older pack without them cannot create a layout.  `net-install` needs a
+    host that can reach the board, and `auto` only ever picks installed disks.
 
 33. USB tethering is RNDIS only (`rndis.c`): Android phones and QEMU
     `usb-net` work, but CDC-ECM/CDC-NCM (many iPhones and some Android
@@ -4768,7 +4802,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     and the 32-bit block layer caps volumes at 2 TiB.  GPT is parsed for
     mounting only (up to 16 entries); NebOS install/boot stay MBR.  A crash
     during a write needs `e2fsck` on Linux.  The driver's state pool and
-    three 1K/4K block buffers are page-allocated; `_end` is ~0x985e0 with the
+    three 1K/4K block buffers are page-allocated; `_end` is ~0x995e0 with the
     `0x9C000` wall (see item 21).  The Disks app's GPT view is still the
     protective MBR entry (mounted ext/FAT volumes do appear in the mount
     list).
