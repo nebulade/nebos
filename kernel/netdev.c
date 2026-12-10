@@ -2,6 +2,7 @@
 
 #include "netdev.h"
 #include "asix.h"
+#include "e100.h"
 #include "e1000e.h"
 #include "io.h"
 #include "ne2000.h"
@@ -17,6 +18,7 @@ static const struct netdev *const netdev_drivers[] = {
 	 * link by netdev_mgmt() even while e1000e is active. */
 	&e1000e_netdev,
 	&r8168_netdev,
+	&e100_netdev,
 	&ne2000_netdev,
 	&asix_netdev,
 	&rndis_netdev,
@@ -304,5 +306,5 @@ void program_netdev_main(const char *arg)
 	if (mgmt && mgmt != netdev_active())
 		print_netdev("mgmt   ", mgmt);
 	if (!(arg && *arg))
-		io_putstr("netdev: use netdev asix|rndis|e1000e|r8168|ne2000\n");
+		io_putstr("netdev: use netdev asix|rndis|e1000e|r8168|e100|ne2000\n");
 }

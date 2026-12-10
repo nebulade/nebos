@@ -92,6 +92,7 @@ make run-uhci   # like `make run` but with a UHCI controller + USB mouse
 make run-ehci   # EHCI + UHCI companion: high-speed storage on EHCI, HID on UHCI
 make run-ehci-asix # pass through a real ASIX AX88772 dongle on EHCI
 make run-net    # like `make run` + a PCI NE2000 NIC on QEMU's user network (slirp; DHCP/DNS/NAT)
+make run-e100   # like `make run` + QEMU i82559C on slirp (e100 driver; E100_DEV=i82562/i82558b for other models)
 make run-rndis  # xHCI + QEMU usb-net RNDIS tethering device on slirp (rndis netdev)
 make run-ahci   # like `make run` + an ICH9 AHCI controller and a 512 MB SATA disk (sata0)
 make run-amd    # QEMU Opteron_G5 (FX-6350 family 15h model 2), 6 CPUs, OHCI + e1000
@@ -188,12 +189,17 @@ make clean
   last partition) from a visible block device, so a cloned target keeps both
   boot paths.
   `make flash` writes the dual image; `make flash FLASH_IMG=usb.img` writes
-  the legacy-only image.  One BPB byte is cleared in the dual image (disk
-  offset `0x7E16`, FATSize16): without that, UEFI firmware scans partition 1,
-  sees the FAT16-looking boot sector and mounts the raw kernel blob as a
-  volume, writing FAT/root pages over the kernel at LBA 64.  `boot.S` and the
-  BIOS never read FATSize16.  `make flash` needs the mingw toolchain because
-  it builds `usb-efi.img`.  `BOOTX64.EFI` is unsigned: Secure Boot must be
+  the legacy-only image.  `boot.S` carries a deliberately empty BPB (bytes
+  `0x0B..0x3D` are zero), so neither UEFI firmware nor VFS mistakes
+  partition 1 for a FAT volume; it used to mount the raw kernel blob and
+  write FAT/root pages over the kernel at LBA 64.  The BIOS never reads
+  those fields.  The MBR says how the firmware handed the stick over:
+  `MBR hdd` for a hard-disk boot, `MBR fdd` for the BIOS' floppy/ZIP
+  emulation — where the partition table is unreachable, so flash
+  `floppy.img` instead (`make flash FLASH_IMG=floppy.img USB=/dev/sdX`; it is
+  a plain 1.44 MB superfloppy with no MBR) — and `CHS ` when EDD was
+  refused and the read fell back to `AH=02h`.  `make flash` needs the mingw
+  toolchain because it builds `usb-efi.img`.  `BOOTX64.EFI` is unsigned: Secure Boot must be
   disabled on a UEFI target (Framework `F2 > Security > Secure Boot`,
   ThinkPad `F1 > Security > Secure Boot`).  Insyde-based firmware can drop an
   untrusted removable loader from the boot menu completely, so "the laptop
@@ -279,7 +285,14 @@ and `make net-dev`/`kernel-net-dev` reload over the network.  `bootlog save
    only creator, and `wm_server_attach` admits an init child named `wm`.
    Without `/ramfs/bin/init` there is no WM; the boot console stays visible.
 4. `mbr.S` — MBR (USB/HDD boot); loads the active partition's boot sector
-   (partition 1 at LBA 63).
+   (partition 1 at LBA 63).  It prints how the firmware handed the stick
+   over — `MBR hdd` for a hard-disk boot (`DL` = 0x80) or `MBR fdd` for the
+   BIOS' floppy/ZIP emulation (`DL` < 0x80), where the partition table is not
+   reachable and `floppy.img` has to be flashed instead.  The read uses EDD
+   (`AH=42h`); if the BIOS refuses it, the MBR prints `CHS ` and retries the
+   same LBA with `AH=02h`, converting it with the geometry `AH=08h` reports.
+   A failure prints `boot sector read failed` and halts, so a machine with no
+   other console says exactly where it stopped.
 5. **UEFI (`boot/efi/`)** — an x86-64 PE32+ `BOOTX64.EFI` loads from the ESP. It
    picks the best GOP mode (preferring one that fits the kernel's 1920x1080
    desktop; a high-DPI panel that only exposes a larger native mode is
@@ -1395,12 +1408,33 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   (PCIe, polled, C+ mode, 64-entry RX ring; an RX overflow /
   descriptors-unavailable event only flags `rx_restart_pending`, and the
   ring is re-armed once the frames already in it were read -- restarting
-  at once discarded up to 64 good frames per overflow), `ne2000.c`
+  at once discarded up to 64 good frames per overflow), `e100.c`
+  Intel 8255x (82557/82558/82559, 82550/82551 and the 82562 with its
+  integrated PHY: the Sony VAIO PCG-7H1M's 8086:1092 82562GT "PRO/100 VE",
+  and QEMU's `i82557a`..`i82562` models), `ne2000.c`
   RTL8029 (QEMU/ISA), `asix.c` AX88772 USB Ethernet (bulk over the USB
   core, so an EHCI/xHCI dongle is usable) and `rndis.c` USB RNDIS tethering
   (Android phones and QEMU `usb-net`; device-level config scan, RNDIS
   INIT/QUERY/packet-filter, 44-byte packet header and an Ethernet netdev).
-  `netdev [name]` is a kernel command that shows the active driver or
+  `e100` is polled like the rest: BAR0 MMIO, an SCB command-block ring
+  (one TBD per TxCB plus a zero-length spare entry, because the 82558+
+  extended TCB path reads a second TBD to look for its EOL bit), a 32-entry
+  RFD list in simplified memory mode (`RBD` = `0xFFFFFFFF`, so the frame
+  lands right after the 16-byte header) whose last entry carries `EL` and a
+  zero size, and the whole list is rebuilt/restarted whenever the RU runs
+  out of descriptors (`SCB status & 0x08`) or the head reaches that marker.
+  The MAC comes from the 93C46 EEPROM over the `CSR_EEPROM` bit-bang port
+  (Linux's address-width discovery: a dummy `0` after the address shortens
+  the frame to the chip's 6 or 8 address bits); the PHY is found by probing
+  MDI addresses {1, 0, 2..31}, other addresses are isolated and
+  autonegotiation is restarted.  Every wait is a port-0x80 delay, not
+  `get_ticks_ms()`, because the probe can run from a syscall with
+  interrupts off.  The 8086:1092 is an ICH-class part, so the Linux
+  10 Mb/s half-duplex TX workaround (a CU NOP before the frame) is kept.
+  Receive polls ignore a completed descriptor whose `ActualSize` is still
+  zero and retry later instead of dropping the frame: QEMU writes the RFD
+  status word before the length, and the guest can observe the halfway
+  state.  `netdev [name]` is a kernel command that shows the active driver or
   switches it (`netdev rndis`, `netdev asix`, `netdev e1000e`, ...); it calls
   the selected driver's probe and leaves the current driver untouched on
   failure.  Every receive/send goes through `netdev_rx_frame()`/
@@ -4738,3 +4772,29 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `0x9C000` wall (see item 21).  The Disks app's GPT view is still the
     protective MBR entry (mounted ext/FAT volumes do appear in the mount
     list).
+
+48. Sony VAIO PCG-7H1M (Centrino Duo T2300, i945PM, UEFI-less BIOS): the
+    wired NIC works.  `0A:08.0` is the Intel 82562GT "PRO/100 VE"
+    (`8086:1092`, BAR0 at 4 KB, I/O BAR1 unused) behind the i82801 PCI
+    bridge, driven by `e100.c`; the bridge needs the firmware's memory/bus
+    master decode, which the BIOS leaves enabled.  Validated in QEMU with
+    `i82559c`/`i82562`: probe, EEPROM MAC, PHY autonegotiation, boot DHCP,
+    `ping`, a 256 KB TCP download and `netreset`.  The card is 10/100 only
+    and has no `set_speed` hook, so `net100` reports speed control
+    unsupported.  The Intel PRO/Wireless 3945ABG at `06:00.0`
+    (`8086:4222`) is **not supported**: it is the pre-iwlwifi iwl3945
+    design (its own transport, TX/RX descriptor arrays and command set, and
+    `iwlwifi-3945-2.ucode`), so none of `iwl_trans.c`/`iwl_mvm.c`/
+    `iwl_dvm.c` applies; WiFi on this laptop needs a new driver family
+    (+firmware in the pack).  The GeForce Go (`10DE:01D8`) uses the VBE LFB
+    only (`nv50.c` probes the ION's display engine, not this one).  The
+    32-bit T2300 and the i945PM chipset need no new CPU/ACPI work; the boot
+    console is the only log (no legacy COM1), so `bootlog save` and the
+    `bootscan` Serial tab are the bring-up trail.  USB boot: the firmware
+    lists the stick but only hands it over in one emulation mode, so the MBR's
+    first line classifies the problem — `MBR hdd` means the normal path ran
+    (a following `CHS ` means EDD was refused and the CHS fallback read it),
+    `MBR fdd` means floppy/ZIP emulation, where the partition table is
+    unreachable and `floppy.img` must be flashed.  In BIOS setup enable the
+    external/USB drive boot entry and pick the stick in the *hard disk* boot
+    list, not only in the device list.

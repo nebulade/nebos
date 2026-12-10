@@ -71,7 +71,7 @@ EFI_LDFLAGS = -nostdlib -Wl,--subsystem,10 -Wl,-e,efi_main \
               -Wl,--image-base,0x0 -Wl,--dynamicbase \
               -Wl,--enable-reloc-section -Wl,--no-insert-timestamp
 
-.PHONY: all clean run run-smp run-floppy run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-ahci run-amd test-amd test-usb test-install run-serial floppy usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors fonts appicons kernel-dev kernel-net-dev rootfs nowm
+.PHONY: all clean run run-smp run-floppy run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-install run-serial floppy usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors fonts appicons kernel-dev kernel-net-dev rootfs nowm
 
 all: floppy.img usb.img final.bin root.img image.bin
 
@@ -118,7 +118,7 @@ KERNEL_LINK_ORDER = vesa_stage entry kernel timer switch sched process init mm \
 	iwl_dvm wifi_fw rtl8821au wifi ccmp usb usbmsc hid_report usbhid lsusb panic \
 	bootcon blkdev sdhci ata ahci fatdetect gpt fatformat format ext extformat install vfs \
 	sys_fs sys_info sys_mem sys_net idle kexec kexec_tramp dbg lspci peek \
-	ne2000 r8168 e1000e netdev net netcore netkexec netlog dhcp dns ntp tcp \
+	ne2000 r8168 e1000e e100 netdev net netcore netkexec netlog dhcp dns ntp tcp \
 	acpi ioapic lapic smp ap_tramp_embed inflate ramfs share payload
 kobj = $(if $(filter vesa_stage,$(1)),$(B)/boot/$(1).o,$(if $(filter \
        font_8x16 inflate,$(1)),$(B)/common/$(1).o,$(B)/kernel/$(1).o))
@@ -129,7 +129,7 @@ KERNEL_OBJS = $(foreach n,$(KERNEL_LINK_ORDER),$(call kobj,$(n)))
 # boundary and moved the 4 KB-aligned BSS by a whole page.
 KERNEL_OS = terminal disk fat ext extformat gpt nvidia nv50 uhci ohci ehci xhci asix rndis \
 	iwl_trans iwl_mvm iwl_dvm wifi_fw rtl8821au wifi ccmp usb lsusb lspci \
-	peek ne2000 r8168 blkdev fatdetect fatformat format install usbmsc dbg vfs \
+	peek ne2000 r8168 e100 blkdev fatdetect fatformat format install usbmsc dbg vfs \
 	wm sys_wm ideapad i2c touchpad hid_report usbhid
 $(addprefix $(B)/kernel/,$(addsuffix .o,$(KERNEL_OS))): OPT = -Os
 # The visible window frame's geometry costs wm.o a few bytes at -Os, which
@@ -1192,6 +1192,20 @@ run-e1000: floppy.img root.img
 	  -drive file=root.img,format=raw,if=floppy 2>/dev/null || \
 	qemu-system-x86_64 -M pc -m $(QEMU_MEM) -device pci-ohci -device usb-mouse -device usb-kbd \
 	  -device e1000,netdev=n0 -netdev user,id=n0,hostfwd=tcp::8080-:8080 \
+	  -drive file=floppy.img,format=raw,if=floppy \
+	  -drive file=root.img,format=raw,if=floppy
+
+# Intel e100 (8255x / PRO/100) variant: QEMU's i82559C exercises the e100
+# driver's SCB command blocks, RFD ring, EEPROM and MDI code.  The Sony VAIO
+# PCG-7H1M's 8086:1092 82562GT is the same MAC with an integrated PHY.
+E100_DEV ?= i82559c
+run-e100: floppy.img root.img
+	qemu-system-i386 -M pc -m $(QEMU_MEM) -device pci-ohci -device usb-mouse -device usb-kbd \
+	  -device $(E100_DEV),netdev=n0 -netdev user,id=n0,hostfwd=tcp::8080-:8080 \
+	  -drive file=floppy.img,format=raw,if=floppy \
+	  -drive file=root.img,format=raw,if=floppy 2>/dev/null || \
+	qemu-system-x86_64 -M pc -m $(QEMU_MEM) -device pci-ohci -device usb-mouse -device usb-kbd \
+	  -device $(E100_DEV),netdev=n0 -netdev user,id=n0,hostfwd=tcp::8080-:8080 \
 	  -drive file=floppy.img,format=raw,if=floppy \
 	  -drive file=root.img,format=raw,if=floppy
 

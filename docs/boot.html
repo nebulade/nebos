@@ -159,7 +159,17 @@
 		<p>
 			On the USB image, <span class="file">mbr.S</span> runs first and
 			loads the active partition's boot sector at LBA 63. From there the
-			path is identical.
+			path is identical. The MBR says how the firmware handed the stick
+			over — <code>MBR hdd</code> for a hard-disk boot
+			(<code>DL</code> = 0x80) or <code>MBR fdd</code> for the BIOS'
+			floppy/ZIP emulation (<code>DL</code> &lt; 0x80), where the
+			partition table cannot be reached and <code>floppy.img</code> is the
+			image to flash.  The read uses EDD (<code>AH=42h</code>); when the
+			BIOS refuses it, the MBR prints <code>CHS </code> and reads the same
+			LBA with <code>AH=02h</code> using the geometry
+			<code>AH=08h</code> reports.  Both failing prints
+			<code>boot sector read failed</code> and halts, so a machine with no
+			other console shows exactly where the chain stopped.
 		</p>
 
 		<h3><span class="file">vesa_stage.S</span> — the real-mode setup</h3>

@@ -6,6 +6,12 @@
  * relocates its whole sector to 0x0600 and continues from there. Data
  * references (scratch, partition table, messages) are relative to the
  * relocated copy via reloc_shift.
+ *
+ * This machine may be serial-less, so it says two things before it jumps:
+ * how the firmware handed the stick over ("MBR hdd" = the BIOS booted it as a
+ * hard disk with DL=0x80, "MBR fdd" = floppy/ZIP emulation with DL<0x80, where
+ * the partition table is not reachable and the floppy image must be flashed
+ * instead), and, if the EDD read is refused, that it fell back to CHS.
  */
 
 .code16
@@ -39,8 +45,16 @@ mbr_start:
 	ljmp  $0x0000, $relocated+reloc_shift
 
 relocated:
-	/* Save boot drive */
+	/* Save boot drive and say how the firmware booted us. */
 	movb  %dl, boot_drive+reloc_shift
+	cmpb  $0x80, %dl
+	jb    say_fdd
+	movw  $hdd_msg+reloc_shift, %si
+	jmp   say_drive
+say_fdd:
+	movw  $fdd_msg+reloc_shift, %si
+say_drive:
+	call  print_string
 
 	/* Find active partition */
 	movw  $part_table+reloc_shift, %si
@@ -71,8 +85,21 @@ found_active:
 read_boot_sector:
 	movl  part_lba+reloc_shift, %eax
 	call  read_sector_lba
+	jnc   check_signature
+
+	/* No EDD on this firmware/drive (some BIOSes have no LBA path for
+	 * USB): retry with CHS, converting the LBA with the geometry the
+	 * BIOS reports. */
+	movw  $chs_msg+reloc_shift, %si
+	call  print_string
+	movb  boot_drive+reloc_shift, %dl
+	xorw  %ax, %ax
+	int   $0x13                /* reset the drive first */
+	movw  $0x7C00, %bx
+	call  read_sector_chs
 	jc    read_error
 
+check_signature:
 	/* Check boot signature */
 	movw  $0x7DFE, %si
 	cmpw  $0xAA55, (%si)
@@ -105,6 +132,46 @@ read_sector_lba:
 	int   $0x13
 	ret
 
+/* Read the sector at part_lba with INT 0x13 AH=0x02, using the geometry
+ * INT 0x13 AH=0x08 reports for this drive.  CF set on failure. */
+read_sector_chs:
+	movb  boot_drive+reloc_shift, %dl
+	movb  $0x08, %ah
+	int   $0x13
+	jc    chs_fail
+	movb  %cl, %al
+	andb  $0x3F, %al
+	movb  %al, spt_w+reloc_shift
+	movb  $0, spt_w+1+reloc_shift
+	incb  %dh
+	movb  %dh, heads_w+reloc_shift
+	movb  $0, heads_w+1+reloc_shift
+	cmpw  $0, spt_w+reloc_shift
+	je    chs_fail
+
+	movl  part_lba+reloc_shift, %eax
+	xorw  %dx, %dx
+	divw  spt_w+reloc_shift  /* ax = track, dx = sector - 1 */
+	incw  %dx
+	movw  %dx, %cx           /* cl = sector number (1-based) */
+	xorw  %dx, %dx
+	divw  heads_w+reloc_shift /* ax = cylinder, dx = head */
+	movb  %dl, %dh           /* DH = head */
+	movb  %al, %bl           /* cyl low, saved before BX is reused */
+	movb  %ah, %al
+	andb  $3, %al
+	shlb  $6, %al
+	orb   %al, %cl           /* CL = sector | cylinder bits 8..9 */
+	movb  %bl, %ch           /* CH = cylinder bits 0..7 */
+	movw  $0x0201, %ax       /* read one sector */
+	movw  $0x7C00, %bx
+	movb  boot_drive+reloc_shift, %dl
+	int   $0x13
+	ret
+chs_fail:
+	stc
+	ret
+
 /* Print null-terminated string at %si */
 print_string:
 	pushw %ax
@@ -129,11 +196,21 @@ boot_drive:
 	.byte 0
 part_lba:
 	.long 0
+spt_w:
+	.word 0
+heads_w:
+	.word 0
 
+hdd_msg:
+	.asciz "MBR hdd\r\n"      /* DL >= 0x80: USB hard disk */
+fdd_msg:
+	.asciz "MBR fdd\r\n"      /* floppy/ZIP emulation: no partition table */
 no_boot_msg:
-	.asciz "No bootable partition"
+	.asciz "no active part"
+chs_msg:
+	.asciz "CHS "
 read_err_msg:
-	.asciz "Boot sector read failed"
+	.asciz "read failed"
 
 	/* Pad to partition table at offset 0x1BE (446) */
 	.space 0x1BE - (. - _start), 0
