@@ -5,6 +5,16 @@ x86 assembly. Single-author project (~7,000 SLOC, no external runtime; the
 kernel has no libc, while ring-3 commands may link the in-tree `libc.a`).
 Targets i586 (first-gen Pentium); runs under QEMU or on real hardware.
 
+## Licence
+
+NebOS is free software under the GNU General Public License, version 3 or
+later (`GPL-3.0-or-later`); the full text is in `LICENSE` and the copyright
+notice and third-party licence table in `README.md`.  Bundled third-party
+code and artwork keep their upstream licences (`third_party/quickjs/` MIT,
+`third_party/rtw88/` BSD-3-Clause, the Adwaita/icon and font assets as
+documented next to each copy); do not import code that is incompatible with
+the GPL.
+
 ## Source tree
 
 | Directory | Contents |
