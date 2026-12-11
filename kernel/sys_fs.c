@@ -82,6 +82,15 @@ static int fs_resolve(const char *path, struct vfs_mount **m,
  * not be preempted in the middle of an operation. */
 static void fs_preempt_enter(void)
 {
+	struct process *p = current_proc();
+	unsigned int f;
+
+	/* Remember the caller's interrupt state: a syscall runs with IF clear
+	 * and expects it back, while a kernel thread (the boot storage scan,
+	 * ELF spawns) must keep running with interrupts enabled. */
+	__asm__ volatile ("pushfl; popl %0" : "=r"(f));
+	if (p)
+		p->fs_if = f;
 	preempt_disable();
 	__asm__ volatile ("sti");
 }
@@ -132,7 +141,12 @@ void sys_fs_scan(void)
 
 void sys_fs_exit(void)
 {
-	__asm__ volatile ("cli");
+	struct process *p = current_proc();
+
+	if (p && (p->fs_if & 0x200u))
+		__asm__ volatile ("sti");
+	else
+		__asm__ volatile ("cli");
 	preempt_enable();
 }
 

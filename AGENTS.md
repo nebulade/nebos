@@ -1311,7 +1311,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   prefix), and refuses a directory move into its own subtree.  A file
   operation enters a non-preemptible section (`preempt_disable`, with
   interrupts on for the floppy's IRQ 6) because the FAT driver has static
-  state; `vfs_scan_busy` and `format_busy` make it sleep first when a mount
+  state; `sys_fs_enter()` records the caller's interrupt flag and
+  `sys_fs_exit()` restores it instead of forcing `cli`, so a syscall (which
+  enters with IF clear) still leaves with IF clear while a kernel-thread
+  caller (`sys_mount_load_config()` in the boot scan, ELF spawns) keeps
+  interrupts enabled; `vfs_scan_busy` and `format_busy` make it sleep first when a mount
   scan or a destructive format owns the disks.  A format releases the BKL for
   its raw-sector loop, the final cache flush and the remount, so the WM and
   terminals keep running (a stalled USB read after the format must not freeze
@@ -1332,7 +1336,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   later raw reads return `EIO` immediately, and a full `storage` scan
   clears the mark.  Directory
   listings cache the first
-  8 entries of the last FAT directory (`fat_cache` in `vfs.c`), so the
+  8 entries of the last FAT directory (`fat_cache` in `vfs.c`, one
+  page-allocated block so it does not sit in BSS), so the
   WebDAV server's index 0..N-1 sequence is one directory walk instead of N;
   any write/mkdir/rmdir/unlink invalidates it.  The ext backend keeps its own
   resume cursor for an index sequence.
@@ -3811,9 +3816,16 @@ briefly reporting disconnected.
   southbridge USB SMI enable (SMBus device `1002:4385`, config `0x64` bit
   15) once, so the firmware cannot take the OHCI ports back after handoff.
   Both are no-ops on Intel/QEMU.
-- **UHCI**: I/O ports, frame list at `0x3000`, control QH + two more QHs
-  (one per interrupt slot) serviced every frame while the controller keeps
-  running. The PCI scan checks **all functions** (real PIIX3/PIIX4/VIA
+- **UHCI**: I/O ports, frame list at `0x3000`, control QH + one QH per
+  interrupt slot + a bulk-IN and a bulk-OUT QH, all serviced every frame
+  while the controller keeps running. Bulk builds chains of one-packet TDs
+  (32 max, page-allocated) for storage and USB NICs; see the mass-storage
+  bullet. The last QH loops back to the control queue (full-speed bandwidth
+  reclamation: one TD per queue per pass, several passes per frame), and
+  `qh_advance()` writes the QH element pointer by hand when the controller
+  leaves it on a completed TD and stalls the rest of the chain (the
+  PIIX3/PIIX4 bug, Linux's `uhci_advance_check` workaround). The PCI scan
+  checks **all functions** (real PIIX3/PIIX4/VIA
   layouts put the USB function at 0:07.2 / 0:01.2) and ignores controllers
   whose BARs the firmware left unassigned. One instance only.
 - **xHCI**: MMIO BAR0 (PCI class `0c03:30`), up to two controllers
@@ -3950,13 +3962,27 @@ briefly reporting disconnected.
   for devices that are present and a scan with no mass-storage device left
   would otherwise keep the last slot.  A reinserted device that enumerates
   at a new address on the same root port reuses the old slot instead of
-  becoming a second `usbN`.  Bulk
-  transfers exist only on EHCI and xHCI; a storage device on a UHCI/OHCI
-  companion is left unclaimed.  The xHCI bulk-IN path arms one transfer per
+  becoming a second `usbN`.  Bulk transfers exist on UHCI, EHCI and xHCI; an
+  OHCI companion still leaves a storage or USB-NIC device unclaimed.  The
+  UHCI driver chains max-packet-sized TDs (a UHCI TD moves one packet), up to
+  32 per batch, and keeps separate bulk-IN and bulk-OUT queues so an armed
+  receive cannot block a send.  A NAKed TD that the controller retired (QEMU
+  does; real UHCI leaves it active) is made active again in place, so the
+  same packet is retried with its toggle and buffer; the data toggles are
+  tracked per direction across batches.  Every poll also nudges the QH
+  element pointer forward when the controller left it on a completed TD
+  (`qh_advance()`), which is what made multi-packet bulk transfers work on
+  the PIIX3: the probe's single-TD commands succeeded and the first
+  512-byte READ(10) stalled before.  The schedule's last QH loops back to
+  the control queue for bandwidth reclamation.  `usb_delay_ms()` uses
+  `get_ticks_ms()` only while interrupts are on and falls back to a
+  port-0x80 delay when they are clear, because the tick cannot advance with
+  IF=0.  Full speed caps a stick at
+  about a megabyte per second.  The xHCI bulk-IN path arms one transfer per
   call and does not auto re-arm, so a consumer can alternate CBW, data and
   CSW buffers.  The installer reads the live image from `usb0`; direct
-  USB3 root-port sticks work, while UHCI/OHCI bulk devices, USB3 hubs and
-  UAS/4Kn sticks are not usable.
+  USB3 root-port sticks work, a UHCI or EHCI stick works at its link speed,
+  while USB3 hubs, UAS-only and 4Kn sticks are not usable.
 - **Devices** (`usbhid.c`): every HID (class 3) interface with an
   interrupt-IN endpoint gets its own interrupt slot (USB_HCD_INT_SLOTS = 6).
   Boot interfaces (subclass 1, protocol 2/1) are used as-is in boot
@@ -4187,7 +4213,10 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
   one consistent frame. Full-screen programs call `vga_clear_rgb`.
 - **FAT is read/write** — FAT12/16/32 read plus write/delete/mkdir/rmdir
   and rename/move (same-directory renames and cross-directory moves; a
-  moved directory's `..` is repointed at its new parent).
+  moved directory's `..` is repointed at its new parent).  A created or
+  rewritten entry is stamped with the RTC wall clock (creation, write and
+  access date/time); an RTC before 1980 clamps to the FAT epoch, so an entry
+  never reads back as the invalid 1980-00-00.
   FAT32 allocation uses an FSInfo-seeded free-cluster hint; the FSInfo
   free-count is not updated and a completely full FAT32 directory is not
   grown (new cluster allocation for directories is not implemented).
@@ -4326,9 +4355,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     charged against the 1 GB lowmem zone.
 
 21. The TCP backlog's early-request buffers cost 8 KB of kernel BSS
-    (8 slots x 1 KB), and the FAT listing cache another 5 KB.  The command
-    pack is out of the kernel now; after the WiFi/install code and the
-    per-connection TCP queues moved to the frame allocator, `_end` is
+    (8 slots x 1 KB); the FAT listing cache moved to a page-allocated block.
+    The command pack is out of the kernel now; after the WiFi/install code
+    and the per-connection TCP queues moved to the frame allocator, `_end` is
     ~0x8ef20 before (with the 6200/6300 DVM layer, the RTL8821AU driver, the
     8×16 boot-console font, the IOAPIC/AMD-thermal additions and the safe
     AMD MTRR path, the 32x32 cursor save buffer and the mount-policy table)
@@ -4346,8 +4375,14 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     wider VFS name/path buffers bring `_end` to 0x995e0.  The OHCI HCCA page
     adds 4 KB of uncached BSS (one page instead of a page-allocator HCCA);
     the Sony EC/SNC backends bring `_end` to 0x9a6e0, and the PS/2 controller
-    init fix (drain, deterministic config, probe flush) to 0x9b6e0, about
-    2.5 KB below the `0x9C000` wall.
+    init fix (drain, deterministic config, probe flush) to 0x9b6e0.  The UHCI
+    bulk queues pushed the image past the 4 KB BSS alignment (`.data` crossed
+    0x76000, moving the whole BSS up a page); the FAT listing cache
+    (`fat_cache`, 2 KB) now lives in a page-allocated block, which brings
+    `_end` to 0x9bea0 (the bulk queues' QHs), about 0.35 KB below the
+    `0x9C000` wall.  Note that
+    `.data` ends at 0x76c18: the next ~1 KB of code moves the 4 KB-aligned
+    BSS up another page (+4096), so free more BSS before that.
     The WM and `sys_wm.o` build with `-Os` because their extra settings code
     otherwise pushed the `.data` end across a page boundary and moved the
     4 KB-aligned BSS by a whole page; the visible-frame geometry puts
@@ -4694,10 +4729,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
 32. Installer limits: `install` clones P1..P3 from the live image (~17 MB
     for `usb-efi.img`, ~8.5 MB for `usb.img`); the rest of the target becomes
     the `/data` partition and is not part of the clone.  The source must be
-    visible as a `blkdev`: USB mass storage is BOT/SCSI on EHCI and xHCI bulk,
-    including direct USB3 root-port devices (no UHCI/OHCI bulk path, no USB3
-    hubs, no UAS or 4Kn), so an unsupported stick or controller leaves no
-    source.  The installer needs ~17 MB of free RAM for the source image
+    visible as a `blkdev`: USB mass storage is BOT/SCSI on UHCI, EHCI and
+    xHCI bulk, including direct USB3 root-port devices (no OHCI bulk path, no
+    USB3 hubs, no UAS or 4Kn), so an unsupported stick or controller leaves
+    no source.  A UHCI source runs at full speed, so a clone is slow.  The
+    installer needs ~17 MB of free RAM for the source image
     (less for `usb.img`); a source-read failure leaves the target untouched,
     while a target-write failure can leave it incomplete (the MBR is written
     last).  IDE, SATA and eMMC sources work without USB, but a target smaller
@@ -4719,7 +4755,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     responses are polled on the control channel; a phone that insists on
     `RESPONSE_AVAILABLE` needs an interrupt-slot allocator.  A hotplugged
     phone becomes the active NIC but does not run DHCP automatically; use
-    `netdev rndis` and then `dhcp`.  Bulk transfers exist only on EHCI/xHCI;
+    `netdev rndis` and then `dhcp`.  Bulk transfers exist on UHCI, EHCI and
+    xHCI (an OHCI-only machine still cannot run it);
     each bulk-IN transfer is capped at 2 KB and messages are reassembled in
     a 4 KB stream (a partial message larger than that is dropped).
     `net_stop()` only clears software state: it cannot cancel an already
@@ -5072,8 +5109,13 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     1280x1024x16 desktop and the hardware cursor; its LFB at `0xF0000000` is
     uncached because there are no MTRRs (`paging: LFB uncached`), so the
     shadow flush is ~34 MB/s and a full frame ~76 ms.  The Cirrus GD5446 is
-    not the boot VGA.  The RTL8029AS is driven by `ne2000.c`; the PIIX3 UHCI
-    has no bulk transfers, so there is no USB storage or USB NIC.  PS/2 is
+    not the boot VGA.  The RTL8029AS is driven by `ne2000.c`.  The PIIX3
+    UHCI runs USB HID and, since the bulk queues exist, a full-speed USB
+    stick or USB NIC (`usb0`, ~a megabyte per second); the bus is USB 1.1,
+    so a 2.0/3.x stick enumerates at 12 Mb/s.  The PIIX3's element-pointer
+    bug is why `qh_advance()` exists: without it the probe (single-TD
+    commands) succeeded while the first multi-packet READ(10) stalled the
+    queue.  PS/2 is
     the only input; a warm reload could leave IRQ12 undelivered, which is why
     the kworker now polls AUX bytes even in IRQ12 mode (see the mouse bullet).
 

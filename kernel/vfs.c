@@ -8,6 +8,7 @@
 #include "gpt.h"
 #include "io.h"
 #include "kmalloc.h"
+#include "mm.h"
 #include "process.h"
 #include "sched.h"
 #include "ramfs.h"
@@ -267,12 +268,14 @@ static int fat_op_rename(struct vfs_mount *m, const char *from, const char *to)
 }
 
 /* Index-based listing used to re-walk the FAT directory for every index, and
- * the WebDAV server asks for 0..N-1 in one PROPFIND.  Cache the first 24
+ * the WebDAV server asks for 0..N-1 in one PROPFIND.  Cache the first 8
  * entries of the last directory so a listing is one directory walk; a write
- * invalidates it.  Larger directories fall back to the old walk past 24. */
+ * invalidates it.  Larger directories fall back to the old walk past 8.
+ * The entries live in a page-allocated block (like the TCP queues) so they
+ * do not eat the kernel BSS budget. */
 #define FAT_LIST_CACHE 8
 
-static struct vfs_dirent fat_cache[FAT_LIST_CACHE];
+static struct vfs_dirent *fat_cache;
 static unsigned int fat_cache_count;
 static int fat_cache_valid;
 static int fat_cache_truncated;
@@ -359,7 +362,7 @@ static int fat_list_walk(struct vfs_mount *m, const char *path,
 static int fat_op_list_dir(struct vfs_mount *m, const char *path,
 			   unsigned int index, struct vfs_dirent *out)
 {
-	int same = fat_cache_valid && fat_cache_mount == m &&
+	int same = fat_cache && fat_cache_valid && fat_cache_mount == m &&
 		   fat_path_eq(fat_cache_path, path);
 
 	if (same) {
@@ -371,6 +374,14 @@ static int fat_op_list_dir(struct vfs_mount *m, const char *path,
 			return 0;
 		/* Beyond the cached prefix: use the old walk. */
 		return fat_list_walk(m, path, index, out);
+	}
+
+	if (!fat_cache) {
+		unsigned int p = mm_alloc_page();
+
+		if (!p)
+			return fat_list_walk(m, path, index, out);
+		fat_cache = (struct vfs_dirent *)p;
 	}
 
 	{

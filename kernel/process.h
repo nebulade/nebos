@@ -84,6 +84,9 @@ struct process {
 	 * the first switch-out, and such a process starts from FNINIT. */
 	unsigned char fpu[108];
 	unsigned int fpu_valid;
+	/* Interrupt flag saved by sys_fs_enter(): a kernel thread enters with
+	 * IF set and must get it back, a syscall enters with IF clear. */
+	unsigned int fs_if;
 };
 
 /* User-mode virtual address layout (ring-3 processes). */

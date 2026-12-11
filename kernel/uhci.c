@@ -1,13 +1,15 @@
 /* UHCI (USB 1.1) host controller driver.
    PCI discovery, register access, frame-list / queue-head / transfer-
-   descriptor schedule, root-hub port control, polling control transfers and
-   one interrupt-IN endpoint (the mouse).  Polling based (no IRQ); the PIC
-   slave (and thus the UHCI IRQ) is masked, so we poll TD status.
+   descriptor schedule, root-hub port control, polling control transfers,
+   interrupt-IN endpoints (mouse/keyboard) and bulk transfers (USB mass
+   storage and USB Ethernet).  Polling based (no IRQ); the PIC slave (and
+   thus the UHCI IRQ) is masked, so we poll TD status.
 
    Only the first controller instance is driven (the frame list lives at a
    fixed low-memory address); among several PCI functions we pick the one
    whose root port has a device attached. */
 
+#include "mm.h"
 #include "usb.h"
 #include "pci.h"
 #include "serial.h"
@@ -44,6 +46,7 @@
 /* TD status bits. */
 #define TD_ACTIVE   0x00800000u
 #define TD_LS       0x04000000u
+#define TD_SPD      0x20000000u   /* short packet detect (IN) */
 #define TD_CERR_3   0x18000000u
 #define TD_NAK      0x00080000u
 #define TD_ERR_MASK 0x007E0000u
@@ -99,6 +102,32 @@ struct uhci_int_ep {
 };
 static struct uhci_int_ep int_eps[USB_HCD_INT_SLOTS];
 
+/* Bulk pipes.  UHCI retires one TD per packet, so a transfer is a chain of
+ * max-packet-sized TDs; a chain is capped and longer transfers are sent in
+ * batches.  The two queues are separate so an armed bulk-IN (a USB Ethernet
+ * ring poll) cannot block a bulk-OUT.  The descriptor arrays and the IN
+ * bounce buffer live in one page-allocated block (see bulk_alloc) to keep
+ * the kernel BSS below its link-time wall. */
+#define UHCI_BULK_TD	32		/* TDs per chain */
+#define UHCI_BULK_MAX	2048u		/* largest armed bulk-IN batch */
+#define UHCI_BULK_TMO_MS 5000u
+
+static struct uhci_qh bulk_in_qh;
+static struct uhci_qh bulk_out_qh;
+static struct uhci_td *bulk_in_td;
+static struct uhci_td *bulk_out_td;
+static unsigned char *bulk_rx;
+
+/* Bulk IN state: the armed chain, the endpoint it belongs to, and the data
+ * toggle state of the batch.  bin_done counts the bytes of the current batch
+ * the device already delivered into bulk_rx; bin_toggle is the first packet's
+ * toggle for the next batch, bin_base for the armed one. */
+static unsigned int bin_addr, bin_ep, bin_mps, bin_toggle;
+static unsigned int bin_armed, bin_ntd, bin_want, bin_done, bin_base;
+
+/* Bulk OUT state: data toggle of the next packet. */
+static unsigned int bout_addr, bout_ep, bout_toggle;
+
 static unsigned int io_base;
 static unsigned int pci_bus, pci_dev, pci_func;
 static int found;
@@ -146,8 +175,28 @@ static unsigned int td_token(unsigned int pid, unsigned int addr,
 	       (explen << 21);
 }
 
+/* Early Intel UHCI controllers (PIIX3/PIIX4) sometimes do not write an
+ * advanced element pointer back into the queue head after a TD completes
+ * (Linux's uhci_advance_check workaround), which leaves the queue stuck on
+ * the inactive TD: the probe's single-TD transfers still work, but the
+ * second packet of a chain is never sent.  The HCD may update the element
+ * pointer at any time, so point it at the first TD that is still active. */
+static void qh_advance(struct uhci_qh *qh, struct uhci_td *tds,
+		       unsigned int ntd)
+{
+	unsigned int i;
+
+	for (i = 0; i < ntd; i++)
+		if (tds[i].status & TD_ACTIVE)
+			break;
+	/* Only move the element forward: a queue the controller already
+	 * advanced must not be rewound to an earlier TD. */
+	if (i > 0 && i < ntd && qh->element < (unsigned int)&tds[i])
+		qh->element = (unsigned int)&tds[i];
+}
+
 /* Bring the controller up: global + host reset, empty schedule (control QH
-   followed by the interrupt QH), run state. */
+   followed by the interrupt QHs and then the bulk queues), run state. */
 static void reset_controller(void)
 {
 	unsigned int *fl = (unsigned int *)UHCI_FRAME_LIST_ADDR;
@@ -175,6 +224,21 @@ static void reset_controller(void)
 	}
 	qh.link = (unsigned int)&int_eps[0].qh | 0x2u;
 	qh.element = 0x1u;
+
+	/* The controller walks control -> interrupt -> bulk for every frame.
+	 * The bulk queues stay linked; an empty queue is just a QH with a
+	 * terminated element pointer.  The last QH loops back to the control
+	 * queue: the spec's full-speed bandwidth reclamation then lets one
+	 * packet per queue be processed per pass, and several passes fit in a
+	 * frame (the preSOF point bounds it).  Without the loop a chained IN
+	 * would advance one packet per frame, i.e. about 64 KB/s. */
+	int_eps[USB_HCD_INT_SLOTS - 1].qh.link =
+		(unsigned int)&bulk_in_qh | 0x2u;
+	bulk_in_qh.link = (unsigned int)&bulk_out_qh | 0x2u;
+	bulk_in_qh.element = 0x1u;
+	bulk_out_qh.link = (unsigned int)&qh | 0x2u;
+	bulk_out_qh.element = 0x1u;
+	bin_armed = 0;
 
 	reg_writel(USBFLBASEADD, UHCI_FRAME_LIST_ADDR);
 	reg_writew(USBINTR, 0);
@@ -412,6 +476,7 @@ static int control_transfer(unsigned int dev_addr, unsigned int mps,
 		}
 		if (done)
 			break;
+		qh_advance(&qh, tds, ntd);
 		if (get_ticks_ms() - t0 > 2000) {
 			qh.element = 0x1u;
 			return -1;
@@ -537,6 +602,284 @@ static void uhci_int_in_stop(unsigned int slot)
 		ep->qh.element = 0x1u;
 }
 
+/* ---- bulk transfers --------------------------------------------------- */
+
+/* One page holds both TD arrays (32 x 16 bytes each) and the bulk-IN bounce
+ * buffer.  It is allocated on the first bulk transfer, so a machine without
+ * USB storage or a USB NIC never pays for it. */
+static int bulk_alloc(void)
+{
+	unsigned int p;
+
+	if (bulk_in_td)
+		return 0;
+	p = mm_alloc_page();
+	if (!p)
+		return -1;
+	bulk_in_td = (struct uhci_td *)p;
+	bulk_out_td = (struct uhci_td *)(p + 512);
+	bulk_rx = (unsigned char *)(p + 1024);
+	return 0;
+}
+
+/* Build a chain of max-packet-sized TDs.  Returns the number of TDs, which
+ * is at most UHCI_BULK_TD (the caller splits a longer transfer).  `in` is
+ * the receive buffer, `out` the transmit buffer, `len` the bytes in this
+ * chain, `toggle` the data toggle of its first packet. */
+static unsigned int bulk_chain(struct uhci_td *tds, unsigned int addr,
+			       unsigned int ep, unsigned int mps,
+			       unsigned int toggle, int dir_in,
+			       unsigned char *in, const unsigned char *out,
+			       unsigned int len)
+{
+	unsigned int i, ntd = (len + mps - 1) / mps;
+
+	if (ntd > UHCI_BULK_TD)
+		ntd = UHCI_BULK_TD;
+	if (ntd == 0)
+		return 0;
+	for (i = 0; i < ntd; i++) {
+		unsigned int chunk = len - i * mps;
+		unsigned int status = TD_ACTIVE | TD_CERR_3;
+		unsigned int token;
+
+		if (chunk > mps)
+			chunk = mps;
+		if (dir_in) {
+			status |= TD_SPD;
+			token = td_token(TD_PID_IN, addr, ep,
+					 (toggle ^ i) & 1u, chunk);
+			td_set(&tds[i], 0, status, token,
+			       (unsigned int)(in + i * mps));
+		} else {
+			token = td_token(TD_PID_OUT, addr, ep,
+					 (toggle ^ i) & 1u, chunk);
+			td_set(&tds[i], 0, status, token,
+			       (unsigned int)(out + i * mps));
+		}
+	}
+	for (i = 0; i + 1 < ntd; i++)
+		tds[i].link = (unsigned int)&tds[i + 1];
+	tds[ntd - 1].link = 0x1u;
+	return ntd;
+}
+
+/* Cancel an armed chain.  A TD the controller already fetched can still
+ * retire, so callers that abort wait two frames before the descriptors are
+ * reused (the same guard uhci_int_in_start uses). */
+static void bulk_disarm(struct uhci_qh *qh, int in_flight)
+{
+	qh->element = 0x1u;
+	if (in_flight)
+		delay_ms(2);
+}
+
+static int uhci_bulk_out(unsigned int ctrl, unsigned int addr,
+			 unsigned int ep, unsigned int mps,
+			 const unsigned char *buf, unsigned int len,
+			 int zero_packet)
+{
+	unsigned int off = 0, t0, packets;
+
+	(void)ctrl;
+	if (!found || !buf || !len || bulk_alloc() != 0)
+		return -1;
+	if (mps == 0 || mps > 64)
+		mps = 64;
+
+	if (bout_addr != addr || bout_ep != ep) {
+		bout_addr = addr;
+		bout_ep = ep;
+		bout_toggle = 0;   /* SET_CONFIGURATION returns to DATA0 */
+	}
+
+	/* A USB Ethernet frame that ends on a max-packet boundary needs a
+	 * zero-length terminator; Bulk-Only Transport carries its length in
+	 * the CBW and passes zero_packet = 0. */
+	packets = (len + mps - 1) / mps;
+	if (zero_packet && (len % mps) == 0)
+		packets++;
+
+	t0 = get_ticks_ms();
+	while (off < len) {
+		unsigned int ntd, i, busy, err;
+
+		ntd = bulk_chain(bulk_out_td, addr, ep, mps,
+				 bout_toggle ^ ((off / mps) & 1u), 0, 0,
+				 buf + off, len - off);
+		bulk_out_qh.element = (unsigned int)&bulk_out_td[0];
+
+		/* Wait for the whole chain.  A UHCI controller leaves a
+		 * NAKed TD active; QEMU retires it, so make the same packet
+		 * active again and retry it (a NAK consumes no data or
+		 * toggle). */
+		for (;;) {
+			busy = err = 0;
+			for (i = 0; i < ntd; i++) {
+				unsigned int st = bulk_out_td[i].status;
+
+				if (st & TD_ACTIVE) {
+					busy = 1;
+					continue;
+				}
+				if (st & TD_ERR_NO_NAK) {
+					err = 1;
+				} else if (st & TD_NAK) {
+					bulk_out_td[i].status =
+						TD_ACTIVE | TD_CERR_3;
+					busy = 1;
+				}
+			}
+			if (err || !busy)
+				break;
+			qh_advance(&bulk_out_qh, bulk_out_td, ntd);
+			if (get_ticks_ms() - t0 > UHCI_BULK_TMO_MS) {
+				err = 1;
+				break;
+			}
+			usb_poll_relax(t0);
+		}
+
+		bulk_disarm(&bulk_out_qh, err);
+		if (err)
+			return -1;
+		off += ntd * mps;
+	}
+
+	if (zero_packet && (len % mps) == 0) {
+		/* One zero-length packet at the current toggle. */
+		td_set(&bulk_out_td[0], 0x1u, TD_ACTIVE | TD_CERR_3,
+		       td_token(TD_PID_OUT, addr, ep, bout_toggle, 0),
+		       (unsigned int)(buf + len));
+		bulk_out_qh.element = (unsigned int)&bulk_out_td[0];
+		t0 = get_ticks_ms();
+		while (bulk_out_td[0].status & TD_ACTIVE) {
+			if (get_ticks_ms() - t0 > UHCI_BULK_TMO_MS) {
+				bulk_disarm(&bulk_out_qh, 1);
+				return -1;
+			}
+			usb_poll_relax(t0);
+		}
+		bulk_disarm(&bulk_out_qh, 0);
+		if (bulk_out_td[0].status & TD_ERR_NO_NAK)
+			return -1;
+	}
+
+	bout_toggle ^= packets & 1u;
+	return 0;
+}
+
+static int uhci_bulk_in(unsigned int ctrl, unsigned int addr,
+			unsigned int ep, unsigned int mps,
+			unsigned char *buf, unsigned int len)
+{
+	unsigned int i, npkt, off0;
+	int done = 1;
+
+	(void)ctrl;
+	if (!found || !buf || !len || bulk_alloc() != 0)
+		return -1;
+	if (mps == 0 || mps > 64)
+		mps = 64;
+
+	if (bin_armed && (bin_addr != addr || bin_ep != ep ||
+			  bin_mps != mps)) {
+		bulk_disarm(&bulk_in_qh, 1);
+		bin_armed = 0;
+	}
+	if (bin_addr != addr || bin_ep != ep) {
+		bin_addr = addr;
+		bin_ep = ep;
+		bin_mps = mps;
+		bin_toggle = 0;   /* SET_CONFIGURATION returns to DATA0 */
+	}
+
+	if (!bin_armed) {
+		unsigned int max = UHCI_BULK_TD * mps;
+
+		bin_want = len > max ? max : len;
+		bin_done = 0;
+		bin_base = bin_toggle;
+		bin_ntd = bulk_chain(bulk_in_td, addr, ep, mps, bin_base,
+				     1, bulk_rx, 0, bin_want);
+		bin_armed = 1;
+		bulk_in_qh.element = (unsigned int)&bulk_in_td[0];
+		return 0;
+	}
+
+	/* The armed chain retires in order. */
+	off0 = bin_done;
+	npkt = 0;
+	for (i = 0; i < bin_ntd; i++) {
+		unsigned int st = bulk_in_td[i].status;
+		unsigned int n, chunk;
+
+		if (st & TD_ACTIVE) {
+			done = 0;   /* the device has not sent this packet */
+			break;
+		}
+		if (st & TD_NAK) {
+			/* A UHCI controller leaves a NAKed TD active; QEMU
+			 * retires it.  Make the same transaction active again
+			 * (toggle and buffer unchanged) so the next frame
+			 * retries it instead of restarting the whole chain. */
+			bulk_in_td[i].status = TD_ACTIVE | TD_CERR_3 | TD_SPD;
+			if (npkt)
+				qh_advance(&bulk_in_qh, bulk_in_td, bin_ntd);
+			return 0;
+		}
+		if (st & TD_ERR_NO_NAK) {
+			bulk_disarm(&bulk_in_qh, 1);
+			bin_armed = 0;
+			return -1;
+		}
+		chunk = bin_want - bin_done;
+		if (chunk > mps)
+			chunk = mps;
+		n = ((st & TD_ACTLEN) + 1) & TD_ACTLEN;
+		if (n > chunk)
+			n = chunk;
+		bin_done += n;
+		npkt++;
+		if (n < chunk)
+			break;   /* a short packet ends the transfer */
+	}
+	if (!done) {
+		/* Not finished; nudge the element pointer (PIIX bug). */
+		if (npkt)
+			qh_advance(&bulk_in_qh, bulk_in_td, bin_ntd);
+		return 0;
+	}
+
+	bin_armed = 0;
+	bulk_in_qh.element = 0x1u;
+	bin_toggle = bin_base ^ (((off0 / mps) + npkt) & 1u);
+	if (bin_done > len)
+		bin_done = len;
+	for (i = 0; i < bin_done; i++)
+		buf[i] = bulk_rx[i];
+	return (int)bin_done;
+}
+
+/* Abort the armed transfer of one direction and forget its data toggle, so
+ * the next transfer starts at DATA0 (a BOT reset / SET_CONFIGURATION did the
+ * same on the device). */
+static void uhci_bulk_reset(unsigned int ctrl, unsigned int addr,
+			    unsigned int ep, int dir_in)
+{
+	(void)addr;
+	(void)ep;
+	(void)ctrl;
+	if (dir_in) {
+		bulk_disarm(&bulk_in_qh, bin_armed);
+		bin_armed = 0;
+		bin_toggle = 0;
+	} else {
+		bulk_disarm(&bulk_out_qh, 1);
+		bout_toggle = 0;
+	}
+}
+
 const struct usb_hcd_ops usb_uhci_ops = {
 	"UHCI",
 	uhci_init,
@@ -551,9 +894,9 @@ const struct usb_hcd_ops usb_uhci_ops = {
 	uhci_int_in_start,
 	uhci_int_in_poll,
 	uhci_int_in_stop,
-	0,
-	0,
-	0,
+	uhci_bulk_out,
+	uhci_bulk_in,
+	uhci_bulk_reset,
 	0,
 	0,
 	0,

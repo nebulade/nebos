@@ -257,7 +257,7 @@
 					<tr>
 						<td>USB mass storage</td>
 						<td><span class="tag green">full</span></td>
-						<td>Bulk-Only Transport / SCSI on EHCI and xHCI. 512-byte blocks, 32-sector data stages, registered as <code>usb0</code>, <code>usb1</code>, … No UAS, 4Kn or USB3 hubs.</td>
+						<td>Bulk-Only Transport / SCSI on UHCI, EHCI and xHCI. 512-byte blocks, 32-sector data stages, registered as <code>usb0</code>, <code>usb1</code>, … No UAS, 4Kn, USB3 hubs or OHCI bulk.</td>
 					</tr>
 					<tr>
 						<td>NVMe</td>
@@ -344,7 +344,7 @@
 					<tr>
 						<td>UHCI</td>
 						<td><span class="tag green">full</span></td>
-						<td>One instance, I/O ports, frame list at <code>0x3000</code>. Control and interrupt transfers; no bulk (no storage or USB NIC).</td>
+						<td>One instance, I/O ports, frame list at <code>0x3000</code>. Control, interrupt and bulk transfers: USB storage and USB NICs work on a USB 1.1 host (12 Mb/s, about a megabyte per second for a stick).</td>
 					</tr>
 					<tr>
 						<td>OHCI</td>

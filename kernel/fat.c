@@ -2,6 +2,7 @@
 
 #include "fat.h"
 #include "io.h"
+#include "rtc.h"
 
 #define SECTOR_SIZE     512
 #define ROOT_ENTRY_SIZE 32
@@ -588,6 +589,39 @@ static int dir_find_free(fat_fs_t *fs, unsigned int dir_cluster,
 	return 0;
 }
 
+/* FAT directory-entry timestamps.  Leaving the fields zero makes a file read
+ * as 1980-00-00 (an invalid month/day), so a created or rewritten entry gets
+ * the wall clock: tenths, creation time/date, access date and write time/date.
+ * A dead-battery RTC before 1980 is clamped to the FAT epoch. */
+static void fat_timestamp(unsigned char *e)
+{
+	struct sys_datetime dt;
+	unsigned int date, time;
+
+	rtc_read_datetime_full(&dt);
+	if (dt.year < 1980 || dt.year > 2107 ||
+	    dt.month < 1 || dt.month > 12 ||
+	    dt.day < 1 || dt.day > 31) {
+		date = (1u << 5) | 1u;		/* 1980-01-01 */
+		time = 0;
+	} else {
+		date = ((dt.year - 1980) << 9) | (dt.month << 5) | dt.day;
+		time = (dt.hour << 11) | (dt.minute << 5) | (dt.second / 2);
+	}
+	e[13] = 0;				/* creation tenths */
+	e[14] = (unsigned char)(time & 0xFF);
+	e[15] = (unsigned char)(time >> 8);
+	e[16] = (unsigned char)(date & 0xFF);
+	e[17] = (unsigned char)(date >> 8);
+	e[18] = (unsigned char)(date & 0xFF);	/* last access date */
+	e[19] = (unsigned char)(date >> 8);
+	/* 20..21 are the FAT32 high cluster word. */
+	e[22] = (unsigned char)(time & 0xFF);
+	e[23] = (unsigned char)(time >> 8);
+	e[24] = (unsigned char)(date & 0xFF);
+	e[25] = (unsigned char)(date >> 8);
+}
+
 static int fat_dir_entry_write(fat_fs_t *fs, unsigned int lba, unsigned int offset,
 			       const unsigned char name[11], unsigned char attr,
 			       unsigned int cluster, unsigned int size)
@@ -602,6 +636,7 @@ static int fat_dir_entry_write(fat_fs_t *fs, unsigned int lba, unsigned int offs
 	sector_buf[offset + 11] = attr;
 	for (i = 12; i < 26; i++)
 		sector_buf[offset + i] = 0;
+	fat_timestamp(&sector_buf[offset]);
 	sector_buf[offset + 26] = (unsigned char)(cluster & 0xFF);
 	sector_buf[offset + 27] = (unsigned char)((cluster >> 8) & 0xFF);
 	if (fs->type == FAT32) {   /* high 16 bits of the first cluster */
@@ -815,6 +850,8 @@ int fat_mkdir(fat_fs_t *fs, unsigned int parent_cluster, const char *name_8_3)
 			sector_buf[52] = (unsigned char)((parent_cluster >> 16) & 0xFF);
 			sector_buf[53] = (unsigned char)((parent_cluster >> 24) & 0xFF);
 		}
+		fat_timestamp(&sector_buf[0]);    /* "." */
+		fat_timestamp(&sector_buf[32]);   /* ".." */
 		if (fat_write_sector(fs, base) != 0)
 			return -2;
 	}

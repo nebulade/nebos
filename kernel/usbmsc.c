@@ -5,9 +5,9 @@
  * protocol 0x50 (SCSI transparent, bulk-only), claims its bulk IN/OUT
  * endpoints and exposes the disk as `usb0..` once usbmsc_blk_scan() runs.
  *
- * Only EHCI and xHCI implement the bulk-transfer ops; UHCI/OHCI devices are
- * left unclaimed (a full-speed stick on a companion controller cannot be
- * used).  The block layer calls usbmsc_read/write/flush from blkdev.c.
+ * UHCI, EHCI and xHCI implement the bulk-transfer ops; an OHCI device is left
+ * unclaimed.  A UHCI stick runs at full speed.  The block layer calls
+ * usbmsc_read/write/flush from blkdev.c.
  */
 
 #include "usbmsc.h"

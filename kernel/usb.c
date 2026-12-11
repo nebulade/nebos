@@ -2,6 +2,7 @@
    and the hotplug watcher.  Controller-specific work goes through the
    usb_hcd_ops vtable (uhci.c / ohci.c / ehci.c / xhci.c). */
 
+#include "pci.h"
 #include "fatformat.h"
 #include "io.h"
 #include "process.h"
@@ -222,10 +223,20 @@ static int usb_can_sleep(void)
 
 void usb_delay_ms(unsigned int ms)
 {
-	unsigned int t0;
+	unsigned int t0, fl;
 
+	__asm__ volatile ("pushfl; popl %0" : "=r"(fl));
 	if (usb_can_sleep()) {
 		process_sleep_ms(ms ? ms : 1);
+		return;
+	}
+	if (!(fl & 0x200u)) {
+		/* Interrupts off: the millisecond clock cannot advance, so use
+		 * the legacy port-0x80 delay instead of the tick. */
+		volatile unsigned int n = ms * 1000u;
+
+		while (n--)
+			(void)port_inb(0x80);
 		return;
 	}
 	t0 = get_ticks_ms();
