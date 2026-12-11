@@ -36,8 +36,8 @@
  */
 #include "tpec.h"
 #include "ec.h"
-#include "paging.h"
 #include "serial.h"
+#include "smbios.h"
 
 #define TP_FAN_LEVEL  0x2F
 #define TP_FAN_LSB    0x84
@@ -69,124 +69,6 @@ static unsigned int tpec_ec_rev;
 static char tpec_vendor[16];
 static char tpec_product[32];
 static char tpec_version[32];
-
-static unsigned int rd32(const unsigned char *p)
-{
-	return (unsigned int)p[0] | ((unsigned int)p[1] << 8) |
-	       ((unsigned int)p[2] << 16) | ((unsigned int)p[3] << 24);
-}
-
-static void copy_trim(char *dst, unsigned int size, const unsigned char *src)
-{
-	unsigned int i = 0;
-
-	while (i + 1 < size && src && src[i]) {
-		dst[i] = (char)src[i];
-		i++;
-	}
-	while (i && dst[i - 1] == ' ')
-		i--;
-	dst[i] = '\0';
-}
-
-/* The n-th (1-based) string that follows a formatted SMBIOS structure. */
-static const unsigned char *smbios_string(const unsigned char *p,
-					  const unsigned char *end,
-					  unsigned int index)
-{
-	unsigned int n = 1;
-
-	if (!index)
-		return 0;
-	while (p < end && *p) {
-		const unsigned char *s = p;
-
-		if (n == index)
-			return s;
-		while (p < end && *p)
-			p++;
-		p++;
-		n++;
-	}
-	return 0;
-}
-
-static int smbios_type1(char vendor[16], char product[32], char version[32])
-{
-	const unsigned char *ep = 0;
-	const unsigned char *table, *end, *p;
-	unsigned int addr, table_addr, table_len, i;
-
-	for (addr = 0xF0000; addr < 0x100000; addr += 16) {
-		const unsigned char *q = (const unsigned char *)addr;
-		unsigned char sum = 0;
-		unsigned int len;
-
-		if (q[0] != '_' || q[1] != 'S' || q[2] != 'M' || q[3] != '_')
-			continue;
-		len = q[5];
-		if (len < 0x1F || len > 0x40)
-			continue;
-		for (i = 0; i < len; i++)
-			sum = (unsigned char)(sum + q[i]);
-		if (sum)
-			continue;
-		if (q[0x10] != '_' || q[0x11] != 'D' || q[0x12] != 'M' ||
-		    q[0x13] != 'I' || q[0x14] != '_')
-			continue;
-		ep = q;
-		break;
-	}
-	if (!ep)
-		return -1;
-
-	table_len = (unsigned int)ep[0x16] | ((unsigned int)ep[0x17] << 8);
-	table_addr = rd32(ep + 0x18);
-	if (table_addr < 0x1000 || table_addr >= 0xFF000000u ||
-	    table_len < 4 || table_len > 0x10000u ||
-	    table_addr + table_len < table_addr)
-		return -1;
-
-	/* SMBIOS tables can sit above lowmem on larger machines. */
-	table = ioremap(table_addr, table_len, IOREMAP_RAM);
-	if (!table)
-		return -1;
-	end = table + table_len;
-
-	for (p = table; p + 4 <= end; ) {
-		unsigned char type = p[0];
-		unsigned int len = p[1];
-		const unsigned char *strs, *next;
-
-		if (len < 4)
-			break;
-		if (type == 127)          /* end-of-table */
-			break;
-		strs = p + len;
-		if (strs > end)
-			break;
-		if (type == 1) {
-			if (len >= 8) {
-				copy_trim(vendor, 16,
-					  smbios_string(strs, end, p[4]));
-				copy_trim(product, 32,
-					  smbios_string(strs, end, p[5]));
-				copy_trim(version, 32,
-					  smbios_string(strs, end, p[6]));
-				return 0;
-			}
-			break;
-		}
-		next = strs;
-		while (next + 1 < end && !(next[0] == 0 && next[1] == 0))
-			next++;
-		next += 2;
-		if (next > end)
-			break;
-		p = next;
-	}
-	return -1;
-}
 
 /* Select an H8 battery information page.  Only writes 0x81 when the page
  * already differs; *dirty remembers that the original page must be restored. */
@@ -278,11 +160,12 @@ void tpec_init(void)
 		serial_puts(SERIAL_COM1, "tpec: no SMBIOS type 1, disabled\n");
 		return;
 	}
-	copy_trim(tpec_vendor, sizeof(tpec_vendor), (const unsigned char *)vendor);
-	copy_trim(tpec_product, sizeof(tpec_product),
-		  (const unsigned char *)product);
-	copy_trim(tpec_version, sizeof(tpec_version),
-		  (const unsigned char *)version);
+	smbios_copy(tpec_vendor, sizeof(tpec_vendor),
+		    (const unsigned char *)vendor);
+	smbios_copy(tpec_product, sizeof(tpec_product),
+		    (const unsigned char *)product);
+	smbios_copy(tpec_version, sizeof(tpec_version),
+		    (const unsigned char *)version);
 
 	if (!str_eq(vendor, "LENOVO") && !str_eq(vendor, "IBM")) {
 		log_info();

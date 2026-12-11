@@ -53,16 +53,21 @@ static void show_dts(void)
 	struct sys_cputemp ct;
 	unsigned int i;
 
-	u_puts("cpu ");
 	if (u_cpu_temp(&ct) != 0 || ct.temp_c < 0) {
-		u_puts("unavailable (no supported sensor)\n");
+		u_puts("cpu unavailable (no supported sensor)\n");
 		return;
 	}
-	u_puts("max ");
+	/* tjmax 0 means no DTS: the value is a board/EC sensor (the VAIO's
+	 * ACPI thermal zone), which has no junction limit to report. */
+	u_puts(ct.tjmax_c > 0 ? "cpu max " : "board max ");
 	put_temp(ct.temp_c);
-	u_puts(" C (tjmax ");
-	u_putdec((unsigned int)ct.tjmax_c);
-	u_puts(" C)\n");
+	u_puts(" C");
+	if (ct.tjmax_c > 0) {
+		u_puts(" (tjmax ");
+		u_putdec((unsigned int)ct.tjmax_c);
+		u_puts(" C)");
+	}
+	u_putc('\n');
 	if (ct.delta_c >= 0) {
 		u_puts("this core delta ");
 		u_putdec((unsigned int)ct.delta_c);

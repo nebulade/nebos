@@ -17,6 +17,7 @@
 #include "pci.h"
 #include "sched.h"
 #include "serial.h"
+#include "sony.h"
 #include "timer.h"
 
 #define MSR_IA32_THERM_STATUS        0x19C
@@ -24,6 +25,7 @@
 
 static int thermal_state = -1;  /* -1 unprobed, 0 unsupported, 1 DTS */
 static int thermal_amd;         /* 1 = AMD D18F3xA4 instead of Intel DTS */
+static int thermal_board;       /* 1 = a board/EC sensor (Sony TS1R) */
 static int thermal_tjmax_c = 100;
 static unsigned int thermal_tjmax_raw;   /* last MSR 0x1A2 sample */
 static int thermal_tjmax_msr;            /* TjMax came from the MSR */
@@ -199,6 +201,7 @@ void thermal_init(void)
 
 	thermal_state = 0;
 	thermal_amd = 0;
+	thermal_board = 0;
 	thermal_tjmax_c = 100;
 	if (!cpu_has_cpuid())
 		goto out;
@@ -224,7 +227,7 @@ void thermal_init(void)
 		int t;
 
 		if (family != 0x15 || model >= 0x60)
-			goto out;
+			goto board;
 		t = amd_temp_c();
 		if (t < -20 || t > 125)
 			goto out;
@@ -235,16 +238,16 @@ void thermal_init(void)
 	}
 
 	if (!str_eq(vendor, "GenuineIntel"))
-		goto out;
+		goto board;
 	if (!(d & (1u << 5)))          /* MSR support */
-		goto out;
+		goto board;
 	if (family != 0x6 || !model_has_dts(model))
-		goto out;
+		goto board;
 	if (max_leaf < 6)
-		goto out;
+		goto board;
 	cpuid_leaf(6, 0, &a, &b, &c, &d);
 	if (!(a & 1u))                  /* DTS capability */
-		goto out;
+		goto board;
 
 	read_brand(brand);
 	thermal_tjmax_c = pick_tjmax(model, stepping, brand);
@@ -261,6 +264,16 @@ void thermal_init(void)
 		}
 	}
 	thermal_state = 1;
+	goto out;
+
+board:
+	/* A pre-Core CPU (the VAIO's Pentium M) has no DTS; its temperature is
+	 * the ACPI thermal zone's, which the Sony EC serves directly. */
+	if (sony_temp_c() >= 0) {
+		thermal_board = 1;
+		thermal_state = 1;
+		thermal_tjmax_c = 0;
+	}
 
 out:
 	if (thermal_state && thermal_amd) {
@@ -268,6 +281,9 @@ out:
 			    "thermal: AMD family 15h, D18F3xA4, TjMax ");
 		serial_putdec(SERIAL_COM1, (unsigned int)thermal_tjmax_c);
 		serial_puts(SERIAL_COM1, " C\n");
+	} else if (thermal_state && thermal_board) {
+		serial_puts(SERIAL_COM1,
+			    "thermal: board sensor (Sony EC TS1R), no DTS\n");
 	} else if (thermal_state) {
 		serial_puts(SERIAL_COM1, "thermal: Intel DTS, model ");
 		serial_putdec(SERIAL_COM1, model);
@@ -300,6 +316,8 @@ int thermal_read_this_cpu(void)
 		thermal_init();
 	if (!thermal_state)
 		return -1;
+	if (thermal_board)
+		return sony_temp_c();
 	if (thermal_amd)
 		return amd_temp_c();
 	if (thermal_status_this_cpu(&raw) != 0)
@@ -316,7 +334,7 @@ int thermal_status_this_cpu(unsigned int *status)
 
 	if (thermal_state < 0)
 		thermal_init();
-	if (!thermal_state || thermal_amd)
+	if (!thermal_state || thermal_amd || thermal_board)
 		return -1;
 	__asm__ volatile ("rdmsr" : "=a"(lo), "=d"(hi)
 			  : "c"(MSR_IA32_THERM_STATUS));
@@ -333,7 +351,7 @@ void thermal_tick(void)
 
 	if (thermal_state < 0)
 		thermal_init();
-	if (!thermal_state || thermal_amd)
+	if (!thermal_state || thermal_amd || thermal_board)
 		return;
 
 	/* The timer period drops to 10 ms while a CPU is idle, so count
@@ -352,13 +370,23 @@ void thermal_housekeeping(void)
 
 	if (thermal_state < 0)
 		thermal_init();
-	if (!thermal_state || !thermal_amd)
+	if (!thermal_state || (!thermal_amd && !thermal_board))
 		return;
 
 	now = get_ticks_ms();
 	if (last_ms && now - last_ms < 1000)
 		return;
 	last_ms = now;
+
+	/* A board sensor is one value for the machine, and its EC read is far
+	 * too slow for a timer interrupt: sample it here (kworker, BKL) and
+	 * publish it to every CPU like the AMD package value. */
+	if (thermal_board) {
+		t = sony_temp_c();
+		for (i = 0; i < cpu_count && i < MAX_CPUS; i++)
+			cpus[i].temp_c = t;
+		return;
+	}
 
 	/* D18F3xA4 is a package/northbridge value, not per core.  Publish it
 	 * to every CPU so thermal_max_c() and the top bar see it. */

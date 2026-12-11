@@ -145,6 +145,8 @@ void _start(void)
 		u_puts("thinkpad");
 	else if (p.source == SYS_POWER_SRC_IDEAPAD)
 		u_puts("ideapad");
+	else if (p.source == SYS_POWER_SRC_SONY)
+		u_puts("sony");
 	else
 		u_puts("embedded controller");
 	if (p.vendor[0]) {

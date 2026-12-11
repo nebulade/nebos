@@ -2099,8 +2099,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `thermal_housekeeping()` under the BKL (never from the per-CPU timer
   interrupt, where a PCI config access could race another CPU) and is
   published to every CPU.  No AMD MSR is touched, so there is no early
-  `#GP` risk.  A platform with neither Intel DTS nor AMD `D18F3xA4` hides
-  the temperature.
+  `#GP` risk.  A platform with neither Intel DTS nor AMD `D18F3xA4` falls
+  back to a board sensor: on the Sony VAIO PCG-7D1M the Pentium M has no
+  DTS, and `sony_temp_c()` (the DSDT thermal zone's `TS1R`, in °C) is used
+  instead (`thermal_board`).  That value is one per machine, so it is
+  sampled from `thermal_housekeeping()` like the AMD package value, never
+  from the timer tick (an EC port read there is far too slow).  Such a
+  platform reports `tjmax_c` 0 and no delta, and `sensors`/`cpuinfo` print
+  the value without a TjMax.  Nothing else hides the temperature.
 - **Board sensors**: `it87.c/h` — read-only probe of the IT87xx Super I/O
   (the AT3IONT-I and the 970A-DS3P's IT8728F expose temperatures and fan
   tachometers), used
@@ -2127,8 +2133,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   AC adapter state plus the first present battery with a valid percentage.
   Machines without the EC show neither.
   `ec.c/h` is the shared ACPI EC protocol (ports 0x62/0x66, command 0x80
-  read / 0x81 write, OBF/IBF waits, stale-byte drain, bounded polls); both
-  `tpec.c` and `cros_ec.c` use it.  `cros_ec.c/h` probes the Chrome OS EC:
+  read / 0x81 write, OBF/IBF waits, stale-byte drain, bounded polls);
+  `tpec.c`, `cros_ec.c` and `sony.c` use it.  `cros_ec.c/h` probes the Chrome OS EC:
   ACPI memory version 2, the `'E','C'` memmap id, the device feature bits,
   and skips the probe when the ThinkPad EC is present.  The ACPI window
   0x20..0xFF mirrors memmap 0x00..0xDF: temperature sensors 0x00..0x0f and
@@ -2158,9 +2164,27 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   keeps `ADPT`; the EC hands the I2C touchpad to the OS only after it.
   `SYS_POWER_INFO` reports source `SYS_POWER_SRC_IDEAPAD`; `powerinfo`
   prints `ideapad`, and the WM top bar and Settings use the same snapshot.
+  `sony.c/h` covers the Sony VAIO PCG-7D1M (VGN-FS series, Pentium M):
+  its DSDT (OEM `Sony`) declares `Device (EC)` with `OperationRegion (ECF2,
+  EmbeddedControl, 0, 0xFF)`, and `BAT0`/`_BIF`/`_BST` plus the `THRM`
+  thermal zone's `_TMP` read that map.  The SMBIOS type-1 vendor (shared
+  `smbios.c/h` decoder, also used by `tpec.c`) gates the probe to Sony
+  machines.  Fields: 0x00 bit 6 `BATP` (battery present) and bit 7 `RPWR`
+  (AC online), 0x01 bit 4 `CHGE` (charging), 0x24/0x26/0x28/0x2A/0x2C/0x2E/
+  0x30 the little-endian 16-bit `BDCL/H` design capacity, `BDVL/H` design
+  voltage, `BAVL/H` present voltage, `BACL/H` present current, `RSCL/H`
+  relative charge and `BRCL/H` remaining / `FCCL/H` last-full capacity, and
+  0x35 `OMFH` bit 7 selecting the ACPI power unit (mWh/mW, capacities x10,
+  else mAh/mA).  The DSDT reports no rate or voltage in `_BST`, so the
+  percentage comes from remaining/full (as `_BIF`/`_BST` define it) and the
+  rate/voltage from the cached SBS values.  `TS1R` at 0x40 is the thermal
+  zone temperature in degrees Celsius (`_TMP` returns 273.2 K + TS1R,
+  i.e. TS1R directly); `sony_temp_c()` feeds a board-sensor mode in
+  `thermal.c` (no DTS/TjMax, sampled once a second from the kworker under
+  the BKL and published to every CPU, never from the timer interrupt).
   `power_src.c` tries the ThinkPad backend first, then the IdeaPad EC, then
-  the Chrome EC, so the WM top bar and the `powerinfo`/`sensors` commands
-  work on all three.
+  the Sony VAIO EC, then the Chrome EC, so the WM top bar and the
+  `powerinfo`/`sensors` commands work on all four.
 - **Ring-3 address space**: the ELF image and 128 KB (32-page) stack live in
   the 4 MB `USER_BASE` (`0x40000000`)..`USER_STACK_TOP` (`0x40400000`)
   window, which is too small for a full-frame image.  Their frames, and the
@@ -3349,8 +3373,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
 ## Shell commands
 
 `cd [path]`, `ls [path]`, `cat <path>`, `save <path> <text>`, `rm <path>`,
-`mkdir <path>`, `rmdir <path>`, `hello`, `acpidump` (writes the mapped
-DSDT to `/share/DSDT.BIN`), `reboot`, `poweroff`,
+`mkdir <path>`, `rmdir <path>`, `hello`, `acpidump [dir]` (writes the DSDT,
+FADT and up to four SSDTs into `dir`, default `/share`, for a host AML
+disassembler), `ecdump [path]` (hex-dumps EC RAM 0x00..0xFF through the
+ACPI EC protocol and optionally writes the text to a file), `reboot`,
+`poweroff`,
 `display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb`, `touchpad [probe] [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional] [invert on|off]`, `lspci [id]`, `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `bootscan` (the live boot-log window with Boot/Serial/Scan tabs), `bootlog [save <path>]` (the boot console text), `seriallog save <path>|show` (the newest COM1 capture), `sched`, `format [-y] <device> [size] [ext4]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `ext4` writes the ext4-lite formatter instead of FAT; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; a target without the NebOS layout gets one created, BIOS-only; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
 `ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `spin [ms]`, `membench` (ring-3 speed check: TSC, ALU, heap/BSS memcpy, syscall rates), `backlight [0-100|up|down]` (also `probe`), `keytest` (raw scancode tap), `help`, `clear`, `serial test`, `kexec`, `dbg`, `service [list|status <name>|start|stop|restart|kill <name>|logs <name>|logtail <name>|--gui]` (init's client; `websrv` is the first service and holds the raw NIC receiver while running), `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), `textedit [file]` (Notepad-like plain-text editor; start menu/dock *Textedit*), `browser [url|file]` (disk app launcher; waits for the app so a terminal launch is foreground), and `chat [config-path]` (Cloudron Chat client).
 
@@ -4902,17 +4929,20 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     work.  The wired NIC at `06:08.0` is the 82562 PRO/100 VE (LOM),
     `8086:1068` (the PCG-7H1M's sibling is `1092`), driven by the same
     `e100.c`; the GPU is the GeForce Go 6400 at `01:00.0` (`10DE:0168`,
-    NV44M) and uses the VBE LFB only.  Three conveniences are absent because
+    NV44M) and uses the VBE LFB only.  Two conveniences are absent because
     the kernel has no ACPI interpreter or driver for the path: the
     PRO/Wireless 2200BG at `06:04.0` (`8086:4220`) is the pre-iwlwifi
     `ipw2200` design, so it needs its own driver family plus
-    `ipw2200` firmware and `wifi` finds no card; the battery is an ACPI
-    control-method battery, so `powerinfo` and the top-bar battery icon stay
-    empty; and the panel backlight is a Sony/GeForce Go path rather than the
-    Intel PWM `backlight.c` drives, so `backlight` and the brightness keys do
-    nothing.  `cpuinfo` prints `temp unavailable (no supported sensor)`: the
-    Pentium M predates the Intel DTS (`IA32_THERM_STATUS`) and its
-    temperature lives in an ACPI thermal zone.  The CardBus bridge, FireWire
+    `ipw2200` firmware and `wifi` finds no card; and the panel backlight is
+    a Sony/GeForce Go path rather than the Intel PWM `backlight.c` drives,
+    so `backlight` and the brightness keys do nothing.  The battery and the
+    temperature do work: the DSDT's `BAT0` and `THRM` thermal zone read the
+    standard ACPI EC (ports 0x62/0x66) and `sony.c` decodes that map
+    directly (see the board-sensors bullet), so `powerinfo` reports the
+    pack (`Sony Corp.`, design 4400 mAh, ~70 % while charging, AC online)
+    and the top bar shows the AC/battery icon and the thermal-zone
+    temperature (`TS1R`, e.g. 52 °C idle) even though the Pentium M
+    predates the Intel DTS (`IA32_THERM_STATUS`).  The CardBus bridge, FireWire
     and MS/SD reader (`104C:AC8E`/`802E`/`AC8F`) have no drivers, none of
     which is needed to boot.  EIST is present (`cpuid` ext `EST`; the
     `cpuinfo` TSC sample reads ~1587 MHz against the 1.73 GHz nameplate).

@@ -220,6 +220,7 @@ struct sys_bootlog {
 #define SYS_POWER_SRC_TPEC 1   /* ThinkPad H8 EC */
 #define SYS_POWER_SRC_CROS 2   /* Chrome OS EC */
 #define SYS_POWER_SRC_IDEAPAD 3  /* IdeaPad/Yoga ACPI EC (BAT1/ACAD) */
+#define SYS_POWER_SRC_SONY 4    /* Sony VAIO DSDT EC (BAT0/THRM) */
 
 /* Chrome OS EC temperature/fan/switch snapshot (see cros_ec.c). */
 #define SYS_CROS_EC_SENSORS 107  /* (struct sys_cros_sensors *out) -> 0/-1 */

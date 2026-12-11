@@ -8,6 +8,7 @@
 
 #include "acpi.h"
 #include "bootinfo.h"
+#include "io.h"
 #include "paging.h"
 #include "pci.h"
 #include "serial.h"
@@ -72,13 +73,12 @@ static unsigned int fadt_reset_value;
 static unsigned int fadt_reset_width;
 static unsigned int fadt_reset_access;
 static unsigned int dsdt_addr;
+static unsigned int fadt_addr;
 static unsigned int ssdt_addr[4];
 static unsigned int nssdt;
 static unsigned int s5a;
 static unsigned int s5b;
 static int s5_ok;
-static const unsigned char *dsdt_ptr;
-static unsigned int dsdt_len;
 
 static void scan_s5_addr(unsigned int addr, int strict);
 
@@ -307,10 +307,6 @@ static void scan_s5_addr(unsigned int addr, int strict)
 		return;
 	if (!sum_ok((const unsigned char *)t, len) && strict)
 		return;
-	if (addr == dsdt_addr) {
-		dsdt_ptr = (const unsigned char *)t;
-		dsdt_len = len;
-	}
 	scan_s5((const unsigned char *)t, len);
 }
 
@@ -407,6 +403,7 @@ static const struct acpi_sdt *scan_tables(const struct acpi_rsdp *rsdp)
 		if (!t || !sum_ok((const unsigned char *)t, tlen))
 			continue;
 		if (sig_is(t, "FACP")) {
+			fadt_addr = taddr;
 			/* FADT "century" is at offset 108 (ACPI 2.0+); 0 means
 			 * the firmware does not provide a century register. */
 			if (tlen >= 109) {
@@ -519,9 +516,8 @@ int acpi_init(void)
 	fadt_reset_width = 0;
 	fadt_reset_access = 0;
 	dsdt_addr = 0;
+	fadt_addr = 0;
 	nssdt = 0;
-	dsdt_ptr = 0;
-	dsdt_len = 0;
 	s5a = 0;
 	s5b = 0;
 	s5_ok = 0;
@@ -755,11 +751,78 @@ int acpi_poweroff(void)
 	return 0;
 }
 
-int acpi_dump_dsdt(const char *path)
+/* Join "dir" and "name" into path, adding a separator when the directory does
+ * not end with one.  Returns 0 on success. */
+static int dump_path(char *path, unsigned int size, const char *dir,
+		     const char *name)
 {
-	if (!dsdt_ptr || !dsdt_len)
+	unsigned int i = 0, j = 0;
+
+	while (dir[i]) {
+		if (i + 1 >= size)
+			return -1;
+		path[i] = dir[i];
+		i++;
+	}
+	if (i && path[i - 1] != '/') {
+		if (i + 1 >= size)
+			return -1;
+		path[i++] = '/';
+	}
+	while (name[j]) {
+		if (i + 1 >= size)
+			return -1;
+		path[i++] = name[j++];
+	}
+	path[i] = '\0';
+	return 0;
+}
+
+/* Write one mapped firmware table to "<dir>/<name>" after checking its
+ * signature and length.  Prints one line per saved table. */
+static int dump_table(unsigned int addr, const char *dir, const char *name,
+		      const char *sig)
+{
+	const struct acpi_sdt *t;
+	char path[96];
+	unsigned int len;
+
+	if (!addr || dump_path(path, sizeof(path), dir, name) != 0)
 		return -1;
-	return sys_write_file(path, dsdt_ptr, dsdt_len);
+	t = table_ptr(addr, sizeof(*t));
+	if (!t || !sig_is(t, sig) || t->length > 0x100000u)
+		return -1;
+	len = t->length;
+	if (len < sizeof(*t) || !range_ok(addr, len))
+		return -1;
+	t = table_ptr(addr, len);
+	if (!t || sys_write_file(path, t, len) != 0)
+		return -1;
+	io_putstr("acpi: saved ");
+	io_putstr(path);
+	io_putchar('\n');
+	return 0;
+}
+
+/* Dump the DSDT, the FADT and every SSDT (up to four) into dir (default
+ * /share) for offline analysis.  Returns the number of tables written. */
+int acpi_dump_tables(const char *dir)
+{
+	static const char *const ssdt_name[4] = {
+		"SSDT0.BIN", "SSDT1.BIN", "SSDT2.BIN", "SSDT3.BIN"
+	};
+	unsigned int i, n = 0;
+
+	if (!dir || !*dir)
+		dir = "/share";
+	if (dump_table(dsdt_addr, dir, "DSDT.BIN", "DSDT") == 0)
+		n++;
+	if (dump_table(fadt_addr, dir, "FADT.BIN", "FACP") == 0)
+		n++;
+	for (i = 0; i < nssdt && i < 4; i++)
+		if (dump_table(ssdt_addr[i], dir, ssdt_name[i], "SSDT") == 0)
+			n++;
+	return (int)n;
 }
 
 void acpi_dump(void)

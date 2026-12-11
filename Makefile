@@ -111,7 +111,7 @@ $(B)/$(QJS_DIR)/%.o: $(QJS_DIR)/%.c
 KERNEL_LINK_ORDER = vesa_stage entry kernel timer switch sched process init mm \
 	kmalloc paging elf tss syscall sys_wm syscall_stub screen io tty rtc \
 	terminal wm reboot poweroff disk fat serial serial_ring_buf serial_loop \
-	vga blit cpu thermal it87 tpec ec cros_ec ideapad power_src power vga_copy \
+	vga blit cpu thermal it87 tpec smbios ec cros_ec ideapad sony power_src power vga_copy \
 	gfxbench gpu backlight ati cirrus intel nvidia nv50 radeon mtrr \
 	font_8x8 font_8x16 fbtext gfx display cursor mouse i2c touchpad \
 	touchpad_gesture uhci ohci ehci xhci asix rndis iwl_trans iwl_mvm \
@@ -130,7 +130,8 @@ KERNEL_OBJS = $(foreach n,$(KERNEL_LINK_ORDER),$(call kobj,$(n)))
 KERNEL_OS = terminal disk fat ext extformat gpt nvidia nv50 uhci ohci ehci xhci asix rndis \
 	iwl_trans iwl_mvm iwl_dvm wifi_fw rtl8821au wifi ccmp usb lsusb lspci \
 	peek ne2000 r8168 e100 blkdev fatdetect fatformat format install usbmsc dbg vfs \
-	wm sys_wm ideapad i2c touchpad hid_report usbhid
+	wm sys_wm ideapad i2c touchpad hid_report usbhid tpec cros_ec thermal it87 \
+	sony smbios
 $(addprefix $(B)/kernel/,$(addsuffix .o,$(KERNEL_OS))): OPT = -Os
 # The visible window frame's geometry costs wm.o a few bytes at -Os, which
 # crosses the .data page boundary and moves the 4 KB-aligned BSS up a page.

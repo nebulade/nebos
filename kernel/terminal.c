@@ -4,6 +4,7 @@
 #include "io.h"
 #include "acpi.h"
 #include "backlight.h"
+#include "ec.h"
 #include "power.h"
 #include "bootcon.h"
 #include "dbg.h"
@@ -63,6 +64,7 @@ struct kcmd {
 static int cmd_bootlog(struct term *t, const char *args);
 static int cmd_seriallog(struct term *t, const char *args);
 static int cmd_acpidump(struct term *t, const char *args);
+static int cmd_ecdump(struct term *t, const char *args);
 static int cmd_dbg(struct term *t, const char *args);
 static int cmd_format(struct term *t, const char *args);
 static int cmd_install(struct term *t, const char *args);
@@ -86,7 +88,8 @@ static const struct kcmd cmds[] = {
 	{ "help",       "help",                          CK_CUSTOM, CMD_BUILTIN, 0, 0, 0, cmd_help },
 	{ "bootlog",    "bootlog",                       CK_CUSTOM, CMD_BUILTIN, 0, 0, 0, cmd_bootlog },
 	{ "seriallog",  "seriallog save <path>|show",    CK_CUSTOM, CMD_BUILTIN, 0, 0, 0, cmd_seriallog },
-	{ "acpidump",   "acpidump",                      CK_CUSTOM, 0, 0, 0, 0, cmd_acpidump },
+	{ "acpidump",   "acpidump [dir]",                CK_CUSTOM, 0, 0, 0, 0, cmd_acpidump },
+	{ "ecdump",     "ecdump [path]",                 CK_CUSTOM, 0, 0, 0, 0, cmd_ecdump },
 	{ "reboot",     "reboot",                        CK_CUSTOM, 0, 0, 0, 0, cmd_reboot },
 	{ "poweroff",   "poweroff",                      CK_SPAWN_ARG, 0, 0, program_poweroff_main, 0, 0 },
 	{ "display",    "display",                       CK_SPAWN, 0, program_display_main, 0, 0, 0 },
@@ -160,15 +163,78 @@ static void help_print(void)
 
 
 
-/* Save the mapped DSDT to /share for offline analysis (acpidump). */
+/* Save the ACPI tables (DSDT, FADT and up to four SSDTs) for offline
+ * analysis (acpidump).  The optional argument is the target directory,
+ * default /share. */
 static int cmd_acpidump(struct term *t, const char *args)
 {
+	int n;
+
 	(void)t;
-	(void)args;
-	if (acpi_dump_dsdt("/share/DSDT.BIN") == 0)
-		io_putstr("acpi: saved /share/DSDT.BIN\n");
-	else
-		io_putstr("acpi: dump failed\n");
+	n = acpi_dump_tables(*args ? args : "/share");
+	if (n <= 0)
+		io_putstr("acpi: no ACPI tables could be saved\n");
+	else if (n > 1)
+		io_putstr("acpi: done\n");
+	return 0;
+}
+
+static char hex_char(unsigned int v)
+{
+	return "0123456789ABCDEF"[v & 0xF];
+}
+
+/* Hex-dump EC RAM 0x00..0xFF through the shared ACPI EC protocol (ecdump).
+ * Without an argument the map is only printed; with a path the same text is
+ * written to a file, so a serial-less board can hand it to another machine
+ * (websrv, or a FAT stick through /data or a USB mount).  Read-only: the
+ * ACPI EC read command must never be pointed at registers we have not
+ * identified, so a failed read stops the walk instead of retrying. */
+static int cmd_ecdump(struct term *t, const char *args)
+{
+	unsigned char *buf = (unsigned char *)mm_alloc_page();
+	unsigned int reg, len = 0;
+	int error = 0;
+
+	(void)t;
+	if (!buf) {
+		io_putstr("ecdump: out of memory\n");
+		return 0;
+	}
+	for (reg = 0; reg < 0x100 && !error; reg += 16) {
+		unsigned int i;
+
+		buf[len++] = hex_char(reg >> 4);
+		buf[len++] = hex_char(reg);
+		buf[len++] = ':';
+		buf[len++] = ' ';
+		for (i = 0; i < 16; i++) {
+			unsigned char v;
+
+			if (ec_read((unsigned char)(reg + i), &v) != 0) {
+				error = 1;
+				break;
+			}
+			buf[len++] = hex_char(v >> 4);
+			buf[len++] = hex_char(v);
+			buf[len++] = ' ';
+		}
+		buf[len++] = '\n';
+	}
+	buf[len] = '\0';
+	io_putstr((const char *)buf);
+	if (*args) {
+		if (sys_write_file(args, buf, len) != 0)
+			io_putstr("ecdump: write failed\n");
+		else {
+			io_putstr("ecdump: saved ");
+			io_putstr(args);
+			io_putchar('\n');
+		}
+	}
+	if (error)
+		io_putstr("ecdump: EC read failed (the map above is incomplete)\n");
+	mm_free_page((unsigned int)buf);
 	return 0;
 }
 

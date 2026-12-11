@@ -32,8 +32,10 @@ int acpi_poweroff(void);
  * write was issued, -1 when the firmware provides no usable reset register. */
 int acpi_reset(void);
 
-/* Write the DSDT (as mapped at boot) to a VFS path, for diagnostics. */
-int acpi_dump_dsdt(const char *path);
+/* Write the DSDT, FADT and every SSDT into dir (default /share), for
+ * offline analysis with a host AML disassembler.  Returns the number of
+ * tables written, 0 when none could be saved. */
+int acpi_dump_tables(const char *dir);
 
 void acpi_dump(void);
 

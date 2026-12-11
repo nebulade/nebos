@@ -296,9 +296,15 @@ void _start(void)
 		if (u_cpu_temp(&ct) == 0 && ct.temp_c >= 0) {
 			u_puts("temp ");
 			put_uint((unsigned int)ct.temp_c);
-			u_puts(" C (tjmax ");
-			put_uint((unsigned int)ct.tjmax_c);
-			u_puts(" C)\n");
+			u_puts(" C");
+			if (ct.tjmax_c > 0) {
+				u_puts(" (tjmax ");
+				put_uint((unsigned int)ct.tjmax_c);
+				u_puts(" C)");
+			} else {
+				u_puts(" (board sensor)");
+			}
+			u_putc('\n');
 		} else {
 			u_puts("temp unavailable (no supported sensor)\n");
 		}
