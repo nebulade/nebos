@@ -1,10 +1,17 @@
 /* ASIX AX88772 USB 2.0 Ethernet driver.
  *
  * The AX88772 is a vendor-specific USB device with one bulk IN and one bulk
- * OUT endpoint.  Configuration, the embedded PHY and the MAC are reached with
+ * OUT endpoint.  Configuration, the PHY and the MAC are reached with
  * the ASIX vendor control requests; the receive path prepends a 4-byte header
  * (length in the low 16 bits and its complement in the high 16 bits), the
  * transmit path expects the same header before the Ethernet frame.
+ *
+ * Supported IDs are the ASIX-branded AX88772/A/B and the D-Link DUB-E100
+ * hardware revision B1 (both of its vendor IDs), which carries the same chip
+ * behind an external ICPlus IP101 PHY.  The PHY address is read from the chip
+ * (0x10 is the embedded PHY, anything else an external one on the MDIO bus);
+ * a board with an external PHY gets the reference reset sequence, which keeps
+ * the embedded PHY powered down instead of pulling it out of reset.
  *
  * The USB core's bulk API is start-or-poll: usb_bulk_in() arms on the first
  * call and leaves the transfer disarmed after delivering a chunk, so the
@@ -20,6 +27,7 @@
 #define AX_CMD_SET_SW_MII	0x06
 #define AX_CMD_READ_MII_REG	0x07
 #define AX_CMD_WRITE_MII_REG	0x08
+#define AX_CMD_STATMNGSTS_REG	0x09
 #define AX_CMD_SET_HW_MII	0x0A
 #define AX_CMD_READ_RX_CTL	0x0F
 #define AX_CMD_WRITE_RX_CTL	0x10
@@ -35,6 +43,7 @@
 #define AX_GPIO_RSE		0x80
 #define AX_GPIO_GPO_2		0x20
 #define AX_GPIO_GPO2EN		0x10
+#define AX_HOST_EN		0x01
 
 #define AX_SWRESET_CLEAR	0x00
 #define AX_SWRESET_PRTE		0x04
@@ -67,17 +76,25 @@
 #define BMCR_ANENABLE		0x1000
 #define BMCR_ANRESTART		0x0200
 #define BMSR_LSTATUS		0x0004
+#define BMSR_10HALF		0x0800
+#define BMSR_10FULL		0x1000
+#define BMSR_100HALF		0x2000
+#define BMSR_100FULL		0x4000
 #define ADVERTISE_ALL		0x01E0
 #define ADVERTISE_CSMA		0x0001
 
 #define ASIX_RX_MAX		2048
-#define ASIX_TX_MAX		(1514 + 4)
+/* 1514-byte frame, 4-byte header, and one 4-byte empty-header pad word when
+ * the transfer would otherwise end on a max-packet boundary. */
+#define ASIX_TX_MAX		(1514 + 8)
 
 
 struct asix_dev {
 	int present;
 	int chip_ready;
 	int link;
+	int ext_phy;
+	const char *model;
 	unsigned int ctrl;
 	unsigned int addr;
 	unsigned int mps;
@@ -87,6 +104,24 @@ struct asix_dev {
 	unsigned int ep_out, ep_out_mps;
 	unsigned int phy;
 	unsigned char mac[6];
+};
+
+struct asix_id {
+	unsigned short vendor;
+	unsigned short product;
+	int ext_phy;
+	const char *model;
+};
+
+/* The D-Link DUB-E100 revision B1 carries an AX88772 with an external PHY
+ * (its two vendor IDs are the same hardware).  The ASIX-branded parts use
+ * the embedded PHY. */
+static const struct asix_id asix_ids[] = {
+	{ 0x0B95, 0x7720, 0, "ASIX AX88772" },
+	{ 0x0B95, 0x772A, 0, "ASIX AX88772A" },
+	{ 0x0B95, 0x772B, 0, "ASIX AX88772B" },
+	{ 0x07D1, 0x3C05, 1, "D-Link DUB-E100" },
+	{ 0x2001, 0x3C05, 1, "D-Link DUB-E100" },
 };
 
 static struct asix_dev dev;
@@ -125,12 +160,31 @@ static int write_cmd(unsigned char cmd, unsigned short value,
 			       0x40, cmd, value, index) < 0 ? -1 : 0;
 }
 
+/* The chip's internal host controller arbitrates the MII bus: Linux hangs
+ * SET_SW_MII off AX_CMD_STATMNGSTS_REG's host-enable bit before every MDIO
+ * cycle.  Best effort here, so a clone that does not report the bit still
+ * gets the old behaviour. */
+static void mdio_host_enable(void)
+{
+	unsigned char st;
+	unsigned int i;
+
+	for (i = 0; i < 30; i++) {
+		if (write_cmd(AX_CMD_SET_SW_MII, 0, 0, 0, 0) < 0)
+			return;
+		delay_ms(1);
+		if (read_cmd(AX_CMD_STATMNGSTS_REG, 0, 0, &st, 1) < 0)
+			continue;
+		if (st & AX_HOST_EN)
+			return;
+	}
+}
+
 static int mdio_read(unsigned int loc)
 {
 	unsigned char b[2];
 
-	if (write_cmd(AX_CMD_SET_SW_MII, 0, 0, 0, 0) < 0)
-		return -1;
+	mdio_host_enable();
 	if (read_cmd(AX_CMD_READ_MII_REG, (unsigned short)dev.phy,
 		     (unsigned short)loc, b, 2) < 0) {
 		write_cmd(AX_CMD_SET_HW_MII, 0, 0, 0, 0);
@@ -146,16 +200,33 @@ static void mdio_write(unsigned int loc, unsigned int val)
 
 	b[0] = (unsigned char)(val & 0xFF);
 	b[1] = (unsigned char)((val >> 8) & 0xFF);
-	write_cmd(AX_CMD_SET_SW_MII, 0, 0, 0, 0);
+	mdio_host_enable();
 	write_cmd(AX_CMD_WRITE_MII_REG, (unsigned short)dev.phy,
 		  (unsigned short)loc, b, 2);
 	write_cmd(AX_CMD_SET_HW_MII, 0, 0, 0, 0);
 }
 
+/* Medium mode for the duplex/speed the PHY reports in BMSR.  The MAC must
+ * match the negotiated result: a link that comes up at 10 Mb/s or half duplex
+ * would otherwise clock the frames at the 100/full default. */
+static unsigned int medium_from_bmsr(int bmsr)
+{
+	unsigned int m = AX_MEDIUM_AC | AX_MEDIUM_RE |
+			 AX_MEDIUM_RFC | AX_MEDIUM_TFC;
+
+	if (bmsr & BMSR_100FULL)
+		m |= AX_MEDIUM_FD | AX_MEDIUM_PS;
+	else if (bmsr & BMSR_100HALF)
+		m |= AX_MEDIUM_PS;
+	else if (bmsr & BMSR_10FULL)
+		m |= AX_MEDIUM_FD;
+	return m;
+}
+
 static int chip_init(void)
 {
 	unsigned char b[2];
-	unsigned int phy, rx_ctl, i;
+	unsigned int phy, rx_ctl, i, ext;
 	int bmcr;
 
 	dev.chip_ready = 0;
@@ -171,23 +242,34 @@ static int chip_init(void)
 		return -1;
 	phy = b[1];
 	dev.phy = phy;
+	ext = (phy & 0x1F) != 0x10;
 
-	if (write_cmd(AX_CMD_SW_PHY_SELECT,
-		      (phy & 0x1F) == 0x10 ? 1 : 0, 0, 0, 0) < 0)
+	if (write_cmd(AX_CMD_SW_PHY_SELECT, ext ? 0 : 1, 0, 0, 0) < 0)
 		return -1;
 
-	if (write_cmd(AX_CMD_SW_RESET, AX_SWRESET_IPPD | AX_SWRESET_PRL,
-		      0, 0, 0) < 0)
-		return -1;
-	delay_ms(150);
-	if (write_cmd(AX_CMD_SW_RESET, AX_SWRESET_CLEAR, 0, 0, 0) < 0)
-		return -1;
-	delay_ms(150);
-	if ((phy & 0x1F) == 0x10)
-		write_cmd(AX_CMD_SW_RESET, AX_SWRESET_IPRL, 0, 0, 0);
-	else
-		write_cmd(AX_CMD_SW_RESET, AX_SWRESET_PRTE, 0, 0, 0);
-	delay_ms(150);
+	if (dev.ext_phy && ext) {
+		/* External PHY (D-Link DUB-E100): keep the embedded PHY
+		 * powered down and leave the external reset released, the
+		 * same branch as Linux's ax88772_hw_reset().  Bringing the
+		 * embedded PHY up here would take over the MDIO bus. */
+		if (write_cmd(AX_CMD_SW_RESET, AX_SWRESET_IPPD | AX_SWRESET_PRL,
+			      0, 0, 0) < 0)
+			return -1;
+		delay_ms(150);
+	} else {
+		if (write_cmd(AX_CMD_SW_RESET, AX_SWRESET_IPPD | AX_SWRESET_PRL,
+			      0, 0, 0) < 0)
+			return -1;
+		delay_ms(150);
+		if (write_cmd(AX_CMD_SW_RESET, AX_SWRESET_CLEAR, 0, 0, 0) < 0)
+			return -1;
+		delay_ms(150);
+		if (ext)
+			write_cmd(AX_CMD_SW_RESET, AX_SWRESET_PRTE, 0, 0, 0);
+		else
+			write_cmd(AX_CMD_SW_RESET, AX_SWRESET_IPRL, 0, 0, 0);
+		delay_ms(150);
+	}
 
 	if (read_cmd(AX_CMD_READ_RX_CTL, 0, 0, b, 2) < 0)
 		return -1;
@@ -199,9 +281,16 @@ static int chip_init(void)
 	if (read_cmd(AX_CMD_READ_NODE_ID, 0, 0, dev.mac, 6) < 0)
 		return -1;
 
-	/* PHY reset and 10/100 autonegotiation. */
+	/* PHY reset and 10/100 autonegotiation.  A PHY may take up to 500 ms
+	 * to clear BMCR.RESET, so poll it; starting autonegotiation while the
+	 * reset is still running leaves the advertise register unwritten. */
 	mdio_write(MII_BMCR, BMCR_RESET);
-	delay_ms(2);
+	for (i = 0; i < 100; i++) {
+		bmcr = mdio_read(MII_BMCR);
+		if (bmcr >= 0 && !(bmcr & BMCR_RESET))
+			break;
+		delay_ms(5);
+	}
 	mdio_write(MII_ADVERTISE, ADVERTISE_ALL | ADVERTISE_CSMA);
 	bmcr = mdio_read(MII_BMCR);
 	if (bmcr >= 0 && (bmcr & BMCR_ANENABLE))
@@ -221,11 +310,18 @@ static int chip_init(void)
 		return -1;
 
 	/* Wait for the PHY link, but do not fail the NIC if no cable is
-	 * plugged in yet: dhcp/netinfo can retry later. */
-	for (i = 0; i < 60; i++) {
+	 * plugged in yet: dhcp/netinfo can retry later.  The probe runs in the
+	 * boot USB scan, which is not preemptible, so the wait is bounded to
+	 * two seconds (a cold 100BASE-TX autonegotiation takes about that
+	 * long).  This is the only automatic sample: netinfo re-reads the PHY
+	 * and netreset re-runs chip_init. */
+	for (i = 0; i < 40; i++) {
 		int st = mdio_read(MII_BMSR);
 		if (st >= 0 && (st & BMSR_LSTATUS)) {
 			dev.link = 1;
+			/* The MAC follows the negotiated duplex/speed. */
+			write_cmd(AX_CMD_WRITE_MEDIUM_MODE,
+				  medium_from_bmsr(st), 0, 0, 0);
 			break;
 		}
 		delay_ms(50);
@@ -307,7 +403,7 @@ static int net_rx(unsigned char *buf, unsigned int maxlen)
 
 static int net_tx(const unsigned char *buf, unsigned int len)
 {
-	unsigned int hdr;
+	unsigned int hdr, total, mps;
 
 	if (!dev.present || len > 1514)
 		return -1;
@@ -321,28 +417,55 @@ static int net_tx(const unsigned char *buf, unsigned int len)
 		for (i = 0; i < len; i++)
 			tx_buf[4 + i] = buf[i];
 	}
+	total = len + 4;
+
+	/* A transfer that ends exactly on a max-packet boundary would need a
+	 * zero-length packet as its terminator.  The AX88772 frames by the
+	 * 4-byte header length instead (Linux's asix_tx_fixup pads the same
+	 * way): append an empty header word so the transfer is short. */
+	mps = dev.ep_out_mps ? dev.ep_out_mps : 64;
+	if (total % mps == 0) {
+		tx_buf[total + 0] = 0x00;
+		tx_buf[total + 1] = 0x00;
+		tx_buf[total + 2] = 0xFF;
+		tx_buf[total + 3] = 0xFF;
+		total += 4;
+	}
+
 	return usb_bulk_out(dev.ctrl, dev.addr, dev.ep_out,
-			    dev.ep_out_mps, tx_buf, len + 4, 1) == 0 ? 0 : -1;
+			    dev.ep_out_mps, tx_buf, total, 1) == 0 ? 0 : -1;
 }
 
 static void net_print_info(void)
 {
 	int st;
 
-	io_putstr("ASIX AX88772 USB 2.0 Ethernet\n");
+	io_putstr(dev.model ? dev.model : "ASIX AX88772");
+	io_putstr(" USB 2.0 Ethernet\n");
 	io_putstr("  MAC ");
 	put_mac();
 	io_putstr("\n");
 	st = dev.phy ? mdio_read(MII_BMSR) : -1;
 	dev.link = st >= 0 && (st & BMSR_LSTATUS);
-	if (dev.link)
-		io_putstr("  link up, 100 Mbit capable\n");
-	else
+	if (!dev.link) {
 		io_putstr("  link down\n");
+	} else if (st & BMSR_100FULL) {
+		io_putstr("  link up, 100 Mbit full duplex\n");
+	} else if (st & BMSR_100HALF) {
+		io_putstr("  link up, 100 Mbit half duplex\n");
+	} else if (st & BMSR_10FULL) {
+		io_putstr("  link up, 10 Mbit full duplex\n");
+	} else {
+		io_putstr("  link up, 10 Mbit half duplex\n");
+	}
 }
 
-/* Probe-time link state (chip_init waits for auto-negotiation): the boot
- * network policy prefers this link over the saved WiFi network. */
+/* Probe-time link state (chip_init samples the PHY for one second): the boot
+ * network policy prefers this link over the saved WiFi network.  Do not read
+ * the PHY here: link_up() is called from the boot context after the desktop
+ * is up, and an MDIO cycle at that point (control transfers interleaved with
+ * the armed HID interrupt endpoints) wedged the xHCI controller, stopping
+ * the PIT.  `netinfo`/`netreset` refresh the state instead. */
 static int net_link_up(void)
 {
 	return dev.present && dev.chip_ready && dev.link;
@@ -445,8 +568,17 @@ static int device_probe(unsigned int ctrl, unsigned int addr,
 			unsigned int mps, int low_speed, unsigned int port,
 			unsigned int vendor, unsigned int product)
 {
-	if (vendor != 0x0B95 || (product != 0x7720 && product != 0x772A &&
-				 product != 0x772B))
+	const struct asix_id *id = 0;
+	unsigned int i;
+
+	for (i = 0; i < sizeof(asix_ids) / sizeof(asix_ids[0]); i++) {
+		if (asix_ids[i].vendor == vendor &&
+		    asix_ids[i].product == product) {
+			id = &asix_ids[i];
+			break;
+		}
+	}
+	if (!id)
 		return 0;
 
 	dev.ctrl = ctrl;
@@ -456,6 +588,8 @@ static int device_probe(unsigned int ctrl, unsigned int addr,
 	dev.port = port;
 	dev.present = 1;
 	dev.chip_ready = 0;
+	dev.ext_phy = id->ext_phy;
+	dev.model = id->model;
 	rx_pos = rx_end = 0;
 
 	if (asix_config() < 0) {

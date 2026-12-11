@@ -1471,7 +1471,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   integrated PHY: the Sony VAIO PCG-7H1M's 8086:1092 82562GT "PRO/100 VE",
   and QEMU's `i82557a`..`i82562` models), `ne2000.c`
   RTL8029 (QEMU/ISA), `asix.c` AX88772 USB Ethernet (bulk over the USB
-  core, so an EHCI/xHCI dongle is usable) and `rndis.c` USB RNDIS tethering
+  core, so an EHCI/xHCI dongle is usable; the ID table also carries the
+  D-Link DUB-E100 rev B1, `2001:3c05`/`07d1:3c05`, whose external ICPlus
+  IP101 PHY gets the reference embedded-PHY-down reset sequence, and the
+  MAC medium mode follows the negotiated duplex/speed.  The probe waits up
+  to 2 s for autonegotiation and caches the link; `netinfo` re-reads the
+  PHY and `netreset` re-inits, and `link_up()` never touches the PHY: an
+  MDIO cycle from the boot context after the desktop is up wedged QEMU's
+  xHCI and stopped the PIT) and `rndis.c` USB RNDIS tethering
   (Android phones and QEMU `usb-net`; device-level config scan, RNDIS
   INIT/QUERY/packet-filter, 44-byte packet header and an Ethernet netdev).
   `e100` is polled like the rest: BAR0 MMIO, an SCB command-block ring

@@ -1218,7 +1218,8 @@ run-ehci: floppy.img root.img
 # Passthrough of the real ASIX AX88772 dongle (requires the host's asix
 # driver to be unbound and permission on /dev/bus/usb/...; typically run with
 # sudo).  `-nic none` keeps the QEMU e1000 out of the way so the USB NIC is
-# the only netdev.
+# the only netdev.  ASIX_HOST selects the ID; the D-Link DUB-E100 rev B1 is
+# vendorid=0x2001,productid=0x3c05 (or 0x07d1,0x3c05).
 ASIX_HOST ?= vendorid=0x0b95,productid=0x7720
 run-ehci-asix: floppy.img root.img
 	qemu-system-i386 -M pc -m $(QEMU_MEM) -nic none -device usb-ehci -device usb-host,$(ASIX_HOST) -serial file:/tmp/opencode/serial-asix.log -drive file=floppy.img,format=raw,if=floppy -drive file=root.img,format=raw,if=floppy 2>/dev/null || \
