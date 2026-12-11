@@ -5,6 +5,7 @@
 #include "intel.h"
 #include "mm.h"
 #include "radeon.h"
+#include "serial.h"
 #include "timer.h"
 #include "touchpad.h"
 #include "usbhid.h"
@@ -74,23 +75,6 @@ static void ps2_wait_input_empty(void)
 		;
 }
 
-static void enable_aux_port(void)
-{
-	ps2_wait_input_empty();
-	outb(PS2_CMD, 0xA8);
-}
-
-/* Enable the keyboard interface; its clock can be left off by the firmware
- * (config bit 4) or by a corrupted config write, and clearing that bit only
- * takes effect once the interface is enabled.  Deliberately no 0xF4 device
- * command here: it would leave a data byte the controller is still forwarding
- * when the configuration command is issued. */
-static void enable_keyboard(void)
-{
-	ps2_wait_input_empty();
-	outb(PS2_CMD, 0xAE);            /* enable keyboard interface */
-}
-
 /* Discard whatever sits in the controller's output buffer.  Both the keyboard
  * and the mouse feed this one byte, so a scancode or a packet the firmware
  * left behind would otherwise be read as the answer to the next command. */
@@ -113,6 +97,182 @@ static void ps2_flush_output(unsigned int ms)
 	do {
 		ps2_drain_output();
 	} while (get_ticks_ms() - t0 < ms && guard++ < 1000000u);
+}
+
+static inline unsigned int mouse_irq_save(void);
+static inline void mouse_irq_restore(unsigned int flags);
+static void mouse_cmd_write(unsigned char val);
+static int mouse_read_aux(unsigned char *out, unsigned int timeout_ticks);
+
+/* One byte from the keyboard side of the controller's output buffer, or -1 on
+ * timeout.  An AUX (mouse) byte in front is discarded so a stale packet cannot
+ * hide a keyboard self-test answer. */
+static int ps2_read_kbd_byte(unsigned char *out, unsigned int ms)
+{
+	unsigned int t0 = get_ticks_ms();
+
+	while (get_ticks_ms() - t0 < ms) {
+		unsigned char st = inb(PS2_STATUS);
+
+		if (!(st & STATUS_OUT_FULL))
+			continue;
+		if (st & STATUS_AUX_DATA) {
+			(void)inb(PS2_DATA);
+			continue;
+		}
+		*out = inb(PS2_DATA);
+		return 0;
+	}
+	return -1;
+}
+
+static int ps2_aux_irq_config(void)
+{
+	unsigned int flags, spin;
+	unsigned char cfg = 0x47, want;
+	int read_ok = 0, write_ok = 0, i;
+
+	flags = mouse_irq_save();
+	/* The ports are disabled by the caller, so the answer to 0x20 cannot be
+	 * interleaved with device data. */
+	for (i = 0; i < 3 && !read_ok; i++) {
+		ps2_drain_output();
+		ps2_wait_input_empty();
+		outb(PS2_CMD, 0x20);
+		spin = 100000;
+		while (spin-- && !(inb(PS2_STATUS) & STATUS_OUT_FULL))
+			;
+		if (inb(PS2_STATUS) & STATUS_OUT_FULL) {
+			cfg = inb(PS2_DATA);
+			read_ok = 1;
+		}
+	}
+	want = (unsigned char)((cfg & 0x0Cu) | 0x43u);
+
+	/* Write it back and verify: a lost 0x60 data byte would leave the old
+	 * clocks (possibly disabled) in place for the whole session. */
+	for (i = 0; i < 3 && !write_ok; i++) {
+		unsigned char got;
+
+		ps2_wait_input_empty();
+		outb(PS2_CMD, 0x60);
+		ps2_wait_input_empty();
+		outb(PS2_DATA, want);
+		ps2_drain_output();
+		ps2_wait_input_empty();
+		outb(PS2_CMD, 0x20);
+		spin = 100000;
+		while (spin-- && !(inb(PS2_STATUS) & STATUS_OUT_FULL))
+			;
+		if (!(inb(PS2_STATUS) & STATUS_OUT_FULL))
+			continue;
+		got = (unsigned char)((inb(PS2_DATA) & 0x0Cu) | 0x43u);
+		if (got == want)
+			write_ok = 1;
+	}
+	mouse_irq_restore(flags);
+	serial_puts(SERIAL_COM1, "ps2: controller cfg=");
+	serial_puthex(SERIAL_COM1, want);
+	if (!read_ok)
+		serial_puts(SERIAL_COM1, " (read timeout)");
+	if (!write_ok)
+		serial_puts(SERIAL_COM1, " (write failed)");
+	serial_puts(SERIAL_COM1, "\n");
+	return (read_ok && write_ok) ? 0 : -1;
+}
+
+/* Put the controller into the state an OS expects, instead of inheriting
+ * whatever the firmware or a previous kernel left behind.  Disabling both
+ * ports before the configuration read keeps a streaming mouse from putting a
+ * packet in front of the answer (the class of failure that made PS/2 input
+ * die after a warm reload). */
+static void ps2_controller_init(void)
+{
+	ps2_wait_input_empty();
+	outb(PS2_CMD, 0xAD);            /* keyboard interface off */
+	ps2_wait_input_empty();
+	outb(PS2_CMD, 0xA7);            /* AUX interface off */
+	ps2_drain_output();
+	mouse_aux_irq_ok = (ps2_aux_irq_config() == 0);
+	ps2_wait_input_empty();
+	outb(PS2_CMD, 0xAE);            /* keyboard interface on */
+	ps2_wait_input_empty();
+	outb(PS2_CMD, 0xA8);            /* AUX interface on */
+	ps2_flush_output(20);
+}
+
+/* Reset the keyboard (0xFF) and wait, bounded, for its ACK and self-test.  A
+ * keyboard left with scanning off or a stale output byte otherwise stays
+ * silent for the whole session. */
+static int keyboard_reset(void)
+{
+	unsigned int t0;
+	unsigned char b;
+	int ack = 0, self = 0;
+
+	ps2_drain_output();
+	ps2_wait_input_empty();
+	outb(PS2_DATA, 0xFF);
+	t0 = get_ticks_ms();
+	while (get_ticks_ms() - t0 < 600) {
+		if (ps2_read_kbd_byte(&b, 10) != 0)
+			continue;
+		if (b == 0xFA)
+			ack = 1;
+		else if (b == 0xAA)
+			self = 1;
+		else if (b == 0xFE && !ack) {
+			ps2_wait_input_empty();
+			outb(PS2_DATA, 0xFF);
+		}
+		if (self)
+			break;
+	}
+	ps2_drain_output();
+	serial_puts(SERIAL_COM1, "ps2: kbd reset ack=");
+	serial_putdec(SERIAL_COM1, (unsigned int)ack);
+	serial_puts(SERIAL_COM1, " self=");
+	serial_putdec(SERIAL_COM1, (unsigned int)self);
+	serial_puts(SERIAL_COM1, "\n");
+	return self;
+}
+
+/* Reset the mouse (0xFF) so it comes up with streaming off and a known packet
+ * format, and wait for its ACK, self-test and ID. */
+static int mouse_reset(void)
+{
+	unsigned int t0;
+	unsigned char b;
+	int ack = 0, self = 0, id = 0;
+
+	ps2_drain_output();
+	mouse_cmd_write(0xFF);
+	t0 = get_ticks_ms();
+	while (get_ticks_ms() - t0 < 600) {
+		if (mouse_read_aux(&b, 10) != 0)
+			continue;
+		if (b == 0xFA)
+			ack = 1;
+		else if (b == 0xAA)
+			self = 1;
+		else if (self && !id)
+			id = 1;
+		else if (b == 0xFE) {
+			mouse_cmd_write(0xFF);
+			ack = self = 0;
+		}
+		if (self && id)
+			break;
+	}
+	ps2_drain_output();
+	serial_puts(SERIAL_COM1, "ps2: mouse reset ack=");
+	serial_putdec(SERIAL_COM1, (unsigned int)ack);
+	serial_puts(SERIAL_COM1, " self=");
+	serial_putdec(SERIAL_COM1, (unsigned int)self);
+	serial_puts(SERIAL_COM1, " id=");
+	serial_putdec(SERIAL_COM1, (unsigned int)id);
+	serial_puts(SERIAL_COM1, "\n");
+	return ack && self;
 }
 
 static inline unsigned int mouse_irq_save(void)
@@ -138,30 +298,6 @@ static inline void mouse_irq_restore(unsigned int flags)
  * streaming.  Drain first, then force the known-good layout: keyboard and AUX
  * interrupts on, both clocks enabled, translation on, reserved bit clear.
  * Keep only the system-flag and ignore-keyboard-lock bits from the read. */
-static int ps2_aux_irq_config(void)
-{
-	unsigned int flags, spin = 100000;
-	unsigned char cfg = 0x47;       /* sane default if the read is lost */
-	int read_ok = 0;
-
-	flags = mouse_irq_save();
-	ps2_drain_output();
-	ps2_wait_input_empty();
-	outb(PS2_CMD, 0x20);
-	while (spin-- && !(inb(PS2_STATUS) & STATUS_OUT_FULL))
-		;
-	if (inb(PS2_STATUS) & STATUS_OUT_FULL) {
-		cfg = inb(PS2_DATA);
-		read_ok = 1;
-	}
-	cfg = (unsigned char)((cfg & 0x0Cu) | 0x43u);
-	ps2_wait_input_empty();
-	outb(PS2_CMD, 0x60);
-	ps2_wait_input_empty();
-	outb(PS2_DATA, cfg);
-	mouse_irq_restore(flags);
-	return read_ok ? 0 : -1;
-}
 
 static void ps2_aux_irq_unmask(void)
 {
@@ -570,25 +706,36 @@ static int mouse_probe(void)
 {
 	unsigned char id = 0;
 
-	if (mouse_send_cmd_ack(0xF5) != 0)
+	if (mouse_send_cmd_ack(0xF5) != 0) {
+		serial_puts(SERIAL_COM1, "ps2: probe F5 failed\n");
 		return -1;
+	}
 
 	mouse_intellimouse_init();
 
 	mouse_cmd_write(0xF2);
-	if (mouse_expect_ack() != 0)
+	if (mouse_expect_ack() != 0) {
+		serial_puts(SERIAL_COM1, "ps2: probe F2 ack failed\n");
 		return -1;
-	if (mouse_read_aux(&id, 500) != 0)
+	}
+	if (mouse_read_aux(&id, 500) != 0) {
+		serial_puts(SERIAL_COM1, "ps2: probe F2 id failed\n");
 		return -1;
+	}
 
 	mouse_present_flag = 1;
 	mouse_id = id;
 	mouse_pkt_size = (id == 0x03 || id == 0x04) ? 4u : 3u;
 	mouse_cursor_setup();
 
-	if (mouse_send_cmd_ack(0xF4) != 0)
+	if (mouse_send_cmd_ack(0xF4) != 0) {
+		serial_puts(SERIAL_COM1, "ps2: probe F4 failed\n");
 		return -1;
+	}
 	mouse_streaming_flag = 1;
+	serial_puts(SERIAL_COM1, "ps2: mouse probe ok id=");
+	serial_putdec(SERIAL_COM1, id);
+	serial_puts(SERIAL_COM1, "\n");
 
 	/* A hardware cursor makes the IRQ12 path safe: the handler only has
 	 * to write the cursor registers, not touch the shadow buffer or the
@@ -618,21 +765,31 @@ void mouse_init(void)
 	 * processes clone the page directory. */
 	touchpad_init();
 
-	/* The whole probe owns the controller's output byte: keep IRQ1 from
-	 * discarding an AUX answer that arrives while a keyboard interrupt is
-	 * handled. */
+	/* The whole init owns the controller's output byte: IRQ1 must not read
+	 * (and discard) the reset and probe answers. */
 	mouse_probe_active = 1;
-	enable_aux_port();
-	enable_keyboard();
-	mouse_aux_irq_ok = (ps2_aux_irq_config() == 0);
+	ps2_controller_init();
+	if (!keyboard_reset())
+		(void)keyboard_reset();         /* one retry, bounded */
 
-	/* Firmware often leaves the mouse streaming, so pending packets and the
-	 * ACK of the command that stops them would be read as the ACK of the
-	 * probe's own commands.  Stop it and give the queue time to settle. */
-	mouse_cmd_write(0xF5);
-	ps2_flush_output(30);
-
-	(void)mouse_probe();
+	/* The reset leaves the mouse with streaming off (and proves that a
+	 * device answered).  The probe enables it again. */
+	if (mouse_reset()) {
+		mouse_cmd_write(0xF5);
+		ps2_flush_output(30);
+		if (mouse_probe() != 0) {
+			/* A command was lost between reset and probe; try
+			 * the reset once more before giving up. */
+			mouse_present_flag = 0;
+			mouse_streaming_flag = 0;
+			mouse_irq_mode = 0;
+			pkt_idx = 0;
+			mouse_reset();
+			mouse_cmd_write(0xF5);
+			ps2_flush_output(30);
+			(void)mouse_probe();
+		}
+	}
 	mouse_probe_active = 0;
 }
 
@@ -772,25 +929,34 @@ void mouse_poll_update(void)
 			mouse_scroll_add(tp_scroll);
 	}
 
-	if (mouse_irq_mode)
-		return;                 /* IRQ12 owns the PS/2 packets */
 	if (!mouse_streaming_flag)
 		return;
 
+	/* Drain the AUX bytes even when IRQ12 is enabled.  If the interrupt is
+	 * not delivered (a warm reload can leave the PIC/cascade in a state the
+	 * firmware will not re-arm), the byte otherwise sits in the controller's
+	 * single output buffer and blocks the keyboard behind it too.  The
+	 * status/data pair is read with interrupts off so the IRQ handler and
+	 * this poll cannot split a packet. */
 	for (;;) {
 		unsigned char st;
+		unsigned int flags;
 
 		/* Bound the drain: a stuck/emulated controller must not
 		 * wedge the WM loop; leftovers are read next iteration. */
 		if (guard++ >= 64)
 			return;
 
+		flags = mouse_irq_save();
 		st = inb(PS2_STATUS);
+		if ((st & (STATUS_OUT_FULL | STATUS_AUX_DATA)) ==
+		    (STATUS_OUT_FULL | STATUS_AUX_DATA))
+			pkt[pkt_idx++] = inb(PS2_DATA);
+		mouse_irq_restore(flags);
 		if ((st & (STATUS_OUT_FULL | STATUS_AUX_DATA)) !=
 		    (STATUS_OUT_FULL | STATUS_AUX_DATA))
 			return;
 
-		pkt[pkt_idx++] = inb(PS2_DATA);
 		if (pkt_idx < mouse_pkt_size)
 			continue;
 		pkt_idx = 0;
@@ -821,6 +987,13 @@ int mouse_streaming_enabled(void)
 int mouse_ps2_owns_aux(void)
 {
 	return mouse_streaming_flag || mouse_probe_active;
+}
+
+/* 1 while mouse_init() owns the 8042: IRQ1 must not read the reset/probe
+ * answers (they are polled for there). */
+int mouse_ps2_init_active(void)
+{
+	return mouse_probe_active;
 }
 
 unsigned int mouse_device_id(void)

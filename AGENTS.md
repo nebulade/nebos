@@ -1922,13 +1922,19 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   earlier content.  The software cursor's 32x32 background save is one
   frame-allocated page (hardware cursor backends never allocate it), so it
   does not move the kernel's BSS wall.  The PS/2 controller init does not
-  trust the firmware's state: `mouse_init()` drains the shared output buffer,
-  forces a known-good controller configuration (keyboard and AUX interrupts
-  on, both clocks enabled, translation on — the 0x20 read can return a stale
-  scancode or mouse packet on a cold boot, and writing that back could
-  disable a clock or translation and leave one or both devices dead) and
-  stops/flushes a mouse the firmware left streaming before probing it.  IRQ1
-  leaves AUX bytes to the probe while `mouse_probe_active` is set.
+  trust the firmware's or a previous kernel's state: `mouse_init()` disables
+  both ports, reads and verifies a known-good configuration (keyboard and AUX
+  interrupts on, both clocks enabled, translation on — the 0x20 read can
+  return a stale scancode or mouse packet, and writing that back could
+  disable a clock or translation and leave one or both devices dead),
+  re-enables the ports, resets the keyboard and the mouse with bounded
+  ACK/self-test waits (the reset is retried, and the probe retries once), then
+  probes.  The `ps2:` COM1 lines name the configuration and every reset/probe
+  step for a serial-less board.  The kworker also drains AUX bytes *while
+  IRQ12 is enabled*: if the interrupt is not delivered the controller's single
+  output buffer would otherwise hold the mouse byte and block the keyboard
+  behind it.  IRQ1 leaves the port to the init while `mouse_probe_active` is
+  set, and is a no-op then.
   `usbhid.c/h` — USB HID devices: find
   + configure a mouse and/or keyboard, arm their interrupt endpoints, decode
   mouse reports and inject keyboard scancodes, watch for plug/unplug.

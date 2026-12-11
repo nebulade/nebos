@@ -151,6 +151,13 @@ void kbd_irq(void)
 	unsigned int now = get_ticks_ms();
 	unsigned char st;
 
+	/* mouse_init() resets and probes the controller with polling; a byte
+	 * it is waiting for must not be consumed by this handler. */
+	if (mouse_ps2_init_active()) {
+		outb(0x20, 0x20);
+		return;
+	}
+
 	if (now - kbd_win_start >= 1000) {
 		kbd_win_start = now;
 		kbd_win_count = 0;
