@@ -115,6 +115,7 @@ make uefi       # build BOOTX64.EFI and the dual-boot usb-efi.img
 make run-uefi   # boot usb-efi.img under OVMF (x86-64 UEFI; serial log in /tmp/opencode)
 make test-uefi  # headless OVMF boot test (greps the serial log for the boot line)
 make test-install # installer test: clone, reinstall, install self, /data, BIOS/UEFI boot
+make size       # print the image ceilings (_end/wall, .data->BSS page, P1, floppy, pack)
 make test-net-install # net-install onto a blank disk: creates MBR/P1/P2/P4, boots it
 make rootfs     # build cmds.img (the 8 MB rootfs partition image)
 make browser-linux # Linux SDL3 harness (browser-linux + curl-linux); dev-only
@@ -1283,7 +1284,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
 - **Filesystem**: `fat.c` (FAT12/16/32 read/write, device-parameterized),
   `vfs.c` (mounts every FAT or ext volume under `/`), `fatdetect.c`/`fatformat.c`,
   `blkdev.c` (floppy + IDE + SATA + eMMC + USB registry), `ata.c` (ATA PIO, either the
-  legacy ports or the PCI IDE interface's native BARs — `ata_init_ports()`;
+  legacy ports or the PCI IDE interface's native BARs — `ata_init_ports()`,
+  which collects every class `01:01` function and uses the first one whose
+  channels answer a data disk: a chipset can expose two, and on the Sony VAIO
+  PCG-7H1M the first (ICH7-M PATA `27DF` at `00:1F.1`, unassigned BARs, no
+  disk) otherwise hides the second (SATA `27C4` at `00:1F.2` in IDE mode,
+  `0x18C8`/`0x18C0`, holding the 100 GB Fujitsu disk);
   multi-sector PIO waits for DRQ before every sector, since drives drop it
   between sectors, polls the command-block status rather than the alt-status
   BAR, and falls back to single-sector commands when a bridge leaves DRQ
@@ -3681,7 +3687,14 @@ port gets the same visibility as `make monitor`:
   results, `netrecv` dumps)
 
 is buffered in RAM as it is produced and flushed from the WM loop as
-line-sized datagrams.  On the host:
+line-sized datagrams, which carry the broadcast MAC even when a unicast
+destination is configured (so no ARP entry is needed): an access point that
+filters wired-to-wireless broadcast therefore hides the mirror from a WiFi
+host, and the board's terminal or `bootscan` tabs are the log there.  A
+network reload hands the sender's address to the new kernel through the
+boot-info block's `reserved[4]` (`kexec_set_netlog_host()`, read by
+`netlog_init()`), so `make net-dev` points the reloaded mirror at the host
+that sent the image.  On the host:
 
 ```sh
 make netmon                 # builds + runs netmonitor (Ctrl-C to exit)
@@ -4389,11 +4402,15 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     init fix (drain, deterministic config, probe flush) to 0x9b6e0.  The UHCI
     bulk queues pushed the image past the 4 KB BSS alignment (`.data` crossed
     0x76000, moving the whole BSS up a page); the FAT listing cache
-    (`fat_cache`, 2 KB) now lives in a page-allocated block, which brings
-    `_end` to 0x9bea0 (the bulk queues' QHs), about 0.35 KB below the
-    `0x9C000` wall.  Note that
-    `.data` ends at 0x76c18: the next ~1 KB of code moves the 4 KB-aligned
-    BSS up another page (+4096), so free more BSS before that.
+    (`fat_cache`, 2 KB) now lives in a page-allocated block, which brought
+    `_end` to 0x9bea0 (the bulk queues' QHs), 0.35 KB below the `0x9C000`
+    wall.  The 8 x 4 KB process fallback stack pool (`process.c`) and the
+    installer's 12 KB bounce buffer (`install.c`) then moved to
+    `mm_alloc_pages()`, which brings `_end` to 0x90ec0: ~45 KB of headroom.
+    `.data` still ends at page-adjacent addresses (0x76f58 when this was
+    written), so a few hundred bytes of new code can still move the
+    4 KB-aligned BSS up a page (+4096) -- harmless now, but `make size`
+    prints the distance.
     The WM and `sys_wm.o` build with `-Os` because their extra settings code
     otherwise pushed the `.data` end across a page boundary and moved the
     4 KB-aligned BSS by a whole page; the visible-frame geometry puts
@@ -5075,6 +5092,16 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     unreachable and `floppy.img` must be flashed.  In BIOS setup enable the
     external/USB drive boot entry and pick the stick in the *hard disk* boot
     list, not only in the device list.
+    The internal disk (the original 100 GB Fujitsu MHV2100BH, `ide0`) works
+    with the `ata_init_ports()` controller selection above: the firmware
+    leaves the ICH7-M SATA controller in IDE mode (`00:1F.2` `27C4`, prog-if
+    `0x8F`, channels at `0x18C8`/`0x18C0`), while the PATA function at
+    `00:1F.1` (`27DF`, prog-if `0x8A`, BARs zero, no disk) comes first in PCI
+    order.  `seriallog show` / the `bootscan` Scan tab carry the two
+    `ata: ide N pci ...` lines and `ata: using controller 1`; `storage` then
+    lists `ide0: FUJITSU MHV2100BH 93.1 GB`.  Nothing is formatted
+    automatically, and the remote shell (`telnetd`, port 23) is reachable on
+    this machine for installing to it.
 
 49. Sony VAIO PCG-7D1M (the `PCG-7D1M` chassis of the VGN-FS315 series,
     Pentium M "Dothan" 1.73 GHz, family 6 model 0xD, i915PM/ICH6M, UEFI-less

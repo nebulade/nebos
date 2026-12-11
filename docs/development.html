@@ -223,6 +223,7 @@
 					<tr><td><code>make run-ahci</code></td><td>Add an ICH9 AHCI controller and a 512 MB SATA disk.</td></tr>
 					<tr><td><code>make run-amd</code> / <code>test-amd</code></td><td>Boot QEMU with <code>-cpu Opteron_G5 -smp 6</code> (the FX-6350's family 15h model 2), OHCI, six CPUs and an e1000; the headless test also checks <code>ioapic: masked</code>, <code>smp cpus: 6</code> and the PIT.</td></tr>
 					<tr><td><code>make uefi</code> / <code>run-uefi</code> / <code>test-uefi</code></td><td>Build the dual-boot image, boot it under OVMF, or run the headless serial check.</td></tr>
+					<tr><td><code>make size</code></td><td>Print the image ceilings: <code>_end</code> against the <code>0x9C000</code> low-memory wall, the bytes left before <code>.data</code> moves the 4 KB BSS page, BSS and boot-stack sizes, <code>kernel.bin</code> against P1's 1024 sectors, the floppy payload and the gzip pack against <code>PACK_MAX</code>.</td></tr>
 					<tr><td><code>make rootfs</code></td><td>Rebuild <code>cmds.img</code> only.</td></tr>
 					<tr><td><code>make nowm</code></td><td>Diagnostic kernel with the WM disabled; the boot console stays visible.</td></tr>
 					<tr><td><code>make dev</code> / <code>kernel-dev</code></td><td>Serial reload of kernel + rootfs, or kernel only (keep the running rootfs). The spawn/tty ABI is not backward compatible and the new kernel needs <code>/ramfs/bin/init</code> for a WM, so do one full <code>make dev</code> after this change; later kernel-only reloads with that rootfs are fine.</td></tr>

@@ -31,4 +31,9 @@ int  netlog_get_enabled(void);
 void netlog_set_host(const unsigned char ip[4]);
 void netlog_get_host(unsigned char ip[4]);
 
+/* The destination also survives a network reload: netkexec stores the
+ * sender in the boot-info block (reserved[4], see bootinfo.h) and
+ * netlog_init() adopts it, so `make net-dev` brings its own boot log back
+ * even on a host that cannot receive broadcasts. */
+
 #endif

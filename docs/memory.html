@@ -125,7 +125,7 @@
 					<tr><th>Address</th><th>Purpose</th><th>Written by / notes</th></tr>
 				</thead>
 				<tbody>
-					<tr><td><code>0x500</code></td><td>Boot info, 12 dwords</td><td>VESA stage, UEFI loader or kexec; <code>bootinfo.h</code></td></tr>
+					<tr><td><code>0x500</code></td><td>Boot info, 12 dwords (the <code>reserved</code> words carry the running IP config and the netlog host across a network reload)</td><td>VESA stage, UEFI loader or kexec; <code>bootinfo.h</code></td></tr>
 					<tr><td><code>0x600</code></td><td>Boot framebuffer info</td><td>VESA stage or UEFI loader; <code>vga.h</code></td></tr>
 					<tr><td><code>0x7C00</code></td><td>Boot-sector load address / UEFI handoff stack top</td><td>BIOS and UEFI trampoline</td></tr>
 					<tr><td><code>0x7E00</code></td><td>Kernel load address and VESA-stage entry</td><td><code>kernel.ld</code></td></tr>

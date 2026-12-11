@@ -438,7 +438,14 @@
 			never blocks: a full buffer drops characters and reports it.  The
 			flush pauses while a raw command owns the receiver or a TCP/stack
 			operation is active, so its broadcast traffic cannot compete with
-			DNS/ARP replies.
+			DNS/ARP replies.  Datagrams go out with the broadcast MAC (so no
+			ARP entry is needed), which also means an access point that filters
+			wired-to-wireless broadcast will hide the mirror from a WiFi host:
+			use the board's terminal or the <code>bootscan</code> tabs there.
+			A network reload carries the sender's address across the jump in
+			the boot-info block's <code>reserved[4]</code> (see
+			<code>bootinfo.h</code>), so <code>make net-dev</code> points the
+			reloaded kernel's mirror at the host that sent the image.
 		</p>
 		<p>
 			<span class="file">netkexec.c</span> receives a new kernel/rootfs over

@@ -49,14 +49,31 @@ static inline void irq_restore(unsigned int flags)
 	__asm__ volatile ("pushl %0; popfl" : : "r"(flags));
 }
 
-/* Fallback pool: a static array, so its address is not a fixed memory-map
- * entry (same reasoning as the in-image stack in kernel.ld). */
-static unsigned int fallback_stacks[PROC_FALLBACK_STACK_MAX][PROC_STACK_SIZE / 4]
-	__attribute__((aligned(16)));
+/* Emergency stack pool: page-allocated on first use.  It used to be a
+ * static 8 x 4 KB BSS array (a tenth of the kernel's low-memory window);
+ * taking it from the frame allocator at init keeps the guarantee that a
+ * stack is still available when a later single-page allocation fails, and
+ * the pool itself lives in lowmem like every other kernel allocation. */
+static unsigned int fallback_base;
+static int fallback_tried;
 
-/* Allocate a process stack and return its BASE address (page-aligned), or 0.
- * *owned is set to 1 if it came from the frame allocator (must be freed on
- * exit), 0 if it came from the fallback pool. */
+static int fallback_init(void)
+{
+	if (fallback_base)
+		return 0;
+	if (fallback_tried)
+		return -1;
+	fallback_tried = 1;
+	fallback_base = mm_alloc_pages(PROC_FALLBACK_STACK_MAX);
+	if (!fallback_base)
+		serial_puts(SERIAL_COM1,
+			    "process: no memory for the fallback stack pool\n");
+	return fallback_base ? 0 : -1;
+}
+
+/* Allocate a process stack and return its BASE address, or 0.  *owned is set
+ * to 1 if it came from the frame allocator (must be freed on exit), 0 if it
+ * came from the fallback pool. */
 static unsigned int stack_alloc(int *owned)
 {
 	unsigned int base = mm_alloc_page();
@@ -64,8 +81,9 @@ static unsigned int stack_alloc(int *owned)
 		*owned = 1;
 		return base;
 	}
-	if (fallback_stack_next < PROC_FALLBACK_STACK_MAX) {
-		base = (unsigned int)&fallback_stacks[fallback_stack_next][0];
+	if (fallback_stack_next < PROC_FALLBACK_STACK_MAX &&
+	    fallback_init() == 0) {
+		base = fallback_base + fallback_stack_next * PROC_STACK_SIZE;
 		fallback_stack_next++;
 		*owned = 0;
 		return base;

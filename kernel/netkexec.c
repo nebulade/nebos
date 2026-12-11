@@ -33,6 +33,7 @@
 #include "io.h"
 #include "kexec.h"
 #include "net.h"
+#include "netlog.h"
 #include "netcore.h"
 #include "netdev.h"
 #include "tcp.h"
@@ -272,6 +273,10 @@ int netkexec_capture_frame(const unsigned char *frame, unsigned int len)
 		peer_ip[i] = p_ip[i];
 	peer_port = port;
 	have_header = 1;
+	/* Report to the host that sent the image, now and after the jump
+	 * (see netlog.h / bootinfo.h); broadcasts do not cross every AP. */
+	netlog_set_host(peer_ip);
+	kexec_set_netlog_host(peer_ip);
 	return 1;
 }
 

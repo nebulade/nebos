@@ -71,7 +71,7 @@ EFI_LDFLAGS = -nostdlib -Wl,--subsystem,10 -Wl,-e,efi_main \
               -Wl,--image-base,0x0 -Wl,--dynamicbase \
               -Wl,--enable-reloc-section -Wl,--no-insert-timestamp
 
-.PHONY: all clean run run-smp run-floppy run-cd run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-install test-net-install run-serial floppy iso usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors fonts appicons kernel-dev kernel-net-dev rootfs nowm
+.PHONY: size all clean run run-smp run-floppy run-cd run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-install test-net-install run-serial floppy iso usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors fonts appicons kernel-dev kernel-net-dev rootfs nowm
 
 all: floppy.img usb.img final.bin nebos.iso root.img image.bin
 
@@ -154,6 +154,48 @@ $(B)/kernel/terminal.o: OPT = -Oz
 # process.o is the largest -O2 object and not on a drawing path; -Oz keeps
 # the kernel under the 0x90000 wall now that S5/reset live in it.
 $(B)/kernel/process.o: OPT = -Oz
+
+# ---- Image size report ----------------------------------------------------
+#
+# The kernel is loaded between the boot sector (0x7E00) and the EBDA, so the
+# linked image *plus* its BSS has to stay below 0x9C000 (AGENTS.md known
+# issue 21).  There are two traps worth printing: .data crossing the next
+# 4 KB boundary moves the 4 KB-aligned BSS up a whole page (a small change
+# then costs 4096 bytes more than its own size), and the USB/install layout
+# keeps the kernel in P1, whose 1024 sectors are patched into the boot
+# sector by `install`/`net-install`.
+KERNEL_WALL    = 0x9C000
+P1_SECTORS     = 1024
+FLOPPY_BYTES   = 1474560
+PACK_MAX_BYTES = 4194304
+
+size: kernel.elf
+	@end=$$(nm kernel.elf | awk '/ B _end$$/{print "0x"$$1}'); \
+	bss0=$$(nm kernel.elf | awk '/ B __bss_start$$/{print "0x"$$1}'); \
+	bss1=$$(nm kernel.elf | awk '/ B __bss_end$$/{print "0x"$$1}'); \
+	dv=$$(objdump -h kernel.elf | awk '/^ *[0-9]+ \.data /{print $$4}'); \
+	ds=$$(objdump -h kernel.elf | awk '/^ *[0-9]+ \.data /{print $$3}'); \
+	data1=$$((0x$$dv + 0x$$ds)); \
+	printf 'kernel  _end 0x%x, wall 0x%x: %d B headroom\n' \
+		$$((end)) $(KERNEL_WALL) $$(( $(KERNEL_WALL) - end )); \
+	printf '        .data ends 0x%x: %d B until the next 4 KB BSS page (+4096 if crossed)\n' \
+		$$((data1)) $$(( 4096 - (data1 & 4095) )); \
+	printf '        bss 0x%x..0x%x, %d B; boot stack %d B\n' \
+		$$((bss0)) $$((bss1)) $$((bss1 - bss0)) 8192; \
+	if [ -f kernel.bin ]; then \
+		secs=$$(( ($$(stat -c%s kernel.bin) + 511) / 512 )); \
+		printf '        kernel.bin %d B = %d sectors, %d left in P1\n' \
+			$$(stat -c%s kernel.bin) $$secs $$(( $(P1_SECTORS) - secs )); \
+	fi; \
+	if [ -f rootfs.bin ] && [ -f boot.bin ] && [ -f kernel.bin ]; then \
+		used=$$(( $$(stat -c%s boot.bin) + ((($$(stat -c%s kernel.bin) + 511) / 512) * 512) + $$(stat -c%s rootfs.bin) )); \
+		printf 'floppy  %d of %d B used: %d B free (lite pack)\n' \
+			$$used $(FLOPPY_BYTES) $$(( $(FLOPPY_BYTES) - used )); \
+	fi; \
+	if [ -f cmds_pack_gz.bin ]; then \
+		gz=$$(stat -c%s cmds_pack_gz.bin); \
+		printf 'pack    %d B gzip of %d B (PACK_MAX)\n' $$gz $(PACK_MAX_BYTES); \
+	fi
 
 # The AP trampoline is linked at 0x6000 and embedded as a binary blob; ld
 # names its symbols after the input path, so run it inside the build dir

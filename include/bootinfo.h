@@ -22,6 +22,9 @@
 /* The kexec receiver carried the running IPv4 configuration across the
  * jump: reserved[0..3] hold ip/mask/gateway/DNS (byte 0 in the low byte). */
 #define BOOTINFO_FLAG_NET  0x00000004u
+/* reserved[4] carries the netlog destination (IPv4, byte 0 in the low byte) so
+ * a network reload's kernel mirrors its boot log to the host that sent the
+ * image instead of broadcasting; 0 means broadcast (every cold boot). */
 
 struct boot_info {
 	unsigned int magic;
@@ -55,6 +58,18 @@ static inline int bootinfo_valid(void)
 	for (i = 0; i < BOOT_INFO_WORDS; i++)
 		sum += p[i];
 	return sum == 0;
+}
+
+/* Netlog destination for this boot (0 = broadcast), see the flag note above. */
+static inline unsigned int bootinfo_netlog_host(void)
+{
+	const volatile unsigned int *p;
+
+	if (!bootinfo_valid())
+		return 0;
+	p = bootinfo_words();
+	__asm__ volatile ("" : "+r"(p));
+	return p[11];
 }
 
 static inline unsigned int bootinfo_flags(void)

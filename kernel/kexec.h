@@ -17,6 +17,10 @@ void program_kexec_main(void);
  * page-aligned, identity-mapped).  Sets kexec_stage; returns 1 on success. */
 int kexec_stage_alloc(unsigned int size);
 
+/* Hand the netlog destination (the machine that sent the image) to the
+ * reloaded kernel through the boot-info block's reserved[4]. */
+void kexec_set_netlog_host(const unsigned char ip[4]);
+
 /* Free a staging buffer allocated by kexec_stage_alloc(). */
 void kexec_stage_free(void);
 

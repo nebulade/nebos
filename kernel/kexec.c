@@ -120,6 +120,16 @@ static int kexec_fail(const char *msg)
 /* Publish the boot-info block the new kernel reads.  The pack source is the
  * staging tail for a full reload, or the running ramfs for a kernel-only one;
  * ramfs_init() takes its own copy and releases the region. */
+static unsigned char kexec_netlog_host[4];
+
+void kexec_set_netlog_host(const unsigned char ip[4])
+{
+	unsigned int i;
+
+	for (i = 0; i < 4; i++)
+		kexec_netlog_host[i] = ip[i];
+}
+
 static unsigned int pack_ip(const unsigned char ip[4])
 {
 	return (unsigned int)ip[0] | ((unsigned int)ip[1] << 8) |
@@ -163,6 +173,9 @@ static void kexec_write_bootinfo(unsigned int pack_addr, unsigned int pack_size)
 		words[9] = pack_ip(gw);
 		words[10] = pack_ip(dns);
 	}
+	if (kexec_netlog_host[0] || kexec_netlog_host[1] ||
+	    kexec_netlog_host[2] || kexec_netlog_host[3])
+		words[11] = pack_ip(kexec_netlog_host);   /* reserved[4] */
 	for (i = 0; i < BOOT_INFO_WORDS; i++)
 		sum += words[i];
 	words[2] = 0u - sum;

@@ -52,7 +52,23 @@
 #define NEBOS_P1_SECTORS   1024u	/* MBR partition 1: boot + kernel */
 
 static unsigned char sector0[512];
-static unsigned char copy_buf[INSTALL_CHUNK * 512];
+
+/* Bounce buffer for the chunked writes and the read-back verify.  It was a
+ * 12 KB BSS array; it is only needed while an install runs, so it comes from
+ * the frame allocator (lowmem, so the block layer can DMA straight from it)
+ * and stays allocated for the next job. */
+static unsigned char *copy_buf;
+
+static unsigned char *copy_buf_get(void)
+{
+	unsigned int pages = (INSTALL_CHUNK * 512u + PAGE_SIZE - 1) / PAGE_SIZE;
+
+	if (!copy_buf)
+		copy_buf = (unsigned char *)mm_alloc_pages(pages);
+	if (!copy_buf)
+		io_putstr("install: out of memory for the copy buffer\n");
+	return copy_buf;
+}
 
 /* The copy and verify release the BKL around each chunk, like the format
  * raw-sector loop, so the WM and terminals keep running.  format_busy keeps
@@ -541,12 +557,15 @@ static int write_region(blk_dev_t *d, unsigned int lba,
 	}
 	if (bytes % 512u) {
 		unsigned int rem = bytes % 512u, i;
+		unsigned char *buf = copy_buf_get();
 
+		if (!buf)
+			return -1;
 		for (i = 0; i < rem; i++)
-			copy_buf[i] = p[full * 512u + i];
+			buf[i] = p[full * 512u + i];
 		for (; i < 512u; i++)
-			copy_buf[i] = 0;
-		if (write_chunk(d, lba + full, copy_buf, 1) != 0) {
+			buf[i] = 0;
+		if (write_chunk(d, lba + full, buf, 1) != 0) {
 			install_fail(what, lba + full);
 			return -1;
 		}
@@ -559,26 +578,29 @@ static int verify_region(blk_dev_t *d, unsigned int lba,
 			 const char *what)
 {
 	unsigned int off = 0, sum = sum_bytes(0, p, bytes), vsum = 0, n;
+	unsigned char *buf = copy_buf_get();
 
+	if (!buf)
+		return -1;
 	while (off + 512u <= bytes) {
 		n = (bytes - off) / 512u;
 		if (n > INSTALL_CHUNK)
 			n = INSTALL_CHUNK;
-		if (read_chunk(d, lba + off / 512u, copy_buf, n) != 0) {
+		if (read_chunk(d, lba + off / 512u, buf, n) != 0) {
 			install_fail("target read-back failed",
 				     lba + off / 512u);
 			return -1;
 		}
-		vsum = sum_bytes(vsum, copy_buf, n * 512u);
+		vsum = sum_bytes(vsum, buf, n * 512u);
 		off += n * 512u;
 	}
 	if (off < bytes) {
-		if (read_chunk(d, lba + off / 512u, copy_buf, 1) != 0) {
+		if (read_chunk(d, lba + off / 512u, buf, 1) != 0) {
 			install_fail("target read-back failed",
 				     lba + off / 512u);
 			return -1;
 		}
-		vsum = sum_bytes(vsum, copy_buf, bytes - off);
+		vsum = sum_bytes(vsum, buf, bytes - off);
 	}
 	if (vsum != sum) {
 		install_fail(what, 0);
@@ -715,6 +737,37 @@ static int write_os_image(blk_dev_t *d, const void *kernel,
 	}
 
 	io_putstr("install: verifying...\n");
+	{
+		unsigned char *buf = copy_buf_get();
+		unsigned int i;
+
+		if (!buf)
+			goto fail;
+		if (read_chunk(d, NEBOS_BOOT_LBA, buf, 1) != 0) {
+			install_fail("boot sector read-back failed",
+				     NEBOS_BOOT_LBA);
+			goto fail;
+		}
+		for (i = 0; i < 512u; i++) {
+			if (buf[i] != boot[i]) {
+				install_fail("boot sector verify failed",
+					     NEBOS_BOOT_LBA);
+				goto fail;
+			}
+		}
+		if (wrote_mbr) {
+			if (read_chunk(d, 0, buf, 1) != 0) {
+				install_fail("MBR read-back failed", 0);
+				goto fail;
+			}
+			for (i = 0; i < 512u; i++) {
+				if (buf[i] != mbr[i]) {
+					install_fail("MBR verify failed", 0);
+					goto fail;
+				}
+			}
+		}
+	}
 	if (verify_region(d, ROOTFS_LBA, (const unsigned char *)hdr,
 			  ROOTFS_HDR_SIZE, "rootfs header verify failed") != 0 ||
 	    verify_region(d, ROOTFS_LBA + 1u, (const unsigned char *)pack,
@@ -722,38 +775,6 @@ static int write_os_image(blk_dev_t *d, const void *kernel,
 	    verify_region(d, NEBOS_KERNEL_LBA, (const unsigned char *)kernel,
 			  ksize, "kernel verify failed") != 0)
 		goto fail;
-	if (read_chunk(d, NEBOS_BOOT_LBA, copy_buf, 1) != 0) {
-		install_fail("boot sector read-back failed", NEBOS_BOOT_LBA);
-		goto fail;
-	}
-	{
-		unsigned int i;
-
-		for (i = 0; i < 512u; i++) {
-			if (copy_buf[i] != boot[i]) {
-				install_fail("boot sector verify failed",
-					     NEBOS_BOOT_LBA);
-				goto fail;
-			}
-		}
-	}
-	if (wrote_mbr) {
-		if (read_chunk(d, 0, copy_buf, 1) != 0) {
-			install_fail("MBR read-back failed", 0);
-			goto fail;
-		}
-		{
-			unsigned int i;
-
-			for (i = 0; i < 512u; i++) {
-				if (copy_buf[i] != mbr[i]) {
-					install_fail("MBR verify failed", 0);
-					goto fail;
-				}
-			}
-		}
-	}
-
 	if (wrote_mbr)
 		vfs_remount_device(d);
 
@@ -1186,16 +1207,22 @@ void program_install_main(const char *arg)
 
 	io_putstr("install: verifying...\n");
 	vsum = 0;
-	for (lba = 0; lba < used; lba += INSTALL_CHUNK) {
-		unsigned int n = used - lba;
+	{
+		unsigned char *buf = copy_buf_get();
 
-		if (n > INSTALL_CHUNK)
-			n = INSTALL_CHUNK;
-		if (read_chunk(&dst_copy, lba, copy_buf, n) != 0) {
-			install_fail("target read-back failed", lba);
+		if (!buf)
 			goto fail;
+		for (lba = 0; lba < used; lba += INSTALL_CHUNK) {
+			unsigned int n = used - lba;
+
+			if (n > INSTALL_CHUNK)
+				n = INSTALL_CHUNK;
+			if (read_chunk(&dst_copy, lba, buf, n) != 0) {
+				install_fail("target read-back failed", lba);
+				goto fail;
+			}
+			vsum = sum_bytes(vsum, buf, n * 512u);
 		}
-		vsum = sum_bytes(vsum, copy_buf, n * 512u);
 	}
 	if (vsum != sum) {
 		install_fail("verification mismatch", 0);

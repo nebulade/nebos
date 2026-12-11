@@ -240,7 +240,12 @@
 		<h3>PATA</h3>
 		<p>
 			<span class="file">ata.c</span> uses the legacy command block or the
-			PCI IDE interface's native BARs. Multi-sector PIO waits for DRQ
+			PCI IDE interface's native BARs. Every class <code>01:01</code>
+			function is collected and the first one whose channels answer a data
+			disk is used: the Sony VAIO PCG-7H1M exposes the ICH7-M PATA
+			controller at <code>00:1F.1</code> (unassigned BARs, no disk) and the
+			SATA controller in IDE mode at <code>00:1F.2</code> (native BARs),
+			and the disk is behind the second. Multi-sector PIO waits for DRQ
 			before every sector because drives drop it between sectors; it polls
 			the command-block status rather than the alternate-status BAR, and
 			falls back to single-sector commands when a bridge leaves DRQ pending.

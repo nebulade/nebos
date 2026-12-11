@@ -56,17 +56,58 @@ static int ata_tf_logged;
 
 static void ata_reset_channel(unsigned short base, unsigned short ctrl);
 
+/* IDE-class PCI functions found at boot (see ata_init_ports()).  Two
+ * channels each: command block and alt-status ports. */
+#define ATA_MAX_CTL 2
+struct ata_ctl {
+	unsigned short b[2], c[2];
+};
+
+static struct ata_ctl ata_ctl[ATA_MAX_CTL];
+static unsigned int ata_ctl_n;
+static int ata_ports_done;
+
+/* Point the channel globals at controller `i`. */
+static void ata_use_ctl(unsigned int i)
+{
+	ata_base[0] = ata_ctl[i].b[0];
+	ata_ctrl[0] = ata_ctl[i].c[0];
+	ata_base[1] = ata_ctl[i].b[1];
+	ata_ctrl[1] = ata_ctl[i].c[1];
+}
+
+/* 1 if any unit of the current controller answers IDENTIFY with a data
+ * disk (ATAPI is rejected by ata_identify_parse).  An empty channel floats
+ * and fails fast, so trying a controller that has nothing costs little. */
+static int ata_any_disk(void)
+{
+	unsigned int sectors;
+	char model[41];
+	int ch, unit;
+
+	for (ch = 0; ch < 2; ch++)
+		for (unit = 0; unit < 2; unit++)
+			if (ata_probe(ch, unit, &sectors, model) == 0)
+				return 1;
+	return 0;
+}
+
 /* Point the primary/secondary channels at the PCI IDE interface's native
  * per-channel I/O BARs when it uses native mode, keeping the legacy ports
- * otherwise.  Runs once; without a PCI IDE function the defaults stay. */
+ * otherwise.  Runs once; without a PCI IDE function the defaults stay.
+ *
+ * A chipset can expose more than one IDE-class function (ICH7-M: the PATA
+ * 27DF at 00:1F.1 with unassigned BARs and the SATA 27C4 at 00:1F.2 in IDE
+ * mode), and the first one is not necessarily the one with a disk behind
+ * it, so every candidate is collected and the first one that answers a
+ * data disk is used. */
 void ata_init_ports(void)
 {
-	static int inited;
-	unsigned int bus, dev, func;
+	unsigned int bus, dev, func, i;
 
-	if (inited)
+	if (ata_ports_done)
 		return;
-	inited = 1;
+	ata_ports_done = 1;
 
 	for (bus = 0; bus < 256; bus++) {
 		for (dev = 0; dev < 32; dev++) {
@@ -120,43 +161,59 @@ void ata_init_ports(void)
 					b1 = 0x170; c1 = 0x376;
 				}
 
-				ata_base[0] = b0; ata_ctrl[0] = c0;
-				ata_base[1] = b1; ata_ctrl[1] = c1;
-				ata_reset_channel(ata_base[0], ata_ctrl[0]);
-				ata_reset_channel(ata_base[1], ata_ctrl[1]);
+				/* Remember the candidate and keep looking;
+				 * the first IDE-class function is not
+				 * necessarily the one with a disk. */
+				if (ata_ctl_n < ATA_MAX_CTL) {
+					struct ata_ctl *c = &ata_ctl[ata_ctl_n];
 
-				serial_puts(SERIAL_COM1, "ata: ctl ");
-				serial_puthex(SERIAL_COM1, port_inb(c0));
-				serial_putc(SERIAL_COM1, '/');
-				serial_puthex(SERIAL_COM1, port_inb(c0 + 2));
-				serial_putc(SERIAL_COM1, ' ');
-				serial_puthex(SERIAL_COM1, port_inb(c1));
-				serial_putc(SERIAL_COM1, '/');
-				serial_puthex(SERIAL_COM1, port_inb(c1 + 2));
-				serial_putc(SERIAL_COM1, '\n');
-
-				serial_puts(SERIAL_COM1, "ata: pci ide ");
-				serial_putdec(SERIAL_COM1, bus);
-				serial_putc(SERIAL_COM1, ':');
-				serial_putdec(SERIAL_COM1, dev);
-				serial_putc(SERIAL_COM1, '.');
-				serial_putdec(SERIAL_COM1, func);
-				serial_puts(SERIAL_COM1, " prog ");
-				serial_puthex(SERIAL_COM1, prog);
-				serial_puts(SERIAL_COM1, " ch0 ");
-				serial_puthex(SERIAL_COM1, b0);
-				serial_putc(SERIAL_COM1, '-');
-				serial_puthex(SERIAL_COM1, c0);
-				serial_puts(SERIAL_COM1, " ch1 ");
-				serial_puthex(SERIAL_COM1, b1);
-				serial_putc(SERIAL_COM1, '-');
-				serial_puthex(SERIAL_COM1, c1);
-				serial_putc(SERIAL_COM1, '\n');
-				return;
+					c->b[0] = b0; c->c[0] = c0;
+					c->b[1] = b1; c->c[1] = c1;
+					serial_puts(SERIAL_COM1, "ata: ide ");
+					serial_putdec(SERIAL_COM1, ata_ctl_n);
+					serial_puts(SERIAL_COM1, " pci ");
+					serial_putdec(SERIAL_COM1, bus);
+					serial_putc(SERIAL_COM1, ':');
+					serial_putdec(SERIAL_COM1, dev);
+					serial_putc(SERIAL_COM1, '.');
+					serial_putdec(SERIAL_COM1, func);
+					serial_puts(SERIAL_COM1, " prog ");
+					serial_puthex(SERIAL_COM1, prog);
+					serial_puts(SERIAL_COM1, " ch0 ");
+					serial_puthex(SERIAL_COM1, b0);
+					serial_putc(SERIAL_COM1, '-');
+					serial_puthex(SERIAL_COM1, c0);
+					serial_puts(SERIAL_COM1, " ch1 ");
+					serial_puthex(SERIAL_COM1, b1);
+					serial_putc(SERIAL_COM1, '-');
+					serial_puthex(SERIAL_COM1, c1);
+					serial_putc(SERIAL_COM1, '\n');
+					ata_ctl_n++;
+				}
+				if (ata_ctl_n == ATA_MAX_CTL)
+					goto have;
 			}
 		}
 	}
-	serial_puts(SERIAL_COM1, "ata: no PCI IDE function, legacy ports\n");
+have:
+	if (!ata_ctl_n) {
+		serial_puts(SERIAL_COM1,
+			    "ata: no PCI IDE function, legacy ports\n");
+		return;
+	}
+	for (i = 0; i < ata_ctl_n; i++) {
+		ata_use_ctl(i);
+		ata_reset_channel(ata_base[0], ata_ctrl[0]);
+		ata_reset_channel(ata_base[1], ata_ctrl[1]);
+		if (ata_any_disk()) {
+			serial_puts(SERIAL_COM1, "ata: using controller ");
+			serial_putdec(SERIAL_COM1, i);
+			serial_putc(SERIAL_COM1, '\n');
+			return;
+		}
+	}
+	ata_use_ctl(0);
+	serial_puts(SERIAL_COM1, "ata: no disk on any controller, using 0\n");
 }
 
 /* Delay 400 ns by reading the command-block status register a few times.

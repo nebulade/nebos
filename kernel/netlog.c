@@ -6,6 +6,7 @@
 #include "tcp.h"
 #include "timer.h"
 #include "netlog.h"
+#include "bootinfo.h"
 
 #define NETLOG_RING      4096   /* producer/consumer byte ring */
 #define NETLOG_FLUSH_MIN 256    /* flush even without a newline at this size */
@@ -22,10 +23,20 @@ static unsigned char host_ip[4] = { 255, 255, 255, 255 };
 
 void netlog_init(void)
 {
+	unsigned int host = bootinfo_netlog_host();
+
 	head = tail = 0;
 	dropped = 0;
 	last_append_ms = get_ticks_ms();
 	enabled = 1;
+	/* A network reload carries the host that sent the image across the
+	 * jump; without one the mirror keeps broadcasting. */
+	if (host) {
+		host_ip[0] = (unsigned char)(host & 0xFF);
+		host_ip[1] = (unsigned char)((host >> 8) & 0xFF);
+		host_ip[2] = (unsigned char)((host >> 16) & 0xFF);
+		host_ip[3] = (unsigned char)((host >> 24) & 0xFF);
+	}
 }
 
 void netlog_set_enabled(int on)
