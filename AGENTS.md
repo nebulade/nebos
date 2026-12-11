@@ -1802,8 +1802,21 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   loop keeps answering ARP/ICMP for the receiving NIC as well, because a
   multi-megabyte upload outlives the host's neighbour entry: unanswered
   probes make the host drop datagrams while `sendto()` still succeeds.  The
-  host tool stops after 10 s without the offset advancing and reports an
-  `ACK_BADSUM` as a failure instead of as completion.  A persistent install
+  receive loop polls for 3 ms after each datagram before it sleeps (a sleep
+  drops the CPU to the 100 Hz idle period, so a 1 ms sleep cost 5-10 ms per
+  packet and capped the transfer at ~150-250 KB/s) and yields the BKL every
+  64 datagrams so the WM and the terminals keep drawing; it answers stray
+  frames with a yield, not a sleep, so a broadcast storm cannot hold the BKL
+  either.  The host retransmits on a 100 ms ack timeout (a duplicate is acked
+  from the current offset and never written), so a loss costs 100 ms instead
+  of the old 500, and the tool prints the measured rate and retransmit count.
+  Terminal statuses (`ACK_DONE`, `ACK_BADSUM`, `ACK_INSTALLED`,
+  `ACK_INSTALL_FAIL`) are sent three times, so one lost final ack cannot make
+  the host report a failure (or wait ten minutes) for a transfer that
+  succeeded.  A whole transfer is capped at 300 s; a dead host is still
+  detected by the board's 10 s per-datagram retry and the host's 10 s
+  no-progress guard, and an `ACK_BADSUM` is reported as a failure instead of
+  as completion.  A persistent install
   sends nothing while it writes and verifies the disk (minutes on an old
   PATA drive), so after the payload the host keeps waiting for
   `ACK_INSTALLED` for up to ten minutes and prints a `still writing` line
@@ -3651,8 +3664,12 @@ ARP/ICMP for its IP, and auto-detects the `"KXN2"` header datagram (UDP port
 host tool (`netkexec_send.c`) sends the kernel then the gz rootfs as one
 stop-and-wait stream, the board acks every datagram with the next expected
 offset, verifies the 32-bit checksum, writes boot info for the staging tail
-and jumps.  `pack_size == 0` keeps the running rootfs.  ~480 KB takes a
-couple of seconds on a wired LAN.  While a raw command owns the receiver
+and jumps.  `pack_size == 0` keeps the running rootfs.  The receive loop polls
+between datagrams instead of sleeping on the first empty read (see the kexec
+bullet), so a 100 Mbit link runs at several MB/s: the 455 KB kernel takes
+~0.1 s and kernel + the 3.3 MB gzip pack ~0.5-1 s (QEMU's e1000 measured
+~8 MB/s; a lost datagram then costs the host's 100 ms ack timeout).  While a
+raw command owns the receiver
 (`netrecv`/`ping`/`netloop`), a TCP client or stack DNS/ARP wait is active,
 or a kexec is in progress, the auto-detect pauses.
 
@@ -4406,11 +4423,13 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `_end` to 0x9bea0 (the bulk queues' QHs), 0.35 KB below the `0x9C000`
     wall.  The 8 x 4 KB process fallback stack pool (`process.c`) and the
     installer's 12 KB bounce buffer (`install.c`) then moved to
-    `mm_alloc_pages()`, which brings `_end` to 0x90ec0: ~45 KB of headroom.
-    `.data` still ends at page-adjacent addresses (0x76f58 when this was
-    written), so a few hundred bytes of new code can still move the
-    4 KB-aligned BSS up a page (+4096) -- harmless now, but `make size`
-    prints the distance.
+    `mm_alloc_pages()`, which brought `_end` to 0x90ec0.  The netkexec
+    receive-poll/yield and repeated-final-ack change (~320 bytes of code) was
+    the "few hundred bytes" case: `.data` crossed 0x77000, so the 4 KB-aligned
+    BSS moved up one page and `_end` is 0x91ec0 (~41 KB of headroom);
+    `.data` now ends at 0x77098, 3944 B below the next 4 KB boundary.  A few
+    hundred more bytes of code will cross it again (+4096) -- harmless now,
+    but `make size` prints the distance.
     The WM and `sys_wm.o` build with `-Os` because their extra settings code
     otherwise pushed the `.data` end across a page boundary and moved the
     4 KB-aligned BSS by a whole page; the visible-frame geometry puts

@@ -22,7 +22,11 @@
  * The board auto-detects the header from the WM loop (netkexec_pending());
  * program_netkexec_main() then runs stop-and-wait: every datagram is acked
  * with the next expected offset, so a lost or duplicated datagram costs one
- * retransmit.  Datagrams addressed to the broadcast IP are accepted too, so
+ * retransmit.  The receive loop polls for a few milliseconds after each
+ * datagram before it sleeps (an idle CPU runs its PIT at 100 Hz, so a 1 ms
+ * sleep would cost 5-10 ms per packet) and yields the BKL every 64 packets
+ * so the WM and the terminals keep drawing during the transfer.  Datagrams
+ * addressed to the broadcast IP are accepted too, so
  * the host can push without knowing whether the board is up yet.  While the
  * receive owns the NIC it keeps answering ARP/ICMP, otherwise the host's
  * neighbour entry expires in the middle of a long upload and the host drops
@@ -48,6 +52,20 @@
 
 #define NETKEXEC_PORT       19288
 #define NETKEXEC_DATA_MAX   1400
+
+/* Stop-and-wait: after a transfer datagram the host sends the next one as soon
+ * as it sees our ack, so it is normally here within a fraction of a
+ * millisecond.  Poll for this long before sleeping: a 1 ms sleep puts the CPU
+ * into the 100 Hz idle period (timer_set_hz(100) in schedule()) and the
+ * sleeper only wakes on the next PIT tick, so waiting here used to cost
+ * 5-10 ms per packet and capped the transfer at ~150-250 KB/s. */
+#define NETKEXEC_POLL_MS    3
+/* Defensive bound on the poll window above: if the PIT tick itself stopped
+ * advancing, the time check could never end the spin. */
+#define NETKEXEC_POLL_SPINS 16384
+/* Hand the BKL (and with it the WM and the terminals) a slice every this many
+ * datagrams: the receive thread holds it for the whole transfer otherwise. */
+#define NETKEXEC_YIELD_PKTS 64
 
 #define X_MAGIC_HDR   0x324E584Bu   /* "KXN2": kernel + rootfs */
 #define X_MAGIC_PAY   0x504E584Bu   /* "KXNP": a command pack for /ramfs */
@@ -295,13 +313,33 @@ static void send_ack(const struct netdev *nd, unsigned int next_offset,
 			      peer_port, ackbuf, sizeof(ackbuf));
 }
 
+/* A single lost terminal ack would make the host report a failure after a
+ * transfer that actually succeeded (and for KXI2 skip its disk-write wait, or
+ * wait ten minutes for an ACK_INSTALLED that never comes), so send the final
+ * status three times.  The host takes the first matching datagram and ignores
+ * the rest; a retransmitted data datagram is answered as before. */
+static void send_ack_burst(const struct netdev *nd, unsigned int next_offset,
+			   unsigned int status)
+{
+	int n;
+
+	for (n = 0; n < 3; n++)
+		send_ack(nd, next_offset, status);
+}
+
 static int netkexec_recv(unsigned int stage_base)
 {
 	volatile unsigned char *stage = (volatile unsigned char *)stage_base;
 	const struct netdev *nd = netdev_mgmt();
 	unsigned int offset = 0, retries = 0, sum = 0;
 	unsigned int deadline = get_ticks_ms() + 3000;
-	unsigned int hard_deadline = get_ticks_ms() + 60000;
+	unsigned int last_rx = get_ticks_ms();
+	unsigned int spins = 0, packets = 0;
+	/* A trickling host must not hold the NIC hostage forever, but a full
+	 * pack on a slow link (or a 10 Mbit/1 Mbit board) is a legitimate
+	 * transfer: a dead host is still detected by the per-datagram retry
+	 * (10 s) and the sender's own no-progress guard. */
+	unsigned int hard_deadline = get_ticks_ms() + 300000;
 
 	if (!nd)
 		return -1;
@@ -333,9 +371,18 @@ static int netkexec_recv(unsigned int stage_base)
 
 		len = netdev_rx_frame(nd, rxbuf, sizeof(rxbuf));
 		if (len < 0) {
-			/* Yield so the WM and terminal keep running while we
-			 * wait for the next datagram; this used to busy-spin
-			 * with the BKL held and froze the UI. */
+			/* Poll a short window before sleeping: the next
+			 * datagram of a healthy transfer is already on its way
+			 * (see NETKEXEC_POLL_MS).  Only when nothing arrives
+			 * (a lost datagram, a slow link, a paused host) do we
+			 * sleep and let the WM and the terminals run; the host
+			 * retransmits on its own timeout. */
+			if (get_ticks_ms() - last_rx <= NETKEXEC_POLL_MS &&
+			    spins < NETKEXEC_POLL_SPINS) {
+				spins++;
+				continue;
+			}
+			spins = 0;
 			process_sleep_ms(1);
 			continue;
 		}
@@ -361,10 +408,16 @@ static int netkexec_recv(unsigned int stage_base)
 			}
 			/* Yield after a frame that was not ours (ARP/ICMP or
 			 * a stray datagram), so a broadcast storm cannot keep
-			 * the BKL for the whole transfer. */
-			process_sleep_ms(1);
+			 * the BKL for the whole transfer.  A yield, not a
+			 * sleep: it returns at once, while a sleep would wait
+			 * for the 100 Hz idle tick.  Only transfer datagrams
+			 * advance last_rx, so a storm does not extend the
+			 * poll window. */
+			sched_yield();
 			continue;
 		}
+		last_rx = get_ticks_ms();
+		spins = 0;
 
 		doff = rd32(payload + 4);
 		dlen = rd32(payload + 8);
@@ -390,13 +443,17 @@ static int netkexec_recv(unsigned int stage_base)
 		}
 		if (offset < x_size)
 			send_ack(nd, offset, ACK_CONTINUE); /* acks duplicates */
+		if (++packets >= NETKEXEC_YIELD_PKTS) {
+			packets = 0;
+			sched_yield();      /* let the WM draw a frame */
+		}
 	}
 
 	if (sum != x_csum) {
-		send_ack(nd, offset, ACK_BADSUM);
+		send_ack_burst(nd, offset, ACK_BADSUM);
 		return -1;
 	}
-	send_ack(nd, x_size, ACK_DONE);
+	send_ack_burst(nd, x_size, ACK_DONE);
 	return 0;
 }
 
@@ -488,7 +545,7 @@ void program_netkexec_main(void)
 		if (x_pack_size < ROOTFS_HDR_SIZE ||
 		    rh->pack_bytes > x_pack_size - ROOTFS_HDR_SIZE) {
 			io_putstr("netinstall: bad rootfs image\n");
-			send_ack(netdev_mgmt(), x_size, ACK_INSTALL_FAIL);
+			send_ack_burst(netdev_mgmt(), x_size, ACK_INSTALL_FAIL);
 			kexec_stage_free();
 			netdev_release();
 			kexec_busy = 0;
@@ -499,13 +556,13 @@ void program_netkexec_main(void)
 				      rh, x_pack_size);
 		if (r != 0) {
 			io_putstr("netinstall: failed; disk not updated\n");
-			send_ack(netdev_mgmt(), x_size, ACK_INSTALL_FAIL);
+			send_ack_burst(netdev_mgmt(), x_size, ACK_INSTALL_FAIL);
 			kexec_stage_free();
 			netdev_release();
 			kexec_busy = 0;
 			return;
 		}
-		send_ack(netdev_mgmt(), x_size, ACK_INSTALLED);
+		send_ack_burst(netdev_mgmt(), x_size, ACK_INSTALLED);
 		io_putstr("netinstall: persisted to ");
 		io_putstr(x_install_target);
 		io_putstr(" -> jumping\n");

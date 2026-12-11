@@ -32,6 +32,16 @@
 #define ACK_INSTALLED     3
 #define ACK_INSTALL_FAIL  4
 
+/* Per-datagram ack timeout.  The board answers a datagram as soon as it has
+ * copied it, so a healthy link replies well inside this; only a lost datagram
+ * (or a board stalled in a long BKL section) waits the whole timeout.  A loss
+ * used to cost the old 500 ms, which on a lossy WiFi management link
+ * dominated the transfer; a retransmit is harmless (the board acks
+ * duplicates without writing them).  Keep the header wait at 500 ms: the
+ * board may still be booting when the first header arrives. */
+#define ACK_TIMEOUT_MS    100
+#define ACK_FAILS_MAX     200     /* 20 s of silence at ACK_TIMEOUT_MS */
+
 static uint32_t rd32(const unsigned char *p)
 {
 	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
@@ -124,7 +134,9 @@ int main(int argc, char **argv)
 	unsigned char *kdata, *pdata = 0, *data, *pkt;
 	long ksize, psize = 0, size;
 	unsigned int offset = 0, sum = 0;
-	unsigned long long progress_ms = 0;
+	unsigned long long progress_ms = 0, start_ms = 0, elapsed_ms = 0;
+	unsigned int rate_kb = 0, retransmits = 0;
+	char note[48];
 	int fd, i, fails = 0;
 	int payload = 0, install = 0, installed = 0, install_failed = 0;
 	const char *install_target = 0;
@@ -267,7 +279,8 @@ int main(int argc, char **argv)
 	}
 
 	/* Stop-and-wait data transfer (kernel bytes, then rootfs bytes). */
-	progress_ms = now_ms();
+	start_ms = now_ms();
+	progress_ms = start_ms;
 	while (offset < (unsigned int)size) {
 		unsigned int chunk = (unsigned int)size - offset;
 		uint32_t status = 0;
@@ -296,12 +309,13 @@ int main(int argc, char **argv)
 			perror("sendto");
 			return 1;
 		}
-		ack = wait_ack(fd, 500, &status);
+		ack = wait_ack(fd, ACK_TIMEOUT_MS, &status);
 		if (ack < 0) {
-			if (++fails > 40) {
+			if (++fails > ACK_FAILS_MAX) {
 				fprintf(stderr, "\nnetkexec: giving up at offset %u\n", offset);
 				return 1;
 			}
+			retransmits++;
 			continue;                  /* retransmit */
 		}
 		fails = 0;
@@ -338,9 +352,22 @@ int main(int argc, char **argv)
 		       offset, size);
 		fflush(stdout);
 	}
+	/* Report the wire throughput (the receive side's polling window and
+	 * the link, not the 1400-byte stop-and-wait granularity, decide it). */
+	elapsed_ms = now_ms() - start_ms;
+	if (elapsed_ms == 0)
+		elapsed_ms = 1;
+	rate_kb = (unsigned int)((unsigned long long)size * 1000ULL / 1024ULL /
+				 elapsed_ms);
+	if (retransmits)
+		snprintf(note, sizeof(note), ", %u retransmits", retransmits);
+	else
+		note[0] = '\0';
+
 	if (payload)
-		printf("\rnetkexec: 100%% (%ld bytes) - pack accepted, /ramfs replaced\n",
-		       size);
+		printf("\rnetkexec: 100%% (%ld bytes) in %llu ms (%u KB/s%s) - "
+		       "pack accepted, /ramfs replaced\n",
+		       size, elapsed_ms, rate_kb, note);
 	else if (install) {
 		uint32_t status = 0;
 		long ack;
@@ -350,8 +377,9 @@ int main(int argc, char **argv)
 			fprintf(stderr, "netkexec: board reported install failure\n");
 			return 1;
 		}
-		printf("\rnetkexec: 100%% (%ld bytes) - board is writing the disk...\n",
-		       size);
+		printf("\rnetkexec: 100%% (%ld bytes) in %llu ms (%u KB/s%s) - "
+		       "board is writing the disk...\n",
+		       size, elapsed_ms, rate_kb, note);
 		fflush(stdout);
 		/* The board may still have an ACK_CONTINUE/ACK_DONE in flight
 		 * from the receive loop; drain those and wait for the final
@@ -389,8 +417,9 @@ int main(int argc, char **argv)
 		printf("netkexec: installed to %s; board is jumping\n",
 		       install_target);
 	} else
-		printf("\rnetkexec: 100%% (%ld bytes) - kernel+rootfs accepted, board is jumping\n",
-		       size);
+		printf("\rnetkexec: 100%% (%ld bytes) in %llu ms (%u KB/s%s) - "
+		       "kernel+rootfs accepted, board is jumping\n",
+		       size, elapsed_ms, rate_kb, note);
 	close(fd);
 	free(pkt);
 	free(data);

@@ -456,7 +456,16 @@
 			answering ARP/ICMP for that NIC, so the host's neighbour entry cannot
 			expire in the middle of a long upload; the host gives up after 10 s
 			without the offset advancing and reports a checksum rejection as a
-			failure. <code>KXN2</code>/<code>KXNP</code> jump or
+			failure.  The receive loop polls for a few milliseconds after each
+			datagram before it sleeps (an idle CPU ticks at 100 Hz, which would
+			cost 5-10 ms per packet), and the sender retransmits a lost datagram
+			after 100 ms; a duplicate is acked from the current offset and never
+			written, and the final status is sent three times so one lost ack
+			cannot report a failure after a successful transfer.
+			A 100 Mbit link therefore moves several MB/s (the 455 KB
+			kernel in ~0.1 s, kernel + the 3.3 MB pack in ~0.5-1 s), and the
+			host tool prints the rate and retransmit count.
+			<code>KXN2</code>/<code>KXNP</code> jump or
 			swap only in RAM. <code>KXI2</code> carries a 16-byte target name;
 			the board writes P2, then the P1 kernel, patches the exact
 			<code>kernel_sectors</code>, verifies the disk, sends

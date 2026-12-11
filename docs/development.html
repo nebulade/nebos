@@ -330,7 +330,12 @@ make net-cmds                   # replace /ramfs only</code></pre>
 			the NIC or a transfer is in progress.  During the transfer the
 			receive loop keeps answering ARP/ICMP itself, so the host's
 			neighbour entry cannot expire mid-upload. Datagrams are at most
-			1400 bytes.
+			1400 bytes.  The loop polls for a few milliseconds after each
+			datagram before it sleeps: an idle CPU runs its PIT at 100 Hz,
+			so sleeping between packets would cost 5-10 ms each.  The host
+			retransmits a lost datagram after 100 ms (the board acks
+			duplicates without writing them), so a wired 100 Mbit board
+			receives at several MB/s.
 		</p>
 		<p>
 			The board address comes from DHCP when a server is present; use
@@ -352,7 +357,7 @@ make net-cmds                   # replace /ramfs only</code></pre>
 			<li><strong>Existing processes are unaffected.</strong> They already loaded their ELF.</li>
 			<li><strong>The next spawn sees the new files.</strong></li>
 			<li><strong>RAM only.</strong> A cold boot uses the flashed rootfs; reflash after changing the bundle.</li>
-			<li><strong>Size.</strong> The raw pack is about 7.3 MB with the WiFi firmware, so <code>cmds-dev</code> over 115200 serial takes roughly ten minutes; prefer <code>net-cmds</code> (about 1-2 minutes). Reloads carry up to <code>KEXEC_MAX</code> (8 MB).</li>
+			<li><strong>Size.</strong> The raw pack is about 7.3 MB with the WiFi firmware, so <code>cmds-dev</code> over 115200 serial takes roughly ten minutes; prefer <code>net-cmds</code> (a few seconds: the receive path runs at several MB/s, and <code>net-dev</code> carries 455 KB + 3.3 MB in about half a second). Reloads carry up to <code>KEXEC_MAX</code> (8 MB).</li>
 		</ul>
 	</section>
 
