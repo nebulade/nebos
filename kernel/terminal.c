@@ -5,6 +5,7 @@
 #include "acpi.h"
 #include "backlight.h"
 #include "ec.h"
+#include "snc.h"
 #include "power.h"
 #include "bootcon.h"
 #include "dbg.h"
@@ -667,11 +668,25 @@ static void backlight_print(int probe)
 	struct backlight_status st;
 
 	if (backlight_status(&st) != 0) {
-		io_putstr("backlight: no Intel CHV/VLV panel PWM\n");
+		io_putstr("backlight: no supported panel PWM\n");
+		if (probe)
+			snc_debug();
 		return;
 	}
 	io_putstr("backlight: ");
 	cmd_put_dec((unsigned int)st.level);
+	if (st.kind == 2) {
+		io_putstr("% (sony snc, level ");
+		cmd_put_dec((unsigned int)st.raw_level);
+		io_putstr("/8, ");
+		io_putstr(st.enabled ? "enabled" : "disabled");
+		io_putstr(")\n");
+		return;
+	}
+	if (probe && st.kind == 2) {
+		snc_debug();
+		return;
+	}
 	io_putstr("% (pipe ");
 	io_putstr(st.pipe ? "B" : "A");
 	io_putstr(", period ");

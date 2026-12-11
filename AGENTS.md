@@ -495,8 +495,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   into `struct process.fpu` and FRSTORs the incoming one (FNINIT for a
   process that never ran); the kernel uses no x87, and its SSE helpers
   touch only XMM registers, which ring 3 (`-mno-sse`) never uses.
-  `acpi_poweroff()` enables ACPI through the FADT SMI command (or the
-  conventional `0xB2`/`0xF1` pair) when `SCI_EN` is clear, then sets
+  `kernel_main` runs `acpi_enable()` once the IDT, the PIC mask and the
+  timer are up: when `PM1_CNT.SCI_EN` is clear it writes `ACPI_ENABLE` to
+  the FADT `SMI_CMD` (falling back to the conventional `0xB2`/`0xF1` pair
+  when the FADT leaves it zero) and polls `SCI_EN` with port-0x80 delays,
+  so the chipset is in ACPI mode like on any other ACPI OS.  Firmware SMI
+  services only exist there - on the VAIO the Sony brightness mailbox
+  ignores commands in legacy mode, and the machine boots with `SCI_EN`
+  clear.  `acpi_poweroff()` calls the same helper, then sets
   `SLP_TYP` and `SLP_EN` in PM1a/PM1b with a read-modify-write that keeps
   `SCI_EN` set (the type first, `SLP_EN` in a second write).  The values
   come from the FADT and the decoded `\_S5` package.  Intel-style
@@ -1110,6 +1116,22 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   Linux's `intel_backlight` reports max 535 / current 96; the 5..100% steps
   work through the same `SYS_BACKLIGHT` and Settings path.  `io.c` maps F6/F7 (the ChromeOS EC action row) and `E0 14`/`E0 15`
   (standard brightness scancodes) to `backlight_step()` and consumes them.
+  The Sony VAIO PCG-7D1M is the third backend (`snc.c/h`): its DSDT's
+  SNY5001 `SNC` device exposes `GBRT`/`SBRT`, which are a two-step command
+  protocol over a SMM-owned RAM mailbox (`OperationRegion (SMI0,
+  SystemMemory, 0x7FEFAB38, 0x415)`: `BCMD` at +0, `DID` 32-bit at +1,
+  `INFB` 16-bit at +5) plus a write to port `0xFE00` to ring the Sony SMI
+  handler, which clears `BCMD` when done.  `snc.c` reproduces `PHS0`/
+  `PHS`/`PHSB` exactly (`GBRT` = `PHS 0xC3` + `PHSB 0xCF`, `SBRT` =
+  `PHSB 0xCD` + `PHSB 0xC4`) with a bounded `BCMD` poll, maps the mailbox
+  uncached, and accepts the firmware's 1..8 levels (`GBRT` is 1-based:
+  Linux's legacy SNY5001 path uses `SBRT(brightness + 1)` with
+  `max_brightness` 7).  That path only answers in **ACPI mode**: the
+  firmware ignores the mailbox while the chipset is still in legacy mode,
+  so `kernel_main` must run `acpi_enable()` first (see the ACPI bullet).
+  The panel is on the GeForce Go, so there is no Intel PWM on this machine
+  and `backlight_present()` falls back to the SNC probe when no Intel
+  display engine was initialised.
   The `backlight [0-100|up|down|probe]` kernel command and `SYS_BACKLIGHT`
   (op 0 get, 1 set, 2 step) are the other interfaces.
   `struct wm_status` carries the level and a change counter
@@ -4933,9 +4955,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     the kernel has no ACPI interpreter or driver for the path: the
     PRO/Wireless 2200BG at `06:04.0` (`8086:4220`) is the pre-iwlwifi
     `ipw2200` design, so it needs its own driver family plus
-    `ipw2200` firmware and `wifi` finds no card; and the panel backlight is
-    a Sony/GeForce Go path rather than the Intel PWM `backlight.c` drives,
-    so `backlight` and the brightness keys do nothing.  The battery and the
+    `ipw2200` firmware and `wifi` finds no card.  The panel backlight does
+    work through the DSDT's SNC mailbox (`snc.c`, see the backlight bullet):
+    `backlight`, the Settings/quick-settings slider and the WM OSD all drive
+    it, but the Fn+F5/F6 hotkeys are not mapped because both keys report the
+    same scancode on this machine.  The battery and the
     temperature do work: the DSDT's `BAT0` and `THRM` thermal zone read the
     standard ACPI EC (ports 0x62/0x66) and `sony.c` decodes that map
     directly (see the board-sensors bullet), so `powerinfo` reports the

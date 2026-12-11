@@ -21,6 +21,7 @@
 #include "paging.h"
 #include "pci.h"
 #include "serial.h"
+#include "snc.h"
 
 #define INTEL_CHV_GFX_B0	0x22b0
 #define INTEL_CHV_GFX_C0	0x22b1
@@ -40,6 +41,7 @@
 enum {
 	BLC_KIND_VLV,
 	BLC_KIND_PCH,
+	BLC_KIND_SNC,	/* Sony VAIO: brightness over the SNC SMI mailbox */
 };
 
 #define BLM_PWM_ENABLE		(1u << 31)
@@ -57,6 +59,7 @@ static unsigned int blc_duty;
 static int blc_level;
 static int blc_present;
 static int blc_enabled;
+static int blc_snc_tried;
 static unsigned int blc_seq;	/* bumped on every user-visible change */
 
 static unsigned int blc_ctl2_reg(unsigned int pipe)
@@ -195,14 +198,50 @@ void backlight_init(unsigned int bus, unsigned int dev, unsigned int device_id)
 	serial_puts(SERIAL_COM1, "\n");
 }
 
+/* Lazy fallback for machines without an Intel display engine: the VAIO's
+ * backlight is driven by the Sony SNC SMI handler. */
+static int blc_snc_probe(void)
+{
+	int level, percent;
+
+	blc_snc_tried = 1;
+	level = snc_brightness_get();
+	if (level < 0)
+		return -1;
+	blc_kind = BLC_KIND_SNC;
+	blc_present = 1;
+	blc_enabled = 1;
+	percent = (level * 100 + 4) / 8;
+	if (percent < BLC_MIN_PERCENT)
+		percent = BLC_MIN_PERCENT;
+	if (percent > 100)
+		percent = 100;
+	blc_level = percent;
+	serial_puts(SERIAL_COM1, "backlight: Sony SNC, level ");
+	serial_putdec(SERIAL_COM1, (unsigned int)level);
+	serial_puts(SERIAL_COM1, "/8\n");
+	return 0;
+}
+
+/* Make sure the lazy board probe has run (Intel init already covered the
+ * graphics-engine path). */
+static int blc_ensure(void)
+{
+	if (!blc_present && !blc_snc_tried)
+		(void)blc_snc_probe();
+	return blc_present;
+}
+
 int backlight_present(void)
 {
-	return blc_present;
+	return blc_ensure();
 }
 
 int backlight_percent(void)
 {
-	return blc_present ? blc_level : -1;
+	if (!blc_ensure())
+		return -1;
+	return blc_level;
 }
 
 unsigned int backlight_seq(void)
@@ -214,13 +253,26 @@ void backlight_set_percent(int percent)
 {
 	unsigned int ctl2, duty;
 
-	if (!blc_present)
+	if (!blc_ensure())
 		return;
 	if (percent < BLC_MIN_PERCENT)
 		percent = BLC_MIN_PERCENT;
 	if (percent > 100)
 		percent = 100;
 	blc_seq++;
+
+	if (blc_kind == BLC_KIND_SNC) {
+		int level = (percent * 8 + 50) / 100;
+
+		if (level < 1)
+			level = 1;
+		if (level > 8)
+			level = 8;
+		if (snc_brightness_set(level) != 0)
+			return;
+		blc_level = percent;
+		return;
+	}
 
 	duty = (blc_period * (unsigned int)percent + 50u) / 100u;
 	if (duty > blc_period)
@@ -266,12 +318,18 @@ int backlight_status(struct backlight_status *out)
 		return -1;
 	for (i = 0; i < sizeof(*out); i++)
 		((unsigned char *)out)[i] = 0;
-	out->present = blc_present;
-	if (!blc_present)
+	if (!blc_ensure())
 		return -1;
+	out->present = 1;
 
 	out->level = blc_level;
 	out->enabled = blc_enabled;
+	out->kind = blc_kind;
+	if (blc_kind == BLC_KIND_SNC) {
+		int raw = snc_brightness_get();
+
+		out->raw_level = raw > 0 ? raw : 0;
+	}
 	out->pipe = blc_pipe;
 	out->period = blc_period;
 	out->duty = blc_duty;

@@ -178,11 +178,17 @@
 			BIOS NVS (<code>ASSB=5</code>, Linux <code>AOTB</code>/<code>OSTP</code>,
 			<code>AAXB=0</code>) and arms <code>PS1S</code>/<code>PS1E</code> in
 			the SMI block, matching the DSDT's <code>_PTS(5)</code>, before the
-			<code>SLP_EN</code> write. If <code>SCI_EN</code> is clear it first
-			enables ACPI mode through the FADT SMI command (or the conventional
-			<code>0xB2</code>/<code>0xF1</code> pair). BIOS and UEFI boots share
-			this path because both hand the kernel the same ACPI tables; only the
-			RSDP discovery differs (EBDA scan versus the loader's boot info).
+			<code>SLP_EN</code> write. The chipset is already in ACPI mode by
+			then: <code>kernel_main</code> calls <code>acpi_enable()</code> once
+			the IDT, the PIC mask and the timer are up, which writes
+			<code>ACPI_ENABLE</code> to the FADT SMI command (or the conventional
+			<code>0xB2</code>/<code>0xF1</code> pair) when <code>SCI_EN</code> is
+			clear and polls it back with port-0x80 delays. That is the standard
+			OS handshake and it matters: the VAIO's Sony SMI brightness mailbox
+			only answers in ACPI mode. <code>poweroff</code> reuses the same
+			helper as a no-op then. BIOS and UEFI boots share this path because
+			both hand the kernel the same ACPI tables; only the RSDP discovery
+			differs (EBDA scan versus the loader's boot info).
 			Emulators whose tables do not decode <code>\_S5</code> fall back to
 			the Bochs/QEMU shutdown ports. A failed poweroff returns to the
 			desktop instead of halting, and the boot/poweroff log carries the

@@ -545,6 +545,12 @@ void kernel_main(void)
 	}
 	/* The PIT path is proven; let the keyboard IRQ in for the WM. */
 	outb(0x21, 0xFC);
+	/* Enter ACPI mode.  Firmware SMI services that only exist there - the
+	 * VAIO's Sony SMI mailbox behind brightness, for one - do not answer
+	 * while the chipset is still in legacy mode.  Safe here: the IDT, the
+	 * PIC mask and the timer are up, so an SCI cannot fault the kernel. */
+	if (!acpi_enable())
+		bootcon_puts("acpi: SCI_EN not set\n");
 	boot_val("timer ticks", get_ticks_ms());
 	/* The PIT (and its sti) is live, so the AP bring-up can use it as a
 	 * timeout clock.  APs idle until smp_enable_sched() after boot. */

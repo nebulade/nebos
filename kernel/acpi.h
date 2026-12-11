@@ -32,6 +32,10 @@ int acpi_poweroff(void);
  * write was issued, -1 when the firmware provides no usable reset register. */
 int acpi_reset(void);
 
+/* Enter ACPI mode (SMI_CMD = ACPI_ENABLE) when SCI_EN is clear.  Returns 1
+ * when SCI_EN reads set afterwards. */
+int acpi_enable(void);
+
 /* Write the DSDT, FADT and every SSDT into dir (default /share), for
  * offline analysis with a host AML disassembler.  Returns the number of
  * tables written, 0 when none could be saved. */

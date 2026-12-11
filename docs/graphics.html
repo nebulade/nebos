@@ -252,7 +252,12 @@
 			1&nbsp;px rim.  The pointer's horizontal distance to each base
 			slot (fixed slots, so the target does not chase the moving
 			layout) drives a squared falloff over about 2.5 slots and a
-			1.0&ndash;1.75&times; scale in 8.8 fixed point.  The scaled icons
+			1.0&ndash;1.75&times; scale in 8.8 fixed point.  The wave
+			engages only while the pointer is over the drawn dock
+			panel, not a proximity band above or beside it; once the
+			row is magnified, the strip above the panel up to the
+			tallest scaled icon stays active, so moving onto a grown
+			icon does not collapse it.  The scaled icons
 			are laid out again with their real widths and the row is
 			recentred, so magnified icons push their neighbours aside as the
 			pointer moves; per-frame easing makes the wave follow smoothly.
@@ -875,9 +880,10 @@
 		<ul>
 			<li><strong>Registers.</strong> Cherryview: <code>BLC_PWM_CTL2</code> at GPU BAR0 + <code>0x1E1250</code> (pipe A; pipe B is <code>+0x100</code>): bit 31 enables, bit 28 is polarity. <code>BLC_PWM_CTL</code> at <code>0x1E1254</code>: period in bits 31:16, duty in bits 15:0. The Cherryview PWM clock is 19.2 MHz with a fixed /16 increment, so 200 Hz is a period of 6000. Sunrise Point-LP uses the same layout at <code>BLC_PWM_CTL2 = 0xC8250</code> and <code>BLC_PWM_CTL = 0xC8254</code>; the Yoga 720's firmware leaves period 535 / duty 96, matching Linux's <code>intel_backlight</code> max 535.</li>
 			<li><strong>Probe.</strong> <span class="file">backlight.c</span> matches Intel <code>8086:22b0</code>/<code>22b1</code> (Cherryview) and <code>8086:5916</code>/<code>591e</code>/<code>5926</code> (Kaby Lake), maps the graphics MMIO BAR, reads both pipes, follows the one the firmware enabled and falls back to controller 0. It logs the chosen pipe, period, duty and raw registers to COM1.</li>
+			<li><strong>Sony VAIO (SNC).</strong> The PCG-7D1M's panel hangs off the GeForce Go, so there is no Intel display PWM; its DSDT's SNY5001 <code>SNC</code> device exposes <code>GBRT</code>/<code>SBRT</code>, which are commands to the Sony SMM handler. <span class="file">snc.c</span> reimplements the protocol: the mailbox is an ACPI NVS block at <code>0x7FEFAB38</code> (<code>BCMD</code> at +0, <code>DID</code> 32-bit at +1, <code>INFB</code> 16-bit at +5) mapped uncached, and a write to port <code>0xFE00</code> rings the handler, which clears <code>BCMD</code>. <code>GBRT</code> is <code>PHS 0xC3</code> + <code>PHSB 0xCF</code>, <code>SBRT</code> is <code>PHSB 0xCD</code> + <code>PHSB 0xC4</code>; levels are the firmware's 1..8 (Linux's legacy SNY5001 path uses <code>SBRT(brightness + 1)</code>), and every wait is bounded. The probe only succeeds in ACPI mode (<code>SCI_EN</code>), which the kernel now enters at boot; in legacy mode the SMM handler ignores the command.</li>
 			<li><strong>Use.</strong> The <code>backlight</code> command prints the percentage and PWM state; <code>backlight up|down</code> steps by 10%, <code>backlight 0-100</code> sets a level (clamped to 5..100), and <code>backlight probe</code> dumps both pipes' registers. <code>SYS_BACKLIGHT</code> gives ring 3 the same get/set/step, which drives the quick-settings popover's brightness slider and the Settings Power page. F6/F7 (the ChromeOS EC action-row brightness keys) and the standard <code>E0 14</code>/<code>E0 15</code> brightness scancodes adjust it; the keys are consumed in <span class="file">io.c</span> and never reach a window.</li>
 			<li><strong>Overlay.</strong> <code>SYS_WM_POLL</code> also reports the backlight percentage and a change counter. After each change the ring-3 WM (<span class="file">ucmd_wm.c</span>) draws a centered <em>Brightness</em> bubble with a sun icon, the percentage and a level bar, keeps it up for 3 s, and composits it above the windows on every pass while it is visible.</li>
-			<li><strong>Limits.</strong> The Cherryview/Braswell native PWM (<code>8086:22b0</code>/<code>22b1</code>) and the Sunrise Point-LP PCH PWM on Kaby Lake (<code>8086:5916</code>) are driven. The level is not persisted; a cold boot returns to the firmware's duty. A machine whose panel is driven through another path has no backlight control to offer: on the Sony VAIO PCG-7D1M the GeForce Go 6400 owns the display and brightness is a Sony/GPU path, so <code>backlight</code> and the brightness keys do nothing and the Settings slider is hidden.</li>
+			<li><strong>Limits.</strong> The Cherryview/Braswell native PWM (<code>8086:22b0</code>/<code>22b1</code>), the Sunrise Point-LP PCH PWM on Kaby Lake (<code>8086:5916</code>) and the Sony VAIO SNC mailbox are driven. The level is not persisted; a cold boot returns to the firmware's duty. The SNC backend exposes the firmware's eight coarse levels as 5–100%, and its brightness hotkeys are not mapped: Fn+F5/F6 both report the same scancode on the PCG-7D1M, so only the <code>backlight</code> command and the Settings/quick-settings slider change the level. A machine whose panel is driven through yet another path still has no backlight control to offer.</li>
 		</ul>
 	</section>
 
@@ -905,7 +911,7 @@
 			<li><code>user/apps/files/ucmd_files.c</code>, <code>user/apps/textedit/ucmd_textedit.c</code>, <code>user/apps/process/ucmd_process.c</code>, <code>user/apps/gallery/gallery.c</code>, <code>user/apps/solitaire/ucmd_solitaire.c</code>, <code>user/apps/chat/ucmd_chat.c</code></li>
 			<li><code>user/lib/img/img*.c</code> — image codecs</li>
 			<li><code>kernel/ati.c</code>, <code>kernel/nvidia.c</code>, <code>kernel/intel.c</code>, <code>kernel/nv50.c</code></li>
-			<li><code>kernel/backlight.c</code>, <code>kernel/backlight.h</code> — Cherryview/VLV and Sunrise Point-LP PCH panel PWM</li>
+			<li><code>kernel/backlight.c</code>, <code>kernel/backlight.h</code> — Cherryview/VLV and Sunrise Point-LP PCH panel PWM, plus the Sony SNC fallback (<code>kernel/snc.c</code>, <code>kernel/snc.h</code>)</li>
 			<li><code>kernel/cursor.c</code>, <code>kernel/cursor.h</code>, <code>kernel/mouse.c</code>, <code>kernel/cursor_shape.h</code> — cursor bundle loader, drawing and the built-in fallback arrow; <code>kernel/cirrus.c</code>, <code>kernel/radeon.c</code> — hardware cursors</li>
 			<li><code>include/icon_abi.h</code>, <code>tools/mkicons.c</code>, <code>assets/icons/adwaita/</code> — UI icon list, the NBICO1 bundle and the Adwaita symbolic SVGs</li>
 			<li><code>include/app_icon_abi.h</code>, <code>tools/mkappicons.c</code>, <code>assets/icons/apps/</code> — full-colour app icon list, the NBAPP1 bundle, the upstream GNOME app SVGs and their 96 px renders</li>

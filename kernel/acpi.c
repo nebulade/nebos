@@ -681,7 +681,7 @@ int acpi_reset(void)
 
 int acpi_poweroff(void)
 {
-	unsigned int t0, sci, smi, cmd;
+	unsigned int sci;
 
 	if (!fadt_ok || !s5_ok)
 		return -1;
@@ -690,26 +690,8 @@ int acpi_poweroff(void)
 	if (!fadt_pm1a_cnt || fadt_pm1a_cnt > 0xFFFFu)
 		return -1;
 
-	/* Some firmware still has ACPI in legacy mode (SCI_EN clear), where
-	 * PM1_CNT writes are ignored.  Do the SMI handshake first; the FADT
-	 * SMI_CMD is authoritative, but a few boards leave it zero and still
-	 * use the conventional 0xB2/0xF1 pair. */
-	sci = pm1_cnt_read(fadt_pm1a_cnt) & 1;
-	if (!sci) {
-		smi = fadt_smi_cmd;
-		cmd = fadt_acpi_enable;
-		if (!smi || smi > 0xFFFFu)
-			smi = 0xB2;
-		if (!cmd)
-			cmd = 0xF1;
-		port_outb((unsigned short)smi, (unsigned char)cmd);
-		t0 = get_ticks_ms();
-		while (get_ticks_ms() - t0 < 3000) {
-			if (pm1_cnt_read(fadt_pm1a_cnt) & 1)
-				break;
-		}
-		sci = pm1_cnt_read(fadt_pm1a_cnt) & 1;
-	}
+	/* Legacy-mode firmware ignores PM1_CNT writes until the handshake. */
+	sci = (unsigned int)acpi_enable();
 
 	serial_puts(SERIAL_COM1, "poweroff: S5 ");
 	serial_putdec(SERIAL_COM1, s5a);
@@ -801,6 +783,41 @@ static int dump_table(unsigned int addr, const char *dir, const char *name,
 	io_putstr("acpi: saved ");
 	io_putstr(path);
 	io_putchar('\n');
+	return 0;
+}
+
+/* Put the chipset into ACPI mode: when SCI_EN is clear, write ACPI_ENABLE to
+ * the FADT SMI command port and wait for SCI_EN to read back set.  Every
+ * ACPI OS does this at boot; firmware SMI services that only exist in ACPI
+ * mode (the VAIO's Sony SMI mailbox, which drives brightness) do not answer
+ * until it has run.  The FADT SMI_CMD is authoritative, but a few boards
+ * leave it zero and still use the conventional 0xB2/0xF1 pair.
+ *
+ * The wait is a port-0x80 delay loop rather than ticks, so it is safe from
+ * early boot (before the PIT) as well as from the poweroff path.  Returns 1
+ * when SCI_EN reads set, 0 otherwise. */
+int acpi_enable(void)
+{
+	unsigned int i;
+	unsigned short smi;
+	unsigned char cmd;
+
+	if (!fadt_ok || !fadt_pm1a_cnt || fadt_pm1a_cnt > 0xFFFFu)
+		return 0;
+	if (pm1_cnt_read(fadt_pm1a_cnt) & 1)
+		return 1;
+	smi = (unsigned short)fadt_smi_cmd;
+	cmd = (unsigned char)fadt_acpi_enable;
+	if (!smi || fadt_smi_cmd > 0xFFFFu)
+		smi = 0xB2;
+	if (!cmd)
+		cmd = 0xF1;
+	port_outb(smi, cmd);
+	for (i = 0; i < 1000000; i++) {
+		if (pm1_cnt_read(fadt_pm1a_cnt) & 1)
+			return 1;
+		port_inb(0x80);
+	}
 	return 0;
 }
 
