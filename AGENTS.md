@@ -1509,7 +1509,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   Intel 8255x (82557/82558/82559, 82550/82551 and the 82562 with its
   integrated PHY: the Sony VAIO PCG-7H1M's 8086:1092 82562GT "PRO/100 VE",
   and QEMU's `i82557a`..`i82562` models), `ne2000.c`
-  RTL8029 (QEMU/ISA), `asix.c` AX88772 USB Ethernet (bulk over the USB
+  RTL8029AS (PCI, the Pentium 1 board's `10EC:8029`; also ISA/QEMU), `asix.c`
+  AX88772 USB Ethernet (bulk over the USB
   core, so an EHCI/xHCI dongle is usable; the ID table also carries the
   D-Link DUB-E100 rev B1, `2001:3c05`/`07d1:3c05`, whose external ICPlus
   IP101 PHY gets the reference embedded-PHY-down reset sequence, and the
@@ -5001,3 +5002,21 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     and MS/SD reader (`104C:AC8E`/`802E`/`AC8F`) have no drivers, none of
     which is needed to boot.  EIST is present (`cpuid` ext `EST`; the
     `cpuinfo` TSC sample reads ~1587 MHz against the 1.73 GHz nameplate).
+
+50. Intel 430HX Pentium 1 (Siemens/Intel Triton II board, the i586
+    baseline): GenuineIntel family 5 model 2 stepping 12, ~188 MHz, CPUID
+    leaf 1 only.  `lspci`: `00:00.0 8086:1250` (430HX 82439HX), `00:03.0
+    110A:0005` (Siemens AG, class FF00, unclaimed), `00:07.1 8086:7010`
+    (PIIX3 IDE), `00:07.2 8086:7020` (PIIX3 UHCI), `00:08.0 1013:00B8`
+    (Cirrus GD5446, a second adapter), `00:12.0 1002:5960` + `00:12.1
+    1002:5940` (Radeon 9200/RV280), `00:13.0 10EC:8029` (RTL8029AS).  No
+    ACPI/MADT (UP, 8259/PIT), no APIC, no MTRR, no MMX/SSE/SSE2, no EIST and
+    no DTS: `power`/`cpufreq` report no supported PM, `cpuinfo` has no
+    temperature and `idle auto` uses HLT.  The Radeon 9200 drives the
+    1280x1024x16 desktop and the hardware cursor; its LFB at `0xF0000000` is
+    uncached because there are no MTRRs (`paging: LFB uncached`), so the
+    shadow flush is ~34 MB/s and a full frame ~76 ms.  The Cirrus GD5446 is
+    not the boot VGA.  The RTL8029AS is driven by `ne2000.c`; the PIIX3 UHCI
+    has no bulk transfers, so there is no USB storage or USB NIC.  PS/2 is
+    the only input; a warm reload could leave IRQ12 undelivered, which is why
+    the kworker now polls AUX bytes even in IRQ12 mode (see the mouse bullet).

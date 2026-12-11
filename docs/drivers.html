@@ -117,6 +117,43 @@
 			its own status registers. <code>lspci</code> lists every function;
 			with a filter it prints BAR type, size and address details.
 		</p>
+
+		<h3>Reference machine: the Pentium 1</h3>
+		<p>
+			The slowest supported machine is a Siemens/Intel 430HX Triton II
+			Pentium board, kept as the i586 baseline. Its <code>lspci</code>:
+		</p>
+		<div class="table-wrap">
+			<table>
+				<thead>
+					<tr><th>Address</th><th>ID</th><th>Class</th><th>Used by</th></tr>
+				</thead>
+				<tbody>
+					<tr><td>00:00.0</td><td><code>8086:1250</code></td><td>0600 host bridge</td><td>430HX 82439HX Triton II</td></tr>
+					<tr><td>00:03.0</td><td><code>110A:0005</code></td><td>FF00 unclassified</td><td>Siemens AG device, not claimed</td></tr>
+					<tr><td>00:07.1</td><td><code>8086:7010</code></td><td>0101 IDE</td><td>PIIX3 IDE, <code>ide0</code> (<span class="file">ata.c</span>)</td></tr>
+					<tr><td>00:07.2</td><td><code>8086:7020</code></td><td>0C03 USB</td><td>PIIX3 UHCI (<span class="file">uhci.c</span>); HID only</td></tr>
+					<tr><td>00:08.0</td><td><code>1013:00B8</code></td><td>0300 display</td><td>Cirrus GD5446, a second adapter (not the boot VGA)</td></tr>
+					<tr><td>00:12.0</td><td><code>1002:5960</code></td><td>0300 display</td><td>Radeon 9200 / RV280, VBE 1280&times;1024&times;16 and the hardware cursor</td></tr>
+					<tr><td>00:12.1</td><td><code>1002:5940</code></td><td>0380 display</td><td>RV280 secondary function, unused</td></tr>
+					<tr><td>00:13.0</td><td><code>10EC:8029</code></td><td>0200 network</td><td>RTL8029AS NE2000 (<span class="file">ne2000.c</span>)</td></tr>
+				</tbody>
+			</table>
+		</div>
+		<p>
+			<code>cpuinfo</code> reports GenuineIntel family 5 model 2 stepping 12
+			(P54C, ~188 MHz), CPUID leaf 1 only (no extended leaves), and no
+			MTRR, MMX, SSE/SSE2 or EIST. There is no ACPI/MADT, so the machine
+			stays on the uniprocessor 8259/PIT path; storage is polled PIO,
+			<code>idle auto</code> is HLT, and there is no battery or thermal
+			sensor. The Radeon 9200 drives the desktop at 1280&times;1024&times;16;
+			without MTRRs its LFB at <code>0xF0000000</code> is uncached
+			(<code>paging: LFB uncached (no WC MTRR)</code>), which is the
+			software-flush worst case described on the
+			<a href="graphics.html#gpu">Graphics → GPU quirks</a> page. PS/2 is
+			the only input; the warm-reload IRQ12 loss that made the kworker
+			poll AUX bytes unconditionally was found on this board.
+		</p>
 	</section>
 
 	<section id="storage">
