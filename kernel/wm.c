@@ -1636,7 +1636,7 @@ int wm_server_begin(void)
 
 int wm_server_present(const struct wm_present_info *in)
 {
-	unsigned int i;
+	unsigned int i, flags;
 
 	if (!wm_server_is_wm() || !wm_frame_active || !in)
 		return -1;
@@ -1661,7 +1661,14 @@ int wm_server_present(const struct wm_present_info *in)
 	mouse_set_auto_draw(1);
 	wm_frame_active = 0;
 	/* The copy can be long; let IRQs run.  vga_present_shadow() keeps the
-	 * scheduler from switching away while it owns the damage list. */
+	 * scheduler from switching away while it owns the damage list.  Put
+	 * the caller's interrupt flag back afterwards: this is a syscall, the
+	 * stub entered with IF clear, and returning with IRQs on let a timer
+	 * tick land between the stub's user-selector reload and its IRET (the
+	 * nested handler restored the ring-0 selectors, the IRET then nulled
+	 * the user's DS, and the next user data access was a #GP on hardware).
+	 */
+	__asm__ volatile ("pushfl; popl %0" : "=r"(flags));
 	__asm__ volatile ("sti" ::: "memory");
 	if (wm_boot_hold)
 		;	/* queued; wm_server_boot_release() shows it */
@@ -1671,6 +1678,8 @@ int wm_server_present(const struct wm_present_info *in)
 		vga_fb_flush();
 	else
 		vga_fb_flush_budget(VGA_FLUSH_BUDGET_BYTES);
+	if (!(flags & 0x200u))
+		__asm__ volatile ("cli" ::: "memory");
 	if (!wm_first_frame) {
 		wm_first_frame = 1;
 		serial_puts(SERIAL_COM1, "wm: first frame\n");

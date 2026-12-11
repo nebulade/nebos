@@ -4242,10 +4242,14 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
   DS/ES/FS/GS whose DPL is below CPL 3.  Every stub that loads 0x10 to run
   kernel code must therefore restore the user data selector (0x23) before
   returning to a ring-3 context: use `IRQ_RETURN_DS <cs_offset>`
-  (`irqret.inc`), as `switch.S`, `timer.S` and `syscall_stub.S` do.  QEMU does
-  not model this nulling, so a missing restore only fails on real hardware
-  (symptom: ring-3 #GP on its first data access, e.g. a store through a
-  pointer).
+  (`irqret.inc`), as `switch.S`, `timer.S` and `syscall_stub.S` do.  The
+  macro also disables interrupts before the selector load and the IRET: a
+  syscall handler may enable them (SYS_WM_PRESENT does around the damage
+  flush), and a timer tick landing in that window would enter with a ring-0
+  frame, restore DS=0x10 and let the final IRET null the user's DS.  QEMU
+  does not model this nulling, so a missing restore only fails on real
+  hardware (symptom: ring-3 #GP on its first data access, e.g. a store
+  through a pointer).
 
 ## Known issues (candidates for future tasks)
 

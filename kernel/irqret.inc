@@ -17,6 +17,12 @@
  * Clobbers %cx, which the caller restores via popa.
  */
 .macro IRQ_RETURN_DS cs_offset
+	/* Keep interrupts out until the IRET: a handler may have enabled them
+	 * (SYS_WM_PRESENT does, around the damage flush), and a timer tick
+	 * between the selector load below and the IRET would enter with a
+	 * ring-0 frame and restore DS=0x10.  The IRET to ring 3 then nulls DS
+	 * (DPL 0 < CPL 3) and the process #GPs on its next data access. */
+	cli
 	movw  \cs_offset(%esp), %cx
 	andw  $3, %cx
 	cmpw  $3, %cx
