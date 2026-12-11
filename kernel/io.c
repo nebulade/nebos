@@ -167,10 +167,10 @@ void kbd_irq(void)
 		if (!(st & 0x01))
 			break;
 		if (st & 0x20) {
-			/* AUX (mouse) byte: the IRQ12 handler or the mouse
-			 * poll owns it while streaming is enabled.  With no
-			 * owner, discard it so it cannot block the keyboard. */
-			if (mouse_streaming_enabled())
+			/* AUX (mouse) byte: the IRQ12 handler, the mouse poll
+			 * or the init probe owns it.  With no owner, discard it
+			 * so it cannot block the keyboard. */
+			if (mouse_ps2_owns_aux())
 				break;
 			(void)inb(KB_DATA);
 			continue;

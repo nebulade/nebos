@@ -36,6 +36,7 @@ static int mouse_scroll_x, mouse_scroll_y;
 static int mouse_hw_cursor;         /* 1 = Cirrus, 2 = Radeon, 3 = Intel */
 static int mouse_irq_mode;          /* PS/2 AUX IRQ12 owns packet input */
 static int mouse_aux_irq_ok;        /* controller config accepted AUX IRQ */
+static int mouse_probe_active;      /* the probe owns the AUX byte stream */
 
 static unsigned int fbw, fbh;
 static unsigned int cur_x, cur_y;
@@ -79,6 +80,41 @@ static void enable_aux_port(void)
 	outb(PS2_CMD, 0xA8);
 }
 
+/* Enable the keyboard interface; its clock can be left off by the firmware
+ * (config bit 4) or by a corrupted config write, and clearing that bit only
+ * takes effect once the interface is enabled.  Deliberately no 0xF4 device
+ * command here: it would leave a data byte the controller is still forwarding
+ * when the configuration command is issued. */
+static void enable_keyboard(void)
+{
+	ps2_wait_input_empty();
+	outb(PS2_CMD, 0xAE);            /* enable keyboard interface */
+}
+
+/* Discard whatever sits in the controller's output buffer.  Both the keyboard
+ * and the mouse feed this one byte, so a scancode or a packet the firmware
+ * left behind would otherwise be read as the answer to the next command. */
+static void ps2_drain_output(void)
+{
+	unsigned int guard = 0;
+
+	while (guard++ < 64 && (inb(PS2_STATUS) & STATUS_OUT_FULL))
+		(void)inb(PS2_DATA);
+}
+
+/* Drain for `ms` milliseconds: a mouse the firmware left streaming may still
+ * have packets in flight, and the ACK of the command that stopped it is in the
+ * buffer too.  A bounded poll on the PIT (mouse_init runs after timer_init). */
+static void ps2_flush_output(unsigned int ms)
+{
+	unsigned int t0 = get_ticks_ms();
+	unsigned int guard = 0;
+
+	do {
+		ps2_drain_output();
+	} while (get_ticks_ms() - t0 < ms && guard++ < 1000000u);
+}
+
 static inline unsigned int mouse_irq_save(void)
 {
 	unsigned int flags;
@@ -92,30 +128,39 @@ static inline void mouse_irq_restore(unsigned int flags)
 	__asm__ volatile ("pushl %0; popfl" :: "r"(flags));
 }
 
-/* Set the controller's AUX-interrupt bit.  The PIC line stays masked until
- * mouse_init() has a hardware cursor and streaming is enabled. */
+/* Set the controller's AUX-interrupt bit and make the shared controller state
+ * deterministic.  The 0x20 "read configuration" answer is not reliable on a
+ * cold boot: a scancode or a pending mouse packet that the firmware left in the
+ * output buffer reads back as the config, and writing that value back can set
+ * the keyboard/mouse clock-disable bits (4/5) or clear translation (6).  That
+ * leaves both PS/2 devices dead until the next boot, which is exactly what the
+ * old read-modify-write did on hardware whose firmware leaves the mouse
+ * streaming.  Drain first, then force the known-good layout: keyboard and AUX
+ * interrupts on, both clocks enabled, translation on, reserved bit clear.
+ * Keep only the system-flag and ignore-keyboard-lock bits from the read. */
 static int ps2_aux_irq_config(void)
 {
 	unsigned int flags, spin = 100000;
-	unsigned char cfg;
+	unsigned char cfg = 0x47;       /* sane default if the read is lost */
+	int read_ok = 0;
 
 	flags = mouse_irq_save();
+	ps2_drain_output();
 	ps2_wait_input_empty();
 	outb(PS2_CMD, 0x20);
 	while (spin-- && !(inb(PS2_STATUS) & STATUS_OUT_FULL))
 		;
-	if (!(inb(PS2_STATUS) & STATUS_OUT_FULL)) {
-		mouse_irq_restore(flags);
-		return -1;
+	if (inb(PS2_STATUS) & STATUS_OUT_FULL) {
+		cfg = inb(PS2_DATA);
+		read_ok = 1;
 	}
-	cfg = inb(PS2_DATA);
-	cfg |= 0x02;                    /* AUX (mouse) interrupt */
+	cfg = (unsigned char)((cfg & 0x0Cu) | 0x43u);
 	ps2_wait_input_empty();
 	outb(PS2_CMD, 0x60);
 	ps2_wait_input_empty();
 	outb(PS2_DATA, cfg);
 	mouse_irq_restore(flags);
-	return 0;
+	return read_ok ? 0 : -1;
 }
 
 static void ps2_aux_irq_unmask(void)
@@ -147,6 +192,11 @@ static int mouse_read_aux(unsigned char *out, unsigned int timeout_ticks)
 			*out = inb(PS2_DATA);
 			return 0;
 		}
+		/* A keyboard byte in front would otherwise sit there for the
+		 * whole timeout and fail the probe; drop it (the probe owns the
+		 * port, and a boot-time key press is repeatable). */
+		if (st & STATUS_OUT_FULL)
+			(void)inb(PS2_DATA);
 	}
 	return -1;
 }
@@ -514,37 +564,22 @@ static int mouse_intellimouse_init(void)
 	return 0;
 }
 
-void mouse_init(void)
+/* Probe and start the PS/2 mouse.  The caller owns the AUX byte stream
+ * (mouse_probe_active) and has already flushed stale controller data. */
+static int mouse_probe(void)
 {
 	unsigned char id = 0;
 
-	mouse_present_flag = 0;
-	mouse_streaming_flag = 0;
-	mouse_id = 0;
-	mouse_cursor_flag = 0;
-	mouse_pkt_size = 3;
-	mouse_irq_mode = 0;
-	mouse_aux_irq_ok = 0;
-	pkt_idx = 0;
-
-	/* Built-in HID-over-I2C touchpad.  The probe maps the LPSS I2C
-	 * window, so it must run at boot, before the kworker and command
-	 * processes clone the page directory. */
-	touchpad_init();
-
-	enable_aux_port();
-	mouse_aux_irq_ok = (ps2_aux_irq_config() == 0);
-
 	if (mouse_send_cmd_ack(0xF5) != 0)
-		return;
+		return -1;
 
 	mouse_intellimouse_init();
 
 	mouse_cmd_write(0xF2);
 	if (mouse_expect_ack() != 0)
-		return;
+		return -1;
 	if (mouse_read_aux(&id, 500) != 0)
-		return;
+		return -1;
 
 	mouse_present_flag = 1;
 	mouse_id = id;
@@ -552,7 +587,7 @@ void mouse_init(void)
 	mouse_cursor_setup();
 
 	if (mouse_send_cmd_ack(0xF4) != 0)
-		return;
+		return -1;
 	mouse_streaming_flag = 1;
 
 	/* A hardware cursor makes the IRQ12 path safe: the handler only has
@@ -563,6 +598,42 @@ void mouse_init(void)
 		mouse_irq_mode = 1;
 		ps2_aux_irq_unmask();
 	}
+	return 0;
+}
+
+void mouse_init(void)
+{
+	mouse_present_flag = 0;
+	mouse_streaming_flag = 0;
+	mouse_id = 0;
+	mouse_cursor_flag = 0;
+	mouse_pkt_size = 3;
+	mouse_irq_mode = 0;
+	mouse_aux_irq_ok = 0;
+	mouse_probe_active = 0;
+	pkt_idx = 0;
+
+	/* Built-in HID-over-I2C touchpad.  The probe maps the LPSS I2C
+	 * window, so it must run at boot, before the kworker and command
+	 * processes clone the page directory. */
+	touchpad_init();
+
+	/* The whole probe owns the controller's output byte: keep IRQ1 from
+	 * discarding an AUX answer that arrives while a keyboard interrupt is
+	 * handled. */
+	mouse_probe_active = 1;
+	enable_aux_port();
+	enable_keyboard();
+	mouse_aux_irq_ok = (ps2_aux_irq_config() == 0);
+
+	/* Firmware often leaves the mouse streaming, so pending packets and the
+	 * ACK of the command that stops them would be read as the ACK of the
+	 * probe's own commands.  Stop it and give the queue time to settle. */
+	mouse_cmd_write(0xF5);
+	ps2_flush_output(30);
+
+	(void)mouse_probe();
+	mouse_probe_active = 0;
 }
 
 /* Move the cursor by a relative delta (PS/2 sign convention: +dx right,
@@ -741,6 +812,15 @@ int mouse_ps2_present(void)
 int mouse_streaming_enabled(void)
 {
 	return mouse_streaming_flag;
+}
+
+/* 1 while the mouse driver owns AUX bytes in the controller's output buffer:
+ * during the init probe and while streaming is enabled.  IRQ1 leaves them
+ * alone then; only when nobody owns the port does kbd_irq discard one so it
+ * cannot block the keyboard. */
+int mouse_ps2_owns_aux(void)
+{
+	return mouse_streaming_flag || mouse_probe_active;
 }
 
 unsigned int mouse_device_id(void)

@@ -368,7 +368,7 @@ a Pentium 1 (and a Pentium II board without ACPI) on the UP path.
 | `0x6C00`  | AP trampoline real-mode stack top (grows down) |
 | `0x6F00`  | AP startup info block (CR3, stack top, C entry, CPU index; +16: the AP's CR0 at wake-up, written back by the trampoline) |
 | `0x60000` | No longer a rootfs staging area: the legacy stage copies each 16 KB chunk straight to `0x900000`.  The kernel BSS/boot stack may use this range |
-| `_end`    | Kernel end (linker symbol; `kernel.ld` keeps `_end <= 0x9C000`, currently about `0x995e0`, leaving the top of the low-memory gap and the EBDA untouched).  BSS and the boot stack may extend past `0x60000` |
+| `_end`    | Kernel end (linker symbol; `kernel.ld` keeps `_end <= 0x9C000`, currently about `0x9b6e0`, leaving the top of the low-memory gap and the EBDA untouched).  BSS and the boot stack may extend past `0x60000` |
 | (in-image) | Bootstrap/protected-mode stack: 8 KB `.stack` NOLOAD section, `__boot_stack_top`/`__boot_stack_bottom` (travels with the kernel) |
 | `0x900000`| Legacy boot-time rootfs pack written directly by `vesa_stage.S` (reserved by `mm_init` until `ramfs_init` takes its copy, then freed); `mm_init` places the frame bitmap in the first RAM after it (the `mm: bitmap ...` boot line reports the actual address, at most `0xD00000`); process stacks and kexec staging also start here |
 | `0x100000`| VGA shadow buffer (`VGA_SHADOW_BASE`, `vga.h`) |
@@ -1921,7 +1921,15 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   and the USB HID Wheel usage have opposite raw signs; both map wheel-up to
   earlier content.  The software cursor's 32x32 background save is one
   frame-allocated page (hardware cursor backends never allocate it), so it
-  does not move the kernel's BSS wall.  `usbhid.c/h` — USB HID devices: find
+  does not move the kernel's BSS wall.  The PS/2 controller init does not
+  trust the firmware's state: `mouse_init()` drains the shared output buffer,
+  forces a known-good controller configuration (keyboard and AUX interrupts
+  on, both clocks enabled, translation on — the 0x20 read can return a stale
+  scancode or mouse packet on a cold boot, and writing that back could
+  disable a clock or translation and leave one or both devices dead) and
+  stops/flushes a mouse the firmware left streaming before probing it.  IRQ1
+  leaves AUX bytes to the probe while `mouse_probe_active` is set.
+  `usbhid.c/h` — USB HID devices: find
   + configure a mouse and/or keyboard, arm their interrupt endpoints, decode
   mouse reports and inject keyboard scancodes, watch for plug/unplug.
   `hid_report.c/h` parses a mouse's report descriptor: a report with X/Y and
@@ -4263,7 +4271,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     to 0x8fea0.  The ext2/3/4 driver, ext4 formatter, GPT reader and the
     wider VFS name/path buffers bring `_end` to 0x995e0.  The OHCI HCCA page
     adds 4 KB of uncached BSS (one page instead of a page-allocator HCCA);
-    the build is about 10 KB below the `0x9C000` wall.
+    the Sony EC/SNC backends bring `_end` to 0x9a6e0, and the PS/2 controller
+    init fix (drain, deterministic config, probe flush) to 0x9b6e0, about
+    2.5 KB below the `0x9C000` wall.
     The WM and `sys_wm.o` build with `-Os` because their extra settings code
     otherwise pushed the `.data` end across a page boundary and moved the
     4 KB-aligned BSS by a whole page; the visible-frame geometry puts
