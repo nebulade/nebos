@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Networking | NebOS Architecture</title>
-<meta name="description" content="NebOS networking: the netdev registry and NIC drivers, ARP/ICMP/UDP, DHCP, DNS, NTP, the TCP client and listener, TLS 1.3/1.2, sys_net ownership, netconsole and netkexec.">
+<meta name="description" content="NebOS networking: the netdev registry and NIC drivers, ARP/ICMP/UDP, DHCP, DNS, NTP, the TCP client and listener, the telnetd remote shell, TLS 1.3/1.2, sys_net ownership, netconsole and netkexec.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -59,6 +59,7 @@
 			<li><a href="#core">Link &amp; IP layer</a></li>
 			<li><a href="#dhcp">DHCP, DNS &amp; NTP</a></li>
 			<li><a href="#tcp">TCP</a></li>
+			<li><a href="#telnetd">Remote shell (telnetd)</a></li>
 			<li><a href="#tls">TLS</a></li>
 			<li><a href="#abi">sys_net ABI</a></li>
 			<li><a href="#console">Netconsole &amp; netkexec</a></li>
@@ -77,7 +78,7 @@
 			for raw frame paths or opens one TCP client connection.  Each
 			connection has its own receive queue and is owned by one process;
 			<code>net_pump()</code> dispatches frames to every active client, the
-			WebDAV listener, a pending DNS query and the ARP cache. HTTP and TLS
+			WebDAV or telnetd listener, a pending DNS query and the ARP cache. HTTP and TLS
 			are libraries linked into the command, not kernel services.
 		</p>
 
@@ -87,7 +88,7 @@
 				<desc id="net-desc">Ring-3 curl, browser and websrv use uhttp and TLS, then sys_net syscalls, then TCP/DNS/DHCP/NTP, IPv4/ARP/ICMP, netdev drivers and the NIC.</desc>
 
 				<rect class="svg-box accent" x="70" y="18" width="780" height="58" rx="9"/>
-				<text class="svg-text" x="92" y="43">curl · browser · websrv · ping · dhcp · settime</text>
+				<text class="svg-text" x="92" y="43">curl · browser · websrv · telnetd · ping · dhcp</text>
 				<text class="svg-sub" x="92" y="63">ring-3 programs</text>
 
 				<path class="svg-line" d="M460 76v20"/>
@@ -337,7 +338,7 @@
 			<li><strong>MSS / window.</strong> Our MSS is 1460 bytes and clients advertise up to a 64 KB window (the connection's receive queue; no window scaling).  At a 30 ms round trip that is ~2 MB/s per connection instead of the old 4 KB window's ~133 KB/s.  The open client connections share a budget of 32 full segments (<code>TCP_RX_BUDGET</code> in <span class="file">tcp.c</span>; at least 4 segments each), so one download is still offered ~45 KB, while four parallel ones cannot overrun a 64-descriptor polled RX ring: the ION's browser used to stall on retransmission timeouts while loading a Vite app's modules.</li>
 			<li><strong>Close.</strong> <code>tcp_client_close()</code> sends FIN and frees the slot immediately instead of waiting for the peer's FIN; every send is synchronous, so no data is outstanding, and a late FIN matches no client and is dropped.  <code>uhttp</code> also skips the TLS close_notify when a redirect leaves the origin, so a redirect hop costs no extra round trips.</li>
 			<li><strong>Retransmit.</strong> A 500 ms retry timer with a small retry count carries the connection through loss; there is no full congestion-control state machine.</li>
-			<li><strong>Listener.</strong> The server side has one active connection plus three backlog/closing slots. SYN-ACK advertises a zero window while queued; a queued connection may hold 1 KB of early request, and the window opens when <code>tcp_srv_accept()</code> runs.</li>
+			<li><strong>Listener.</strong> The server side has one port, one active connection plus three backlog/closing slots, in two modes. An <em>exclusive</em> listener (websrv) owns the raw NIC lease and polls the device itself. A <em>shared</em> listener (telnetd) does not take the lease and runs off <code>net_pump()</code> like a client, so it coexists with the browser, curl and DHCP. SYN-ACK advertises a zero window while queued; a queued connection may hold 1 KB of early request, and the window opens when <code>tcp_srv_accept()</code> runs.</li>
 			<li><strong>Bursts.</strong> Responses go out in up to four-segment bursts with a cumulative ACK, rather than one segment per ACK.</li>
 			<li><strong>No keep-alive.</strong> The WebDAV listener still has one active connection; an idle persistent connection would block the parallel connections Nautilus opens.  Client keep-alive is per helper process and does not hold the raw lease.</li>
 		</ul>
@@ -346,6 +347,40 @@
 			the active connection's receive/send poll loops, not only between
 			requests, so parallel gvfs clients make progress.
 		</p>
+	</section>
+
+	<section id="telnetd">
+		<h2>Remote shell (telnetd)</h2>
+		<p>
+			<span class="file">user/apps/telnetd/ucmd_telnetd.c</span> is the
+			remote command shell. It listens on TCP port 23 as a shared
+			listener and is the <code>telnetd</code> service (autostart on).
+			The protocol is raw lines with minimal telnet IAC handling:
+			telnetd offers <code>IAC WILL ECHO</code> at connect and echoes the
+			accepted input itself, so a stock <code>telnet</code> turns its own
+			tty echo off (that echo printed a literal <code>^M</code> for the CR
+			of an empty line) and the shell can do the line editing feedback.
+			<code>DO ECHO</code> enables server echo, <code>DONT/WONT ECHO</code>
+			keeps client echo, and <code>telnetd 23 raw</code> skips the offer so
+			<code>nc</code> and scripts see no protocol bytes.  Incoming option
+			sequences are consumed and answered (DO for a client WILL, WONT for
+			other DOs), so the 0x03 inside <code>IAC DO SUPPRESS-GO-AHEAD</code>
+			never reaches the line editor as Ctrl-C, and a SYN that matches a
+			connection that just closed is ignored instead of resurrecting the
+			session.  There is no NAWS/window size or LINEMODE; one command per
+			line, and output is converted from LF to CRLF (a raw socket has no
+			ONLCR, so a bare LF staircases on the client).  That works with
+			<code>nc</code>, <code>telnet</code>, <code>socat</code> and
+			scripts.
+		</p>
+		<ul>
+			<li><strong>Shared listener.</strong> <code>SYS_TCP_LISTEN</code> registers a shared listener when the caller does not own the NIC; <code>SYS_TCP_ACCEPT</code> then pumps instead of polling the device. Only one listener exists at a time, and the shared one refuses to register while a raw owner or an unprobed NIC is present, so telnetd retries until the boot probe finished.</li>
+			<li><strong>Raw-command handoff.</strong> A packet-level command or websrv takes the raw receiver. An idle listener (and a live session) is then closed: <code>srv_kick()</code> FINs the connection, resets the port and records the owner, whose next <code>SYS_TCP_ACCEPT</code> returns <code>-4</code>. telnetd sleeps and calls <code>SYS_TCP_LISTEN</code> again until the raw owner releases the NIC, so <code>service start websrv</code> works from a remote shell. Receives and sends during the handoff return <code>-4</code> too, so the shell ends the session without killing a command that is still running (it now owns the receiver).</li>
+			<li><strong>Command execution.</strong> Builtins are <code>cd</code>, <code>pwd</code>, <code>clear</code>, <code>help</code> and <code>exit</code>. Anything else is looked up as <code>/ramfs/bin/&lt;name&gt;</code>, then <code>/share/bin/&lt;name&gt;</code>, then the kernel command registry, so a packed command shadows a kernel one like the local terminal. The command runs on a private tty (<code>SYS_TTY_ALLOC</code>) and its ring is streamed to the socket; a slow client blocks the writer, and a dead one is caught by the next send.</li>
+			<li><strong>No pty.</strong> NebOS ttys are output-only, so there is no stdin, job control, window size or termios. Full-screen and GUI commands are refused (<code>top</code>, <code>files</code>, <code>textedit</code>, <code>browser</code>, <code>settings</code>, ...), as are packet-level net commands (<code>ping</code>, <code>host</code>, <code>netrecv</code>, <code>dhcp</code>, <code>websrv</code>): they own the receiver and would close the session. <code>format</code> and <code>install</code> need <code>-y</code> because their confirmation reads the local keyboard.</li>
+			<li><strong>Session.</strong> One session at a time (the server has one active connection); a second client waits in the backlog with a closed window. Ctrl-C (0x03) while a command runs kills its subtree; Ctrl-D ends the session; 15 minutes without input closes it. The client's disconnect aborts a running command.</li>
+			<li><strong>No authentication.</strong> Like websrv, this is a trusted-LAN service that grants local-equivalent privileges (<code>format</code>, <code>install</code>, <code>reboot</code>, <code>peek</code>/<code>poke</code>); <code>service stop telnetd</code> is the off switch.</li>
+		</ul>
 	</section>
 
 	<section id="tls">
@@ -383,8 +418,8 @@
 		</p>
 		<ul>
 			<li><strong>Raw owner.</strong> <code>SYS_NET_ACQUIRE</code> takes the receiver for a packet-level command; the background kexec watcher pauses while one owns it.  TCP clients do not take this lease, so they can run alongside each other.</li>
-			<li><strong>Mode gates.</strong> A raw acquire fails while any TCP client socket is open, and <code>SYS_TCP_CONNECT</code> fails while a raw owner exists.  This keeps packet commands and the shared pump from stealing each other's frames.</li>
-			<li><strong>Reaper safety.</strong> If a raw owner dies, <code>sys_net_reap</code> force-releases the receiver through <code>netdev_release_all()</code>; sockets and a pending DNS query owned by the dead process are closed separately.</li>
+			<li><strong>Mode gates.</strong> A raw acquire fails while any TCP client socket is open, and <code>SYS_TCP_CONNECT</code> fails while a raw owner exists.  A shared listener (telnetd) is dropped by a raw acquire and told to re-listen, but a raw listener (websrv) and telnetd still cannot coexist.  This keeps packet commands and the shared pump from stealing each other's frames.</li>
+			<li><strong>Reaper safety.</strong> If a raw owner dies, <code>sys_net_reap</code> force-releases the receiver through <code>netdev_release_all()</code>; a dead listener's session is FINed and its port reset, and sockets and a pending DNS query owned by the dead process are closed separately.</li>
 			<li><strong>Wait semantics.</strong> Stack waits now yield with <code>process_sleep_ms()</code> and re-enable interrupts for driver TX timeouts; the syscall stub enters with interrupts off.</li>
 			<li><strong>One connection per process.</strong> The connection state lives in the kernel, keyed by the calling pid.  <code>SYS_TCP_CONNECT/SEND/RECV/CLOSE</code> keep their ABI, so uhttp and the TLS layer did not need a socket handle.</li>
 			<li><strong>Byte counters.</strong> <code>netdev_rx_frame()</code>/<code>netdev_tx_frame()</code> wrap every driver receive and send and maintain 32-bit frame byte totals for all NICs, including the management link (Ethernet header included; failed sends add nothing).  <code>SYS_NET_INFO</code> reports them as <code>rx_bytes</code>/<code>tx_bytes</code>, so the <code>process</code> monitor can graph throughput from deltas without touching the receiver.</li>
@@ -520,11 +555,12 @@
 					<tr><td>TLS certificates</td><td>Not verified</td><td>Encryption without authentication; MITM is undetected.</td></tr>
 					<tr><td>TLS DRBG</td><td>Weak (RDTSC/ticks/MAC)</td><td>Not suitable for high-value secrets.</td></tr>
 					<tr><td>WebDAV</td><td>No authentication</td><td>Anyone on the LAN can read mounts and write <code>/share</code>.</td></tr>
+					<tr><td>telnetd</td><td>No authentication, cleartext</td><td>Anyone on the LAN gets a command shell with local-equivalent privileges on port 23.</td></tr>
 					<tr><td>Chat session</td><td>Cookie saved in <code>/data/CHAT.CFG</code>, or <code>/share/chat.cfg</code> without a <code>/data</code> mount</td><td>A bearer credential on disk while <code>/data</code> is mounted, otherwise RAM until sign-out; the password is sent over unverified TLS and never stored.</td></tr>
 					<tr><td>WiFi WPA2</td><td>PSK/CCMP, handshake in ring 3</td><td>The SNonce comes from the weak TLS DRBG. The PTK/replay are kept in the kernel (<code>SYS_WIFI_SET_PTK</code>/<code>SYS_WIFI_GET_PTK</code>) and fetched by the <code>wifi __keep</code> helper by connection ID for group rekeys; no WPA3/PMF.</td></tr>
 					<tr><td>Saved WiFi credentials</td><td>Plaintext <code>/data/WIFI.CFG</code></td><td>Up to 16 SSID/passphrase pairs are stored in an 8.3 FAT file (most recently used first) so <code>wifi autoconnect</code> can join any known network at boot; anyone who can read the disk can read the passphrases. <code>wifi forget [ssid]</code> and the Settings <em>Saved</em> view remove records.</td></tr>
 					<tr><td>NTP</td><td>Unauthenticated SNTP</td><td>Anyone who can answer for the server name can set the clock.</td></tr>
-					<tr><td>NIC ownership</td><td>Raw lease for packet commands; shared TCP client table</td><td>Raw commands are mutually exclusive; up to twelve processes can hold one TCP connection each.  A killed owner is force-released.</td></tr>
+					<tr><td>NIC ownership</td><td>Raw lease for packet commands; shared TCP client table and shared listener</td><td>Raw commands are mutually exclusive; up to twelve processes can hold one TCP connection each, and telnetd listens on port 23 without the lease.  A killed owner is force-released.</td></tr>
 					<tr><td>Kernel/user isolation</td><td>None (identity map)</td><td>A ring-3 bug can reach any mapped kernel page.</td></tr>
 				</tbody>
 			</table>
@@ -542,7 +578,8 @@
 			<li><code>kernel/net.c</code>, <code>kernel/net.h</code> — ARP cache/ICMP/UDP/IP</li>
 			<li><code>kernel/netcore.c</code>, <code>kernel/netcore.h</code> — shared receive pump and IRQ helpers</li>
 			<li><code>kernel/dhcp.c</code>, <code>kernel/dns.c</code>, <code>kernel/ntp.c</code></li>
-			<li><code>kernel/tcp.c</code>, <code>kernel/tcp.h</code> — client table + listener</li>
+			<li><code>kernel/tcp.c</code>, <code>kernel/tcp.h</code> — client table + exclusive/shared listener</li>
+			<li><code>user/apps/telnetd/ucmd_telnetd.c</code> — the remote command shell on port 23</li>
 			<li><code>user/lib/tls/tls.c</code>, <code>user/lib/tls/tls_*.c</code> — TLS 1.3/1.2 (<code>user/lib/tls/tls_gcm.c</code> AES-128-GCM, <code>user/lib/tls/tls_p256.c</code> P-256 ECDH)</li>
 			<li><code>kernel/sys_net.c</code> — ring-3 service</li>
 			<li><code>kernel/netlog.c</code>, <code>kernel/netkexec.c</code></li>

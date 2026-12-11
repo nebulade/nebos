@@ -819,6 +819,9 @@ struct tcp_srv {
 
 static struct tcp_srv srv[TCP_SRV_SLOTS];
 static int srv_active = -1;
+/* Shared listeners do not own the NIC: their frames arrive through
+ * net_pump(), and send/recv must use the pump instead of the device. */
+static int srv_shared;
 /* Only one server connection is active at a time, so the listener shares one
  * receive queue instead of embedding a 4 KB buffer in every slot. */
 static unsigned char srv_rxq[TCP_SRV_RXQ_SIZE];
@@ -942,14 +945,34 @@ static int srv_new(const struct tcp_rx *s)
 	unsigned int mss = 536, i;
 	int slot = -1;
 
-	/* Retransmitted SYN: answer with the same ISN. */
+	/* A SYN that matches a connection which just closed is a late
+	 * duplicate of the one that already ended (the client's retransmitted
+	 * SYN, or a delayed one from a slow link).  Resurrecting it would run
+	 * a second session on the same 4-tuple and send the banner twice;
+	 * ignore it and let the client reconnect after the linger. */
+	for (i = 0; i < TCP_SRV_SLOTS; i++) {
+		if (srv[i].used && srv[i].state == SRV_CLOSING &&
+		    srv_match(&srv[i].c, s))
+			return 1;
+	}
+
+	/* Retransmitted SYN: answer with the same ISN.  A SYN for the same
+	 * 4-tuple with a *different* sequence number is a new connection that
+	 * reuses an old client port (QEMU's slirp does this): the stale entry
+	 * must be dropped, or the client would get a SYN-ACK for a sequence
+	 * it never sent and the connection would hang. */
 	for (i = 0; i < TCP_SRV_SLOTS; i++) {
 		if (!srv[i].used || srv[i].state == SRV_CLOSING)
 			continue;
-		if (srv_match(&srv[i].c, s)) {
+		if (!srv_match(&srv[i].c, s))
+			continue;
+		if (s->seq + 1 == srv[i].c.rcv_nxt) {
 			srv_resend_synack(&srv[i]);
 			return 1;
 		}
+		if (srv_active == (int)i)
+			srv_active = -1;
+		srv_clear(i);
 	}
 
 	srv_expire();
@@ -1034,7 +1057,7 @@ static void srv_rx_data(struct tcp_conn *c, const struct tcp_rx *r)
 	tcp_rx_data(c, &s);
 }
 
-void tcp_srv_init(unsigned int port)
+void tcp_srv_init(unsigned int port, int shared)
 {
 	int i;
 
@@ -1045,11 +1068,34 @@ void tcp_srv_init(unsigned int port)
 	}
 	srv_active = -1;
 	srv_port = port;
+	srv_shared = shared ? 1 : 0;
 }
 
 void tcp_srv_reset(void)
 {
-	tcp_srv_init(0);
+	tcp_srv_init(0, 0);
+}
+
+int tcp_srv_port(void)
+{
+	return (int)srv_port;
+}
+
+int tcp_srv_is_shared(void)
+{
+	return srv_shared;
+}
+
+int tcp_srv_conn_alive(struct tcp_conn *c)
+{
+	int i;
+
+	if (!c)
+		return 0;
+	for (i = 0; i < TCP_SRV_SLOTS; i++)
+		if (srv[i].used && &srv[i].c == c)
+			return 1;
+	return 0;
 }
 
 int tcp_srv_input(const unsigned char *f, unsigned int len)
@@ -1195,6 +1241,8 @@ int tcp_srv_send(struct tcp_conn *c, const void *data, unsigned int len)
 
 	if (!c || !nd)
 		return -3;
+	if (srv_shared && !tcp_srv_conn_alive(c))
+		return -2;
 	mss = c->peer_mss;
 	if (mss < 64)
 		mss = 64;
@@ -1239,28 +1287,46 @@ int tcp_srv_send(struct tcp_conn *c, const void *data, unsigned int len)
 		for (tries = 0; ; tries++) {
 			unsigned int deadline = get_ticks_ms() + TCP_RETRY_MS;
 
-			while ((int)(get_ticks_ms() - deadline) < 0) {
-				struct tcp_seg s;
-				int rlen = netdev_rx_frame(nd, rxbuf, NETDEV_FRAME_MAX);
-
-				if (rlen < 0)
-					continue;
-				if (!tcp_parse(rxbuf, (unsigned int)rlen,
-					       c->dst_ip, c->dport, c->sport, &s)) {
-					if (srv_port)
-						tcp_srv_input(rxbuf,
-							      (unsigned int)rlen);
-					continue;
+			if (srv_shared) {
+				/* A shared listener does not own the NIC: pump
+				 * the stack (the peer's ACK reaches
+				 * tcp_srv_input through net_pump) and sleep
+				 * between passes, which drops the BKL so the
+				 * rest of the system keeps running. */
+				while ((int)(get_ticks_ms() - deadline) < 0) {
+					net_pump(16);
+					if (!tcp_srv_conn_alive(c))
+						return -2;
+					if ((int)(c->snd_una - c->snd_nxt) >= 0)
+						goto burst_done;
+					process_sleep_ms(1);
 				}
-				if (s.flags & TCP_RST)
-					return -2;
-				if ((unsigned)(s.ack - c->snd_una) <=
-				    (unsigned)(c->snd_nxt - c->snd_una))
-					c->snd_una = s.ack;
-				c->peer_wnd = rd16(s.tcp + 14);
-				if ((int)(s.ack - c->snd_nxt) >= 0)
-					goto burst_done;
-				tcp_rx_data(c, &s);
+			} else {
+				while ((int)(get_ticks_ms() - deadline) < 0) {
+					struct tcp_seg s;
+					int rlen = netdev_rx_frame(nd, rxbuf,
+								   NETDEV_FRAME_MAX);
+
+					if (rlen < 0)
+						continue;
+					if (!tcp_parse(rxbuf, (unsigned int)rlen,
+						       c->dst_ip, c->dport,
+						       c->sport, &s)) {
+						if (srv_port)
+							tcp_srv_input(rxbuf,
+							      (unsigned int)rlen);
+						continue;
+					}
+					if (s.flags & TCP_RST)
+						return -2;
+					if ((unsigned)(s.ack - c->snd_una) <=
+					    (unsigned)(c->snd_nxt - c->snd_una))
+						c->snd_una = s.ack;
+					c->peer_wnd = rd16(s.tcp + 14);
+					if ((int)(s.ack - c->snd_nxt) >= 0)
+						goto burst_done;
+					tcp_rx_data(c, &s);
+				}
 			}
 			if (tries >= TCP_RETRIES)
 				return -1;
@@ -1299,5 +1365,44 @@ void tcp_srv_close(struct tcp_conn *c)
 		if (srv_active == i)
 			srv_active = -1;
 		return;
+	}
+}
+
+/* Shared-listener receive: the caller (a syscall) holds the BKL, so this
+ * pumps the stack instead of polling the device and sleeps between passes
+ * (sched_sleep_ms drops the BKL) to keep the CPU available.  A zero timeout
+ * still makes one pump pass, which is what an interactive session uses to
+ * check for typed-ahead input and Ctrl-C while a command runs. */
+int tcp_srv_recv_shared(struct tcp_conn *c, unsigned char *out,
+			unsigned int maxlen, unsigned int deadline_ms)
+{
+	for (;;) {
+		unsigned int n;
+
+		if (!tcp_srv_conn_alive(c))
+			return -2;
+		n = rxq_len(c);
+		if (n) {
+			if (n > maxlen)
+				n = maxlen;
+			rxq_get(c, out, n);
+			tcp_send_segment(c, TCP_ACK, c->snd_nxt, c->rcv_nxt,
+					 0, 0, 0);
+			return (int)n;
+		}
+		if (c->peer_fin)
+			return 0;
+
+		net_pump(16);
+
+		if (!tcp_srv_conn_alive(c))
+			return -2;
+		if (rxq_len(c))
+			continue;
+		if (c->peer_fin)
+			return 0;
+		if ((int)(get_ticks_ms() - deadline_ms) >= 0)
+			return -1;
+		process_sleep_ms(1);
 	}
 }

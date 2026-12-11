@@ -469,7 +469,7 @@ UCMDS = cpuinfo ls cat save rm mkdir rmdir \
         netconsole netregs netloop netreset net100 netmac curl \
         files view sensors powerinfo mines solitaire \
         settime date gallery websrv browser chat \
-        wifi netmenu settings disks membench init service
+        wifi netmenu settings disks membench init service telnetd
 
 app = $(U)/apps/$(1)/ucmd_$(1)
 UCMD_ELFS = $(foreach a,$(UCMDS),$(call app,$(a)).elf)
@@ -1234,19 +1234,19 @@ run-xhci-asix: floppy.img root.img
 # user-mode network (slirp).  DHCP/DNS come from slirp, the host is 10.0.2.2
 # (e.g. `python3 -m http.server` + `curl http://10.0.2.2:8000/` in a window).
 run-net: floppy.img root.img
-	qemu-system-i386 -M pc -m $(QEMU_MEM) -device pci-ohci -device usb-mouse -device ne2k_pci,netdev=n0 -netdev user,id=n0,hostfwd=tcp::8080-:8080 -drive file=floppy.img,format=raw,if=floppy -drive file=root.img,format=raw,if=floppy 2>/dev/null || \
-	qemu-system-x86_64 -M pc -m $(QEMU_MEM) -device pci-ohci -device usb-mouse -device ne2k_pci,netdev=n0 -netdev user,id=n0,hostfwd=tcp::8080-:8080 -drive file=floppy.img,format=raw,if=floppy -drive file=root.img,format=raw,if=floppy
+	qemu-system-i386 -M pc -m $(QEMU_MEM) -device pci-ohci -device usb-mouse -device ne2k_pci,netdev=n0 -netdev user,id=n0,hostfwd=tcp::8080-:8080,hostfwd=tcp::2323-:23 -drive file=floppy.img,format=raw,if=floppy -drive file=root.img,format=raw,if=floppy 2>/dev/null || \
+	qemu-system-x86_64 -M pc -m $(QEMU_MEM) -device pci-ohci -device usb-mouse -device ne2k_pci,netdev=n0 -netdev user,id=n0,hostfwd=tcp::8080-:8080,hostfwd=tcp::2323-:23 -drive file=floppy.img,format=raw,if=floppy -drive file=root.img,format=raw,if=floppy
 
 # Intel e1000 variant: QEMU's 82540EM exercises the e1000e driver's MAC/DMA
 # path.  (The X201's 82577LM uses the same registers; only its PCH PHY is
 # different.)  usb-kbd is there for headless QMP `send-key` typing.
 run-e1000: floppy.img root.img
 	qemu-system-i386 -M pc -m $(QEMU_MEM) -device pci-ohci -device usb-mouse -device usb-kbd \
-	  -device e1000,netdev=n0 -netdev user,id=n0,hostfwd=tcp::8080-:8080 \
+	  -device e1000,netdev=n0 -netdev user,id=n0,hostfwd=tcp::8080-:8080,hostfwd=tcp::2323-:23 \
 	  -drive file=floppy.img,format=raw,if=floppy \
 	  -drive file=root.img,format=raw,if=floppy 2>/dev/null || \
 	qemu-system-x86_64 -M pc -m $(QEMU_MEM) -device pci-ohci -device usb-mouse -device usb-kbd \
-	  -device e1000,netdev=n0 -netdev user,id=n0,hostfwd=tcp::8080-:8080 \
+	  -device e1000,netdev=n0 -netdev user,id=n0,hostfwd=tcp::8080-:8080,hostfwd=tcp::2323-:23 \
 	  -drive file=floppy.img,format=raw,if=floppy \
 	  -drive file=root.img,format=raw,if=floppy
 
@@ -1257,11 +1257,11 @@ run-e1000: floppy.img root.img
 E100_DEV ?= i82559c
 run-e100: floppy.img root.img
 	qemu-system-i386 -M pc -m $(QEMU_MEM) -device pci-ohci -device usb-mouse -device usb-kbd \
-	  -device $(E100_DEV),netdev=n0 -netdev user,id=n0,hostfwd=tcp::8080-:8080 \
+	  -device $(E100_DEV),netdev=n0 -netdev user,id=n0,hostfwd=tcp::8080-:8080,hostfwd=tcp::2323-:23 \
 	  -drive file=floppy.img,format=raw,if=floppy \
 	  -drive file=root.img,format=raw,if=floppy 2>/dev/null || \
 	qemu-system-x86_64 -M pc -m $(QEMU_MEM) -device pci-ohci -device usb-mouse -device usb-kbd \
-	  -device $(E100_DEV),netdev=n0 -netdev user,id=n0,hostfwd=tcp::8080-:8080 \
+	  -device $(E100_DEV),netdev=n0 -netdev user,id=n0,hostfwd=tcp::8080-:8080,hostfwd=tcp::2323-:23 \
 	  -drive file=floppy.img,format=raw,if=floppy \
 	  -drive file=root.img,format=raw,if=floppy
 

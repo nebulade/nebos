@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Userland | NebOS Architecture</title>
-<meta name="description" content="NebOS userland: ring-3 address space, ELF loading, the syscall ABI, the shell and PATH dispatch, the 54-command pack, init/services, GUI applications and the browser.">
+<meta name="description" content="NebOS userland: ring-3 address space, ELF loading, the syscall ABI, the shell and PATH dispatch, the 55-command pack, init/services, GUI applications and the browser.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -38,12 +38,12 @@
 			Ring-3 programs are static ELFs linked at <code>0x40000000</code>.
 			The shell resolves a command name against builtins, the per-terminal
 			PATH and the kernel command registry, then spawns it with one
-			argument string. The command pack supplies 54 PATH commands by default, including the PID-1 <code>init</code> manager and the <code>service</code> client.
+			argument string. The command pack supplies 55 PATH commands by default, including the PID-1 <code>init</code> manager and the <code>service</code> client.
 		</p>
 		<div class="meta">
 			<span class="pill">int 0x80</span>
 			<span class="pill">one string argument</span>
-			<span class="pill">54 PATH commands</span>
+			<span class="pill">55 PATH commands</span>
 			<span class="pill">16 TTYs · 8 windows</span>
 		</div>
 	</div>
@@ -113,7 +113,10 @@
 			<li><strong>Services.</strong> The static table lives in
 			<span class="file">user/apps/service/service_defs.c</span>. The
 			first unit is <code>websrv</code> (<code>/ramfs/bin/websrv
-			8080</code>, autostart off). Init allocates one tty per running
+			8080</code>, autostart off); <code>telnetd</code>
+			(<code>/ramfs/bin/telnetd 23</code>) autostarts and serves the
+			plain TCP command shell described on the networking page. Init
+			allocates one tty per running
 			service with <code>SYS_TTY_ALLOC</code>, drains it into a 32 KB
 			<code>/share/svc-&lt;name&gt;.log</code> and writes
 			<code>/share/svc-&lt;name&gt;.state</code> (state, desired, pid,
@@ -165,7 +168,11 @@
 			<p><strong>NIC caveat.</strong> A running <code>websrv</code>
 			owns the raw NIC receiver. Browser/curl TCP connections and
 			<code>make net-dev</code> fail until <code>service stop
-			websrv</code>. Logs, state and the service table's enabled state
+			websrv</code>. <code>telnetd</code> listens without the lease, so
+			it coexists with TCP clients, but starting <code>websrv</code>
+			(or any packet-level net command) closes the telnet session and
+			telnetd re-listens when the raw owner exits. Logs, state and the
+			service table's enabled state
 			are RAM-only in this version; there is no persisted autostart.
 			The kernel and command pack have no old-ABI compatibility after
 			the spawn/tty changes.</p>

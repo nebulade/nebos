@@ -6,6 +6,8 @@
 const struct svc_def svc_defs[] = {
 	{ "websrv", "/ramfs/bin/websrv", "8080",
 	  "HTTP + WebDAV server", 0 },
+	{ "telnetd", "/ramfs/bin/telnetd", "23",
+	  "Plain TCP command shell (no authentication)", SVC_AUTOSTART },
 };
 
 const unsigned int svc_def_count =

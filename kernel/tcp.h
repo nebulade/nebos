@@ -63,14 +63,24 @@ int  tcp_client_input(const unsigned char *frame, unsigned int len);
 void tcp_client_reap(unsigned int pid);
 int  tcp_client_count(void);
 
-/* ---- Server side (WebDAV listener) ----
+/* ---- Server side (WebDAV/telnetd listener) ----
  *
- * One listening port, one active connection and a small SYN backlog.  The
- * caller owns the NIC.  Incoming frames are fed to tcp_srv_input() (which
- * also answers SYNs and RSTs unknown ports); tcp_srv_accept() promotes a
- * backlog connection for send/recv with the normal tcp_srv_send/recv path. */
-void tcp_srv_init(unsigned int port);
+ * One listening port, one active connection and a small SYN backlog.
+ *
+ * Two modes: an exclusive listener owns the raw NIC lease (websrv polls the
+ * device itself, see tcp_recv), while a *shared* listener does not take the
+ * lease and runs off net_pump() like a TCP client, so it coexists with the
+ * browser, DHCP and the netkexec watcher.  Incoming frames are fed to
+ * tcp_srv_input() (which also answers SYNs and RSTs unknown ports);
+ * tcp_srv_accept() promotes a backlog connection for send/recv with the
+ * normal tcp_srv_send/recv path. */
+void tcp_srv_init(unsigned int port, int shared);
 void tcp_srv_reset(void);
+/* Listener state for the syscall layer. */
+int  tcp_srv_port(void);
+int  tcp_srv_is_shared(void);
+/* 1 while a slot still holds this connection (a peer RST frees it). */
+int  tcp_srv_conn_alive(struct tcp_conn *c);
 /* Handle one frame.  Returns 1 when it was a TCP frame for us (consumed),
  * 0 when it is not TCP / not addressed to us (the caller may answer ARP). */
 int  tcp_srv_input(const unsigned char *frame, unsigned int len);
@@ -83,6 +93,10 @@ int  tcp_srv_send(struct tcp_conn *c, const void *data, unsigned int len);
  * -1 = deadline passed, -2 = reset. */
 int  tcp_recv(struct tcp_conn *c, unsigned char *out, unsigned int maxlen,
 	      unsigned int deadline_ms);
+/* Same, for a shared listener: drains the NIC through net_pump() instead of
+ * polling the device, and sleeps (dropping the BKL) while it waits. */
+int  tcp_srv_recv_shared(struct tcp_conn *c, unsigned char *out,
+			 unsigned int maxlen, unsigned int deadline_ms);
 /* FIN once, then remember the tuple briefly so a late FIN/ACK is absorbed
  * instead of answered with RST. */
 void tcp_srv_close(struct tcp_conn *c);

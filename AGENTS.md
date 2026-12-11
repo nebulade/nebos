@@ -368,7 +368,7 @@ a Pentium 1 (and a Pentium II board without ACPI) on the UP path.
 | `0x6C00`  | AP trampoline real-mode stack top (grows down) |
 | `0x6F00`  | AP startup info block (CR3, stack top, C entry, CPU index; +16: the AP's CR0 at wake-up, written back by the trampoline) |
 | `0x60000` | No longer a rootfs staging area: the legacy stage copies each 16 KB chunk straight to `0x900000`.  The kernel BSS/boot stack may use this range |
-| `_end`    | Kernel end (linker symbol; `kernel.ld` keeps `_end <= 0x9C000`, currently about `0x9b6e0`, leaving the top of the low-memory gap and the EBDA untouched).  BSS and the boot stack may extend past `0x60000` |
+| `_end`    | Kernel end (linker symbol; `kernel.ld` keeps `_end <= 0x9C000`, currently about `0x9b700`, leaving the top of the low-memory gap and the EBDA untouched).  BSS and the boot stack may extend past `0x60000` |
 | (in-image) | Bootstrap/protected-mode stack: 8 KB `.stack` NOLOAD section, `__boot_stack_top`/`__boot_stack_bottom` (travels with the kernel) |
 | `0x900000`| Legacy boot-time rootfs pack written directly by `vesa_stage.S` (reserved by `mm_init` until `ramfs_init` takes its copy, then freed); `mm_init` places the frame bitmap in the first RAM after it (the `mm: bitmap ...` boot line reports the actual address, at most `0xD00000`); process stacks and kexec staging also start here |
 | `0x100000`| VGA shadow buffer (`VGA_SHADOW_BASE`, `vga.h`) |
@@ -468,9 +468,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `SYS_TTY_WRITE` (non-blocking, no partial writes), `SYS_TTY_CLOSE` (owner)
   and `SYS_IS_INIT`; `TTY_MAX` is 16.  The first service is `websrv`
   (`/ramfs/bin/websrv 8080`, autostart off: it owns the raw NIC receiver, so
-  stop it before browsing/`curl`/`net-dev`).  `service logs init|websrv`,
-  `service logtail`, `service --gui` and `service status` are the user
-  tools; `bootscan` is a kernel thread/log viewer, not a service.
+  stop it before browsing/`curl`/`net-dev`).  The second unit is `telnetd`
+  (`/ramfs/bin/telnetd 23`, autostart on: the no-auth remote shell, see the
+  network bullet; starting websrv or a packet-level net command closes its
+  session and it re-listens when that raw owner exits).  `service logs
+  init|websrv|telnetd`, `service logtail`, `service --gui` and
+  `service status` are the user tools; `bootscan` is a kernel thread/log
+  viewer, not a service.
 - **SMP / ACPI**: `acpi.c/h` (RSDP → RSDT/XSDT → MADT; CPU/LAPIC and IOAPIC
   base lists; 4 MB table page mapping; the FADT PM1 control blocks, flags and
   the DSDT (or SSDT) `\_S5` sleep types; malformed tables are ignored),
@@ -3422,6 +3426,40 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   deliberately not used: with one active connection an idle persistent
   connection would block the parallel connections Nautilus opens.
 
+  The listener has two modes.  A caller that owns the raw NIC lease (websrv)
+  gets the exclusive listener above, polling the device itself.  A caller
+  that does not (telnetd) gets a *shared* listener: `SYS_TCP_LISTEN` only
+  needs a probed NIC with no raw owner, `SYS_TCP_ACCEPT` runs `net_pump()`
+  and `tcp_srv_accept()` instead of reading the device, and
+  `SYS_TCP_SRV_RECV` drains the connection's receive queue (pumping and
+  `process_sleep_ms()` in between, so the waiter sleeps instead of spinning).
+  `SYS_TCP_SRV_RECV/SEND` return -4 when the listener was taken over.  A
+  packet-level command's `SYS_NET_ACQUIRE` (and websrv's, which calls
+  listen next) drops a shared listener via `srv_kick()`: FIN the live
+  session, reset the port, remember the owner, and the owner's next accept
+  returns -4; telnetd then sleeps and calls `SYS_TCP_LISTEN` again until the
+  raw owner releases the NIC.  `sys_net_reap()` FINs a dead listener's
+  session and resets the port, and `SYS_TCP_LISTEN` only replaces a listener
+  it owned or one that is gone.  `tcp_srv_accept()` no longer promotes a
+  closing slot, `srv_new()` ignores a SYN that matches a closing connection
+  (a late duplicate used to resurrect the session and send a second banner),
+  and a SYN with the same 4-tuple but a different sequence number is treated
+  as a new connection (QEMU's slirp reuses the client port), clearing the
+  stale entry instead of answering with an unusable SYN-ACK.  `/ramfs/bin/telnetd` (service `telnetd`, autostart,
+  port 23) is the remote shell: builtins `cd`/`pwd`/`clear`/`help`/`exit`,
+  otherwise `/ramfs/bin`, `/share/bin`, then the kernel command registry,
+  run on a private tty whose ring is streamed to the socket (LF->CRLF), ^C
+  while it runs kills its subtree, 15-minute idle timeout, one session at a
+  time, no auth.  It offers `IAC WILL ECHO` at connect and echoes accepted
+  input itself, so a stock telnet client turns off its own tty echo (which
+  otherwise printed a literal `^M` for the CR of an empty line); `DO ECHO`
+  enables server echo, `DONT/WONT ECHO` keeps client echo, and `telnetd 23
+  raw` skips the offer for `nc`/script use.  There is no pty (ttys are output-only), so full-screen/GUI
+  and packet-level commands are refused: `format`/`install` need `-y` and
+  `ping`/`host`/`netrecv`/`dhcp`/`websrv` must run from the local terminal
+  (`service start websrv` is the supported remote way to start WebDAV, which
+  closes the session first).
+
 ## Shell commands
 
 `cd [path]`, `ls [path]`, `cat <path>`, `save <path> <text>`, `rm <path>`,
@@ -5020,3 +5058,39 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     has no bulk transfers, so there is no USB storage or USB NIC.  PS/2 is
     the only input; a warm reload could leave IRQ12 undelivered, which is why
     the kworker now polls AUX bytes even in IRQ12 mode (see the mouse bullet).
+
+51. telnetd limits (`user/apps/telnetd/`): no authentication and cleartext
+    on port 23, autostart on, with local-equivalent privileges (it may run
+    `format`, `install`, `reboot`, `poke`); `service stop telnetd` is the
+    off switch.  There is no pty (NebOS ttys are output-only), so a session
+    is a line-oriented command shell: no stdin, termios, window size, job
+    control or exit status, Ctrl-C only kills the running command's subtree,
+    and full-screen/GUI commands plus the packet-level net commands are
+    refused.  `format`/`install` need `-y` (their prompt reads the local
+    keyboard).  One session at a time: a second client waits in the backlog
+    with a closed window, and each running command holds one tty.  A session
+    left idle for 15 minutes is closed; a client that vanishes without a FIN
+    (or a stalled link that never delivers one) therefore holds the only
+    session until that timeout.  Starting `websrv` (or `ping`,
+    `host`, `netrecv`, `dhcp`) needs the raw receiver and therefore closes
+    the shell; telnetd re-listens only after that raw owner exits, so on a
+    board reached only over telnetd, `websrv` is a one-way switch unless
+    `make net-dev` interrupts it (its accept loop exits on the KXN2 header)
+    or the local terminal stops it.  DHCP refuses while a session is active
+    (`sys_dhcp_run`), so `wifi connect` (which runs DHCP after the WPA2
+    handshake) does not complete from a telnetd session.  Every tty byte is
+    also mirrored to the netlog/netmon UDP stream, so a `cat` of a large file
+    doubles the traffic on the management link.  The protocol is raw lines
+    with minimal telnet IAC handling: `IAC WILL ECHO` is offered at connect
+    and accepted input is echoed by telnetd, so a stock `telnet` stays in
+    line mode with its own tty echo *off* (its tty echo printed a literal
+    `^M` for the CR of an empty line); a `DO ECHO` enables server echo,
+    `DONT/WONT ECHO` keeps client echo, and `telnetd 23 raw` skips the offer
+    so `nc`/scripts see no protocol bytes.  Incoming option sequences are
+    consumed and answered (DO for a client WILL, WONT for other DOs), so IAC
+    DO SUPPRESS-GO-AHEAD's 0x03 never reaches the line editor as Ctrl-C.
+    There is no NAWS/window size or LINEMODE; CRLF input is accepted.  QEMU's
+    user-mode network (slirp) is a poor test harness for this: it reuses the
+    host source port as the guest source port and stalls/accepts hostfwd
+    connections under churn, so rapid reconnects during a build or on a
+    loaded host show spurious timeouts; a real LAN client does not.

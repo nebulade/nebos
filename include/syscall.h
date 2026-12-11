@@ -194,14 +194,27 @@ struct sys_bootlog {
 /* IT87xx Super I/O hardware monitor (see it87.c); read-only. */
 #define SYS_SENSORS        92  /* (struct sys_sensors *out) -> 0/-1 */
 
-/* TCP server (WebDAV listener).  The caller must own the NIC (SYS_NET_ACQUIRE).
- * SYS_TCP_ACCEPT polls a few frames and returns 1 once a connection is ready,
- * 0 when nothing arrived, or -3 when a netkexec header was captured (the
- * command should exit and let the kworker take over). */
+/* TCP server (WebDAV listener, telnetd).  Two modes:
+ *
+ *  - If the caller owns the NIC (SYS_NET_ACQUIRE), it is an exclusive
+ *    listener: SYS_TCP_ACCEPT polls the device itself and returns 1 once a
+ *    connection is ready, 0 when nothing arrived, or -3 when a netkexec
+ *    header was captured (the command should exit and let the kworker take
+ *    over).
+ *  - Otherwise the caller gets a shared listener that runs off the kernel
+ *    receive pump (like a TCP client), so it coexists with the browser,
+ *    DHCP and the netkexec watcher.  SYS_TCP_ACCEPT then pumps and returns
+ *    0 when nothing arrived, and -4 when a packet-level command took the
+ *    raw receiver: the listener (with any live session) was closed, and the
+ *    command sleeps and calls SYS_TCP_LISTEN again after that raw command
+ *    finished.
+ *
+ * Both modes: one listening port and one active connection at a time.  A new
+ * SYS_TCP_LISTEN call moves the port and drops any pending connection. */
 #define SYS_TCP_LISTEN     93  /* (port) -> 0/-1 */
-#define SYS_TCP_ACCEPT     94  /* () -> 1/0/-2/-3 */
-#define SYS_TCP_SRV_RECV   95  /* (buf, max, timeout_ms) -> >0/0/-1/-2 */
-#define SYS_TCP_SRV_SEND   96  /* (buf, len) -> 0/-1/-2/-3 */
+#define SYS_TCP_ACCEPT     94  /* () -> 1/0/-2/-3/-4 */
+#define SYS_TCP_SRV_RECV   95  /* (buf, max, timeout_ms) -> >0/0/-1/-2/-4 */
+#define SYS_TCP_SRV_SEND   96  /* (buf, len) -> 0/-1/-2/-3/-4 */
 #define SYS_TCP_SRV_CLOSE  97
 #define SYS_TCP_PEER       99  /* (ip[4], unsigned *port) -> 0/-1 (debug log) */
 #define SYS_NET_SPEED     100  /* (mbps) -> 0; 0 = auto, 100 = force 100M */
