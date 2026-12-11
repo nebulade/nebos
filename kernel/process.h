@@ -110,6 +110,9 @@ void process_init(void);
 /* Prepare an AP idle PCB and stack; returns its kernel stack top, or 0. */
 unsigned int process_init_ap(unsigned int cpu);
 int  process_create(const char *name, void (*entry)(void));
+/* Kernel thread with no parent: survives the kernel command/helper thread
+ * that started it (a parent's exit kills its subtree). */
+int  process_create_root(const char *name, void (*entry)(void));
 int  process_create_arg(const char *name, void (*entry)(const char *),
 			const char *arg);
 int  process_create_ptr(const char *name, void (*entry)(void *), void *arg);

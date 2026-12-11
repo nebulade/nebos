@@ -127,6 +127,7 @@ make net-install # persist kernel + full rootfs to P1/P2 (KXI2, keeps /data)
 make kernel-net-dev
 make flash      # write the dual-boot image (legacy BIOS + UEFI) to a USB stick
 make test-usb   # headless USB mouse/keyboard regression tests (QEMU + python3)
+make test-net-link # headless link policy: QMP set_link toggles the cable (e1000)
 make test-images  # host image-decoder + blit tests (ASan variant: test-images-asan)
 make test-libc  # host tests for ring-3 malloc, stdio, math, div64 and setjmp
 make test-js    # host tests: QuickJS through the js_mu stack API (ASan/UBSan)
@@ -303,8 +304,9 @@ and `make net-dev`/`kernel-net-dev` reload over the network.  `bootlog save
    `wm_server_boot_release()` → USB bring-up and scan
    (non-preemptible, as before the WM existed: reset/SOF timing) → NIC probe
    → kworker → the `bootscan` kernel thread (non-USB storage scan + FAT
-   mounts, then the deferred USB mounts, then the `/data` WiFi autoconnect
-   once the boot DHCP finished) → DHCP.  So
+   mounts, then the deferred USB mounts, then `netmgr_start()` once the boot
+   DHCP finished, which runs the first saved-WiFi attempt and then owns every
+   later link change) → DHCP.  So
    the terminal is on screen before USB, NIC and disks are probed; USB
    input, USB NICs and USB disks attach right after.  The WM's
    `SYS_NET_INFO` does not trigger the NIC probe (it reports "no NIC" until
@@ -1598,9 +1600,37 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   active BSSID wins while connected).  `wifi.c` (the Intel
   7265D/3165 netdev, see the WiFi bullet) is
   last in the table; `struct netdev` has an optional `link_up()` hook
-  (e1000e `STATUS.LU`, r8168 `PHYstatus`, ASIX probe-time `BMSR`, WiFi
-  association state), the boot DHCP is skipped while it returns 0, and a
-  physically linked wired NIC keeps `wifi autoconnect` from overriding it.
+  (e1000e `STATUS.LU`, r8168 `PHYstatus`, e100 MDIO `BMSR`, ASIX probe-time
+  `BMSR`, WiFi association state), the boot DHCP is skipped while it returns
+  0, and a physically linked wired NIC keeps `wifi autoconnect` from
+  overriding it.  `netmgr.c/h` — the automatic link policy, polled once a
+  second from `system_housekeeping()`.  It prefers a present wired NIC whose
+  link is up (the driver table order is the preference order; presence is
+  cached in `netdev.c`'s `present_mask` when an `init()` succeeds, so the
+  policy never re-probes absent hardware) and joins a saved WiFi network
+  otherwise.  The preference is re-checked every second, and a cable *change*
+  is what releases a manual selection (below) and restarts the WiFi backoff:
+  a cable plugged in after boot switches to Ethernet, drops the WiFi
+  association (`wifi_disconnect_link()`, firmware stays loaded) and runs DHCP
+  again; an unplugged cable falls back to the saved networks.  Debounced two
+  polls per edge; DHCP runs in a short-lived `netdhcp` kernel thread
+  (`process_create_root()`, so a kernel command that triggered it exiting cannot
+  kill it mid-run) and the supplicant
+  in the normal `/ramfs/bin/wifi autoconnect` helper, so the kworker never
+  blocks.  WiFi retries back off 15/30/60 s to 120 s while nothing is
+  connected and only run when `/data/WIFI.CFG` exists; a lost DHCP is retried
+  once 8 s later, then keeps the static address until the next edge.
+  `netdev_select()` refuses while a TCP client or a raw owner exists, so a
+  switch is retried every second instead of breaking a connection.
+  `netmgr_note_manual()` (called from `SYS_NET_SELECT`, `netdev <name>` and a
+  user `wifi connect` — `SYS_WIFI_AUTHORIZE` a3 = 0) suspends automation until
+  the next Ethernet link edge; a user `wifi disconnect` (a3 = 1) sets
+  `wifi_off` instead, which only stops automatic WiFi joins (a manual join,
+  `netmgr auto on` or reboot clears it) while Ethernet stays preferred;
+  `netmgr auto off` disables everything until reboot, and an automatic
+  authorize (`wifi autoconnect`, a3 = 1) is refused while a cable is up, a
+  manual choice holds or WiFi is off.  The `netmgr` kernel command prints the
+  state.
   `net.c` — ARP + ICMP echo, IPv4/UDP
   send + parse helpers,
   shared ARP resolution (`net_arp_resolve`) and routing (`net_next_hop`), frame
@@ -1729,12 +1759,16 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   known SSID replaces its record and moves it to the front, and a full list
   drops the least recently used network.  Each record leaves the BSSID zero
   so a mesh/repeater AP with the same SSID still works.  After the storage
-  scan, the deferred USB mount pass and the boot DHCP attempt the `bootscan`
-  thread spawns `/ramfs/bin/wifi autoconnect` when that file exists.  Autoconnect leaves a
+  scan, the deferred USB mount pass and the boot DHCP attempt, `netmgr_start()`
+  runs the first `/ramfs/bin/wifi autoconnect` attempt when /data holds a
+  saved network and no wired link is up, and keeps retrying with backoff while
+  nothing is connected (see the network bullet).  Autoconnect leaves a
   wired link that is physically up alone, and an already-linked WiFi card
   too.  Otherwise it scans once and joins the strongest network present whose
   SSID is in the saved list, moves on to the other saved networks found if
-  one fails, and rescans after three seconds for a second pass.  `/data` is
+  one fails, and rescans after three seconds for a second pass.  An automatic
+  join that the link policy refuses (a cable appeared, or a manual choice is
+  in effect) is dropped again instead of staying associated unpolled.  `/data` is
   the persistent FAT volume from the installer.  `wifi forget` without an
   SSID removes the whole list, `wifi forget <ssid>` one record; the network
   menu marks saved SSIDs and its Saved view forgets them individually.  A FAT
@@ -3519,7 +3553,8 @@ ACPI EC protocol and optionally writes the text to a file), `reboot`,
 
 Network: `netinfo`, `netrecv`, `netsend`, `netip [a.b.c.d]`, `dhcp` (re-run the
 DHCP client), `netdev [name]` (kernel command: show the active NIC driver or
-switch it, e.g. `netdev asix`), `pong` (responds to ARP/ICMP for our IP for 30 s),
+switch it, e.g. `netdev asix`), `netmgr [auto on|off]` (automatic Ethernet/WiFi
+link policy: status, or disable it until reboot), `pong` (responds to ARP/ICMP for our IP for 30 s),
 `ping <host|a.b.c.d>` (active ARP + ICMP echo with RTT; resolves DNS names,
 goes via the gateway when the target is off-subnet), `netloop` (PHY loopback
 TX/RX self-test), `netreset`
@@ -4427,9 +4462,13 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     receive-poll/yield and repeated-final-ack change (~320 bytes of code) was
     the "few hundred bytes" case: `.data` crossed 0x77000, so the 4 KB-aligned
     BSS moved up one page and `_end` is 0x91ec0 (~41 KB of headroom);
-    `.data` now ends at 0x77098, 3944 B below the next 4 KB boundary.  A few
-    hundred more bytes of code will cross it again (+4096) -- harmless now,
-    but `make size` prints the distance.
+    `.data` then ended at 0x77098.  The automatic link policy (`netmgr.c`,
+    `netdev` presence/preference helpers, the `netmgr` command) added ~2 KB
+    of code and the `.data` end crossed 0x78000, moving the page-aligned BSS
+    up once more: `_end` is 0x92f00 (~37 KB of headroom), `.data` ends at
+    0x78320, 3296 B below the next 4 KB boundary.  A few hundred more bytes
+    of code will cross it again (+4096) -- harmless now, but `make size`
+    prints the distance.
     The WM and `sys_wm.o` build with `-Os` because their extra settings code
     otherwise pushed the `.data` end across a page boundary and moved the
     4 KB-aligned BSS by a whole page; the visible-frame geometry puts
@@ -5216,3 +5255,33 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     host source port as the guest source port and stalls/accepts hostfwd
     connections under churn, so rapid reconnects during a build or on a
     loaded host show spurious timeouts; a real LAN client does not.
+
+52. Automatic link policy limits (`netmgr.c`): the policy is edge-driven.  A
+    manual NIC choice or a manual WiFi join pauses it until the next Ethernet
+    link change (or `netmgr auto on`/reboot), so a hand-picked WiFi network
+    stays even while the cable is plugged; `netmgr auto off` is hands-off
+    entirely, and a manual `wifi disconnect` only stops automatic WiFi joins
+    (Ethernet stays preferred).  Cable
+    detection is a driver `link_up()` read once a second, debounced two polls
+    per edge: e1000e/r8168/e100 follow STATUS/PHY, but ASIX keeps its
+    probe-time link (unplugging its cable is only noticed by
+    `netinfo`/`netreset`), and ne2000 and RNDIS have no link hook and count as
+    always up, so those never fail over.  Switching uses `netdev_select()`,
+    which refuses while a TCP client or a raw NIC owner exists, so it is
+    retried each second (the browser's idle helpers close their keep-alive
+    sockets after ~10 s and the switch happens then); `sys_dhcp_run()` also
+    refuses while a telnetd session is live, in which case the link keeps the
+    static/default address until the next edge.  A wired link always wins
+    even when DHCP gets no lease (the static `192.168.178.240`, or the ASIX
+    dongle's `192.168.50.2`, stays); `netip`'s address is likewise replaced by
+    DHCP on the next link edge.  There is still one active netdev and one IP
+    configuration, so switching breaks in-flight TCP connections (the select
+    refusal is what protects them) and there is no multi-NIC routing or route
+    metric.  The WiFi fallback only runs when `/data/WIFI.CFG` exists, retries
+    at 15/30/60 s and then every 120 s while nothing is connected, and each
+    attempt loads and scans the card; `netmgr auto off` or a manual selection
+    stops that.  The `netmgr: ethernet link ...`/`dhcp ...` lines go to COM1
+    (netmon and the bootscan *Serial* tab), not to a window.
+    `make test-net-link` boots QEMU with an e1000 and toggles `set_link`; QEMU's
+    i8255x PHY does not follow `set_link`, so the e100 `link_up()` path is
+    hardware-only.

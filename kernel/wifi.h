@@ -16,6 +16,10 @@ int sys_wifi(int op, int a2, int a3);
  * netdev (its RX ring would otherwise keep writing into freed pages). */
 void wifi_shutdown(void);
 
+/* Leave the current association but keep the firmware loaded (the automatic
+ * link policy uses this when a wired link takes over). */
+void wifi_disconnect_link(void);
+
 /* Upcalls from the device drivers.  `status` is the Intel RX status word
  * (IWL_RX_*); 0 means "not decrypted", so CCMP frames go through the
  * software path. */

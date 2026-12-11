@@ -7,6 +7,7 @@
 #include "io.h"
 #include "ne2000.h"
 #include "net.h"
+#include "netmgr.h"
 #include "process.h"
 #include "r8168.h"
 #include "rndis.h"
@@ -31,6 +32,59 @@ static const struct netdev *active;
 static int probed;
 static unsigned int busy;
 static unsigned int owner_pid;   /* process that took the NIC (busy > 0) */
+
+/* One bit per netdev_drivers[] entry, set when that driver's init() succeeded
+ * (boot probe, manual select, USB hotplug or the Settings device list).  The
+ * automatic link policy lists candidates from here instead of re-probing
+ * absent hardware. */
+static unsigned int present_mask;
+
+static int nd_slot(const struct netdev *nd)
+{
+	unsigned int i;
+
+	for (i = 0; i < sizeof(netdev_drivers) / sizeof(netdev_drivers[0]);
+	     i++) {
+		if (netdev_drivers[i] == nd)
+			return (int)i;
+	}
+	return -1;
+}
+
+void netdev_note_present(const struct netdev *nd)
+{
+	int i = nd_slot(nd);
+
+	if (i >= 0)
+		present_mask |= 1u << i;
+}
+
+int netdev_present(const struct netdev *nd)
+{
+	int i = nd_slot(nd);
+
+	return i >= 0 && (present_mask & (1u << i)) != 0;
+}
+
+const struct netdev *netdev_wired_link(void)
+{
+	unsigned int i;
+
+	for (i = 0; i < sizeof(netdev_drivers) / sizeof(netdev_drivers[0]);
+	     i++) {
+		const struct netdev *nd = netdev_drivers[i];
+
+		/* WiFi is the fallback: its link_up() is the association
+		 * state, not a cable. */
+		if (nd == &wifi_netdev)
+			continue;
+		if (!(present_mask & (1u << i)))
+			continue;
+		if (netdev_link(nd))
+			return nd;
+	}
+	return 0;
+}
 
 /* Shared receive scratch: see netdev.h.  One buffer, reused by every protocol
  * that polls frames (they never run at the same time: the NIC is owned by one
@@ -131,6 +185,7 @@ const struct netdev *netdev_active(void)
 		for (i = 0; i < sizeof(netdev_drivers) / sizeof(netdev_drivers[0]); i++) {
 			if (netdev_drivers[i]->init() == 0) {
 				active = netdev_drivers[i];
+				netdev_note_present(active);
 				netdev_apply_defaults(active);
 				break;
 			}
@@ -170,8 +225,10 @@ int netdev_link(const struct netdev *nd)
  * testing without losing the netmon console or `make net-dev`. */
 const struct netdev *netdev_mgmt(void)
 {
-	if (asix_netdev.init() == 0)
+	if (asix_netdev.init() == 0) {
+		netdev_note_present(&asix_netdev);
 		return &asix_netdev;
+	}
 	return netdev_active();
 }
 
@@ -180,14 +237,24 @@ const struct netdev *netdev_mgmt(void)
  * plugged in later would only be usable through `netdev <name>`. */
 void netdev_hotplug(void)
 {
+	int asix = asix_netdev.init() == 0;
+	int rndis = 0;
+
+	if (asix) {
+		netdev_note_present(&asix_netdev);
+	} else {
+		rndis = rndis_netdev.init() == 0;
+		if (rndis)
+			netdev_note_present(&rndis_netdev);
+	}
 	if (active || !probed)
 		return;
-	if (asix_netdev.init() == 0) {
+	if (asix) {
 		active = &asix_netdev;
 		netdev_apply_defaults(active);
 		return;
 	}
-	if (rndis_netdev.init() == 0) {
+	if (rndis) {
 		active = &rndis_netdev;
 		netdev_apply_defaults(active);
 	}
@@ -249,12 +316,14 @@ int netdev_select(const char *name)
 			continue;
 		if (active == netdev_drivers[i]) {
 			probed = 1;
+			netdev_note_present(netdev_drivers[i]);
 			return netdev_drivers[i]->init() == 0 ? 0 : -1;
 		}
 		if (netdev_drivers[i]->init() != 0)
 			return -1;
 		active = netdev_drivers[i];
 		probed = 1;
+		netdev_note_present(active);
 		netdev_apply_defaults(active);
 		return 0;
 	}
@@ -294,6 +363,9 @@ void program_netdev_main(const char *arg)
 			io_putstr("'\n");
 			return;
 		}
+		/* An explicit choice suspends the automatic link policy until
+		 * the next Ethernet link change (netmgr.c). */
+		netmgr_note_manual();
 	} else if (!netdev_active()) {
 		io_putstr("netdev: no NIC\n");
 		return;

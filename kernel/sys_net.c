@@ -20,6 +20,7 @@
 #include "netdev.h"
 #include "netkexec.h"
 #include "netlog.h"
+#include "netmgr.h"
 #include "ntp.h"
 #include "process.h"
 #include "tcp.h"
@@ -231,6 +232,7 @@ int sys_net_devlist(struct sys_netdev *out, unsigned int max)
 			present = nd->init() == 0;
 		if (!present)
 			continue;
+		netdev_note_present(nd);
 
 		for (j = 0; j < sizeof(out[n]); j++)
 			((unsigned char *)&out[n])[j] = 0;
@@ -256,6 +258,8 @@ int sys_net_select(const char *name)
 	net_enter();
 	r = netdev_select(name);
 	net_exit();
+	if (r == 0)
+		netmgr_note_manual();
 	return r;
 }
 

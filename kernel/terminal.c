@@ -26,6 +26,7 @@ extern void program_serial_loop_main(const char *arg);
 extern void program_lsusb_main(void);
 extern void program_touchpad_main(const char *arg);
 extern void program_netdev_main(const char *arg);
+extern void program_netmgr_main(const char *arg);
 extern void program_format_main(const char *arg);
 extern void program_install_main(const char *arg);
 extern void program_lspci_main(const char *filter);
@@ -100,6 +101,7 @@ static const struct kcmd cmds[] = {
 	{ "lsusb",      "lsusb",                         CK_SPAWN, 0, program_lsusb_main, 0, 0, 0 },
 	{ "touchpad",   "touchpad [rightclick|tapclick|scroll]", CK_SPAWN_ARG, 0, 0, program_touchpad_main, 0, 0 },
 	{ "netdev",     "netdev [name]",                 CK_SPAWN_ARG, 0, 0, program_netdev_main, 0, 0 },
+	{ "netmgr",     "netmgr [auto on|off]",          CK_SPAWN_ARG, 0, 0, program_netmgr_main, 0, 0 },
 	{ "format",     "format <device> [size] [ext4]",        CK_CUSTOM, 0, 0, 0, 0, cmd_format },
 	{ "install",    "install <target> [source|self]", CK_CUSTOM, 0, 0, 0, 0, cmd_install },
 	{ "lspci",      "lspci [id]",                    CK_SPAWN_ARG, 0, 0, program_lspci_main, 0, 0 },

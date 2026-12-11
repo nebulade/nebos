@@ -20,6 +20,7 @@
 #include "net.h"
 #include "dhcp.h"
 #include "netlog.h"
+#include "netmgr.h"
 #include "paging.h"
 #include "power.h"
 #include "process.h"
@@ -42,7 +43,6 @@
 #include "version.h"
 #include "vga.h"
 #include "vfs.h"
-#include "wifi_cfg.h"
 
 static inline void outb(unsigned short port, unsigned char v)
 {
@@ -268,12 +268,14 @@ static int kworker_pid = -1;
 
 /* Parts of the system that must keep running independently of the WM:
  * input routing, thermal polling, cursor blink, kexec recovery, netlog
- * flushing, gfx-session cleanup and the shadow-buffer flush. */
+ * flushing, the automatic link policy, gfx-session cleanup and the
+ * shadow-buffer flush. */
 static void system_housekeeping(void)
 {
 	process_reap_dead();
 	thermal_housekeeping();
 	mouse_poll_update();
+	netmgr_poll();
 #ifndef NOWM
 	wm_pump_keyboard();
 #endif
@@ -397,42 +399,17 @@ static int net_restore_boot_config(void)
 	return dns[0] || dns[1] || dns[2] || dns[3];
 }
 
-/* Saved WiFi networks on the writable /data volume: let the normal
- * supplicant scan and join any known network in the background.  It leaves a
- * wired link that is physically up alone, and a missing /data or wifi helper
- * is harmless. */
-static void boot_wifi_autoconnect(void)
-{
-	unsigned int sz = 0;
-	int is_dir = 0;
-
-	if (vfs_stat(WIFI_CRED_PATH, &sz, &is_dir) == 0 &&
-	    !is_dir && sz > 0) {
-		struct vfs_file f;
-		struct vfs_mount *m = 0;
-
-		if (vfs_load_file("/ramfs/bin/wifi", &f, &m) == 0) {
-			/* The bootscan thread exits right after starting
-			 * this helper, so it must be detached (parent 0). */
-			if (process_create_user_full("wifi", f.data, f.size,
-						     "autoconnect", "/", 0, 0,
-						     0) > 0)
-				serial_puts(SERIAL_COM1,
-					    "wifi: autoconnect started\n");
-			vfs_release_file(m, &f);
-		}
-	}
-}
-
 /* Boot-time storage scan in its own kernel thread.  A process (unlike the
  * idle context kernel_main runs in) may sleep, so the probes' long waits
  * (floppy motor, ATA/AHCI timeouts) go through vfs_scan_relax() and the WM
  * and the first terminal run meanwhile.  Disk file operations wait for
- * vfs_scan_busy; /ramfs and /share do not.  The WiFi autoconnect needs
- * /data, so it runs here after the mount.  Every COM1 character this thread
- * writes is also captured into the bootcon scan ring, which the ring-3
- * `bootscan` window tails live (it is spawned before the first terminal). */
+ * vfs_scan_busy; /ramfs and /share do not.  The automatic link policy needs
+ * /data for the saved WiFi networks, so it starts here after the mount.
+ * Every COM1 character this thread writes is also captured into the bootcon
+ * scan ring, which the ring-3 `bootscan` window tails live (it is spawned
+ * before the first terminal). */
 static volatile int boot_dhcp_done;
+static int boot_dhcp_ran;
 
 static void boot_storage_main(void)
 {
@@ -446,11 +423,12 @@ static void boot_storage_main(void)
 	bootcon_scan_end();
 	vfs_mount_usb();
 	sys_mount_load_config();
-	/* As before, WiFi only starts after the boot DHCP attempt on the
-	 * wired NIC, so two DHCP clients never overlap. */
+	/* The saved-network join stays behind the boot DHCP attempt, so two
+	 * DHCP clients never overlap; netmgr then owns every later link
+	 * change (cable plug/unplug, USB NIC hotplug). */
 	while (!boot_dhcp_done)
 		process_sleep_ms(20);
-	boot_wifi_autoconnect();
+	netmgr_start(boot_dhcp_ran);
 	boot_trace("wifi auto");
 }
 
@@ -733,14 +711,21 @@ void kernel_main(void)
 		const struct netdev *nd = netdev_active();
 		int linked = nd && netdev_link(nd);
 
-		if (linked && !net_kept)
+		if (linked && !net_kept) {
 			dhcp_run(4000);
+			boot_dhcp_ran = 1;
+		} else if (net_kept) {
+			/* A kexec kept the previous address: treat it as
+			 * configured, so the policy does not start a DHCP run
+			 * that would replace it (net-dev users rely on it). */
+			boot_dhcp_ran = 1;
+		}
 		boot_trace(net_kept ? "dhcp skipped" :
 			   (linked ? "dhcp" : "dhcp no link"));
 	}
 	boot_dhcp_done = 1;
 	if (storage_inline) {
-		boot_wifi_autoconnect();
+		netmgr_start(boot_dhcp_ran);
 		boot_trace("wifi auto");
 	}
 

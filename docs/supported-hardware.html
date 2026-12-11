@@ -578,7 +578,7 @@
 					<tr>
 						<td>Protocols</td>
 						<td><span class="tag green">full</span></td>
-						<td>ARP, ICMP echo, IPv4/UDP, DHCP client, DNS A-record resolver, SNTP, TCP client and listener, TLS 1.3/1.2. One active NIC at a time; <code>netdev &lt;driver&gt;</code> switches it.</td>
+						<td>ARP, ICMP echo, IPv4/UDP, DHCP client, DNS A-record resolver, SNTP, TCP client and listener, TLS 1.3/1.2. One active NIC at a time; the automatic link policy prefers a linked Ethernet NIC and falls back to saved WiFi (<a href="network.html#policy">details</a>), and <code>netdev &lt;driver&gt;</code> switches it by hand.</td>
 					</tr>
 					<tr>
 						<td>CDC-ECM / CDC-NCM, IPv6, 802.1Q, most other NICs</td>

@@ -250,12 +250,17 @@ struct sys_bootlog {
 				   -2 while the scan is still running */
 #define SYS_WIFI_CONNECT     4  /* (const struct sys_wifi_connect *) ->
 				   0 associated, -1 failed (auth/assoc) */
-#define SYS_WIFI_DISCONNECT  5  /* () -> 0 */
+#define SYS_WIFI_DISCONNECT  5  /* (a3: 1 = user-initiated) -> 0; a user
+				   disconnect also stops the automatic WiFi
+				   fallback (a wired link stays preferred) */
 #define SYS_WIFI_EAPOL_RX    6  /* (buf, max) -> len, 0 none, -1 */
 #define SYS_WIFI_EAPOL_TX    7  /* (buf, len) -> 0/-1 (EAPOL PDU) */
 #define SYS_WIFI_SET_KEY     8  /* (const struct sys_wifi_key *) -> 0/-1 */
-#define SYS_WIFI_AUTHORIZE   9  /* () -> 0/-1: open the data port and make
-				   the WiFi card the active netdev */
+#define SYS_WIFI_AUTHORIZE   9  /* (a3: 1 = automatic helper) -> 0/-1: open the
+				   data port and make the WiFi card the active
+				   netdev.  An automatic join is refused while a
+				   wired link is up or a manual NIC choice holds;
+				   a manual one pauses the link policy (netmgr). */
 #define SYS_WIFI_SET_PTK    10  /* (const struct sys_wifi_ptk *) -> 0/-1 */
 #define SYS_WIFI_GET_PTK    11  /* (struct sys_wifi_ptk *out, conn_id) ->
 				   0/-1: the background rekey helper */

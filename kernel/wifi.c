@@ -20,6 +20,7 @@
 #include "io.h"
 #include "mm.h"
 #include "net.h"
+#include "netmgr.h"
 #include "paging.h"
 #include "process.h"
 #include "serial.h"
@@ -694,6 +695,15 @@ static void do_disconnect(void)
 	W.detail = "disconnected";
 }
 
+/* Drop the association without unloading the firmware: the automatic link
+ * policy calls this when a wired link takes over, so the card stops receiving
+ * beacons with nobody polling its RX ring.  The next `wifi` use only has to
+ * scan and join again (the firmware stays up). */
+void wifi_disconnect_link(void)
+{
+	do_disconnect();
+}
+
 /* ---- netdev ------------------------------------------------------------- */
 static int nd_init(void)
 {
@@ -921,6 +931,11 @@ int sys_wifi(int op, int a2, int a3)
 	}
 	case SYS_WIFI_DISCONNECT:
 		do_disconnect();
+		/* a3: the user asked for this (CLI/Settings), not an internal
+		 * cleanup -> stop the automatic WiFi fallback, while a wired
+		 * link is still preferred as usual. */
+		if (a3)
+			netmgr_note_wifi_off();
 		return 0;
 	case SYS_WIFI_EAPOL_RX: {
 		struct eapol_slot *s;
@@ -993,16 +1008,29 @@ int sys_wifi(int op, int a2, int a3)
 		wmemcpy((void *)a2, &p, sizeof(p));
 		return 0;
 	}
-	case SYS_WIFI_AUTHORIZE:
+	case SYS_WIFI_AUTHORIZE: {
+		/* a3 != 0: the saved-network helper (`wifi autoconnect`) is
+		 * asking.  An automatic join must not steal the NIC from a
+		 * cable that is up or from a manual selection. */
+		int automatic = a3 != 0;
+
 		if (W.state < SYS_WIFI_ST_ASSOC)
 			return -1;
+		if (automatic && netdev_active() != &wifi_netdev &&
+		    (!netmgr_auto_allowed() || netdev_wired_link())) {
+			W.detail = "ethernet preferred";
+			return -1;
+		}
 		W.state = SYS_WIFI_ST_LINK;
 		W.detail = "connected";
 		if (netdev_active() != &wifi_netdev && netdev_select("wifi") != 0) {
 			W.detail = "connected (netdev busy)";
 			return -1;
 		}
+		if (!automatic)
+			netmgr_note_manual();
 		return 0;
+	}
 	}
 	return -1;
 }

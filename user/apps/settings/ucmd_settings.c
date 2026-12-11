@@ -2628,7 +2628,9 @@ static void handle_action(void)
 		start_scan();
 		break;
 	case A_DISCONNECT:
-		u_wifi(SYS_WIFI_DISCONNECT, 0, 0);
+		/* a3 = 1: this is the user's own choice, so the automatic
+		 * link policy must not rejoin a saved network behind it. */
+		u_wifi(SYS_WIFI_DISCONNECT, 0, 1);
 		load_status();
 		set_status("WiFi disconnected", 0);
 		ngui_invalidate(&ui);

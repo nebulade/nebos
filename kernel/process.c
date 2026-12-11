@@ -157,9 +157,9 @@ static struct process *proc_alloc(int *slot_out)
 static void proc_commit(struct process *p, int slot, const char *name,
 			unsigned int esp, int owned, unsigned int stack_base,
 			unsigned int cr3, unsigned int kstack_top,
-			void (*kentry)(void), int kernel)
+			void (*kentry)(void), int kernel, int root)
 {
-	struct process *parent = current_proc();
+	struct process *parent = root ? 0 : current_proc();
 
 	p->esp = esp;
 	p->pid = next_pid_counter++;
@@ -300,7 +300,7 @@ static void process_kernel_start_arg(const char *arg)
 
 static int setup_process(const char *name, unsigned int entry,
 			 int has_arg, const char *arg,
-			 void (*kentry)(void), int kernel)
+			 void (*kentry)(void), int kernel, int root)
 {
 	int slot, owned, pid;
 	unsigned int base, top, *sp, arg_ptr = 0, cr3;
@@ -364,7 +364,7 @@ static int setup_process(const char *name, unsigned int entry,
 	*--sp = 0;              /* EDI */
 
 	proc_commit(p, slot, name, (unsigned int)sp, owned, base, cr3, top,
-		    kentry, kernel);
+		    kentry, kernel, root);
 	sched_add_ready(p);
 	pid = (int)p->pid;
 	irq_restore(flags);
@@ -374,14 +374,22 @@ static int setup_process(const char *name, unsigned int entry,
 int process_create(const char *name, void (*entry)(void))
 {
 	return setup_process(name, (unsigned int)process_kernel_start0, 0,
-			     (void *)0, entry, 1);
+			     (void *)0, entry, 1, 0);
+}
+
+/* A kernel thread with no parent: it must survive the kernel command or
+ * helper thread that started it (the parent's exit kills its subtree). */
+int process_create_root(const char *name, void (*entry)(void))
+{
+	return setup_process(name, (unsigned int)process_kernel_start0, 0,
+			     (void *)0, entry, 1, 1);
 }
 
 int process_create_arg(const char *name, void (*entry)(const char *),
 		       const char *arg)
 {
 	return setup_process(name, (unsigned int)process_kernel_start_arg, 1,
-			     arg, (void (*)(void))entry, 1);
+			     arg, (void (*)(void))entry, 1, 0);
 }
 
 /* Create a process whose entry takes a raw pointer argument (no string copy). */
@@ -426,7 +434,7 @@ int process_create_ptr(const char *name, void (*entry)(void *), void *arg)
 	*--sp = 0; *--sp = 0; *--sp = 0; *--sp = 0;  /* ESP EBP ESI EDI */
 
 	proc_commit(p, slot, name, (unsigned int)sp, owned, base, cr3, top,
-		    (void (*)(void))entry, 1);
+		    (void (*)(void))entry, 1, 0);
 	sched_add_ready(p);
 	pid = (int)p->pid;
 	irq_restore(flags);
@@ -545,7 +553,7 @@ int process_create_user_full(const char *name, const void *image, unsigned int s
 	}
 
 	proc_commit(p, slot, name, (unsigned int)sp, owned, base, cr3, top,
-		    0, 0);
+		    0, 0, 0);
 	p->parent_pid = parent_pid;
 	if (cwd)
 		cwd_copy(p, cwd);

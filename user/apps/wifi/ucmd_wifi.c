@@ -397,8 +397,12 @@ static void spawn_keeper(struct wpa_sm *sm, unsigned int conn_id)
 }
 
 /* Join one BSS from a completed scan.  `pass` is empty for an open network.
+ * `automatic` is set by the boot/fallback helper: the kernel then refuses the
+ * takeover when a cable or a manual selection should win, and the association
+ * is dropped again instead of lingering unpolled.
  * Returns 0 when the data port is open, 1 on failure. */
-static int join_bss(const struct sys_wifi_bss *b, const char *pass)
+static int join_bss(const struct sys_wifi_bss *b, const char *pass,
+		    int automatic)
 {
 	struct sys_wifi_connect c;
 	struct sys_wifi_status st;
@@ -460,13 +464,23 @@ static int join_bss(const struct sys_wifi_bss *b, const char *pass)
 			return 1;
 		}
 	}
-	r = wifi(SYS_WIFI_AUTHORIZE, 0, 0);
-	if (r < 0)
-		u_puts("wifi: connected, but the WiFi card could not become the "
-		       "active netdev (close TCP users, then `netdev wifi`)\n");
-	else
+	r = wifi(SYS_WIFI_AUTHORIZE, 0, automatic);
+	if (r < 0) {
+		if (automatic) {
+			wifi(SYS_WIFI_DISCONNECT, 0, 0);
+			u_puts("wifi: linked, but the link policy keeps "
+			       "Ethernet\n");
+		} else {
+			u_puts("wifi: connected, but the WiFi card could not "
+			       "become the active netdev (close TCP users, then "
+			       "`netdev wifi`)\n");
+		}
+	} else {
 		u_puts("wifi: connected\n");
-	if (b->security == SYS_WIFI_SEC_PSK)
+	}
+	if (b->security == SYS_WIFI_SEC_PSK &&
+	    wifi(SYS_WIFI_STATUS, (int)&st, 0) == 0 &&
+	    st.state >= SYS_WIFI_ST_LINK)
 		spawn_keeper(&sm, st.conn_id);
 	if (r == 0 && u_syscall1(SYS_DHCP_RUN, 6000) != 0)
 		u_puts("wifi: DHCP failed; set an address with netip\n");
@@ -515,7 +529,7 @@ static int connect_bss(const char *ssid, const char *pass,
 		u_puts("wifi: network not found\n");
 		return 1;
 	}
-	return join_bss(b, pass);
+	return join_bss(b, pass, 0);
 }
 
 static int cmd_connect(const char *args)
@@ -652,7 +666,7 @@ static int cmd_autoconnect(void)
 			u_puts("wifi: auto-connect \"");
 			put_ssid(b->ssid, b->ssid_len);
 			u_puts("\"\n");
-			r = join_bss(b, pass);
+			r = join_bss(b, pass, 1);
 			for (j = 0; j < sizeof(pass); j++)
 				((volatile char *)pass)[j] = 0;
 			if (r != 0)
@@ -803,7 +817,7 @@ void _start(const char *arg)
 	else if (starts(a, "forget"))
 		r = cmd_forget(a + 6);
 	else if (starts(a, "disconnect")) {
-		wifi(SYS_WIFI_DISCONNECT, 0, 0);
+		wifi(SYS_WIFI_DISCONNECT, 0, 1);
 		u_puts("wifi: disconnected\n");
 	} else {
 		u_puts("usage: wifi [up|scan|connect <ssid> [pass] [bssid]|connectfile <path>|saved|autoconnect|forget [ssid]|disconnect]\n");

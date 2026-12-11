@@ -57,6 +57,7 @@
 		<ul>
 			<li><a href="#stack">Protocol stack</a></li>
 			<li><a href="#netdev">NIC drivers</a></li>
+			<li><a href="#policy">Automatic link policy</a></li>
 			<li><a href="#core">Link &amp; IP layer</a></li>
 			<li><a href="#dhcp">DHCP, DNS &amp; NTP</a></li>
 			<li><a href="#tcp">TCP</a></li>
@@ -218,16 +219,18 @@
 		</p>
 		<p>
 			After the boot DHCP attempt, the storage scan and the deferred
-			USB mount pass, the <code>bootscan</code> thread spawns
-			<code>wifi autoconnect</code> when that file exists. It samples the active NIC's
-			<code>link_up()</code> state: a wired cable that is physically up
-			keeps the Ethernet path, while no wired link lets WiFi scan and
-			join the strongest network present whose SSID is in the saved list,
-			trying the other saved networks found if one fails and rescanning
-			once after three seconds. An existing WiFi link is left alone. The
-			file is a plaintext 8.3 FAT file (one list header plus fixed-size
-			records, most recently used first); no BSSID is stored, so the
-			strongest AP advertising a saved SSID is used.
+			USB mount pass, the <code>bootscan</code> thread calls
+			<code>netmgr_start()</code> (see
+			<a href="#policy">Automatic link policy</a>), which makes the
+			first saved-network attempt when no wired link is up. It samples
+			the active NIC's <code>link_up()</code> state: a wired cable that is
+			physically up keeps the Ethernet path, while no wired link lets WiFi
+			scan and join the strongest network present whose SSID is in the
+			saved list, trying the other saved networks found if one fails and
+			rescanning once after three seconds. An existing WiFi link is left
+			alone. The file is a plaintext 8.3 FAT file (one list header plus
+			fixed-size records, most recently used first); no BSSID is stored,
+			so the strongest AP advertising a saved SSID is used.
 		</p>
 		<div class="table-wrap">
 			<table>
@@ -254,6 +257,79 @@
 		</p>
 	</section>
 
+	<section id="policy">
+		<h2>Automatic link policy</h2>
+		<p>
+			<code>kernel/netmgr.c</code> keeps the best usable connection up
+			without asking. A present wired NIC whose cable reports link is
+			preferred; otherwise the saved WiFi networks are tried. The policy
+			runs once a second from the kworker's housekeeping and reacts to
+			link <em>changes</em>, so plugging a cable in after boot switches to
+			Ethernet, drops the WiFi association and runs DHCP again, and
+			unplugging it falls back to WiFi.
+		</p>
+		<ul>
+			<li><strong>Preference.</strong> The driver registry order is the
+			preference order: <code>e1000e</code>, <code>r8168</code>,
+			<code>e100</code>, <code>ne2000</code>, <code>asix</code>,
+			<code>rndis</code>, then <code>wifi</code>. Presence is cached when a
+			driver's <code>init()</code> first succeeds, so the policy never
+			re-probes hardware the board does not have.</li>
+			<li><strong>Switching.</strong> <code>netdev_select()</code> refuses
+			while a TCP client or a raw NIC owner exists, so a switch is retried
+			each second and never tears a transfer down; the browser's idle
+			helper sockets close after ~10 s and the switch happens then.  When
+			Ethernet takes over, the WiFi association is dropped with a deauth
+			(<code>wifi_disconnect_link()</code>); the firmware stays loaded and
+			the next join only scans.</li>
+			<li><strong>Addressing.</strong> DHCP runs on every wired link-up edge
+			(boot, cable plug, USB dongle appearing) in a short-lived root
+			<code>netdhcp</code> kernel thread, never in the kworker.  A failed
+			attempt is retried once 8 s later, then the link keeps the static
+			<code>192.168.178.240</code> (or the ASIX dongle's
+			<code>192.168.50.2</code>) until the next edge.  A cable with no DHCP
+			lease still wins over WiFi.</li>
+			<li><strong>WiFi fallback.</strong> Only when <code>/data/WIFI.CFG</code>
+			exists; the normal <code>/ramfs/bin/wifi autoconnect</code> helper
+			scans and joins.  Retries back off while nothing is connected and
+			reset on every wired link edge.  An automatic join the policy refuses
+			(a cable appeared, or a manual choice is in effect) is dropped again
+			instead of staying associated unpolled.</li>
+			<li><strong>Manual choices.</strong> <code>SYS_NET_SELECT</code>
+			(Settings), <code>netdev &lt;name&gt;</code> and a user
+			<code>wifi connect</code> pause automation until the next
+			Ethernet link change; a user <code>wifi disconnect</code> only
+			disables the automatic WiFi join (Ethernet stays preferred) until
+			a manual join, <code>netmgr auto on</code> or reboot.
+			<code>netmgr auto off</code> disables everything until reboot.
+			<code>netmgr</code> prints the state.  <code>link_up()</code> is read
+			once a second, so a cable event takes a few seconds to act on.</li>
+		</ul>
+		<div class="table-wrap">
+			<table>
+				<thead>
+					<tr><th>Constant</th><th>Value</th><th>Meaning</th></tr>
+				</thead>
+				<tbody>
+					<tr><td><code>NETMGR_POLL_MS</code></td><td>1000</td><td>Decision interval; one link-bit read per poll.</td></tr>
+					<tr><td><code>NETMGR_LINK_POLLS</code></td><td>2</td><td>Polls in a row before a link up/down edge counts (autoneg and port-reset transients are ignored).</td></tr>
+					<tr><td><code>NETMGR_WIFI_RETRY_MS</code></td><td>15000</td><td>First gap before retrying a saved network while nothing is connected; each failure doubles it.</td></tr>
+					<tr><td><code>NETMGR_WIFI_RETRY_MAX_MS</code></td><td>120000</td><td>Backoff cap (15/30/60/120 s).</td></tr>
+					<tr><td><code>NETMGR_DHCP_RETRY_MS</code></td><td>8000</td><td>Gap between the two DHCP attempts per link session.</td></tr>
+					<tr><td><code>NETMGR_DHCP_TRIES</code></td><td>2</td><td>Attempts before the static address stays.</td></tr>
+				</tbody>
+			</table>
+		</div>
+		<p class="note">
+			Values from <code>kernel/netmgr.c</code>.  The
+			<code>netmgr: ethernet link up/down</code>, <code>switched to</code>
+			and <code>dhcp ...</code> lines go to COM1, so they show up in
+			<code>netmon</code> and the <code>bootscan</code> window's
+			<em>Serial</em> tab.  <code>make test-net-link</code> drives the
+			QEMU e1000's link over QMP.
+		</p>
+	</section>
+
 	<section id="core">
 		<h2>Link &amp; IP layer</h2>
 		<ul>
@@ -269,8 +345,10 @@
 			when the active NIC reports a physical link, a DHCP client runs with
 			a 4-second budget (requesting the current address); if no server
 			answers, the static address stays, and a cable that is not plugged
-			in skips the wait so the saved WiFi network can be tried. The idle
-			WM loop answers ARP/ICMP for the board's IP
+			in skips the wait so the saved WiFi network can be tried.  Later
+			link changes are handled by <a href="#policy">the automatic link
+			policy</a>, which runs DHCP again on every wired link-up edge. The
+			idle WM loop answers ARP/ICMP for the board's IP
 			even when no command is running, so the board is reachable and
 			MAC-resolvable.
 		</p>
@@ -592,6 +670,7 @@
 		<h2>Source map</h2>
 		<ul class="filelist">
 			<li><code>kernel/netdev.c</code>, <code>kernel/netdev.h</code> — registry</li>
+			<li><code>kernel/netmgr.c</code>, <code>kernel/netmgr.h</code> — automatic wired/WiFi link policy, the <code>netdhcp</code> job and the <code>netmgr</code> command (<code>make test-net-link</code>)</li>
 			<li><code>kernel/e1000e.c</code>, <code>kernel/r8168.c</code>, <code>kernel/e100.c</code>, <code>kernel/ne2000.c</code>, <code>kernel/asix.c</code>, <code>kernel/rndis.c</code></li>
 			<li><code>kernel/wifi.c</code>, <code>kernel/wifi_fw.c</code>, <code>kernel/iwl_mvm.c</code>, <code>kernel/iwl_dvm.c</code>, <code>kernel/iwl_trans.c</code>, <code>kernel/rtl8821au.c</code> — Intel 7265D/3165/8265 and 6200/6300 WiFi, Realtek RTL8821AU USB WiFi</li>
 			<li><code>user/lib/wifi/wpa.c</code>, <code>user/lib/tls/wpa_crypto.c</code>, <code>user/apps/wifi/ucmd_wifi.c</code> — WPA2-PSK supplicant and the <code>wifi</code> command (<code>make test-wpa</code>)</li>

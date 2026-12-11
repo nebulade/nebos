@@ -52,6 +52,18 @@ int netdev_probed(void);
  * treated as always up). */
 int netdev_link(const struct netdev *nd);
 
+/* Presence cache for the automatic link policy (netmgr.c): every driver whose
+ * init() succeeded at some point.  The boot probe stops at the first match,
+ * so a NIC that was never probed is absent here; the policy therefore never
+ * re-probes hardware the board does not have. */
+void netdev_note_present(const struct netdev *nd);
+int  netdev_present(const struct netdev *nd);
+
+/* Highest-priority present non-WiFi driver whose physical link is up (the
+ * registry order in netdev.c is the preference order), or NULL.  One
+ * link-bit read; it never probes. */
+const struct netdev *netdev_wired_link(void);
+
 /* A USB network device appeared after boot (hotplug probe succeeded).  Makes
  * it the active NIC when the boot probe found none; never overrides an
  * already-selected driver. */

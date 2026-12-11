@@ -71,7 +71,7 @@ EFI_LDFLAGS = -nostdlib -Wl,--subsystem,10 -Wl,-e,efi_main \
               -Wl,--image-base,0x0 -Wl,--dynamicbase \
               -Wl,--enable-reloc-section -Wl,--no-insert-timestamp
 
-.PHONY: size all clean run run-smp run-floppy run-cd run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-install test-net-install run-serial floppy iso usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors fonts appicons kernel-dev kernel-net-dev rootfs nowm
+.PHONY: size all clean run run-smp run-floppy run-cd run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-net-link test-install test-net-install run-serial floppy iso usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors fonts appicons kernel-dev kernel-net-dev rootfs nowm
 
 all: floppy.img usb.img final.bin nebos.iso root.img image.bin
 
@@ -118,7 +118,7 @@ KERNEL_LINK_ORDER = vesa_stage entry kernel timer switch sched process init mm \
 	iwl_dvm wifi_fw rtl8821au wifi ccmp usb usbmsc hid_report usbhid lsusb panic \
 	bootcon blkdev sdhci ata ahci fatdetect gpt fatformat format ext extformat install vfs \
 	sys_fs sys_info sys_mem sys_net idle kexec kexec_tramp dbg lspci peek \
-	ne2000 r8168 e1000e e100 netdev net netcore netkexec netlog dhcp dns ntp tcp \
+	ne2000 r8168 e1000e e100 netdev netmgr net netcore netkexec netlog dhcp dns ntp tcp \
 	acpi ioapic lapic smp ap_tramp_embed inflate ramfs share payload
 kobj = $(if $(filter vesa_stage,$(1)),$(B)/boot/$(1).o,$(if $(filter \
        font_8x16 inflate,$(1)),$(B)/common/$(1).o,$(B)/kernel/$(1).o))
@@ -1371,6 +1371,15 @@ test-usb: floppy.img root.img
 	python3 tools/qmp_keyboard_test.py --hotplug
 	python3 tools/qmp_keyboard_test.py --xhci
 	python3 tools/qmp_keyboard_test.py --ehci
+
+# Automatic link policy: plug/unplug the emulated cable over QMP and check
+# that netmgr switches and re-runs DHCP (e1000e, plus a boot without a cable).
+# QEMU's i8255x PHY does not follow set_link, so the e100 driver has no
+# emulated cable test; tools/qmp_link_test.py --e100 covers it on hardware
+# with a real cable.
+test-net-link: floppy.img root.img
+	python3 tools/qmp_link_test.py
+	python3 tools/qmp_link_test.py --nolink
 
 # End-to-end installer test: boot the dual-boot USB image as an IDE disk,
 # attach the same image as a USB mass-storage source, type `install ide1`
