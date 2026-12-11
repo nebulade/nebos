@@ -753,7 +753,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   until the scan ends, which used to block the WM loop -- and with it the
   bootscan window, the first terminal and the rest of the first frame --
   for the whole scan (~2 s in QEMU).
-  The NebOS banner in the top-left corner is the start button.  Clicking it
+  The NebOS banner in the top-left corner is the start button: the docs
+  site's gradient mark (the in-tree `nebos` app icon from the same `NBAPP1`
+  bundle, drawn at 20 px) followed by `NebOS v<version>`, both inside one
+  hover/active pill.  Clicking it
   opens the WM's Windows-like start menu, a flat overlay panel drawn by the
   WM (not a window, so it does not consume a `WM_MAX_WINDOWS` slot).  It is
   styled like the netmenu popover: a borderless `theme.bg` surface whose
@@ -1891,7 +1894,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   SVGs unchanged (Console, Nautilus, Epiphany, Fractal, Text Editor, Adwaita
   Demo, Clocks, Palette, Mines, Aisleriot, Disk Utility, System Monitor,
   Tweaks, Settings and Calendar, plus the theme's generic Folder and
-  text-x-generic artwork used by the Files icon view), the per-file upstream
+  text-x-generic artwork used by the Files icon view, plus `nebos.svg`, the
+  in-tree start-button mark taken from the documentation site's header
+  (`docs/style.css`, `.brand-mark`)), the per-file upstream
   commit and licence
   in its README, and a committed 96x96 PNG render of each; the PNGs are the
   build input and `assets/icons/apps/render_appicons.sh` (rsvg-convert) is
@@ -1901,9 +1906,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `APP_ICON_LIST` and the `NBAPP1` bundle: 16-byte header plus one
   premultiplied RGB565+alpha image (3 bytes/pixel) per icon.
   `tools/mkappicons.c` decodes the PNGs with the in-tree image library and
-  writes `icons/apps96.icn` (~470 KB raw, ~29 KB gzip), packed in **both**
+  writes `icons/apps96.icn` (~486 KB raw, ~30 KB gzip), packed in **both**
   packs.  `uwm_lib.c` loads it once into BSS and `usurf_app_icon()` scales
-  it (box filter for the 48 px dock and 18 px menu icons, bilinear for the
+  it (box filter for the 48 px dock, 18 px menu and 20 px start-button
+  icons, bilinear for the
   magnified sizes) with correct premultiplied source-over for 16/24/32 bpp;
   the source spans and the bilinear step are precomputed per size, because
   the old code divided by the variable size twice per destination pixel (a
@@ -4238,7 +4244,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    WiFi firmwares (7265D 1,036,312 bytes, ~442 KiB gzip; 8265 2,432,528
    bytes, ~945 KiB gzip; 6000 454,608 bytes, ~204 KiB gzip), the RTL8821A
    firmware and tables (31,898 + 11,668
-   bytes), the 17 full-colour app icons and `install/kernel.bin` is
+   bytes), the 18 full-colour app icons and `install/kernel.bin` is
    ~3.27 MB gzip (~0.7 MB under the cap), inflating to ~7.3 MB, which adds
    about a second to the boot; the floppy lite pack is ~811 KB gzip
    and deliberately omits the firmware, the cursor bundle,

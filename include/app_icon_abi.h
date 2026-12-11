@@ -28,7 +28,8 @@
 	X(SETTINGS, "org.gnome.Settings")                    \
 	X(DATETIME, "org.gnome.Calendar")                    \
 	X(FOLDER,   "folder")                                \
-	X(FILE,     "text-x-generic")
+	X(FILE,     "text-x-generic")                        \
+	X(BANNER,   "nebos")
 
 #define APP_ICON_ENUM_(e, file) APP_ICON_##e,
 enum app_icon {

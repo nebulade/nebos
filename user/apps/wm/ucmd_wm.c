@@ -535,15 +535,20 @@ static void bar_button_bg(int x, int w, int active, int hot)
 			      SM_PANEL_ALT);
 }
 
-/* The NebOS banner doubles as the start button.  Its width follows the
- * proportional font, so the hit area and the highlight use the same
- * geometry. */
+/* The NebOS banner doubles as the start button: the docs-site mark (the
+ * in-tree `nebos` app icon) followed by the version label.  Its width
+ * follows the proportional font, so the hit area and the highlight use the
+ * same geometry. */
+#define BAR_START_ICON 20
+#define BAR_START_GAP  6
+
 static void bar_start_geom(int *x, int *y, int *w, int *h)
 {
 	*x = 2;
 	*y = BAR_BTN_Y;
 	*h = BAR_BTN_H;
-	*w = (int)usurf_text_width(&screen, OS_NAME " v" OS_VERSION) + 20;
+	*w = (int)usurf_text_width(&screen, OS_NAME " v" OS_VERSION) +
+	     BAR_START_ICON + BAR_START_GAP + 20;
 }
 
 static int bar_start_hit(unsigned int mx, unsigned int my)
@@ -558,11 +563,17 @@ static int bar_start_hit(unsigned int mx, unsigned int my)
 static void bar_start_button(void)
 {
 	int x, y, w, h;
+	int ix, iy;
 
 	bar_start_geom(&x, &y, &w, &h);
 	bar_button_bg(x, w, sm_open, sm_start_hot);
-	usurf_text(&screen, x + 10, y + (h - 16) / 2,
-		   OS_NAME " v" OS_VERSION,
+	ix = x + 10;
+	iy = y + (h - BAR_START_ICON) / 2;
+	if (!usurf_app_icon(&screen, ix, iy, BAR_START_ICON,
+			    APP_ICON_BANNER))
+		sm_tile(ix, iy, BAR_START_ICON, 0x8B5CF6u, 'N');
+	usurf_text(&screen, ix + BAR_START_ICON + BAR_START_GAP,
+		   y + (h - 16) / 2, OS_NAME " v" OS_VERSION,
 		   sm_open ? COL_WHITE : COL_BANNER, 0, 0, fbw, WM_BAR_H);
 }
 

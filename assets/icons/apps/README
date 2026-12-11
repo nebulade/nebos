@@ -14,7 +14,10 @@ Licence: per file, from the icon's embedded metadata or, when the icon has
          application authors, https://www.gnome.org.
 
 Modifications: format conversion only (SVG -> 96 px PNG -> premultiplied
-         RGB565+alpha).  No artwork is edited.
+         RGB565+alpha).  No artwork is edited.  nebos.svg is not upstream: it
+         is the NebOS mark from the documentation site's header
+         (docs/style.css, .brand-mark), kept here so the start button can use
+         it through the same bundle.
 
 App          Upstream project              Path                                                    Commit                                    Licence
 -----------  ----------------------------  ------------------------------------------------------  ----------------------------------------  -------------------------
@@ -35,6 +38,7 @@ Settings     GNOME/gnome-control-center   data/icons/hicolor/scalable/apps/org.g
 Date & Time  GNOME/gnome-calendar          data/icons/hicolor/scalable/apps/org.gnome.Calendar.svg 59a4f4c6b5f7                               GPL-3.0-only
 Folder       GNOME/adwaita-icon-theme      Adwaita/scalable/places/folder.svg                      51.0                                       LGPL-3.0-only or CC-BY-SA-3.0
 Generic file GNOME/adwaita-icon-theme      Adwaita/scalable/mimetypes/text-x-generic.svg           51.0                                       LGPL-3.0-only or CC-BY-SA-3.0
+NebOS banner in-tree (docs/style.css .brand-mark)            nebos.svg                                  -                                          NebOS project
 
 The Folder and Generic file icons are the theme's generic file-manager
 artwork, used by the `files` icon view.  Their licence texts are next to the
