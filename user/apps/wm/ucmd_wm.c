@@ -3663,6 +3663,41 @@ static int dock_gap_after(int i)
 	return dock.gap + (i == DOCK_N - 2 ? DOCK_SEP_GAP : 0);
 }
 
+/* Lay the dock out from the current scales: icon sizes, the panel rect and
+ * every icon rectangle.  Called once before the activation test (the dock as
+ * it is drawn right now) and again after easing for the frame that follows. */
+static void dock_reflow(int base, int gap)
+{
+	int i, total, cursor;
+
+	dock.base = base;
+	dock.gap = gap;
+	dock.pad = DOCK_PAD;
+	dock.panel_h = base + DOCK_PANEL_EXTRA;
+	dock.panel_bottom = (int)fbh - DOCK_BOTTOM;
+	dock.panel_y = dock.panel_bottom - dock.panel_h;
+	dock.icon_bottom = dock.panel_bottom - DOCK_ICON_BOTTOM;
+
+	total = 2 * DOCK_PAD;
+	for (i = 0; i < DOCK_N; i++) {
+		dock.size[i] = (base * dock_scale[i] + DOCK_SCALE_ONE / 2) /
+			       DOCK_SCALE_ONE;
+		total += dock.size[i];
+		if (i + 1 < DOCK_N)
+			total += dock_gap_after(i);
+	}
+	dock.panel_w = total;
+	dock.panel_x = (int)((fbw - (unsigned int)total) / 2);
+	cursor = dock.panel_x + DOCK_PAD;
+	for (i = 0; i < DOCK_N; i++) {
+		dock.x[i] = cursor;
+		dock.y[i] = dock.icon_bottom - dock.size[i];
+		cursor += dock.size[i];
+		if (i + 1 < DOCK_N)
+			cursor += dock_gap_after(i);
+	}
+}
+
 /* The canvas title of a running app, or -1.  The WM does not track an
  * executable id, and a window title is the stable app identity the canvas
  * ABI already carries. */
@@ -3685,8 +3720,7 @@ static int app_window_index(const struct sm_app *a)
 
 static void dock_update(unsigned int mx, unsigned int my)
 {
-	int base, gap, i, bx, total, cursor;
-	int panel_top, max_extra, band_top, left, right;
+	int base, gap, i, bx;
 	int active, repaint = 0, moving = 0, still = 0;
 	int old_hover = dock_hover;
 
@@ -3708,16 +3742,23 @@ static void dock_update(unsigned int mx, unsigned int my)
 			      (i == DOCK_N - 2 ? DOCK_SEP_GAP : 0) : 0);
 	}
 
-	panel_top = (int)fbh - DOCK_BOTTOM - (base + DOCK_PANEL_EXTRA);
-	max_extra = base * DOCK_SCALE_MAX / DOCK_SCALE_ONE - base;
-	band_top = panel_top - max_extra - DOCK_LABEL_GAP - 12;
-	if (band_top < WM_BAR_H)
-		band_top = WM_BAR_H;
-	left = (int)((fbw - (unsigned int)dock_base_total(base, gap)) / 2) -
-	       base * 3;
-	right = left + dock_base_total(base, gap) + base * 6;
-	active = (int)my >= band_top && (int)my <= (int)fbh &&
-		 (int)mx >= left && (int)mx <= right;
+	/* The wave engages only where the dock is actually drawn: inside the
+	 * panel, plus - while it is already magnified - the strip above the
+	 * panel up to the tallest a scaled icon can grow, so climbing onto a
+	 * grown icon does not collapse it.  The first layout uses the scales
+	 * of the last frame, which is exactly what is on screen. */
+	dock_reflow(base, gap);
+	active = (int)mx >= dock.panel_x &&
+		 (int)mx < dock.panel_x + dock.panel_w &&
+		 (int)my >= dock.panel_y && (int)my < dock.panel_bottom;
+	if (!active && dock_active) {
+		int icon_top = dock.panel_bottom - DOCK_ICON_BOTTOM -
+			       base * DOCK_SCALE_MAX / DOCK_SCALE_ONE;
+
+		active = (int)my >= icon_top && (int)my < dock.panel_bottom &&
+			 (int)mx >= dock.panel_x &&
+			 (int)mx < dock.panel_x + dock.panel_w;
+	}
 	if (active != dock_active) {
 		dock_active = active;
 		repaint = 1;
@@ -3760,32 +3801,8 @@ static void dock_update(unsigned int mx, unsigned int my)
 			still = 1;
 	}
 
-	dock.base = base;
-	dock.gap = gap;
-	dock.pad = DOCK_PAD;
-	dock.panel_h = base + DOCK_PANEL_EXTRA;
-	dock.panel_bottom = (int)fbh - DOCK_BOTTOM;
-	dock.panel_y = dock.panel_bottom - dock.panel_h;
-	dock.icon_bottom = dock.panel_bottom - DOCK_ICON_BOTTOM;
-
-	total = 2 * DOCK_PAD;
-	for (i = 0; i < DOCK_N; i++) {
-		dock.size[i] = (base * dock_scale[i] + DOCK_SCALE_ONE / 2) /
-			       DOCK_SCALE_ONE;
-		total += dock.size[i];
-		if (i + 1 < DOCK_N)
-			total += dock_gap_after(i);
-	}
-	dock.panel_w = total;
-	dock.panel_x = (int)((fbw - (unsigned int)total) / 2);
-	cursor = dock.panel_x + DOCK_PAD;
-	for (i = 0; i < DOCK_N; i++) {
-		dock.x[i] = cursor;
-		dock.y[i] = dock.icon_bottom - dock.size[i];
-		cursor += dock.size[i];
-		if (i + 1 < DOCK_N)
-			cursor += dock_gap_after(i);
-	}
+	/* Rebuild from the eased scales for drawing, hover and damage. */
+	dock_reflow(base, gap);
 
 	dock_hover = -1;
 	for (i = 0; i < DOCK_N; i++) {

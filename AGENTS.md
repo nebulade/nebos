@@ -767,7 +767,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   Services and Date & Time stay in the start menu.  Icons use a 48 px base
   (24 px on very narrow screens) on a translucent rounded panel.  The
   pointer's distance to each fixed base slot drives a squared 1.0..1.75x
-  scale (8.8 fixed point) over about 2.5 slots; the scaled icons are laid out
+  scale (8.8 fixed point) over about 2.5 slots, but the wave only engages
+  while the pointer is over the dock panel itself, not a proximity band
+  above or beside it; while it is magnified the strip above the panel up to
+  the tallest scaled icon stays active, so climbing onto a grown icon does
+  not collapse it.  The scaled icons are laid out
   with their real widths, the row is recentred, and per-frame easing makes
   the magnification wave follow the pointer.  The hovered icon gets a name
   pill; a dot under an icon marks a running app.  Clicking a running app
