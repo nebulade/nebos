@@ -1617,13 +1617,36 @@ static void osd_draw(void)
 
 /* Put the brightness OSD and the start menu back on top after a render pass
  * that may have overwritten them. */
+/* True when one of the presented rectangles reaches the dock.  The dock sits
+ * above the windows, so it only has to be repainted when moved pixels touch
+ * it; redrawing all thirteen scaled app icons on every drag step was most of
+ * the drag cost on a slow machine. */
+static int present_overlaps_dock(const struct wm_present_info *p)
+{
+	int i;
+
+	if (!dock.visual.w || !dock.visual.h)
+		return 0;
+	for (i = 0; i < (int)p->count; i++) {
+		const struct wm_rect *r = &p->rect[i];
+
+		if (r->x < dock.visual.x + (int)dock.visual.w &&
+		    r->x + (int)r->w > dock.visual.x &&
+		    r->y < dock.visual.y + (int)dock.visual.h &&
+		    r->y + (int)r->h > dock.visual.y)
+			return 1;
+	}
+	return 0;
+}
+
+/* Repaint the overlays that sit above the windows. */
 static void wm_overlays(struct wm_present_info *p)
 {
-	/* The dock sits above the windows, so a window move/resize or a
-	 * drag-shadow copy that crossed it must put it back. */
-	dock_damage(p);
-	dock_draw();
-	dock_mark_drawn();
+	if (dock_dirty || present_overlaps_dock(p)) {
+		dock_damage(p);
+		dock_draw();
+		dock_mark_drawn();
+	}
 	if (osd_show) {
 		osd_draw();
 		add_rect(p, osd_x, osd_y, osd_w, osd_h);
@@ -1707,8 +1730,9 @@ static void move_window_pixels(struct uwin *u, int ox, int oy, int nx, int ny)
 		draw_rect(pieces[k].x, pieces[k].y, pieces[k].w, pieces[k].h);
 	present.count = 0;
 	present.immediate = 1;
-	/* Present the union of the old and new rectangles as one rect.
-	 * The shadow is correct for all of it, and one rect cannot be cut
+	/* Present the union of the old and new rectangles as one rect.  The
+	 * window content moves with the block copy, so the overlap changes on
+	 * screen too; O\N plus N is exactly O|N.  One rect also cannot be cut
 	 * off by the kernel's four-entry present list. */
 	{
 		int ux0 = ox < nx ? ox : nx;

@@ -663,7 +663,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   copies its shadow block (`usurf_copy`) and repaints only the old strips the
   new rectangle does not cover; when either rectangle is partly off-screen the
   shadow has no valid pixels for the hidden part, so that step repaints the
-  window rect instead of copying desktop background into it.  Windows may be
+  window rect instead of copying desktop background into it.  The dock is
+  only repainted when the presented rectangles reach it (or its scale
+  animation is dirty): redrawing its thirteen scaled app icons on every drag
+  step was most of the drag cost on a slow machine.  Windows may be
   dragged past the left, right and bottom edges while at least `WM_DRAG_VISIBLE`
   (48 px) of the title bar stays on-screen; the top bar is never overlapped.
   Double-clicking the title bar toggles maximize/restore against the work area
@@ -1204,6 +1207,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `fonts/sans.ttf` with stdlib zlib); `make fonts`
   regenerates the subsets.  No hinting, CFF/variable fonts, shaping, bidi or
   full Unicode yet.
+  `common/div255.h` is the exact /255 shift/add used by the alpha blends
+  (`ufont_draw.c`, `ngui.c`, `uwm_lib.c`, `img_blit.c`); the -Os build
+  otherwise emits a hardware DIV for the constant divisor, three per
+  antialiased pixel.
 - **Shell**: `ucmd_term.c` is the windowed shell (rows, scrollback, Tab,
   builtins `cd`, `path`, `help`, `clear`).  `terminal.c` keeps the privileged
   kernel command registry and `term_kcmd_spawn()` used through `SYS_SPAWN_KCMD`;
@@ -1891,9 +1898,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   packs.  `uwm_lib.c` loads it once into BSS and `usurf_app_icon()` scales
   it (box filter for the 48 px dock and 18 px menu icons, bilinear for the
   magnified sizes) with correct premultiplied source-over for 16/24/32 bpp;
-  `ngui_app_icon()` does the same for the Files icon grid (a 2x2 box filter
-  for 44 px cells and bilinear for the empty-folder placeholder), loading
-  the same bundle into its own BSS buffer.
+  the source spans and the bilinear step are precomputed per size, because
+  the old code divided by the variable size twice per destination pixel (a
+  hardware DIV in this -Os build, which made a dock redraw spend more time in
+  divisions than sampling).  `ngui_app_icon()` does the same for the Files
+  icon grid (a 2x2 box filter for 44 px cells and bilinear for the
+  empty-folder placeholder), loading the same bundle into its own BSS
+  buffer.
   The WM still has no image decoder.  Without the bundle the start menu and
   dock fall back to the coloured letter tiles.
 - **Mouse**: `mouse.c/h` — cursor move/draw shared by the PS/2 path

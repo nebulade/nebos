@@ -1,6 +1,7 @@
 /* Alpha-blended glyph blitters.  Separate from the rasterizer so ngui
  * (RGB565 canvas) and uwm_lib (16/24/32-bit shadow) share the same math. */
 #include "ufont.h"
+#include "div255.h"
 
 int ufont_blit_rgb565(unsigned short *px, int w, int h,
 		      int x, int baseline, const struct ufont_glyph *g,
@@ -37,12 +38,12 @@ int ufont_blit_rgb565(unsigned short *px, int w, int h,
 				unsigned int dr = (d >> 11) & 0x1F;
 				unsigned int dg = (d >> 5) & 0x3F;
 				unsigned int db = d & 0x1F;
-				unsigned int r = (fr * a + dr * (255 - a) +
-						  127) / 255;
-				unsigned int gg = (fg * a + dg * (255 - a) +
-						   127) / 255;
-				unsigned int b = (fb * a + db * (255 - a) +
-						  127) / 255;
+				unsigned int r = div255(fr * a + dr * (255 - a) +
+						  127);
+				unsigned int gg = div255(fg * a + dg * (255 - a) +
+						   127);
+				unsigned int b = div255(fb * a + db * (255 - a) +
+						  127);
 
 				px[py * w + px_x] =
 					(unsigned short)((r << 11) |
@@ -93,12 +94,12 @@ int ufont_blit_rgb(void *pxv, int w, int h, int pitch, int bpp,
 				unsigned int sr = (fr >> 3);
 				unsigned int sg = (fg >> 2);
 				unsigned int sb = (fb >> 3);
-				unsigned int r = (sr * a + dr * (255 - a) +
-						  127) / 255;
-				unsigned int gg = (sg * a + dg * (255 - a) +
-						   127) / 255;
-				unsigned int b = (sb * a + db * (255 - a) +
-						  127) / 255;
+				unsigned int r = div255(sr * a + dr * (255 - a) +
+						  127);
+				unsigned int gg = div255(sg * a + dg * (255 - a) +
+						   127);
+				unsigned int b = div255(sb * a + db * (255 - a) +
+						  127);
 
 				sp[gx] = (unsigned short)((r << 11) |
 							  (gg << 5) | b);
@@ -109,12 +110,12 @@ int ufont_blit_rgb(void *pxv, int w, int h, int pitch, int bpp,
 					d[1] = (unsigned char)fg;
 					d[2] = (unsigned char)fr;
 				} else {
-					d[0] = (unsigned char)((fb * a +
-						d[0] * (255 - a) + 127) / 255);
-					d[1] = (unsigned char)((fg * a +
-						d[1] * (255 - a) + 127) / 255);
-					d[2] = (unsigned char)((fr * a +
-						d[2] * (255 - a) + 127) / 255);
+					d[0] = (unsigned char)div255(fb * a +
+						d[0] * (255 - a) + 127);
+					d[1] = (unsigned char)div255(fg * a +
+						d[1] * (255 - a) + 127);
+					d[2] = (unsigned char)div255(fr * a +
+						d[2] * (255 - a) + 127);
 				}
 				if (bpp == 32)
 					d[3] = 0xFF;

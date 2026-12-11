@@ -2,6 +2,7 @@
  * fbtext/gfx byte order so the mapped shadow matches the kernel console. */
 
 #include "uwm_lib.h"
+#include "div255.h"
 #include "ucmd_lib.h"
 #include "font_8x16.h"
 #include "ufont.h"
@@ -119,9 +120,9 @@ int usurf_icon_clip(struct usurf *s, int x, int y, enum uwm_icon icon,
 				dr = ((v >> 11) & 0x1F) << 3;
 				dg = ((v >> 5) & 0x3F) << 2;
 				db = (v & 0x1F) << 3;
-				dr = (dr * (255 - a) + sr * a + 127) / 255;
-				dg = (dg * (255 - a) + sg * a + 127) / 255;
-				db = (db * (255 - a) + sb * a + 127) / 255;
+				dr = div255(dr * (255 - a) + sr * a + 127);
+				dg = div255(dg * (255 - a) + sg * a + 127);
+				db = div255(db * (255 - a) + sb * a + 127);
 				*d = (unsigned short)(((dr >> 3) << 11) |
 						      ((dg >> 2) << 5) |
 						      (db >> 3));
@@ -132,12 +133,12 @@ int usurf_icon_clip(struct usurf *s, int x, int y, enum uwm_icon icon,
 				dr = p[2];
 				dg = p[1];
 				db = p[0];
-				p[0] = (unsigned char)((db * (255 - a) +
-							sb * a + 127) / 255);
-				p[1] = (unsigned char)((dg * (255 - a) +
-							sg * a + 127) / 255);
-				p[2] = (unsigned char)((dr * (255 - a) +
-							sr * a + 127) / 255);
+				p[0] = (unsigned char)div255(db * (255 - a) +
+							sb * a + 127);
+				p[1] = (unsigned char)div255(dg * (255 - a) +
+							sg * a + 127);
+				p[2] = (unsigned char)div255(dr * (255 - a) +
+							sr * a + 127);
 				if (s->bpp == 32)
 					p[3] = 0xFF;
 			}
@@ -224,9 +225,9 @@ static void blend_premul_px(struct usurf *s, int x, int y,
 		if (a == 255) {
 			dr = r; dg = g; db = b;
 		} else {
-			dr = r + (dr * (255 - a) + 127) / 255;
-			dg = g + (dg * (255 - a) + 127) / 255;
-			db = b + (db * (255 - a) + 127) / 255;
+			dr = r + div255(dr * (255 - a) + 127);
+			dg = g + div255(dg * (255 - a) + 127);
+			db = b + div255(db * (255 - a) + 127);
 		}
 		if (dr > 255) dr = 255;
 		if (dg > 255) dg = 255;
@@ -240,9 +241,9 @@ static void blend_premul_px(struct usurf *s, int x, int y,
 		if (a == 255) {
 			dr = r; dg = g; db = b;
 		} else {
-			dr = r + (p[2] * (255 - a) + 127) / 255;
-			dg = g + (p[1] * (255 - a) + 127) / 255;
-			db = b + (p[0] * (255 - a) + 127) / 255;
+			dr = r + div255(p[2] * (255 - a) + 127);
+			dg = g + div255(p[1] * (255 - a) + 127);
+			db = b + div255(p[0] * (255 - a) + 127);
 		}
 		if (dr > 255) dr = 255;
 		if (dg > 255) dg = 255;
@@ -276,6 +277,9 @@ int usurf_app_icon(struct usurf *s, int x, int y, int size,
 {
 	const unsigned char *src;
 	int dx, dy;
+	int sx0[APP_ICON_PX + 1], sx1[APP_ICON_PX + 1];
+	int sy0[APP_ICON_PX + 1], sy1[APP_ICON_PX + 1];
+	int taps = 0, dshift = 0, den = 0, step = 0, sx_base = 0, sy25 = 0;
 
 	if (!s || !s->px || size <= 0 || icon < 0 ||
 	    (unsigned int)icon >= APP_ICON_COUNT)
@@ -284,46 +288,74 @@ int usurf_app_icon(struct usurf *s, int x, int y, int size,
 	if (!src)
 		return 0;
 
+	/* The source-box bounds and the bilinear step only depend on `size`,
+	 * but the sampling used to divide by `size` for every destination
+	 * pixel.  A variable divisor is a hardware DIV on a Pentium (this is
+	 * built -Os), so a dock redraw spent more time dividing than
+	 * sampling.  Precompute the 97 possible source spans once. */
+	if (size != APP_ICON_PX) {
+		int i;
+
+		if (size <= APP_ICON_PX) {
+			for (i = 0; i < size; i++) {
+				sx0[i] = i * APP_ICON_PX / size;
+				sx1[i] = ((i + 1) * APP_ICON_PX + size - 1) /
+					 size;
+				sy0[i] = sx0[i];
+				sy1[i] = sx1[i];
+			}
+		}
+		step = (APP_ICON_PX * 256) / size;
+		sx_base = step / 2 - 128;
+		sy25 = sx_base;
+	}
+	if (size != APP_ICON_PX && size * 2 <= APP_ICON_PX) {
+		taps = APP_ICON_PX >= size * 4 ? 4 : 2;
+		den = taps * 2;
+		dshift = taps == 4 ? 3 : 2;
+	}
+
 	for (dy = 0; dy < size; dy++) {
 		int py = y + dy;
+		int sx25 = sx_base;
 
-		if (py < 0 || py >= (int)s->h)
+		if (py < 0 || py >= (int)s->h) {
+			sy25 += step;
 			continue;
+		}
 		for (dx = 0; dx < size; dx++) {
 			int px = x + dx;
 			unsigned int r, g, b, a;
 
-			if (px < 0 || px >= (int)s->w)
+			if (px < 0 || px >= (int)s->w) {
+				sx25 += step;
 				continue;
+			}
 
 			if (size == APP_ICON_PX) {
 				app_px(src, dy * APP_ICON_PX + dx,
 				       &r, &g, &b, &a);
-			} else if (size * 2 <= APP_ICON_PX) {
-				/* Downscale: average a 2x2 or 4x4 grid over the
-				 * destination pixel's source box.  This keeps the
-				 * 48 px dock and 18 px menu icons clean. */
-				int taps = APP_ICON_PX >= size * 4 ? 4 : 2;
-				int sx0 = dx * APP_ICON_PX / size;
-				int sy0 = dy * APP_ICON_PX / size;
-				int sx1 = ((dx + 1) * APP_ICON_PX + size - 1) /
-					  size;
-				int sy1 = ((dy + 1) * APP_ICON_PX + size - 1) /
-					  size;
+			} else if (taps) {
+				/* Downscale: average a 2x2 or 4x4 grid over
+				 * the destination pixel's source box.  The
+				 * bounds came from the table above; the
+				 * average is a shift (n is 4 or 16). */
+				int x0 = sx0[dx], x1 = sx1[dx];
+				int y0 = sy0[dy], y1 = sy1[dy];
 				unsigned int sr = 0, sg = 0, sb = 0, sa = 0;
-				int tx, ty, n = 0, den = taps * 2;
+				int tx, ty, half;
 
 				for (ty = 0; ty < taps; ty++) {
-					int sy = (sy0 * den +
-						  (sy1 - sy0) *
-						  (2 * ty + 1)) / den;
+					int sy = (y0 * den + (y1 - y0) *
+						  (2 * ty + 1)) >> dshift;
 
 					if (sy >= APP_ICON_PX)
 						sy = APP_ICON_PX - 1;
 					for (tx = 0; tx < taps; tx++) {
-						int sx = (sx0 * den +
-							  (sx1 - sx0) *
-							  (2 * tx + 1)) / den;
+						int sx = (x0 * den +
+							  (x1 - x0) *
+							  (2 * tx + 1)) >>
+							 dshift;
 
 						if (sx >= APP_ICON_PX)
 							sx = APP_ICON_PX - 1;
@@ -332,36 +364,35 @@ int usurf_app_icon(struct usurf *s, int x, int y, int size,
 						       &r, &g, &b, &a);
 						sr += r; sg += g;
 						sb += b; sa += a;
-						n++;
 					}
 				}
-				r = (sr + (unsigned int)n / 2) /
-				    (unsigned int)n;
-				g = (sg + (unsigned int)n / 2) /
-				    (unsigned int)n;
-				b = (sb + (unsigned int)n / 2) /
-				    (unsigned int)n;
-				a = (sa + (unsigned int)n / 2) /
-				    (unsigned int)n;
+				half = (taps * taps) / 2;
+				r = (sr + (unsigned int)half) >>
+				    (taps == 4 ? 4 : 2);
+				g = (sg + (unsigned int)half) >>
+				    (taps == 4 ? 4 : 2);
+				b = (sb + (unsigned int)half) >>
+				    (taps == 4 ? 4 : 2);
+				a = (sa + (unsigned int)half) >>
+				    (taps == 4 ? 4 : 2);
 			} else {
 				/* Upscale (or a small downscale): bilinear
-				 * sampling around the destination centre. */
-				int sx25 = ((2 * dx + 1) * APP_ICON_PX * 256) /
-					   (2 * size) - 128;
-				int sy25 = ((2 * dy + 1) * APP_ICON_PX * 256) /
-					   (2 * size) - 128;
+				 * sampling around the destination centre.
+				 * sx25/sy25 step by `step` instead of a
+				 * division per pixel. */
+				int sx = sx25, sy = sy25;
 				int x0, y0, fx, fy;
 				unsigned int r00, g00, b00, a00;
 				unsigned int r10, g10, b10, a10;
 				unsigned int r01, g01, b01, a01;
 				unsigned int r11, g11, b11, a11;
 
-				if (sx25 < 0) sx25 = 0;
-				if (sy25 < 0) sy25 = 0;
-				x0 = sx25 >> 8;
-				y0 = sy25 >> 8;
-				fx = sx25 & 255;
-				fy = sy25 & 255;
+				if (sx < 0) sx = 0;
+				if (sy < 0) sy = 0;
+				x0 = sx >> 8;
+				y0 = sy >> 8;
+				fx = sx & 255;
+				fy = sy & 255;
 				if (x0 >= APP_ICON_PX - 1) {
 					x0 = APP_ICON_PX - 2;
 					fx = 255;
@@ -396,7 +427,9 @@ int usurf_app_icon(struct usurf *s, int x, int y, int size,
 				     a11 * fx * fy) >> 16;
 			}
 			blend_premul_px(s, px, py, r, g, b, a);
+			sx25 += step;
 		}
+		sy25 += step;
 	}
 	return 1;
 }
@@ -457,9 +490,9 @@ static void blend_cov_px(struct usurf *s, int x, int y,
 
 	if (!a)
 		return;
-	r = (sr * a + 127) / 255;
-	g = (sg * a + 127) / 255;
-	b = (sb * a + 127) / 255;
+	r = div255(sr * a + 127);
+	g = div255(sg * a + 127);
+	b = div255(sb * a + 127);
 	blend_premul_px(s, x, y, r, g, b, a);
 }
 
@@ -499,9 +532,9 @@ void usurf_fill_round_alpha(struct usurf *s, int x, int y, int w, int h,
 	sr = (rgb >> 16) & 0xFF;
 	sg = (rgb >> 8) & 0xFF;
 	sb = rgb & 0xFF;
-	pr = (sr * alpha + 127) / 255;
-	pg = (sg * alpha + 127) / 255;
-	pb = (sb * alpha + 127) / 255;
+	pr = div255(sr * alpha + 127);
+	pg = div255(sg * alpha + 127);
+	pb = div255(sb * alpha + 127);
 	vx0 = x0 - x;
 	vx1 = x1 - x;
 
@@ -779,6 +812,49 @@ void usurf_glyph(struct usurf *s, int x, int y, unsigned char c,
 	unsigned int br = (bg >> 16) & 0xFF, bgn = (bg >> 8) & 0xFF, bb = bg & 0xFF;
 	unsigned int py, px;
 
+	if (s->bpp == 16) {
+		/* The terminal's cell path.  Convert the two colours once and
+		 * write words directly instead of a bounds/bpp/colour check per
+		 * pixel: a full scroll repaints thousands of cells on a
+		 * Pentium 1, where the per-pixel overhead was the cost. */
+		unsigned short fgv = (unsigned short)(((fr >> 3) << 11) |
+					((fgn >> 2) << 5) | (fb >> 3));
+		unsigned short bgv = (unsigned short)(((br >> 3) << 11) |
+					((bgn >> 2) << 5) | (bb >> 3));
+		int x0 = x, x1 = x + 8;
+
+		if (x0 < cx)
+			x0 = cx;
+		if (x1 > cx + (int)cw)
+			x1 = cx + (int)cw;
+		if (x1 > (int)s->w)
+			x1 = (int)s->w;
+		if (x1 <= x0)
+			return;
+		for (py = 0; py < height; py++) {
+			unsigned char bits = (py < FONT_H) ? glyph[py] : 0;
+			int yy = y + (int)py;
+			unsigned short *d;
+			int xx;
+
+			if (yy < cy || yy >= cy + (int)ch ||
+			    yy < 0 || yy >= (int)s->h)
+				continue;
+			d = (unsigned short *)(s->px +
+				(unsigned long)yy * s->pitch);
+			for (xx = x0; xx < x1; xx++) {
+				if (bits & (0x80u >> (xx - x))) {
+					d[xx] = fgv;
+					usurf_pixels++;
+				} else if (!transparent) {
+					d[xx] = bgv;
+					usurf_pixels++;
+				}
+			}
+		}
+		return;
+	}
+
 	for (py = 0; py < height; py++) {
 		unsigned char bits = (py < FONT_H) ? glyph[py] : 0;
 		int yy = y + (int)py;
@@ -920,9 +996,16 @@ void usurf_canvas(struct usurf *s, const struct uwm_canvas *c,
 			}
 		} else if (s->bpp == 16) {
 			unsigned short *d = (unsigned short *)row + xx;
+			unsigned int cnt = n;
 
-			for (i = 0; i < n; i++)
-				d[i] = src[i];
+			/* Same depth on both sides: a plain word copy.  The
+			 * per-pixel C loop below costs ~4 instructions per
+			 * two bytes, which is the whole window content on a
+			 * Pentium 1. */
+			__asm__ volatile ("cld; rep movsw"
+					  : "+D"(d), "+S"(src), "+c"(cnt)
+					  :
+					  : "memory");
 		} else {
 			unsigned char *d = row + xx * 3;
 

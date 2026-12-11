@@ -1,6 +1,7 @@
 /* Scaled, clipped RGB565 drawing with optional alpha compositing. */
 
 #include "img.h"
+#include "div255.h"
 
 unsigned int img_fit_scale(unsigned int iw, unsigned int ih,
 			   unsigned int bw, unsigned int bh)
@@ -53,9 +54,9 @@ static unsigned short blend(unsigned int sr, unsigned int sg, unsigned int sb,
 	dr = ((dst >> 11) & 31) * 255 / 31;
 	dg = ((dst >> 5) & 63) * 255 / 63;
 	db = (dst & 31) * 255 / 31;
-	sr = (sr * sa + dr * (255 - sa) + 127) / 255;
-	sg = (sg * sa + dg * (255 - sa) + 127) / 255;
-	sb = (sb * sa + db * (255 - sa) + 127) / 255;
+	sr = div255(sr * sa + dr * (255 - sa) + 127);
+	sg = div255(sg * sa + dg * (255 - sa) + 127);
+	sb = div255(sb * sa + db * (255 - sa) + 127);
 	return (unsigned short)(((sr >> 3) << 11) | ((sg >> 2) << 5) |
 				(sb >> 3));
 }
@@ -160,15 +161,15 @@ void img_draw(const struct img_image *im, const struct img_blit *b)
 					unsigned int dr = (d >> 11) & 31;
 					unsigned int dg = (d >> 5) & 63;
 					unsigned int db = d & 31;
-					unsigned int r = (sr * a +
+					unsigned int r = div255(sr * a +
 							  dr * (255 - a) +
-							  127) / 255;
-					unsigned int g = (sg * a +
+							  127);
+					unsigned int g = div255(sg * a +
 							  dg * (255 - a) +
-							  127) / 255;
-					unsigned int bl = (sb * a +
+							  127);
+					unsigned int bl = div255(sb * a +
 							   db * (255 - a) +
-							   127) / 255;
+							   127);
 
 					dst[x] = (unsigned short)((r << 11) |
 								  (g << 5) | bl);

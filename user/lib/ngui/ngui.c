@@ -1,6 +1,7 @@
 /* ngui: immediate-mode widgets for RGB565 canvas windows.  See ngui.h. */
 
 #include "ngui.h"
+#include "div255.h"
 #include "ucmd_lib.h"
 #include "font_8x16.h"
 #include "ufont.h"
@@ -1644,9 +1645,9 @@ static void icon_blit(struct ngui *ui, int x, int y,
 			dr = d >> 11;
 			dg = (d >> 5) & 63;
 			db = d & 31;
-			dr += ((sr - dr) * a + 127) / 255;
-			dg += ((sg - dg) * a + 127) / 255;
-			db += ((sb - db) * a + 127) / 255;
+			dr += div255((sr - dr) * a + 127);
+			dg += div255((sg - dg) * a + 127);
+			db += div255((sb - db) * a + 127);
 			row[px] = (unsigned short)((dr << 11) | (dg << 5) | db);
 		}
 	}
@@ -1862,9 +1863,9 @@ void ngui_app_icon(struct ngui *ui, struct ngui_rect r, enum app_icon icon)
 			dr = (dr << 3) | (dr >> 2);
 			dg = (dg << 2) | (dg >> 4);
 			db = (db << 3) | (db >> 2);
-			dr = sr + (dr * (255 - sa) + 127) / 255;
-			dg = sg + (dg * (255 - sa) + 127) / 255;
-			db = sb + (db * (255 - sa) + 127) / 255;
+			dr = sr + div255(dr * (255 - sa) + 127);
+			dg = sg + div255(dg * (255 - sa) + 127);
+			db = sb + div255(db * (255 - sa) + 127);
 			if (dr > 255)
 				dr = 255;
 			if (dg > 255)
