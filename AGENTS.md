@@ -5099,9 +5099,14 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `00:1F.1` (`27DF`, prog-if `0x8A`, BARs zero, no disk) comes first in PCI
     order.  `seriallog show` / the `bootscan` Scan tab carry the two
     `ata: ide N pci ...` lines and `ata: using controller 1`; `storage` then
-    lists `ide0: FUJITSU MHV2100BH 93.1 GB`.  Nothing is formatted
-    automatically, and the remote shell (`telnetd`, port 23) is reachable on
-    this machine for installing to it.
+    lists `ide0: FUJITSU MHV2100BH 93.1 GB`.  NebOS is now installed on it
+    (`install` from the running image) and boots to the desktop from the
+    internal disk: the BIOS boots it as an MBR disk (`mbr.S` -> the P1 boot
+    sector -> kernel), with `/data` on P4.  The install takes the whole disk
+    (NebOS is MBR-only), so whatever the original partitions held is
+    replaced.  Nothing is formatted automatically, and on a serial-less
+    machine the disk work (and the install) can be driven from the remote
+    shell on `telnetd` (port 23).
 
 49. Sony VAIO PCG-7D1M (the `PCG-7D1M` chassis of the VGN-FS315 series,
     Pentium M "Dothan" 1.73 GHz, family 6 model 0xD, i915PM/ICH6M, UEFI-less
