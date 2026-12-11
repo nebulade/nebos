@@ -1,0 +1,764 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Supported hardware | NebOS Architecture</title>
+<meta name="description" content="NebOS hardware support index grouped by category: CPUs and platforms, firmware and chipsets, storage, USB, display, input, wired and wireless networking, power, thermal and sensors, and what is not supported.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
+	<a class="brand" href="index.html">
+		<span class="brand-mark" aria-hidden="true"></span>
+		<span>NebOS <span class="brand-sub">Architecture</span></span>
+	</a>
+	<nav class="site-nav" aria-label="Architecture sections">
+		<a href="index.html">Overview</a>
+		<a href="boot.html">Boot</a>
+		<a href="memory.html">Memory</a>
+		<a href="cpu.html">CPU</a>
+		<a href="drivers.html">Drivers</a>
+		<a href="filesystems.html">Filesystems</a>
+		<a href="graphics.html">Graphics</a>
+		<a href="network.html">Network</a>
+		<a href="userland.html">Userland</a>
+		<a href="development.html">Development</a>
+	</nav>
+</header>
+
+<main id="main" class="page">
+	<div class="page-head">
+		<p class="kicker">Reference · hardware index</p>
+		<h1>Every device the kernel knows.</h1>
+		<p class="lede">
+			This is the complete support index, grouped by category: CPUs and
+			platforms, firmware and chipsets, storage, USB, display, input,
+			wired and wireless networking, and power/thermal/sensors. Support
+			is per driver, not per machine — a board works when its chipsets are
+			on this list.
+		</p>
+		<div class="meta">
+			<span class="pill accent">i586 · 32-bit</span>
+			<span class="pill">BIOS + UEFI</span>
+			<span class="pill">4 USB backends</span>
+			<span class="pill">FAT + ext4-lite</span>
+			<span class="pill">WPA2-PSK</span>
+		</div>
+	</div>
+
+	<nav class="toc" aria-label="On this page">
+		<h2>On this page</h2>
+		<ul>
+			<li><a href="#legend">Legend</a></li>
+			<li><a href="#platforms">CPUs &amp; platforms</a></li>
+			<li><a href="#firmware">Firmware &amp; chipsets</a></li>
+			<li><a href="#storage">Storage</a></li>
+			<li><a href="#filesystems">Filesystems</a></li>
+			<li><a href="#usb">USB</a></li>
+			<li><a href="#display">Display</a></li>
+			<li><a href="#input">Input</a></li>
+			<li><a href="#wired">Wired network</a></li>
+			<li><a href="#wifi">WiFi</a></li>
+			<li><a href="#power">Power &amp; sensors</a></li>
+			<li><a href="#unsupported">Not supported</a></li>
+			<li><a href="#sources">Source map</a></li>
+		</ul>
+	</nav>
+
+	<section id="legend">
+		<h2>Legend</h2>
+		<p>
+			<span class="tag green">full</span> is a driver that is used on real
+			hardware or in QEMU. <span class="tag amber">partial</span> means the
+			device works with a documented limit, or a subsystem is missing.
+			<span class="tag">none</span> means there is no driver and the
+			device is invisible to the kernel.
+		</p>
+		<p>
+			IDs are PCI vendor:device pairs unless a line says USB. A summary of
+			the deployment requirements is on the
+			<a href="hardware.html">deployment guide</a>, which covers media and
+			installation.
+		</p>
+	</section>
+
+	<section id="platforms">
+		<h2>CPUs &amp; platforms</h2>
+		<p>
+			The kernel is compiled for <code>-march=i586</code> and runs on
+			anything from a first-generation Pentium upward. CPU-specific
+			drivers are gated on family/model allowlists so an unknown part
+			boots with the generic paths instead of touching an MSR it does not
+			implement.
+		</p>
+		<div class="table-wrap">
+			<table>
+				<thead>
+					<tr><th>CPU / platform</th><th>Status</th><th>What it enables</th></tr>
+				</thead>
+				<tbody>
+					<tr>
+						<td>Generic i586 and later (Pentium, PII/PIII, Pentium M, Atom, Core, K8+)</td>
+						<td><span class="tag green">full</span></td>
+						<td>Boot, paging, scheduling, drivers. SSE/SSE2 are probed and only accelerate drawing; MMX is never used.</td>
+					</tr>
+					<tr>
+						<td>Intel Core / Core 2 / Atom / Nehalem / Westmere / Airmont / Kaby Lake</td>
+						<td><span class="tag green">full</span></td>
+						<td>Digital thermal sensor (<code>IA32_THERM_STATUS</code>) and TjMax. Models 0E, 0F, 16, 17, 1A, 1C, 1D, 1E, 1F, 25, 2C, 2E, 2F, 4C, 8E.</td>
+					</tr>
+					<tr>
+						<td>Intel Nehalem / Westmere (models 1A, 1E, 1F, 25, 2C, 2E, 2F)</td>
+						<td><span class="tag green">full</span></td>
+						<td>SpeedStep, C1E and a race-to-idle P-state governor via <code>IA32_PERF_CTL</code>.</td>
+					</tr>
+					<tr>
+						<td>Intel Airmont / Braswell (model 4C, N3060)</td>
+						<td><span class="tag green">full</span></td>
+						<td>Atom P-states, C6N idle, temperature. Turbo is detected but not requested.</td>
+					</tr>
+					<tr>
+						<td>Intel Kaby Lake-U (model 8E, i7-7500U)</td>
+						<td><span class="tag green">full</span></td>
+						<td>HWP/Speed Shift P-states, temperature.</td>
+					</tr>
+					<tr>
+						<td>AMD family 15h models below 60h (Bulldozer/Piledriver, FX-6350)</td>
+						<td><span class="tag amber">partial</span></td>
+						<td>Package temperature from <code>D18F3xA4</code>. No P-state governor; the CPU stays at the firmware's P0.</td>
+					</tr>
+					<tr>
+						<td>Other AMD and older Intel parts</td>
+						<td><span class="tag amber">partial</span></td>
+						<td>Generic boot and drivers; no temperature or frequency management.</td>
+					</tr>
+					<tr>
+						<td>SMP via ACPI/MADT</td>
+						<td><span class="tag green">full</span></td>
+						<td>Up to 8 CPUs (BSP + 7 APs) with INIT-SIPI-SIPI. There is no Intel MP-table fallback: a board without a usable MADT stays uniprocessor.</td>
+					</tr>
+					<tr>
+						<td>x86-64 long mode</td>
+						<td><span class="tag amber">partial</span></td>
+						<td>Only the UEFI loader is 64-bit; the kernel itself is 32-bit and has no PAE.</td>
+					</tr>
+					<tr>
+						<td>RAM above 4 GB</td>
+						<td><span class="tag">none</span></td>
+						<td>Ignored (would need PAE). RAM above 1 GB backs ring-3 pages through <code>kmap</code>.</td>
+					</tr>
+				</tbody>
+			</table>
+		</div>
+	</section>
+
+	<section id="firmware">
+		<h2>Firmware &amp; chipsets</h2>
+		<div class="table-wrap">
+			<table>
+				<thead>
+					<tr><th>Component</th><th>Status</th><th>Coverage</th></tr>
+				</thead>
+				<tbody>
+					<tr>
+						<td>Legacy BIOS boot</td>
+						<td><span class="tag green">full</span></td>
+						<td>Boot sector (EDD LBA, CHS fallback, MBR), VESA 2.0+ mode selection, El Torito floppy emulation.</td>
+					</tr>
+					<tr>
+						<td>x86-64 UEFI</td>
+						<td><span class="tag green">full</span></td>
+						<td>GOP framebuffer BGRX/RGBX 32 bpp below 4 GB, <code>GetMemoryMap</code>, <code>ExitBootServices</code>. <code>BOOTX64.EFI</code> is unsigned, so Secure Boot must be off.</td>
+					</tr>
+					<tr>
+						<td>ACPI tables</td>
+						<td><span class="tag green">full</span></td>
+						<td>RSDP → RSDT/XSDT → MADT (CPUs, LAPIC/IOAPIC), FADT, DSDT/SSDT for <code>\_S5</code> and reset register, ACPI EC. Tables are parsed by hand; there is no AML interpreter.</td>
+					</tr>
+					<tr>
+						<td>ACPI mode and power</td>
+						<td><span class="tag green">full</span></td>
+						<td><code>ACPI_ENABLE</code> through the SMI command, S5 poweroff, 2.0 reset register, Intel PCH / keyboard-controller / triple-fault reboot fallbacks. NVIDIA nForce S5 is handled through the firmware SMM path.</td>
+					</tr>
+					<tr>
+						<td>Interrupt controllers</td>
+						<td><span class="tag green">full</span></td>
+						<td>8259 PIC + PIT on the BSP, LAPIC on every CPU, xAPIC IPIs. The IOAPIC is only masked after ACPI init; device IRQs are not routed through it.</td>
+					</tr>
+					<tr>
+						<td>MTRRs</td>
+						<td><span class="tag green">full</span></td>
+						<td>Framebuffer write-combining on Intel and on AMD family 15h (separate free-entry path; no <code>MTRRdefType</code> write). Non-write-back highmem is withheld from the allocator.</td>
+					</tr>
+					<tr>
+						<td>PCI / PCIe</td>
+						<td><span class="tag green">full</span></td>
+						<td>Bus/device/function scan, BAR sizing, 64-bit BARs, memory decode and bus-master enable. MMIO beyond the identity map goes through <code>ioremap()</code>.</td>
+					</tr>
+					<tr>
+						<td>SMBIOS</td>
+						<td><span class="tag green">full</span></td>
+						<td>Type 1 system information (vendor/product/version strings) for board identification; it gates the ThinkPad and Sony EC probes.</td>
+					</tr>
+					<tr>
+						<td>Partition tables</td>
+						<td><span class="tag green">full</span></td>
+						<td>MBR and GPT (header + up to 16 entries) for mounting. NebOS install and boot stay MBR.</td>
+					</tr>
+					<tr>
+						<td>IOAPIC interrupt routing</td>
+						<td><span class="tag">none</span></td>
+						<td>Normal redirection entries are masked; the PIC/LINT0 path is used instead.</td>
+					</tr>
+					<tr>
+						<td>UEFI runtime services</td>
+						<td><span class="tag">none</span></td>
+						<td>Not called after <code>ExitBootServices</code>; reboot and poweroff use ACPI.</td>
+					</tr>
+				</tbody>
+			</table>
+		</div>
+	</section>
+
+	<section id="storage">
+		<h2>Storage</h2>
+		<h3>Block devices</h3>
+		<div class="table-wrap">
+			<table>
+				<thead>
+					<tr><th>Controller</th><th>Status</th><th>Devices and limits</th></tr>
+				</thead>
+				<tbody>
+					<tr>
+						<td>Floppy (FDC + ISA DMA)</td>
+						<td><span class="tag green">full</span></td>
+						<td>1.44 MB media, read/write. A floppy whose CMOS drive type is 0 is skipped.</td>
+					</tr>
+					<tr>
+						<td>PATA / IDE</td>
+						<td><span class="tag green">full</span></td>
+						<td>Legacy ports and the PCI IDE controller's native BARs, PIO with multi-sector reads. ATAPI devices are logged and left alone: there is no packet interface.</td>
+					</tr>
+					<tr>
+						<td>AHCI / SATA</td>
+						<td><span class="tag green">full</span></td>
+						<td>First controller, polled, no IRQs or NCQ. READ/WRITE DMA EXT through a bounce buffer; 32-bit LBA clamps disks above 2 TB.</td>
+					</tr>
+					<tr>
+						<td>eMMC / SDHCI</td>
+						<td><span class="tag green">full</span></td>
+						<td>Intel Braswell MMC at <code>8086:2294</code>: polled PIO, 1-bit 25 MHz, CMD6 FLUSH_CACHE. The SD card reader and SDIO functions are not driven.</td>
+					</tr>
+					<tr>
+						<td>USB mass storage</td>
+						<td><span class="tag green">full</span></td>
+						<td>Bulk-Only Transport / SCSI on EHCI and xHCI. 512-byte blocks, 32-sector data stages, registered as <code>usb0</code>, <code>usb1</code>, … No UAS, 4Kn or USB3 hubs.</td>
+					</tr>
+					<tr>
+						<td>NVMe</td>
+						<td><span class="tag">none</span></td>
+						<td>No driver; the internal NVMe SSD is not a block device.</td>
+					</tr>
+					<tr>
+						<td>ATAPI / CD-ROM, ISO9660</td>
+						<td><span class="tag">none</span></td>
+						<td>A CD only boots through El Torito floppy emulation; the disc itself is unreadable.</td>
+					</tr>
+					<tr>
+						<td>RAID, LVM, LUKS, USB3 hubs, SD readers, FireWire</td>
+						<td><span class="tag">none</span></td>
+						<td>No block layer for any of them.</td>
+					</tr>
+				</tbody>
+			</table>
+		</div>
+	</section>
+
+	<section id="filesystems">
+		<h2>Filesystems</h2>
+		<div class="table-wrap">
+			<table>
+				<thead>
+					<tr><th>Filesystem</th><th>Status</th><th>Coverage</th></tr>
+				</thead>
+				<tbody>
+					<tr>
+						<td>FAT12 / FAT16 / FAT32</td>
+						<td><span class="tag green">full</span></td>
+						<td>Read/write, directories, rename and cross-directory moves. 8.3 names only: long-name writes and directory-chain growth are missing. A full FAT32 directory is not extended.</td>
+					</tr>
+					<tr>
+						<td>ext2 / ext3 / ext4</td>
+						<td><span class="tag green">full</span></td>
+						<td>Read of 1K/2K/4K blocks, 32/64-byte group descriptors, block maps, extents, plain/htree directories, sparse files and symlinks. <code>metadata_csum</code> is not verified; a dirty journal is not replayed (mounted read-only).</td>
+					</tr>
+					<tr>
+						<td>ext4-lite write</td>
+						<td><span class="tag amber">partial</span></td>
+						<td>Clean volumes without a journal, <code>metadata_csum</code>, bigalloc, encryption, casefold or inline data. <code>gdt_csum</code> is maintained; new entries in hash-indexed directories are refused.</td>
+					</tr>
+					<tr>
+						<td>ramfs command pack</td>
+						<td><span class="tag green">full</span></td>
+						<td>Read-only <code>/ramfs</code> inflated from the <code>NBROOT1</code> gzip pack, replaceable at runtime without a reboot.</td>
+					</tr>
+					<tr>
+						<td><code>/share</code></td>
+						<td><span class="tag green">full</span></td>
+						<td>Page-backed RAM filesystem, 64 entries / 16 MB, full relative paths and empty directories. Volatile across reboot.</td>
+					</tr>
+					<tr>
+						<td><code>/data</code></td>
+						<td><span class="tag green">full</span></td>
+						<td>FAT volume labelled <code>NEBOSDATA</code> on the installed disk, mounted automatically; 8.3 names.</td>
+					</tr>
+					<tr>
+						<td>WebDAV</td>
+						<td><span class="tag green">full</span></td>
+						<td>HTTP/1.1 + WebDAV server over the VFS: listing, GET, PUT, MKCOL, DELETE, MOVE of files. 4 MB body cap, one active connection, no auth.</td>
+					</tr>
+					<tr>
+						<td>exFAT, NTFS, btrfs, XFS, ZFS, ISO9660</td>
+						<td><span class="tag">none</span></td>
+						<td>Not recognised.</td>
+					</tr>
+				</tbody>
+			</table>
+		</div>
+	</section>
+
+	<section id="usb">
+		<h2>USB</h2>
+		<h3>Host controllers</h3>
+		<div class="table-wrap">
+			<table>
+				<thead>
+					<tr><th>Controller</th><th>Status</th><th>Coverage</th></tr>
+				</thead>
+				<tbody>
+					<tr>
+						<td>UHCI</td>
+						<td><span class="tag green">full</span></td>
+						<td>One instance, I/O ports, frame list at <code>0x3000</code>. Control and interrupt transfers; no bulk (no storage or USB NIC).</td>
+					</tr>
+					<tr>
+						<td>OHCI</td>
+						<td><span class="tag green">full</span></td>
+						<td>Up to 4 instances, MMIO, ED/TD lists, polling. Control and interrupt transfers; no bulk (a storage or USB-NIC device on an OHCI companion is left unclaimed).</td>
+					</tr>
+					<tr>
+						<td>EHCI</td>
+						<td><span class="tag green">full</span></td>
+						<td>Up to 4 instances, asynchronous QH/qTD schedule, polling. High-speed root ports only: no transaction translator for low/full-speed devices behind a high-speed hub.</td>
+					</tr>
+					<tr>
+						<td>xHCI</td>
+						<td><span class="tag green">full</span></td>
+						<td>Up to 2 controllers (PCH + Thunderbolt/USB-C function), USB2 and USB3 root ports, 8 slots, 32 ports, route strings and TT for low/full-speed devices behind a USB2 hub. Direct USB3 root-port devices and sticks work; USB3 hub downstream ports are not decoded.</td>
+					</tr>
+					<tr>
+						<td>Hubs and hotplug</td>
+						<td><span class="tag green">full</span></td>
+						<td>Root-port connect-change watcher, recursive USB2 hub enumeration, port power and <code>bPwrOn2PwrGood</code>. A device behind a hub is enumerated at scan time.</td>
+					</tr>
+				</tbody>
+			</table>
+		</div>
+		<h3>Device classes</h3>
+		<div class="table-wrap">
+			<table>
+				<thead>
+					<tr><th>Class</th><th>Status</th><th>Devices</th></tr>
+				</thead>
+				<tbody>
+					<tr>
+						<td>HID keyboard / mouse</td>
+						<td><span class="tag green">full</span></td>
+						<td>Boot-protocol and report-protocol devices, composite keyboard + mouse, wheel decoding from report descriptors, software typematic. Absolute tablets/pointers are ignored.</td>
+					</tr>
+					<tr>
+						<td>Logitech Unifying receiver</td>
+						<td><span class="tag green">full</span></td>
+						<td><code>046d:c52b</code> DJ interface: paired mouse reports (12-bit X/Y, wheel). A receiver left in boot mode uses the boot mouse interface.</td>
+					</tr>
+					<tr>
+						<td>Mass storage</td>
+						<td><span class="tag green">full</span></td>
+						<td>Class 8 / subclass 6 / protocol 0x50 (Bulk-Only, SCSI transparent). See <a href="#storage">Storage</a>.</td>
+					</tr>
+					<tr>
+						<td>Ethernet — ASIX AX88772</td>
+						<td><span class="tag green">full</span></td>
+						<td><code>0b95:7720</code>, <code>772a</code>, <code>772b</code>; D-Link DUB-E100 rev B1 <code>07d1:3c05</code> / <code>2001:3c05</code>.</td>
+					</tr>
+					<tr>
+						<td>Ethernet — RNDIS tethering</td>
+						<td><span class="tag green">full</span></td>
+						<td>Android phones and QEMU <code>usb-net</code>. No CDC-ECM/NCM (many iPhones and some Android builds).</td>
+					</tr>
+					<tr>
+						<td>WiFi — RTL8821AU / 8811AU</td>
+						<td><span class="tag green">full</span></td>
+						<td>26 rtw88 USB IDs; see <a href="#wifi">WiFi</a>.</td>
+					</tr>
+					<tr>
+						<td>Audio, video, Bluetooth, UAS, isochronous endpoints</td>
+						<td><span class="tag">none</span></td>
+						<td>No class drivers and no isochronous transfer support.</td>
+					</tr>
+				</tbody>
+			</table>
+		</div>
+	</section>
+
+	<section id="display">
+		<h2>Display</h2>
+		<div class="table-wrap">
+			<table>
+				<thead>
+					<tr><th>Component</th><th>Status</th><th>Coverage</th></tr>
+				</thead>
+				<tbody>
+					<tr>
+						<td>VBE linear framebuffer</td>
+						<td><span class="tag green">full</span></td>
+						<td>16 bpp or deeper, LFB required. 16 bpp is preferred (RGB565 canvases); a non-565 mask layout is skipped. Modes up to 1920 px and 2 M pixels; shadow at most 8 MB.</td>
+					</tr>
+					<tr>
+						<td>UEFI GOP</td>
+						<td><span class="tag green">full</span></td>
+						<td>32 bpp BGRX/RGBX below 4 GB. A high-DPI native mode is used at its stride with the desktop in the top-left 1920×1080.</td>
+					</tr>
+					<tr>
+						<td>Cirrus GD5446</td>
+						<td><span class="tag green">full</span></td>
+						<td>VBE output plus the hardware cursor (alpha thresholded into AND/XOR planes), position clamped at 0.</td>
+					</tr>
+					<tr>
+						<td>ATI Mach64 / 3D Rage</td>
+						<td><span class="tag green">full</span></td>
+						<td>VBE output plus the <code>CRTC_OFF_PITCH</code> fixup that this family needs instead of standard VGA CRTC writes.</td>
+					</tr>
+					<tr>
+						<td>ATI Radeon 9200 / RV280</td>
+						<td><span class="tag green">full</span></td>
+						<td>VBE output and the 64×64 ARGB hardware cursor with negative-position and offset handling. The VBIOS leaves a clean mode, so no Mach64-style CRTC fixup is applied.</td>
+					</tr>
+					<tr>
+						<td>Intel Ironlake / Arrandale graphics</td>
+						<td><span class="tag green">full</span></td>
+						<td>Hardware cursor plane with gamma handling matched to the primary plane. Modes still come from VBE.</td>
+					</tr>
+					<tr>
+						<td>NVIDIA ION / MCP79 (nv50)</td>
+						<td><span class="tag amber">partial</span></td>
+						<td>Framebuffer located in stolen VRAM and written through a cached alias when a WC MTRR covers it. Read-only nv50 display-engine probe; no mode-setting or acceleration.</td>
+					</tr>
+					<tr>
+						<td>Everything else (including GeForce GTX 960, Intel HD 620)</td>
+						<td><span class="tag amber">partial</span></td>
+						<td>Firmware VBE/GOP framebuffer only. No native modesetting, acceleration, video decode or multi-monitor support.</td>
+					</tr>
+					<tr>
+						<td>Backlight — Intel Cherryview/VLV</td>
+						<td><span class="tag green">full</span></td>
+						<td><code>8086:22b0</code>/<code>22b1</code> display PWM (<code>BLC_PWM_CTL2</code>/<code>CTL</code>), 5..100% in 10% steps.</td>
+					</tr>
+					<tr>
+						<td>Backlight — Sunrise Point-LP</td>
+						<td><span class="tag green">full</span></td>
+						<td>Kaby Lake PCH PWM (<code>8086:5916</code>, registers at <code>0xc8250</code>/<code>0xc8254</code>), same steps.</td>
+					</tr>
+					<tr>
+						<td>Backlight — Sony SNC</td>
+						<td><span class="tag green">full</span></td>
+						<td>DSDT <code>SNY5001</code> mailbox (<code>GBRT</code>/<code>SBRT</code>) on the VAIO, 8 firmware levels. Needs ACPI mode; Fn hotkeys are not mapped.</td>
+					</tr>
+					<tr>
+						<td>Hardware video, 3D, multiple displays</td>
+						<td><span class="tag">none</span></td>
+						<td>All drawing is software into the shadow buffer.</td>
+					</tr>
+				</tbody>
+			</table>
+		</div>
+	</section>
+
+	<section id="input">
+		<h2>Input</h2>
+		<div class="table-wrap">
+			<table>
+				<thead>
+					<tr><th>Device</th><th>Status</th><th>Coverage</th></tr>
+				</thead>
+				<tbody>
+					<tr>
+						<td>PS/2 keyboard</td>
+						<td><span class="tag green">full</span></td>
+						<td>Full scancode set 1 with E0 prefixes; hardware typematic. The controller is re-initialised from a known-good configuration at boot.</td>
+					</tr>
+					<tr>
+						<td>PS/2 mouse</td>
+						<td><span class="tag green">full</span></td>
+						<td>Standard and IntelliMouse (4th-byte wheel); IRQ12 plus a polling fallback. Hardware cursor on Cirrus, Radeon and Intel.</td>
+					</tr>
+					<tr>
+						<td>USB HID keyboard / mouse</td>
+						<td><span class="tag green">full</span></td>
+						<td>Boot and report protocol, composite devices and the Logitech DJ receiver; see <a href="#usb">USB</a>.</td>
+					</tr>
+					<tr>
+						<td>Elan I2C touchpad (HP Chromebook 11 G5)</td>
+						<td><span class="tag green">full</span></td>
+						<td>HID-over-I2C on LPSS I2C6 at <code>0xd1327000</code>, slave <code>0x15</code>, vendor report <code>0x5d</code>; five packed bytes per contact.</td>
+					</tr>
+					<tr>
+						<td>Synaptics 06CB:7F8F (Yoga 720-13IKB)</td>
+						<td><span class="tag green">full</span></td>
+						<td>HID-over-I2C on Sunrise Point-LP I2C0, slave <code>0x2c</code>; Windows Precision report 3, five 5-byte finger records.</td>
+					</tr>
+					<tr>
+						<td>Touchpad gestures</td>
+						<td><span class="tag amber">partial</span></td>
+						<td>Pointer, one-finger tap = left click, two-finger tap or bottom-right corner = right click, physical clickpad latch, two-finger vertical scroll (natural by default). No inertia, horizontal scroll, drag-lock or 3+ finger gestures. Polled at 40 Hz.</td>
+					</tr>
+					<tr>
+						<td>Absolute tablets, touchscreens, serial mice, Apple trackpads</td>
+						<td><span class="tag">none</span></td>
+						<td>Not decoded.</td>
+					</tr>
+				</tbody>
+			</table>
+		</div>
+	</section>
+
+	<section id="wired">
+		<h2>Wired network</h2>
+		<div class="table-wrap">
+			<table>
+				<thead>
+					<tr><th>Driver</th><th>Status</th><th>Devices</th></tr>
+				</thead>
+				<tbody>
+					<tr>
+						<td><code>e1000e</code> — Intel e1000/PCH LAN</td>
+						<td><span class="tag green">full</span></td>
+						<td><code>8086:100e</code> (82540EM), <code>10d3</code> (82574L), <code>10ea</code>/<code>10eb</code> (82577LM/LC), <code>10ef</code>/<code>10f0</code> (82578DM/DC), <code>1502</code>/<code>1503</code> (82579LM/V). Polled; PCH parts use a warm init and firmware PHY setup.</td>
+					</tr>
+					<tr>
+						<td><code>r8168</code> — Realtek RTL8111/8168</td>
+						<td><span class="tag green">full</span></td>
+						<td><code>10ec:8168</code> family (RTL8111E on the Gigabyte 970A-DS3P, RTL8112L on the ION). Polled, C+ mode, 64-entry RX ring.</td>
+					</tr>
+					<tr>
+						<td><code>e100</code> — Intel 8255x / PRO/100</td>
+						<td><span class="tag green">full</span></td>
+						<td>82557/82558/82559/82550/82551/82562: <code>1030</code>–<code>103e</code>, <code>1050</code>–<code>1059</code>, <code>1064</code>–<code>106b</code>, <code>1091</code>–<code>1095</code>, <code>10fe</code>, <code>1209</code>, <code>1229</code>, <code>2449</code>/<code>2459</code>/<code>245d</code>, <code>27dc</code>. Includes the VAIO 82562GT (<code>1092</code>) and 82562 LOM (<code>1068</code>).</td>
+					</tr>
+					<tr>
+						<td><code>ne2000</code> — RTL8029AS</td>
+						<td><span class="tag green">full</span></td>
+						<td><code>10ec:8029</code> (PCI and QEMU ISA).</td>
+					</tr>
+					<tr>
+						<td><code>asix</code> — AX88772 USB Ethernet</td>
+						<td><span class="tag green">full</span></td>
+						<td><code>0b95:7720</code>, <code>772a</code>, <code>772b</code>, D-Link DUB-E100 <code>07d1:3c05</code>/<code>2001:3c05</code>. Autonegotiation wait up to 2 s; external IP101 PHY reset sequence.</td>
+					</tr>
+					<tr>
+						<td><code>rndis</code> — USB tethering</td>
+						<td><span class="tag green">full</span></td>
+						<td>Android RNDIS phones and QEMU <code>usb-net</code>; 44-byte RNDIS packet header, Ethernet netdev.</td>
+					</tr>
+					<tr>
+						<td>Protocols</td>
+						<td><span class="tag green">full</span></td>
+						<td>ARP, ICMP echo, IPv4/UDP, DHCP client, DNS A-record resolver, SNTP, TCP client and listener, TLS 1.3/1.2. One active NIC at a time; <code>netdev &lt;driver&gt;</code> switches it.</td>
+					</tr>
+					<tr>
+						<td>CDC-ECM / CDC-NCM, IPv6, 802.1Q, most other NICs</td>
+						<td><span class="tag">none</span></td>
+						<td>Not implemented.</td>
+					</tr>
+				</tbody>
+			</table>
+		</div>
+	</section>
+
+	<section id="wifi">
+		<h2>WiFi</h2>
+		<div class="table-wrap">
+			<table>
+				<thead>
+					<tr><th>Driver / family</th><th>Status</th><th>Devices</th></tr>
+				</thead>
+				<tbody>
+					<tr>
+						<td>Intel 7000/8000 MVM — 7265D</td>
+						<td><span class="tag green">full</span></td>
+						<td><code>8086:095a</code>/<code>095b</code>, rev-D silicon only; firmware <code>iwlwifi-7265D-29.ucode</code>. 2.4 + 5 GHz scan, WPA2-PSK connect.</td>
+					</tr>
+					<tr>
+						<td>Intel 3165</td>
+						<td><span class="tag green">full</span></td>
+						<td><code>8086:3165</code>/<code>3166</code>, same MVM firmware path.</td>
+					</tr>
+					<tr>
+						<td>Intel 8265</td>
+						<td><span class="tag amber">partial</span></td>
+						<td><code>8086:24fd</code> on the Yoga 720; 8000 transport (split CPU1/CPU2 TLV lists, paging image), firmware <code>iwlwifi-8265-36.ucode</code>. Boots and scans on hardware; the connect path is not yet hardware-validated.</td>
+					</tr>
+					<tr>
+						<td>Intel 6200 / 6300 DVM</td>
+						<td><span class="tag amber">partial</span></td>
+						<td><code>8086:4239</code>/<code>422c</code> (6200) and <code>4238</code>/<code>422b</code> (6300), firmware <code>iwlwifi-6000-4.ucode</code>. On the X201 the firmware boots and the 2.4 GHz scan works; 5 GHz scan and connect are still in bring-up.</td>
+					</tr>
+					<tr>
+						<td>Realtek RTL8821AU / 8811AU</td>
+						<td><span class="tag green">full</span></td>
+						<td>26 rtw88 USB IDs, including TP-Link Archer T2U Nano <code>2357:011e</code>/<code>011f</code>/<code>0120</code>, Realtek <code>0bda:0811</code>/<code>0820</code>/<code>0821</code>/<code>0822</code>/<code>0823</code>/<code>a811</code>, Edimax <code>7392:a811</code>/<code>a812</code>/<code>a813</code>/<code>b611</code>. Firmware and register tables come from the command pack.</td>
+					</tr>
+					<tr>
+						<td>Security and rates</td>
+						<td><span class="tag green">full</span></td>
+						<td>Open and WPA2-PSK with CCMP pairwise and group keys (4-way handshake in ring 3). Legacy CCK/OFDM rates at 20 MHz; no HT/VHT or aggregation.</td>
+					</tr>
+					<tr>
+						<td>WPA3/SAE, WEP, TKIP, 802.1X, hidden-SSID connects, roaming, power save</td>
+						<td><span class="tag">none</span></td>
+						<td>Not implemented. A plugged-in RTL8821AU wins over an Intel card.</td>
+					</tr>
+					<tr>
+						<td>Intel 3945ABG / PRO-Wireless 2200BG, other Intel and Realtek parts</td>
+						<td><span class="tag">none</span></td>
+						<td>The pre-iwlwifi designs need their own drivers and firmware.</td>
+					</tr>
+				</tbody>
+			</table>
+		</div>
+	</section>
+
+	<section id="power">
+		<h2>Power, thermal &amp; sensors</h2>
+		<div class="table-wrap">
+			<table>
+				<thead>
+					<tr><th>Area</th><th>Status</th><th>Coverage</th></tr>
+				</thead>
+				<tbody>
+					<tr>
+						<td>P-states / frequency</td>
+						<td><span class="tag green">full</span></td>
+						<td>Nehalem/Westmere SpeedStep and C1E, Airmont Atom ratios/VIDs, Kaby Lake HWP (<code>IA32_HWP_REQUEST</code>, EPP). Race-to-idle governor with <code>cpufreq</code>/Settings overrides. No AMD P-state path.</td>
+					</tr>
+					<tr>
+						<td>Idle</td>
+						<td><span class="tag green">full</span></td>
+						<td><code>MWAIT</code> C1/C1E/C3/C6, Airmont C6N, HLT fallback; 1 kHz busy / 100 Hz idle timer.</td>
+					</tr>
+					<tr>
+						<td>CPU temperature — Intel DTS</td>
+						<td><span class="tag green">full</span></td>
+						<td>Model allowlist above; per-core sample once a second, hottest core exposed to ring 3 and the top bar.</td>
+					</tr>
+					<tr>
+						<td>CPU temperature — AMD family 15h</td>
+						<td><span class="tag green">full</span></td>
+						<td><code>D18F3xA4</code> Tctl on models below 60h, TjMax 70 °C.</td>
+					</tr>
+					<tr>
+						<td>Board sensor — ITE IT87xx</td>
+						<td><span class="tag green">full</span></td>
+						<td>Read-only temperatures and fan tachometers through the Super I/O; 8- and 16-bit fan counters. Nothing is written to fan control.</td>
+					</tr>
+					<tr>
+						<td>ThinkPad EC (TPEC)</td>
+						<td><span class="tag green">full</span></td>
+						<td>X201: EC temperatures, fan tachometer/mode, AC state and the battery information page. Gated on a ThinkPad SMBIOS string.</td>
+					</tr>
+					<tr>
+						<td>IdeaPad EC</td>
+						<td><span class="tag green">full</span></td>
+						<td>Yoga 720: PCH EC memory window at <code>0xff000800</code>; battery/AC, capacity scale and the OS-ready handshake that releases the I2C touchpad.</td>
+					</tr>
+					<tr>
+						<td>Sony VAIO EC / SNC</td>
+						<td><span class="tag green">full</span></td>
+						<td>PCG-7D1M: battery/AC fields and the <code>TS1R</code> thermal-zone temperature, plus the SNC backlight mailbox.</td>
+					</tr>
+					<tr>
+						<td>Chrome OS EC</td>
+						<td><span class="tag green">full</span></td>
+						<td>ACPI v2 memmap: temperatures, fans/duty, switches, battery block and strings; Cyan full-charge workaround.</td>
+					</tr>
+					<tr>
+						<td>CMOS RTC</td>
+						<td><span class="tag green">full</span></td>
+						<td>BCD/binary, 12/24-hour, century byte on ACPI machines; 1970–2069, <code>SYS_RTC_GET/SET</code>.</td>
+					</tr>
+					<tr>
+						<td>Suspend/S0ix, charge thresholds, fan control, RAPL energy, PCH thermal sensor</td>
+						<td><span class="tag">none</span></td>
+						<td>Not implemented; fan data is read-only and EC hotkeys are discarded.</td>
+					</tr>
+				</tbody>
+			</table>
+		</div>
+	</section>
+
+	<section id="unsupported">
+		<h2>Not supported</h2>
+		<p>
+			The honest summary, so a missing device is easy to classify. None of
+			these is a bug report by itself; each would need a new driver or a
+			subsystem.
+		</p>
+		<div class="table-wrap">
+			<table>
+				<thead>
+					<tr><th>Category</th><th>Missing</th></tr>
+				</thead>
+				<tbody>
+					<tr><td>Storage</td><td>NVMe, ATAPI/ISO9660, SD card reader, USB3 hubs, UAS, 4Kn, RAID, LVM, LUKS</td></tr>
+					<tr><td>Filesystems</td><td>exFAT, NTFS, btrfs, XFS, ZFS; FAT long-name writes; journal replay</td></tr>
+					<tr><td>USB</td><td>Isochronous transfers, audio/video/Bluetooth class drivers, absolute tablets</td></tr>
+					<tr><td>Display</td><td>Native GPU modesetting, 3D/video acceleration, multiple monitors</td></tr>
+					<tr><td>Networking</td><td>IPv6, CDC-ECM/NCM, and most other NIC families</td></tr>
+					<tr><td>WiFi</td><td>WPA3/SAE, WEP, TKIP, 802.1X, hidden-SSID connects, 802.11n/ac aggregation</td></tr>
+					<tr><td>Platform</td><td>ACPI AML interpreter, IOAPIC routing, suspend/S0ix, Secure Boot, PAE, RAM above 4 GB</td></tr>
+					<tr><td>CPU power</td><td>AMD P-state governor, Intel turbo requests, package C-state/RAPL programming</td></tr>
+				</tbody>
+			</table>
+		</div>
+	</section>
+
+	<section id="sources">
+		<h2>Source map</h2>
+		<ul class="filelist">
+			<li><code>kernel/acpi.c</code>, <code>lapic.c</code>, <code>ioapic.c</code>, <code>smp.c</code> — firmware tables, CPUs and interrupts</li>
+			<li><code>kernel/paging.c</code>, <code>mtrr.c</code>, <code>mm.c</code> — identity map, ioremap, WC MTRRs, RAM zones</li>
+			<li><code>kernel/ata.c</code>, <code>ahci.c</code>, <code>sdhci.c</code>, <code>disk.c</code>, <code>usbmsc.c</code> — block devices</li>
+			<li><code>kernel/fat.c</code>, <code>ext.c</code>, <code>extformat.c</code>, <code>gpt.c</code>, <code>vfs.c</code>, <code>share.c</code>, <code>ramfs.c</code> — filesystems</li>
+			<li><code>kernel/usb.c</code>, <code>uhci.c</code>, <code>ohci.c</code>, <code>ehci.c</code>, <code>xhci.c</code>, <code>usbhid.c</code>, <code>hid_report.c</code> — USB core, controllers and HID</li>
+			<li><code>kernel/e1000e.c</code>, <code>r8168.c</code>, <code>e100.c</code>, <code>ne2000.c</code>, <code>asix.c</code>, <code>rndis.c</code> — wired NICs</li>
+			<li><code>kernel/iwl_trans.c</code>, <code>iwl_mvm.c</code>, <code>iwl_dvm.c</code>, <code>rtl8821au.c</code>, <code>wifi.c</code>, <code>ccmp.c</code> — WiFi</li>
+			<li><code>kernel/vga.c</code>, <code>gpu.c</code>, <code>ati.c</code>, <code>nvidia.c</code>, <code>nv50.c</code>, <code>backlight.c</code>, <code>snc.c</code> — display, cursors and backlights</li>
+			<li><code>kernel/mouse.c</code>, <code>touchpad.c</code>, <code>touchpad_gesture.c</code>, <code>i2c.c</code>, <code>io.c</code> — input</li>
+			<li><code>kernel/power.c</code>, <code>thermal.c</code>, <code>it87.c</code>, <code>tpec.c</code>, <code>ideapad.c</code>, <code>sony.c</code>, <code>cros_ec.c</code>, <code>ec.c</code>, <code>rtc.c</code> — power, thermal and sensors</li>
+			<li><code>AGENTS.md</code> — the maintenance notes and board list this index summarizes</li>
+		</ul>
+	</section>
+</main>
+
+<footer class="site-footer">
+	<div class="inner">
+		<p><strong>NebOS 0.2.0</strong> · Architecture documentation · <a href="index.html">overview</a></p>
+		<p>Maintain alongside <code>AGENTS.md</code> and the source files listed on each page.</p>
+	</div>
+</footer>
+</body>
+</html>

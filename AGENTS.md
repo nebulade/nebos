@@ -50,6 +50,8 @@ this file **and** the matching page:
 | Page | Covers |
 |------|--------|
 | `docs/index.html` | Overview, layer diagram, at-a-glance numbers, subsystem map |
+| `docs/hardware.html` | Build requirements, QEMU, USB/floppy/CD media, internal-disk install, prebuilt-image plan, bring-up troubleshooting |
+| `docs/supported-hardware.html` | Device-by-device support index by category (CPU, firmware, storage, USB, display, input, network, WiFi, sensors), unsupported list |
 | `docs/boot.html` | BIOS/VESA, MBR, UEFI loader, kexec, boot info, image layout |
 | `docs/memory.html` | Address map, E820/bitmap allocator, paging, MTRR, user arenas |
 | `docs/cpu.html` | GDT/TSS, interrupts, ACPI/SMP, CFS-lite, BKL, idle/power |

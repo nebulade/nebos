@@ -53,6 +53,7 @@
 	<nav class="toc" aria-label="On this page">
 		<h2>On this page</h2>
 		<ul>
+			<li><a href="#try">Try it on your hardware</a></li>
 			<li><a href="#stack">System stack</a></li>
 			<li><a href="#numbers">At a glance</a></li>
 			<li><a href="#constraints">Design constraints</a></li>
@@ -61,6 +62,47 @@
 			<li><a href="#tour">Repository tour</a></li>
 		</ul>
 	</nav>
+
+	<section id="try">
+		<h2>Try it on your own hardware</h2>
+		<p>
+			NebOS boots from a floppy, a CD, a USB stick or an x86-64 UEFI
+			system, and the live system can install itself onto an internal
+			disk. If you only want to look at it, QEMU is one command away;
+			otherwise the deployment guide covers building the images, writing
+			the media and what the firmware has to provide.
+		</p>
+		<div class="grid">
+			<a class="card" href="hardware.html#qemu">
+				<h3>QEMU in five minutes</h3>
+				<p>Build once and boot the floppy, USB or UEFI image without touching a real disk.</p>
+				<span class="card-tag">hardware.html#qemu</span>
+			</a>
+			<a class="card" href="hardware.html#usb">
+				<h3>USB stick</h3>
+				<p>One raw image for legacy BIOS and UEFI, written with <code>dd</code> or <code>make flash</code> — Secure Boot off.</p>
+				<span class="card-tag">hardware.html#usb</span>
+			</a>
+			<a class="card" href="hardware.html#floppy">
+				<h3>Floppy &amp; CD</h3>
+				<p>The 1.44 MB superfloppy and the El Torito CD for older machines, both with the lite pack.</p>
+				<span class="card-tag">hardware.html#floppy</span>
+			</a>
+			<a class="card" href="hardware.html#disk">
+				<h3>Internal disk</h3>
+				<p>Boot the stick and let <code>install</code> clone the image, or push it with <code>net-install</code>.</p>
+				<span class="card-tag">hardware.html#disk</span>
+			</a>
+		</div>
+		<p>
+			Prebuilt images are not published yet; <a href="hardware.html">the
+			deployment guide</a> lists the exact files a build produces, so the
+			media commands stay the same once release downloads exist. Not sure
+			whether a machine is covered? The
+			<a href="supported-hardware.html">hardware index</a> lists every
+			supported chipset and device class.
+		</p>
+	</section>
 
 	<section id="stack">
 		<h2>The system stack</h2>
@@ -245,6 +287,11 @@
 				<h3>Ring-3 libc</h3>
 				<p>Optional static <code>libc.a</code>: boundary-tag malloc/free/realloc, strings, stdlib and heap_reset over the 128 MB SYS_MEM arena.</p>
 				<span class="card-tag">userland.html#libc</span>
+			</a>
+			<a class="card" href="supported-hardware.html">
+				<h3>Supported hardware</h3>
+				<p>The complete device index by category: CPUs and platforms, firmware and chipsets, storage, USB, display, input, wired and wireless networking, sensors, and the explicit not-supported list.</p>
+				<span class="card-tag">supported-hardware.html</span>
 			</a>
 			<a class="card" href="development.html">
 				<h3>Development</h3>

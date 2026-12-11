@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Try NebOS | NebOS Architecture</title>
+<meta name="description" content="How to boot NebOS on your own hardware: host packages, QEMU, a BIOS/UEFI USB stick, a floppy, a CD, and installing to an internal disk, with copy-and-paste commands.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
+	<a class="brand" href="index.html">
+		<span class="brand-mark" aria-hidden="true"></span>
+		<span>NebOS <span class="brand-sub">Architecture</span></span>
+	</a>
+	<nav class="site-nav" aria-label="Architecture sections">
+		<a href="index.html">Overview</a>
+		<a href="boot.html">Boot</a>
+		<a href="memory.html">Memory</a>
+		<a href="cpu.html">CPU</a>
+		<a href="drivers.html">Drivers</a>
+		<a href="filesystems.html">Filesystems</a>
+		<a href="graphics.html">Graphics</a>
+		<a href="network.html">Network</a>
+		<a href="userland.html">Userland</a>
+		<a href="development.html">Development</a>
+	</nav>
+</header>
+
+<main id="main" class="page">
+	<div class="page-head">
+		<p class="kicker">Getting started · deployment</p>
+		<h1>Boot it, flash it, or install it.</h1>
+		<p class="lede">
+			NebOS runs on real PCs, not only in an emulator. This page walks
+			through the whole deployment path: build the images, boot them in
+			QEMU, write a USB stick or a floppy, burn a CD, or install the
+			system onto an internal disk. Every command is meant to be copied
+			as-is.
+		</p>
+		<div class="meta">
+			<span class="pill accent">raw disk images</span>
+			<span class="pill">BIOS + UEFI</span>
+			<span class="pill">QEMU · USB · floppy · CD</span>
+			<span class="pill">i586 · 1 GB RAM</span>
+		</div>
+	</div>
+
+	<nav class="toc" aria-label="On this page">
+		<h2>On this page</h2>
+		<ul>
+			<li><a href="#hardware">What you need</a></li>
+			<li><a href="#build">Build the images</a></li>
+			<li><a href="#qemu">QEMU</a></li>
+			<li><a href="#usb">USB stick</a></li>
+			<li><a href="#floppy">Floppy</a></li>
+			<li><a href="#cd">CD</a></li>
+			<li><a href="#disk">Internal disk</a></li>
+			<li><a href="#downloads">Prebuilt images</a></li>
+			<li><a href="#troubleshooting">Troubleshooting</a></li>
+			<li><a href="#sources">Source map</a></li>
+		</ul>
+	</nav>
+
+	<section id="hardware">
+		<h2>What you need</h2>
+		<p>
+			NebOS is a 32-bit x86 system with its own drivers, so a machine
+			only has to provide the firmware contract and a set of devices the
+			kernel knows. There is no installer ISO with a partitioner and no
+			bootloader menu: the images are raw disks, and the live system is
+			your installer.
+		</p>
+		<div class="table-wrap">
+			<table>
+				<thead>
+					<tr><th>Component</th><th>Requirement</th></tr>
+				</thead>
+				<tbody>
+					<tr>
+						<td>CPU</td>
+						<td>i586-class or newer (first-generation Pentium and anything after it). The kernel is built for <code>-march=i586</code> with no MMX/SSE requirement; SSE2 drawing paths are probed at runtime.</td>
+					</tr>
+					<tr>
+						<td>RAM</td>
+						<td>1 GB is the comfortable target (the QEMU default). RAM below 1 GB is the kernel's identity map; RAM up to 4 GB backs ring-3 pages. Memory above 4 GB is ignored.</td>
+					</tr>
+					<tr>
+						<td>Firmware</td>
+						<td>Legacy BIOS/CSM, or x86-64 UEFI. The UEFI loader is unsigned, so <strong>Secure Boot must be disabled</strong>; UEFI also needs a GOP framebuffer in 32 bpp below 4 GB.</td>
+					</tr>
+					<tr>
+						<td>Display</td>
+						<td>VBE 2.0+ linear framebuffer, 16 bpp or deeper. A mode up to 1920 px wide is preferred and the shadow buffer stays below 8 MB. With no usable mode the kernel boots headless on serial only.</td>
+					</tr>
+					<tr>
+						<td>Input</td>
+						<td>PS/2 or USB HID keyboard, and a PS/2, USB or I2C touchpad/mouse. UHCI, OHCI, EHCI and xHCI host controllers are supported.</td>
+					</tr>
+					<tr>
+						<td>Storage</td>
+						<td>IDE/PATA, AHCI/SATA, eMMC, or a USB mass-storage stick on EHCI/xHCI (Bulk-Only Transport). There is no NVMe driver, and USB3 hubs / UAS / 4Kn sticks are not usable.</td>
+					</tr>
+					<tr>
+						<td>Network</td>
+						<td>Intel e1000e/PCH, Realtek RTL8111/8168, Intel 8255x, RTL8029AS, ASIX AX88772 USB, RNDIS tethering, Intel WiFi (7265D/3165, 8265, 6200/6300) or a Realtek RTL8821AU stick. Networking is optional.</td>
+					</tr>
+				</tbody>
+			</table>
+		</div>
+		<p>
+			The complete list — every numeric device ID, controller and driver,
+			grouped by category — is the
+			<a href="supported-hardware.html">supported hardware index</a>.
+		</p>
+		<div class="note">
+			<p><strong>A live boot keeps nothing.</strong> The command pack is a read-only ramfs, <code>/share</code> is RAM, and the persistent <code>/data</code> volume exists only after an install. The live system is for trying NebOS and for installing it.</p>
+		</div>
+		<p>
+			These are the boards the project is developed and tested against.
+			A machine outside this list usually works if its chipset matches
+			one of the drivers above, but it is not a compatibility promise.
+		</p>
+		<div class="table-wrap">
+			<table>
+				<thead>
+					<tr><th>Machine</th><th>What it exercises</th></tr>
+				</thead>
+				<tbody>
+					<tr><td>QEMU (BIOS and OVMF)</td><td>Every image target, all four USB backends, AHCI, NICs, SMP</td></tr>
+					<tr><td>Intel 430HX Pentium 1, 188 MHz</td><td>The i586 baseline, Radeon 9200 VBE, RTL8029AS, no MTRR/ACPI</td></tr>
+					<tr><td>ASUS AT3IONT-I (Atom 330, ION)</td><td>NVIDIA stolen-VRAM framebuffer, OHCI, EHCI, RTL8112L</td></tr>
+					<tr><td>Gigabyte 970A-DS3P (FX-6350)</td><td>UEFI-first boot, AHCI/OHCI/EHCI, RTL8111E, GTX 960 GOP</td></tr>
+					<tr><td>ThinkPad X201</td><td>Intel 6200/6300 WiFi, ThinkPad EC battery/fan sensors</td></tr>
+					<tr><td>HP Chromebook 11 G5 (N3060)</td><td>Braswell power/thermal, Elan I2C touchpad, eMMC, 7265D WiFi</td></tr>
+					<tr><td>Lenovo Yoga 720-13IKB</td><td>Kaby Lake HWP, Synaptics I2C touchpad, IdeaPad EC, 8265 WiFi</td></tr>
+					<tr><td>Sony VAIO PCG-7H1M / PCG-7D1M</td><td>82562 PRO/100 VE, Sony EC battery and SNC backlight</td></tr>
+				</tbody>
+			</table>
+		</div>
+	</section>
+
+	<section id="build">
+		<h2>Build the images</h2>
+		<p>
+			There are no downloadable images yet, so a build host produces them.
+			A normal GNU 32-bit toolchain is enough; the UEFI loader is the only
+			64-bit piece and needs the mingw cross compiler.
+		</p>
+		<div class="table-wrap">
+			<table>
+				<thead>
+					<tr><th>Package</th><th>Used for</th></tr>
+				</thead>
+				<tbody>
+					<tr><td><code>gcc</code> (32-bit multilib), <code>binutils</code>, <code>make</code></td><td>Kernel, boot stages and ring-3 commands</td></tr>
+					<tr><td><code>mtools</code></td><td><code>root.img</code> and the FAT16 EFI System Partition</td></tr>
+					<tr><td><code>qemu-system-x86</code></td><td>The QEMU run targets</td></tr>
+					<tr><td><code>genisoimage</code> or <code>mkisofs</code></td><td><code>nebos.iso</code>; without one the target prints a note and skips it</td></tr>
+					<tr><td><code>x86_64-w64-mingw32-gcc</code></td><td><code>BOOTX64.EFI</code> and <code>usb-efi.img</code> (optional for BIOS-only)</td></tr>
+					<tr><td><code>libdeflate</code> or <code>gzip</code></td><td>The command pack (<code>libdeflate-gzip -12</code> is preferred)</td></tr>
+					<tr><td><code>zstd</code> + your distro's <code>linux-firmware</code></td><td>Optional WiFi firmware for the pack; a missing file only removes WiFi</td></tr>
+				</tbody>
+			</table>
+		</div>
+		<pre><code>git clone https://github.com/nebulade/nebos.git
+cd nebos
+make all</code></pre>
+		<p>
+			<code>make all</code> produces <code>floppy.img</code>,
+			<code>usb.img</code>, <code>final.bin</code>, <code>nebos.iso</code>,
+			<code>root.img</code> and <code>image.bin</code>. The dual-boot USB
+			image is built separately because it needs mingw:
+		</p>
+		<pre><code>make uefi                 # usb-efi.img (legacy BIOS + UEFI, ~17 MB)</code></pre>
+		<div class="note">
+			<p><strong>One build, several media.</strong> The kernel is linked to load at <code>0x7E00</code> and the command pack travels as one gzip <code>NBROOT1</code> image. That is why the same bytes boot from a floppy, a CD, a USB stick or UEFI, and why all images must be rebuilt together after a change: there is no old-ABI compatibility.</p>
+		</div>
+	</section>
+
+	<section id="qemu">
+		<h2>QEMU</h2>
+		<p>
+			The fastest way to look at the desktop. The run targets need no
+			root, add a USB mouse and select the right device type for the
+			image; they fall back to <code>qemu-system-x86_64</code> when the
+			32-bit binary is not installed.
+		</p>
+		<pre><code>make run                  # floppy image (lite pack) + root.img, BIOS
+make run-usb              # usb.img attached as an IDE disk
+make run-cd               # nebos.iso as a CD-ROM, root.img as second floppy
+make run-uefi             # usb-efi.img under OVMF (x86-64 UEFI)
+make run-smp              # the same with four CPUs
+make run-net              # NE2000 on slirp, host ports 8080 and 2323</code></pre>
+		<p>
+			The guest gets 1 GB by default. Override it with
+			<code>QEMU_MEM</code>, for example <code>make run QEMU_MEM=3G</code>
+			to exercise memory above the identity map. For UEFI, install an OVMF
+			firmware or point <code>OVMF</code> at one:
+		</p>
+		<pre><code>make run-uefi OVMF=/usr/share/OVMF/OVMF.4m.fd</code></pre>
+		<p>
+			QEMU is also the only place to try the optional device backends
+			without hardware: <code>run-uhci</code>, <code>run-ehci</code>,
+			<code>run-xhci</code>, <code>run-rndis</code>, <code>run-ahci</code>
+			and <code>run-amd</code> are listed with the other
+			<a href="development.html#targets">make targets</a>.
+		</p>
+	</section>
+
+	<section id="usb">
+		<h2>USB stick</h2>
+		<p>
+			<code>usb-efi.img</code> is the normal choice: one raw image with an
+			MBR, the kernel, the 8 MB rootfs partition and an 8 MB FAT16 EFI
+			System Partition, so the same stick boots on legacy BIOS and on
+			UEFI. <strong>Everything on the stick is destroyed.</strong>
+		</p>
+		<ol>
+			<li>
+				<p>Build the image (the legacy-only one works too):</p>
+				<pre><code>make uefi            # usb-efi.img, BIOS + UEFI
+# or
+make usb.img         # usb.img, BIOS only</code></pre>
+			</li>
+			<li>
+				<p>Find the whole-disk device. Use <code>lsblk</code>, never a partition such as <code>/dev/sdb1</code>:</p>
+				<pre><code>lsblk -o NAME,SIZE,TYPE,TRAN,MODEL,MOUNTPOINT</code></pre>
+			</li>
+			<li>
+				<p>Unmount anything the desktop auto-mounted and write the image (replace <code>/dev/sdX</code> and the partition numbers with your stick's):</p>
+				<pre><code>sudo umount /dev/sdX1 /dev/sdX2
+sudo dd if=usb-efi.img of=/dev/sdX bs=4M conv=fsync status=progress
+sync</code></pre>
+			</li>
+		</ol>
+		<p>
+			<code>make flash</code> does the same with more checks and a
+			confirmation prompt. It re-runs itself through <code>sudo</code>,
+			refuses partitions, mounted filesystems and 4K-native sticks, and
+			verifies the write afterwards:
+		</p>
+		<pre><code>make flash USB=/dev/sdX                 # usb-efi.img
+make flash USB=/dev/sdX FLASH_IMG=usb.img   # legacy BIOS only</code></pre>
+		<div class="warn">
+			<p><strong>Write the image raw, not as a file.</strong> Copying <code>usb-efi.img</code> onto a mounted FAT volume produces a stick that cannot boot. Do not let a tool repartition or reformat the stick either; <code>dd</code>, <code>make flash</code> or a raw-image writer in "dd mode" is what the layout expects.</p>
+			<p><strong>512-byte logical sectors only.</strong> The MBR, the boot sector and every BPB count assume 512-byte sectors. A 4K-native stick puts every partition at four times its offset, so firmware never finds the ESP; use a 512e stick.</p>
+		</div>
+		<p>
+			On the target, open the firmware boot menu (F12 on most
+			Framework/ThinkPad machines, F8/F11 elsewhere). A dual-boot stick
+			usually appears twice: pick <em>UEFI: …</em> for the x86-64 loader,
+			or the plain USB/HDD entry for legacy BIOS. On UEFI you must first
+			disable Secure Boot — <code>BOOTX64.EFI</code> is unsigned and
+			Insyde firmware may even hide the stick from the menu instead of
+			showing an error. BitLocker may ask for its recovery key after the
+			change.
+		</p>
+		<p>
+			The first lines on the boot console tell you how the firmware handed
+			the stick over: <code>MBR hdd</code> is a normal hard-disk boot,
+			<code>MBR fdd</code> is the BIOS' floppy/ZIP emulation (the
+			partition table is unreachable there — flash <code>floppy.img</code>
+			instead), and <code>CHS </code> means EDD was refused and the read
+			fell back to <code>AH=02h</code>.
+		</p>
+	</section>
+
+	<section id="floppy">
+		<h2>Floppy</h2>
+		<p>
+			<code>floppy.img</code> is a complete 1.44 MB superfloppy: boot
+			sector, kernel and the lite command pack in one image, with no MBR.
+			It is the fallback for a BIOS that only offers floppy/ZIP emulation,
+			and it still boots on a normal machine.
+		</p>
+		<pre><code>make floppy
+sudo dd if=floppy.img of=/dev/fd0 bs=512 conv=fsync status=progress</code></pre>
+		<p>
+			The same image can go onto a USB stick as a superfloppy:
+		</p>
+		<pre><code>make flash FLASH_IMG=floppy.img USB=/dev/sdX</code></pre>
+		<p>
+			Two limits come with the 1.44 MB size. The image carries the
+			<strong>lite pack</strong>: no WiFi firmware, no cursor bundle, no
+			<code>install/kernel.bin</code> and no <code>bin/browser.app</code>.
+			The desktop, terminal, files, textedit, gallery and the rest are
+			there; the browser launcher falls back to <code>BROWSER</code> on a
+			second floppy built from <code>root.img</code>:
+		</p>
+		<pre><code>make root.img
+sudo dd if=root.img of=/dev/fd1 bs=512 conv=fsync status=progress</code></pre>
+		<p>
+			A floppy boot cannot run <code>install self</code> (the kernel copy
+			is not in the pack), but the image-builder sectors are, so
+			<code>make net-install</code> from a host can still create a disk
+			layout over the network.
+		</p>
+	</section>
+
+	<section id="cd">
+		<h2>CD</h2>
+		<p>
+			<code>nebos.iso</code> is not an ISO9660 system image in the usual
+			sense. It burns <code>floppy.img</code> as an El Torito media-type-2
+			boot entry, so the BIOS presents the emulated 1.44 MB floppy and the
+			normal CHS boot path runs unchanged. There is no ATAPI or ISO9660
+			driver: the rest of the disc is unused.
+		</p>
+		<pre><code>make iso
+wodim -v dev=/dev/sr0 nebos.iso        # cdrkit
+# or
+cdrecord -v dev=/dev/sr0 nebos.iso     # cdrtools</code></pre>
+		<p>
+			<code>make iso</code> needs <code>genisoimage</code> or
+			<code>mkisofs</code>; when neither is installed it prints a note and
+			builds nothing. The boot image must stay exactly 1,474,560 bytes, so
+			<code>final.bin</code> is not valid and <code>make iso</code> always
+			uses <code>floppy.img</code>. Burning the ISO as a file on a data
+			disc will not boot.
+		</p>
+		<div class="note">
+			<p><strong>What a CD boot gets you.</strong> Like a floppy, the ISO carries only the lite pack, and the firmware must implement El Torito floppy emulation. In QEMU, <code>make run-cd</code> also attaches <code>root.img</code> as a second floppy for the browser fallback; on real hardware the desktop boots without it.</p>
+		</div>
+	</section>
+
+	<section id="disk">
+		<h2>Internal disk</h2>
+		<p>
+			The live system is the installer. Boot from the USB stick (or the
+			CD/floppy), open the Terminal, and let <code>storage</code> or the
+			<code>disks</code> app show the block devices. Targets are named
+			<code>ide0</code>, <code>sata0</code>, <code>mmc0</code> or
+			<code>usb0</code>; the partition layout is MBR with P1 (kernel), P2
+			(rootfs), P3 (ESP, on a cloned image) and P4 (<code>/data</code>,
+			formatted on the first install).
+		</p>
+		<h3>From a live USB stick</h3>
+		<pre><code>storage                          # list block devices and mounts
+install sata0                    # clone the live USB image (usb0) onto sata0
+install sata0 self               # or write the running image and its pack
+install -y sata0                 # skip the keyboard confirmation
+install auto self                # the only installed non-USB NebOS disk</code></pre>
+		<ul>
+			<li><strong><code>install &lt;target&gt;</code></strong> clones the live image, including the EFI System Partition, so the target keeps both boot paths. This is the UEFI-friendly form.</li>
+			<li><strong><code>install &lt;target&gt; self</code></strong> writes the running kernel and rootfs. On a disk that is already installed it keeps the ESP and <code>/data</code>; on a blank disk it creates a <strong>BIOS-only</strong> layout (MBR, P1, P2, new P4) with no ESP.</li>
+			<li><strong><code>auto</code></strong> only picks a disk that already has the NebOS layout. A blank disk must be named.</li>
+			<li>The data partition takes the rest of the disk and is <strong>destroyed</strong> on the first install. Later updates leave it alone.</li>
+			<li>The target must hold the image plus at least 1 MiB of data partition. A source-read failure leaves the target untouched; the MBR is written last.</li>
+		</ul>
+		<h3>Over the network</h3>
+		<p>
+			When the machine can boot the live medium but you would rather push
+			the install from a build host, <code>make net-install</code> sends
+			the kernel and the full rootfs with the <code>KXI2</code> request.
+			The board must be idle at a shell prompt with a working DHCP lease
+			(or a pinned <code>netip</code> address), and no raw packet command
+			may own the NIC.
+		</p>
+		<pre><code>make net-install NETINSTALL_TARGET=sata0 BOARD_IP=192.168.178.42</code></pre>
+		<p>
+			That path creates the same BIOS-only layout on a blank disk and
+			never touches the MBR or <code>/data</code> on an installed one. For
+			a UEFI-only laptop, install from a dual-boot USB image (clone) so
+			the ESP is written; <code>self</code> and a blank-disk
+			<code>net-install</code> cannot create one.
+		</p>
+	</section>
+
+	<section id="downloads">
+		<h2>Prebuilt images</h2>
+		<div class="note">
+			<p><strong>Not published yet.</strong> The release plan is to attach the exact images below to a tagged release, together with a <code>SHA256SUMS</code> file, so preparing media does not require a build host. Until then, <code>make all</code> / <code>make uefi</code> on a Linux machine produces them. Nothing on this page depends on a download.</p>
+		</div>
+		<div class="table-wrap">
+			<table>
+				<thead>
+					<tr><th>File</th><th>Media</th><th>Size now</th><th>Write with</th></tr>
+				</thead>
+				<tbody>
+					<tr><td><code>floppy.img</code></td><td>1.44 MB floppy, or a USB superfloppy</td><td>1,474,560 bytes</td><td><code>dd</code>, <code>make flash FLASH_IMG=floppy.img</code></td></tr>
+					<tr><td><code>root.img</code></td><td>Second 1.44 MB floppy (browser/gallery fallback)</td><td>1,474,560 bytes</td><td><code>dd</code></td></tr>
+					<tr><td><code>usb.img</code></td><td>USB stick, legacy BIOS only</td><td>~9 MB</td><td><code>dd</code>, <code>make flash FLASH_IMG=usb.img</code></td></tr>
+					<tr><td><code>usb-efi.img</code></td><td>USB stick, legacy BIOS + UEFI</td><td>~17 MB</td><td><code>dd</code>, <code>make flash</code></td></tr>
+					<tr><td><code>nebos.iso</code></td><td>CD-R (El Torito floppy emulation)</td><td>~1.8 MB</td><td><code>wodim</code>/<code>cdrecord</code></td></tr>
+				</tbody>
+			</table>
+		</div>
+		<p>
+			Once a release exists, verify the download before writing anything:
+		</p>
+		<pre><code>sha256sum -c SHA256SUMS
+sudo dd if=usb-efi.img of=/dev/sdX bs=4M conv=fsync status=progress</code></pre>
+	</section>
+
+	<section id="troubleshooting">
+		<h2>Troubleshooting</h2>
+		<ul>
+			<li><strong>The stick is not in the boot menu.</strong> On UEFI, Secure Boot must be off; some firmware hides an unsigned loader entirely. On very old machines the stick may need to be selected in the hard-disk boot list rather than the device list. A BIOS-only <code>usb.img</code> will not list on a UEFI-only laptop; use <code>usb-efi.img</code>.</li>
+			<li><strong><code>MBR fdd</code>.</strong> The firmware booted the stick through floppy/ZIP emulation, where the MBR partition table is unreachable. Flash <code>floppy.img</code> instead, or switch the BIOS' USB emulation to hard disk.</li>
+			<li><strong><code>Disk read error</code> / <code>read failed</code>.</strong> The BIOS could not read the image. Check the stick (try another port or a direct port instead of a hub), verify the write with <code>cmp</code> or <code>make flash</code>'s verification step, and avoid 4K-native media.</li>
+			<li><strong>Black screen after the boot menu.</strong> The firmware probably offers no usable VBE/GOP mode. NebOS needs a linear framebuffer with 16 bpp or more; without one it continues headless on COM1. Try a different machine or reset the firmware's graphics settings.</li>
+			<li><strong>No keyboard or mouse.</strong> PS/2 and USB HID are supported; a BIOS handoff can leave the PS/2 controller in a bad state, which the driver resets at boot. USB input works on UHCI, OHCI, EHCI and xHCI.</li>
+			<li><strong>No disk in <code>storage</code>.</strong> NVMe is not supported. USB sticks must be Bulk-Only Transport on EHCI/xHCI, and USB3 hubs, UAS and 4Kn sticks are not handled. IDE, AHCI/SATA and eMMC work.</li>
+			<li><strong>No network or WiFi.</strong> The NIC list is short (see <a href="network.html#netdev">Network</a>). WiFi needs the firmware in the pack, which a floppy or CD boot does not carry; a live USB has it. A packet-level command or <code>websrv</code> owns the NIC exclusively, so stop it before browsing, <code>curl</code> or a network reload.</li>
+			<li><strong><code>install</code> refuses the target.</strong> A blank disk must be named (<code>sata0</code>, not <code>auto</code>), must be at least the image plus 1 MiB, and must not be the live stick. A target that is too small or a source that disappears mid-read is reported; the MBR is written last, so an interrupted fresh install is not bootable.</li>
+			<li><strong>Where is the log?</strong> The boot console is the first screen. COM1 runs at 115200 8N1; <code>make monitor</code> shows it, and <code>make netmon</code> mirrors it over UDP 19290 once the network is up. On a laptop without a serial port, the <code>bootscan</code> window's <em>Boot</em> and <em>Serial</em> tabs hold the same text, <code>bootlog</code>/<code>seriallog</code> print or save it, and the <code>Serial</code> tab is the bring-up trail (see <a href="development.html#debug">Debugging</a>).</li>
+		</ul>
+	</section>
+
+	<section id="sources">
+		<h2>Source map</h2>
+		<ul class="filelist">
+			<li><code>Makefile</code> — image rules, <code>flash</code>, OVMF and QEMU targets</li>
+			<li><code>tools/flash.sh</code> — safe USB writer, 512-byte-sector and ESP checks</li>
+			<li><code>boot/boot.S</code>, <code>boot/mbr.S</code>, <code>boot/vesa_stage.S</code> — the legacy chain and the <code>MBR hdd/fdd/CHS</code> messages</li>
+			<li><code>boot/efi/</code> — <code>BOOTX64.EFI</code>, the GOP mode choice and the embedded fallback payload</li>
+			<li><code>kernel/install.c</code>, <code>kernel/kernel.c</code> — the <code>install</code> command, clone and self paths, fresh-layout templates</li>
+			<li><code>tools/netkexec_send.c</code>, <code>kernel/netkexec.c</code> — <code>net-install</code> (<code>KXI2</code>)</li>
+			<li><code>kernel/kernel.ld</code>, <code>include/phys.h</code>, <code>include/rootfs.h</code> — load addresses, RAM limits and the <code>NBROOT1</code> pack</li>
+			<li><code>AGENTS.md</code> — build requirements and the hardware notes this page summarizes</li>
+		</ul>
+	</section>
+</main>
+
+<footer class="site-footer">
+	<div class="inner">
+		<p><strong>NebOS 0.2.0</strong> · Architecture documentation · <a href="index.html">overview</a></p>
+		<p>Maintain alongside <code>AGENTS.md</code> and the source files listed on each page.</p>
+	</div>
+</footer>
+</body>
+</html>
