@@ -27,6 +27,7 @@
 		<a href="network.html">Network</a>
 		<a href="userland.html">Userland</a>
 		<a href="development.html">Development</a>
+		<a class="source-link" href="https://git.nebulon.de/nebulon/nebos">Source&nbsp;&#8599;</a>
 	</nav>
 </header>
 
@@ -42,6 +43,13 @@
 			its own scheduler, filesystems, window manager, TCP/IP stack and
 			ring-3 command pack.
 		</p>
+		<div class="repo">
+			<div class="repo-main">
+				<span class="repo-label">Source code</span>
+				<a class="repo-url" href="https://git.nebulon.de/nebulon/nebos">git.nebulon.de/nebulon/nebos</a>
+			</div>
+			<code class="repo-clone">git clone https://git.nebulon.de/nebulon/nebos.git</code>
+		</div>
 		<div class="meta">
 			<span class="pill accent">i586 · 32-bit</span>
 			<span class="pill">freestanding kernel · ring-3 libc</span>
@@ -93,11 +101,19 @@
 				<p>Boot the stick and let <code>install</code> clone the image, or push it with <code>net-install</code>.</p>
 				<span class="card-tag">hardware.html#disk</span>
 			</a>
+			<a class="card" href="https://git.nebulon.de/nebulon/nebos">
+				<h3>Source code</h3>
+				<p>The whole tree on the project's Git server: boot chain, kernel, drivers, ring-3 apps and this site.</p>
+				<span class="card-tag">git.nebulon.de/nebulon/nebos</span>
+			</a>
 		</div>
 		<p>
 			Prebuilt images are not published yet; <a href="hardware.html">the
 			deployment guide</a> lists the exact files a build produces, so the
-			media commands stay the same once release downloads exist. Not sure
+			media commands stay the same once release downloads exist. The source
+			lives at
+			<a href="https://git.nebulon.de/nebulon/nebos">git.nebulon.de/nebulon/nebos</a>,
+			and its build section starts from a clone. Not sure
 			whether a machine is covered? The
 			<a href="supported-hardware.html">hardware index</a> lists every
 			supported chipset and device class.
@@ -304,6 +320,8 @@
 	<section id="tour">
 		<h2>Repository tour</h2>
 		<p>
+			The canonical repository is
+			<a href="https://git.nebulon.de/nebulon/nebos">git.nebulon.de/nebulon/nebos</a>.
 			The tree is split by privilege and lifetime: <span class="file">boot/</span>
 			holds the boot stages (boot sector, MBR, VESA stage, UEFI loader),
 			<span class="file">kernel/</span> the ring-0 kernel, and
@@ -362,7 +380,7 @@
 
 <footer class="site-footer">
 	<div class="inner">
-		<p><strong>NebOS 0.2.0</strong> · Architecture documentation · <a href="index.html">overview</a></p>
+		<p><strong>NebOS 0.2.0</strong> · Architecture documentation · <a href="index.html">overview</a> · <a href="https://git.nebulon.de/nebulon/nebos">source</a></p>
 		<p>Maintain alongside <code>AGENTS.md</code> and the source files listed on each page.</p>
 	</div>
 </footer>

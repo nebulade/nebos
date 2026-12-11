@@ -27,6 +27,7 @@
 		<a href="network.html">Network</a>
 		<a href="userland.html">Userland</a>
 		<a href="development.html">Development</a>
+		<a class="source-link" href="https://git.nebulon.de/nebulon/nebos">Source&nbsp;&#8599;</a>
 	</nav>
 </header>
 
@@ -166,7 +167,12 @@
 				</tbody>
 			</table>
 		</div>
-		<pre><code>git clone https://github.com/nebulade/nebos.git
+		<p>
+			The source is on the project's Git server:
+			<a href="https://git.nebulon.de/nebulon/nebos">git.nebulon.de/nebulon/nebos</a>.
+			Clone it and build:
+		</p>
+		<pre><code>git clone https://git.nebulon.de/nebulon/nebos.git
 cd nebos
 make all</code></pre>
 		<p>
@@ -373,7 +379,7 @@ install auto self                # the only installed non-USB NebOS disk</code><
 	<section id="downloads">
 		<h2>Prebuilt images</h2>
 		<div class="note">
-			<p><strong>Not published yet.</strong> The release plan is to attach the exact images below to a tagged release, together with a <code>SHA256SUMS</code> file, so preparing media does not require a build host. Until then, <code>make all</code> / <code>make uefi</code> on a Linux machine produces them. Nothing on this page depends on a download.</p>
+			<p><strong>Not published yet.</strong> The release plan is to attach the exact images below to a tagged release, together with a <code>SHA256SUMS</code> file, so preparing media does not require a build host. Until then, clone <a href="https://git.nebulon.de/nebulon/nebos">git.nebulon.de/nebulon/nebos</a> and run <code>make all</code> / <code>make uefi</code> on a Linux machine to produce them. Nothing on this page depends on a download.</p>
 		</div>
 		<div class="table-wrap">
 			<table>
@@ -428,7 +434,7 @@ sudo dd if=usb-efi.img of=/dev/sdX bs=4M conv=fsync status=progress</code></pre>
 
 <footer class="site-footer">
 	<div class="inner">
-		<p><strong>NebOS 0.2.0</strong> · Architecture documentation · <a href="index.html">overview</a></p>
+		<p><strong>NebOS 0.2.0</strong> · Architecture documentation · <a href="index.html">overview</a> · <a href="https://git.nebulon.de/nebulon/nebos">source</a></p>
 		<p>Maintain alongside <code>AGENTS.md</code> and the source files listed on each page.</p>
 	</div>
 </footer>

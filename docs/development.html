@@ -27,6 +27,7 @@
 		<a href="network.html">Network</a>
 		<a href="userland.html">Userland</a>
 		<a href="development.html" aria-current="page">Development</a>
+		<a class="source-link" href="https://git.nebulon.de/nebulon/nebos">Source&nbsp;&#8599;</a>
 	</nav>
 </header>
 
@@ -75,6 +76,7 @@
 			compiler.
 		</p>
 		<ul>
+			<li><strong>Source.</strong> Clone <a href="https://git.nebulon.de/nebulon/nebos">git.nebulon.de/nebulon/nebos</a> (<code>git clone https://git.nebulon.de/nebulon/nebos.git</code>); the deployment guide has the full <a href="hardware.html#build">build instructions</a>.</li>
 			<li><strong>Compiler.</strong> <code>gcc</code> with 32-bit multilib, <code>as</code>, <code>ld</code>, <code>objcopy</code>.</li>
 			<li><strong>Kernel flags.</strong> <code>-m32 -march=i586 -ffreestanding -fno-pie -nostdlib -fno-stack-protector -mno-sse -mno-sse2 -mno-mmx -O2</code>.</li>
 			<li><strong>Warnings.</strong> The build uses <code>-Wall -Wextra</code>; a new warning is a bug, not noise.</li>
@@ -88,6 +90,8 @@
 	<section id="tree">
 		<h2>Source tree</h2>
 		<p>
+			The tree is cloned from
+			<a href="https://git.nebulon.de/nebulon/nebos">git.nebulon.de/nebulon/nebos</a>.
 			One top-level Makefile builds every directory.  Intermediate objects
 			go to <code>build/</code>, mirroring the source paths, with
 			compiler-generated header dependencies (<code>-MMD</code>); the images
@@ -462,7 +466,7 @@ make net-cmds                   # replace /ramfs only</code></pre>
 
 <footer class="site-footer">
 	<div class="inner">
-		<p><strong>NebOS 0.2.0</strong> · Architecture documentation · <a href="index.html">overview</a></p>
+		<p><strong>NebOS 0.2.0</strong> · Architecture documentation · <a href="index.html">overview</a> · <a href="https://git.nebulon.de/nebulon/nebos">source</a></p>
 		<p>Maintain alongside <code>AGENTS.md</code> and the source files listed on each page.</p>
 	</div>
 </footer>
