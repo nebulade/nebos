@@ -261,7 +261,13 @@ and `make net-dev`/`kernel-net-dev` reload over the network.  `bootlog save
    the CR4/EFER state a BIOS protected-mode call can leave behind.  The
    stage then picks the best VBE mode
    (≥16 bpp, LFB, fits VRAM, ≤1920px, shadow ≤8 MB and ≤2 M pixels so a
-   full-screen RGB565 canvas fits the 4 MB window slot), writes mode info
+   full-screen RGB565 canvas fits the 4 MB window slot).  Modes are ranked
+   by pixel count first and by depth second, so a 16 bpp RGB565 mode wins
+   over 24/32 bpp at the same resolution: every window canvas is RGB565,
+   and a 16 bpp shadow halves the flush and composite bytes.  A 16 bpp mode
+   whose VBE mask fields report a non-565 layout is skipped (zero masks are
+   taken as the standard 565).  The chosen mode is logged to COM1 as
+   `vga: WxHxBpp pitch N`.  It writes mode info
    to `0x600` and the
    12-dword `struct boot_info` (magic/checksum/rsdp/flags/pack range) to
    `0x500`, enters protected mode and jumps to `kernel_entry` (`entry.S`,

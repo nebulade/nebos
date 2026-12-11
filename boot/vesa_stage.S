@@ -283,6 +283,29 @@ walk_modes:
 	cmpb  $16, 0x2219
 	jb    walk_modes
 
+	/* A 16 bpp mode must be RGB565 (5-6-5).  Some old VBIOSes expose
+	 * 5-5-5, which would render with wrong colour weights; skip those.
+	 * VBE 2.0+ mode info carries the masks at 0x1F..0x24.  When the
+	 * mask fields read as zero (a lazy VBIOS), assume the standard 565
+	 * layout rather than rejecting every 16 bpp mode. */
+	cmpb  $16, 0x2219
+	jne   1f
+	cmpb  $0, 0x2221	/* GreenMaskSize: 0 = masks not filled in */
+	je    1f
+	cmpb  $5, 0x221F	/* RedMaskSize */
+	jne   walk_modes
+	cmpb  $6, 0x2221	/* GreenMaskSize */
+	jne   walk_modes
+	cmpb  $5, 0x2223	/* BlueMaskSize */
+	jne   walk_modes
+	cmpb  $11, 0x2220	/* RedFieldPosition */
+	jne   walk_modes
+	cmpb  $5, 0x2222	/* GreenFieldPosition */
+	jne   walk_modes
+	cmpb  $0, 0x2224	/* BlueFieldPosition */
+	jne   walk_modes
+1:
+
 	/* 1920x1080x32 fits the 8 MB shadow reserve and the 4 MB window
 	 * canvas slot; wider modes would need a larger shadow. */
 	cmpw  $1920, 0x2212
@@ -297,9 +320,9 @@ walk_modes:
 2:	cmpw  vram_64k, %dx
 	ja    walk_modes
 
-	/* Keep the 32bpp shadow inside the 8 MB reserve at 0x100000:
-	 * pitch * height must not exceed 8 MB.  This rejects 1920x1200
-	 * (9.2 MB) while allowing 1920x1080 (8.29 MB). */
+	/* Keep even a 32bpp shadow inside the 8 MB reserve at 0x100000:
+	 * pitch * height must not exceed 8 MB.  The 16bpp preference leaves
+	 * more headroom, but the check follows the mode's own pitch. */
 	movzwl 0x2210, %eax	/* bytes per scanline */
 	movzwl 0x2214, %edx	/* height */
 	imull %edx, %eax
@@ -315,13 +338,27 @@ walk_modes:
 	cmpl  $0x200000, %eax
 	ja    walk_modes
 
-	/* Score = width * height + bpp. */
+	/* Rank by resolution first, then prefer the shallower mode when two
+	 * modes have the same pixel count: score = pixels * 4 + rank, with
+	 * 16 bpp ranking above 24 bpp above 32 bpp.  The whole UI draws in
+	 * RGB565, so a 16 bpp shadow halves the scanout bytes and the WM's
+	 * composite work; one extra pixel still beats a deeper mode at a
+	 * smaller resolution. */
 	movzwl 0x2212, %eax
 	movzwl 0x2214, %edx
 	imull  %edx, %eax
+	shll   $2, %eax
 	movzbl 0x2219, %edx
-	addl   %edx, %eax
-	cmpl   best_score, %eax
+	cmpl   $16, %edx
+	je     3f
+	cmpl   $24, %edx
+	je     4f
+	addl   $1, %eax		/* 32 bpp (or deeper) */
+	jmp    5f
+3:	addl   $3, %eax		/* 16 bpp preferred */
+	jmp    5f
+4:	addl   $2, %eax		/* 24 bpp */
+5:	cmpl   best_score, %eax
 	jbe    walk_modes
 
 	movl   %eax, best_score

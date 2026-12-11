@@ -19,8 +19,9 @@ static unsigned int vga_fb_vram_kb_val;
 static volatile unsigned char *vga_fb_lfb;   /* kernel address */
 static unsigned int vga_fb_lfb_phys_val;      /* physical LFB */
 static int vga_fb_cached;
-/* UEFI GOP can hand us RGBX instead of the VBE/BGRX byte order.  The shadow
- * buffer is always BGRX, so only the shadow->LFB flush has to swizzle. */
+/* UEFI GOP can hand us RGBX instead of the VBE/BGRX 32 bpp byte order.  The
+ * shadow holds the logical screen in the mode's own depth (RGB565 at 16 bpp,
+ * BGR at 24, BGRX at 32), so only a 32 bpp shadow->LFB flush swizzles. */
 static int lfb_swap_rb;
 
 /* Shadow buffer state. */
@@ -683,6 +684,15 @@ void vga_shadow_init(void)
 	screen_surf.px = 0;       /* re-derive from the shadow buffer */
 	damage_clear();
 
+	serial_puts(SERIAL_COM1, "vga: ");
+	serial_putdec(SERIAL_COM1, vga_fb_w);
+	serial_puts(SERIAL_COM1, "x");
+	serial_putdec(SERIAL_COM1, vga_fb_h);
+	serial_puts(SERIAL_COM1, "x");
+	serial_putdec(SERIAL_COM1, vga_fb_bpp_val);
+	serial_puts(SERIAL_COM1, " pitch ");
+	serial_putdec(SERIAL_COM1, vga_fb_pitch_val);
+	serial_puts(SERIAL_COM1, "\r\n");
 	serial_puts(SERIAL_COM1, "blit backend: ");
 	serial_puts(SERIAL_COM1, blit ? blit->name : "none");
 	serial_puts(SERIAL_COM1, "\r\n");

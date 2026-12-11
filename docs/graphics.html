@@ -78,10 +78,17 @@
 			and an RGBX flag for GOP's byte order. The legacy VESA stage chooses
 			a mode with at least 16 bpp, a linear framebuffer, it must fit the
 			card's VRAM, at most 1920 pixels wide, and its pitch × height must
-			fit the 8 MB reserve. 1920×1080 is the practical maximum: its
-			8.29 MB shadow fits, and its 4.15 MB RGB565 canvas fits the 4 MB
-			window slot; 1920×1200 is rejected because its canvas would need
-			4.6 MB. The UEFI loader prefers a GOP mode that fits 1920×1080,
+			fit the 8 MB reserve. 1920×1080 is the practical maximum: at
+			32 bpp its 8.29 MB shadow fits and its 4.15 MB RGB565 canvas fits
+			the 4 MB window slot; the preferred 16 bpp mode halves the shadow.
+			1920×1200 stays rejected by the 2 M pixel cap (its full-screen
+			RGB565 canvas would need 4.6 MB).
+			Modes are ranked by pixel count first and depth second, so a
+			16 bpp RGB565 mode wins over 24/32 bpp at the same resolution
+			(every window canvas is RGB565, so the shadow, flush and
+			composite then need half the bytes); a 16 bpp mode whose VBE
+			mask fields report a non-565 layout is skipped, with zero masks
+			taken as the standard 565. The UEFI loader prefers a GOP mode that fits 1920×1080,
 			but a high-DPI panel that only offers its native mode
 			(2256×1504, 2240×1400, 2880×1800) is used at that mode: the kernel
 			drives the top-left 1920×1080 at the native stride, so the desktop
@@ -91,7 +98,8 @@
 			<span class="file">vga.c</span> owns the visible surface. On a
 			normal boot the render target is a RAM shadow buffer at
 			<code>0x100000</code>, not the LFB; the 8 MB reserve holds a
-			1920×1080×32 frame (8.29 MB) with about 94 KB to spare. The shadow
+			1920×1080 frame at up to 32 bpp (8.29 MB) with about 94 KB to
+			spare, or 4.15 MB in the preferred 16 bpp mode. The shadow
 			is packed at the logical width even when the LFB stride is wider. A surface
 			carries width, height, pitch, format and a
 			pixel-pointer, so the same drawing code can target a window layer or
