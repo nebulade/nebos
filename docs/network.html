@@ -454,6 +454,10 @@
 			the board writes P2, then the P1 kernel, patches the exact
 			<code>kernel_sectors</code>, verifies the disk, sends
 			<code>ACK_INSTALLED</code>/<code>ACK_INSTALL_FAIL</code>, and jumps.
+			The write and verify can take minutes on an old PATA drive, so the
+			host waits for that final status for up to ten minutes and prints a
+			<code>still writing</code> line every 10 s instead of failing while
+			the board is busy.
 			On an installed disk it never touches P4 (<code>/data</code>) or the
 			MBR. A named target without the NebOS layout gets one created from
 			the pack's <code>install/mbr.bin</code> and

@@ -211,10 +211,12 @@ def main():
         check("kernel at LBA 64",
               data[KERNEL_LBA * 512:KERNEL_LBA * 512 + len(kdata)] == kdata)
         hdr = data[ROOTFS_LBA * 512:ROOTFS_LBA * 512 + 512]
-        rpack = rd32(hdr[8:12])
+        rpack = rd32(hdr[12:16])
+        rflags = rd32(hdr[20:24])
         check("NBROOT1 at LBA 1088", hdr[0:7] == b"NBROOT1" and
-              (hdr[12] & 1) == 1 and 0 < rpack <= 4 * 1024 * 1024,
-              "pack_bytes=%d flags=%d" % (rpack, hdr[12]))
+              rd32(hdr[8:12]) == 1 and (rflags & 1) == 1 and
+              0 < rpack <= 4 * 1024 * 1024,
+              "pack_bytes=%d flags=%d" % (rpack, rflags))
         label = p4_label(data)
         check("/data formatted", label == "NEBOSDATA", "label=%r" % label)
         ok = all(results)

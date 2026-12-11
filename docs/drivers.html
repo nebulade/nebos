@@ -497,7 +497,10 @@
 			(the PIIX3/PIIX4 bug Linux works around in
 			<code>uhci_advance_check</code>), and the schedule's last queue
 			head loops back to the control queue so full-speed bandwidth
-			reclamation moves several packets per frame. A full-speed stick
+			reclamation moves several packets per frame — only while a bulk
+			chain is queued, because an idle loop spends PCI bandwidth on
+			descriptor fetches and slows the framebuffer flush on a slow
+			machine. A full-speed stick
 			therefore shows up as <code>usb0</code> on a Pentium-class board at
 			about a megabyte per second. The xHCI driver drives
 			direct USB3 root-port devices (USB3 hubs are not decoded), so a

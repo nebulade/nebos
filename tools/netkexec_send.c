@@ -344,7 +344,7 @@ int main(int argc, char **argv)
 	else if (install) {
 		uint32_t status = 0;
 		long ack;
-		int tries;
+		int tries, quiet = 0;
 
 		if (install_failed) {
 			fprintf(stderr, "netkexec: board reported install failure\n");
@@ -355,11 +355,22 @@ int main(int argc, char **argv)
 		fflush(stdout);
 		/* The board may still have an ACK_CONTINUE/ACK_DONE in flight
 		 * from the receive loop; drain those and wait for the final
-		 * install status. */
-		for (tries = 0; !installed && tries < 6; tries++) {
-			ack = wait_ack(fd, 10000, &status);
-			if (ack < 0)
-				break;
+		 * install status.  Writing the kernel and rootfs to a slow
+		 * PATA disk and verifying it can take minutes (a 1996 2.5"
+		 * drive), and the board sends nothing while it runs, so a
+		 * timeout only means "still writing": keep waiting, and say
+		 * so every few seconds instead of looking hung. */
+		for (tries = 0; !installed && tries < 300; tries++) {
+			ack = wait_ack(fd, 2000, &status);
+			if (ack < 0) {
+				if (++quiet % 5 == 0) {
+					printf("netkexec: board still writing (%d s)...\n",
+					       quiet * 2);
+					fflush(stdout);
+				}
+				continue;
+			}
+			quiet = 0;
 			if (status == ACK_INSTALLED) {
 				installed = 1;
 				break;

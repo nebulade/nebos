@@ -1797,7 +1797,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   multi-megabyte upload outlives the host's neighbour entry: unanswered
   probes make the host drop datagrams while `sendto()` still succeeds.  The
   host tool stops after 10 s without the offset advancing and reports an
-  `ACK_BADSUM` as a failure instead of as completion.
+  `ACK_BADSUM` as a failure instead of as completion.  A persistent install
+  sends nothing while it writes and verifies the disk (minutes on an old
+  PATA drive), so after the payload the host keeps waiting for
+  `ACK_INSTALLED` for up to ten minutes and prints a `still writing` line
+  every 10 s instead of reporting a failure while the board is still busy.
   `kexec_jump()` calls `smp_stop_aps()` first: every AP gets an INIT and is
   parked in the wait-for-SIPI state before the trampoline overwrites the kernel
   they were executing.  It runs with interrupts off, resets `sched_lock` (an AP
@@ -3974,7 +3978,10 @@ briefly reporting disconnected.
   (`qh_advance()`), which is what made multi-packet bulk transfers work on
   the PIIX3: the probe's single-TD commands succeeded and the first
   512-byte READ(10) stalled before.  The schedule's last QH loops back to
-  the control queue for bandwidth reclamation.  `usb_delay_ms()` uses
+  the control queue for bandwidth reclamation only while a bulk chain is
+  queued: an idle loop makes the controller walk the whole schedule every
+  frame, and on a slow machine that PCI traffic visibly slows the framebuffer
+  flush and PIO disk I/O.  `usb_delay_ms()` uses
   `get_ticks_ms()` only while interrupts are on and falls back to a
   port-0x80 delay when they are clear, because the tick cannot advance with
   IF=0.  Full speed caps a stick at

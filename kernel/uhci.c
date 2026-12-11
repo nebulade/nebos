@@ -125,8 +125,24 @@ static unsigned char *bulk_rx;
 static unsigned int bin_addr, bin_ep, bin_mps, bin_toggle;
 static unsigned int bin_armed, bin_ntd, bin_want, bin_done, bin_base;
 
-/* Bulk OUT state: data toggle of the next packet. */
+/* Bulk OUT state: data toggle of the next packet, and whether a chain is
+ * queued (see bulk_sched). */
 static unsigned int bout_addr, bout_ep, bout_toggle;
+static int bout_armed;
+
+/* Full-speed bandwidth reclamation: point the last QH back at the control
+ * queue only while a bulk chain is queued.  The spec suggests the loop
+ * whenever full-speed control/bulk traffic is scheduled, but an idle loop
+ * makes the controller walk the whole schedule for every frame, and on a
+ * slow machine that steals PCI bandwidth from the framebuffer flushes and
+ * PIO disk transfers (window drags got visibly slower).  With the loop
+ * disabled each queue advances one packet per frame, which is enough for the
+ * control/interrupt queues; a bulk chain turns it on for its duration. */
+static void bulk_sched(void)
+{
+	bulk_out_qh.link = (bin_armed || bout_armed) ?
+		((unsigned int)&qh | 0x2u) : 0x1u;
+}
 
 static unsigned int io_base;
 static unsigned int pci_bus, pci_dev, pci_func;
@@ -227,18 +243,16 @@ static void reset_controller(void)
 
 	/* The controller walks control -> interrupt -> bulk for every frame.
 	 * The bulk queues stay linked; an empty queue is just a QH with a
-	 * terminated element pointer.  The last QH loops back to the control
-	 * queue: the spec's full-speed bandwidth reclamation then lets one
-	 * packet per queue be processed per pass, and several passes fit in a
-	 * frame (the preSOF point bounds it).  Without the loop a chained IN
-	 * would advance one packet per frame, i.e. about 64 KB/s. */
+	 * terminated element pointer.  The last QH only loops back to the
+	 * control queue while a bulk chain is queued (bulk_sched). */
 	int_eps[USB_HCD_INT_SLOTS - 1].qh.link =
 		(unsigned int)&bulk_in_qh | 0x2u;
 	bulk_in_qh.link = (unsigned int)&bulk_out_qh | 0x2u;
 	bulk_in_qh.element = 0x1u;
-	bulk_out_qh.link = (unsigned int)&qh | 0x2u;
 	bulk_out_qh.element = 0x1u;
 	bin_armed = 0;
+	bout_armed = 0;
+	bulk_sched();
 
 	reg_writel(USBFLBASEADD, UHCI_FRAME_LIST_ADDR);
 	reg_writew(USBINTR, 0);
@@ -707,6 +721,8 @@ static int uhci_bulk_out(unsigned int ctrl, unsigned int addr,
 		ntd = bulk_chain(bulk_out_td, addr, ep, mps,
 				 bout_toggle ^ ((off / mps) & 1u), 0, 0,
 				 buf + off, len - off);
+		bout_armed = 1;
+		bulk_sched();
 		bulk_out_qh.element = (unsigned int)&bulk_out_td[0];
 
 		/* Wait for the whole chain.  A UHCI controller leaves a
@@ -741,6 +757,8 @@ static int uhci_bulk_out(unsigned int ctrl, unsigned int addr,
 		}
 
 		bulk_disarm(&bulk_out_qh, err);
+		bout_armed = 0;
+		bulk_sched();
 		if (err)
 			return -1;
 		off += ntd * mps;
@@ -751,6 +769,8 @@ static int uhci_bulk_out(unsigned int ctrl, unsigned int addr,
 		td_set(&bulk_out_td[0], 0x1u, TD_ACTIVE | TD_CERR_3,
 		       td_token(TD_PID_OUT, addr, ep, bout_toggle, 0),
 		       (unsigned int)(buf + len));
+		bout_armed = 1;
+		bulk_sched();
 		bulk_out_qh.element = (unsigned int)&bulk_out_td[0];
 		t0 = get_ticks_ms();
 		while (bulk_out_td[0].status & TD_ACTIVE) {
@@ -761,6 +781,8 @@ static int uhci_bulk_out(unsigned int ctrl, unsigned int addr,
 			usb_poll_relax(t0);
 		}
 		bulk_disarm(&bulk_out_qh, 0);
+		bout_armed = 0;
+		bulk_sched();
 		if (bulk_out_td[0].status & TD_ERR_NO_NAK)
 			return -1;
 	}
@@ -786,6 +808,7 @@ static int uhci_bulk_in(unsigned int ctrl, unsigned int addr,
 			  bin_mps != mps)) {
 		bulk_disarm(&bulk_in_qh, 1);
 		bin_armed = 0;
+		bulk_sched();
 	}
 	if (bin_addr != addr || bin_ep != ep) {
 		bin_addr = addr;
@@ -803,6 +826,7 @@ static int uhci_bulk_in(unsigned int ctrl, unsigned int addr,
 		bin_ntd = bulk_chain(bulk_in_td, addr, ep, mps, bin_base,
 				     1, bulk_rx, 0, bin_want);
 		bin_armed = 1;
+		bulk_sched();
 		bulk_in_qh.element = (unsigned int)&bulk_in_td[0];
 		return 0;
 	}
@@ -831,6 +855,7 @@ static int uhci_bulk_in(unsigned int ctrl, unsigned int addr,
 		if (st & TD_ERR_NO_NAK) {
 			bulk_disarm(&bulk_in_qh, 1);
 			bin_armed = 0;
+			bulk_sched();
 			return -1;
 		}
 		chunk = bin_want - bin_done;
@@ -852,6 +877,7 @@ static int uhci_bulk_in(unsigned int ctrl, unsigned int addr,
 	}
 
 	bin_armed = 0;
+	bulk_sched();
 	bulk_in_qh.element = 0x1u;
 	bin_toggle = bin_base ^ (((off0 / mps) + npkt) & 1u);
 	if (bin_done > len)
@@ -876,8 +902,10 @@ static void uhci_bulk_reset(unsigned int ctrl, unsigned int addr,
 		bin_toggle = 0;
 	} else {
 		bulk_disarm(&bulk_out_qh, 1);
+		bout_armed = 0;
 		bout_toggle = 0;
 	}
+	bulk_sched();
 }
 
 const struct usb_hcd_ops usb_uhci_ops = {
