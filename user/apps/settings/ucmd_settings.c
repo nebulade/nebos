@@ -367,7 +367,7 @@ static void prefs_defaults(void)
 	prefs.resist = 1;
 	prefs.bg_rgb = WM_DEFAULT_BG_RGB;
 	prefs.ptr_speed = PTR_SPEED_DEF;
-	prefs.ptr_accel = 0;
+	prefs.ptr_accel = PTR_ACCEL_DEF;
 	prefs.ptr_scroll = PTR_SCROLL_OFF;
 }
 

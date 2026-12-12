@@ -67,12 +67,14 @@
  * restore it. */
 #define WM_DEFAULT_BG_RGB 0x202030u
 
-/* Pointer settings.  A zero pointer field means "use the default", so a
- * prefs file written before these existed still loads. */
+/* Pointer settings.  A zero speed means "use the default", so a prefs file
+ * written before these fields existed still loads; acceleration has a valid
+ * zero (off), so only the built-in defaults use PTR_ACCEL_DEF. */
 #define PTR_SPEED_DEF		16u	/* 16 = 1:1 */
 #define PTR_SPEED_MIN		4u
 #define PTR_SPEED_MAX		48u
 #define PTR_ACCEL_MAX		10u
+#define PTR_ACCEL_DEF		2u
 #define PTR_SCROLL_OFF		0u
 #define PTR_SCROLL_TWOFINGER	2u
 #define PTR_SCROLL_NATURAL	4u	/* ORed into ptr_scroll */

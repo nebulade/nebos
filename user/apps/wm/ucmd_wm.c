@@ -86,7 +86,7 @@ static unsigned int wall_rgb32[65536];
  * keeps them across a WM restart; the app loads the file at boot and pushes
  * it here. */
 static struct wm_prefs prefs = { 1, 1, WM_DEFAULT_BG_RGB,
-				 PTR_SPEED_DEF, 0, PTR_SCROLL_OFF };
+				 PTR_SPEED_DEF, PTR_ACCEL_DEF, PTR_SCROLL_OFF };
 static unsigned int prefs_seq_seen;
 static int prefs_seen_valid;
 static unsigned int desktop_rgb = WM_DEFAULT_BG_RGB;

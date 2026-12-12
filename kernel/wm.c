@@ -73,7 +73,7 @@ static unsigned int wm_wallpaper_seq;
  * WM exchange them through SYS_WM_PREFS.  Defaults match the old hardcoded
  * ring-3 WM behaviour. */
 static struct wm_prefs wm_prefs = {
-	1, 1, WM_DEFAULT_BG_RGB, PTR_SPEED_DEF, 0, PTR_SCROLL_OFF
+	1, 1, WM_DEFAULT_BG_RGB, PTR_SPEED_DEF, PTR_ACCEL_DEF, PTR_SCROLL_OFF
 };
 static unsigned int wm_prefs_seq;
 static unsigned int wm_settings_req_seq;
