@@ -118,7 +118,7 @@ KERNEL_LINK_ORDER = vesa_stage entry kernel timer switch sched process init mm \
 	iwl_dvm wifi_fw rtl8821au wifi ccmp usb usbmsc hid_report usbhid lsusb panic \
 	bootcon blkdev sdhci ata ahci fatdetect gpt fatformat format ext extformat install vfs \
 	sys_fs sys_info sys_mem sys_net idle kexec kexec_tramp dbg lspci peek \
-	ne2000 r8168 e1000e e100 netdev netmgr net netcore netkexec netlog dhcp dns ntp tcp \
+	ne2000 r8168 e1000e e100 via_rhine netdev netmgr net netcore netkexec netlog dhcp dns ntp tcp \
 	acpi ioapic lapic smp ap_tramp_embed inflate ramfs share payload devids idsdb
 kobj = $(if $(filter vesa_stage,$(1)),$(B)/boot/$(1).o,$(if $(filter \
        font_8x16 inflate idsdb,$(1)),$(B)/common/$(1).o,$(B)/kernel/$(1).o))
@@ -129,7 +129,7 @@ KERNEL_OBJS = $(foreach n,$(KERNEL_LINK_ORDER),$(call kobj,$(n)))
 # boundary and moved the 4 KB-aligned BSS by a whole page.
 KERNEL_OS = terminal disk fat ext extformat gpt nvidia nv50 uhci ohci ehci xhci asix rndis \
 	iwl_trans iwl_mvm iwl_dvm wifi_fw rtl8821au wifi ccmp usb lsusb lspci \
-	peek ne2000 r8168 e100 blkdev fatdetect fatformat format install usbmsc dbg vfs \
+	peek ne2000 r8168 e100 via_rhine blkdev fatdetect fatformat format install usbmsc dbg vfs \
 	wm sys_wm ideapad i2c touchpad hid_report usbhid tpec cros_ec thermal it87 \
 	sony smbios snc hotkey backlight
 $(addprefix $(B)/kernel/,$(addsuffix .o,$(KERNEL_OS))): OPT = -Os

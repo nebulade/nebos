@@ -33,6 +33,7 @@ static void put32le(unsigned char *p, uint32_t v)
 }
 
 static unsigned char *read_file(const char *path, long *size)
+
 {
 	FILE *fp = fopen(path, "rb");
 	unsigned char *data;
@@ -62,6 +63,21 @@ static unsigned char *read_file(const char *path, long *size)
 	return data;
 }
 
+static speed_t baud_to_speed(const char *baud)
+{
+	int n = atoi(baud);
+
+	switch (n) {
+	case 9600:   return B9600;
+	case 19200:  return B19200;
+	case 38400:  return B38400;
+	case 57600:  return B57600;
+	case 115200: return B115200;
+	case 230400: return B230400;
+	default:     return 0;
+	}
+}
+
 int main(int argc, char *argv[])
 {
 	int fd;
@@ -70,6 +86,7 @@ int main(int argc, char *argv[])
 	unsigned int cksum = 0;
 	unsigned char hdr[16];
 	struct termios tty;
+	speed_t sp;
 	uint32_t entry;
 	const char *dev, *baud, *file, *pack_file = 0;
 	int payload = 0;
@@ -127,8 +144,23 @@ int main(int argc, char *argv[])
 		close(fd);
 		return 1;
 	}
-	cfsetispeed(&tty, (speed_t)atoi(baud));
-	cfsetospeed(&tty, (speed_t)atoi(baud));
+	sp = baud_to_speed(baud);
+	if (sp == 0) {
+		fprintf(stderr, "%s: unsupported baud rate\n", baud);
+		if (pdata)
+			free(pdata);
+		free(kdata);
+		close(fd);
+		return 1;
+	}
+	if (cfsetispeed(&tty, sp) != 0 || cfsetospeed(&tty, sp) != 0) {
+		perror("cfsetispeed");
+		if (pdata)
+			free(pdata);
+		free(kdata);
+		close(fd);
+		return 1;
+	}
 	tty.c_cflag = (tty.c_cflag & ~CSIZE) | CS8;
 	tty.c_cflag |= CLOCAL | CREAD;
 	tty.c_cflag &= ~(PARENB | PARODD | CRTSCTS | CSTOPB);
@@ -156,21 +188,36 @@ int main(int argc, char *argv[])
 		memcpy(hdr, "KXNP", 4);
 		put32le(hdr + 4, 0);
 		put32le(hdr + 8, (uint32_t)ksize);
-		if (write(fd, hdr, 12) != 12) {
-			perror("write header");
-			goto fail;
+		for (int i = 0; i < 12; i++) {
+			if (write(fd, hdr + i, 1) != 1) {
+				perror("write header");
+				goto fail;
+			}
+			tcdrain(fd);
+			usleep(20000);
 		}
 	} else {
 		memcpy(hdr, "KXE2", 4);
 		put32le(hdr + 4, entry);
 		put32le(hdr + 8, (uint32_t)ksize);
 		put32le(hdr + 12, (uint32_t)psize);
-		if (write(fd, hdr, 16) != 16) {
-			perror("write header");
-			goto fail;
+		for (int i = 0; i < 16; i++) {
+			if (write(fd, hdr + i, 1) != 1) {
+				perror("write header");
+				goto fail;
+			}
+			tcdrain(fd);
+			usleep(20000);
 		}
 	}
 	tcdrain(fd);
+
+	/* The board's idle PIT polls the UART at 100 Hz, so the header is sent
+	 * one byte per 20 ms: a back-to-back 16-byte header can overrun the
+	 * 16550 FIFO before the WM loop sees the magic.  Once the receiver
+	 * process runs the PIT is at 1 kHz and the payload is safe, but hold
+	 * it back long enough for the WM loop to spawn that process. */
+	usleep(2000000);
 
 	if (write(fd, kdata, (size_t)ksize) != ksize) {
 		perror("write kernel");

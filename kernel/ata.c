@@ -57,10 +57,14 @@ static int ata_tf_logged;
 static void ata_reset_channel(unsigned short base, unsigned short ctrl);
 
 /* IDE-class PCI functions found at boot (see ata_init_ports()).  Two
- * channels each: command block and alt-status ports. */
-#define ATA_MAX_CTL 2
+ * channels each: command block and alt-status ports.  A VIA integrated SATA
+ * function (VT6420/VT8237) is collected as one more candidate: it exposes
+ * the same two SFF task files through BAR0..3 once its native mode is on. */
+#define ATA_MAX_CTL 3
 struct ata_ctl {
 	unsigned short b[2], c[2];
+	unsigned int bus, dev, func;
+	int sata;
 };
 
 static struct ata_ctl ata_ctl[ATA_MAX_CTL];
@@ -90,6 +94,29 @@ static int ata_any_disk(void)
 			if (ata_probe(ch, unit, &sectors, model) == 0)
 				return 1;
 	return 0;
+}
+
+/* VIA VT6420/VT8237 integrated SATA.  In RAID mode the BIOS can leave the
+ * channels disabled or in legacy mode; Linux's sata_via enables both channels
+ * (config 0x40), native mode (config 0x42 bits 4-7) and the WD FIFO watermark
+ * fix (config 0x52 bit 2) before it drives the SFF task files behind BAR0..3.
+ * The controller answers standard ATA PIO, so the normal probe works once
+ * this is done. */
+static void via_sata_enable(const struct ata_ctl *c)
+{
+	unsigned char v;
+
+	v = pci_cfg_read8(c->bus, c->dev, c->func, 0x40);
+	if ((v & 0x03u) != 0x03u)
+		pci_cfg_write8(c->bus, c->dev, c->func, 0x40,
+			       (unsigned char)(v | 0x03u));
+	v = pci_cfg_read8(c->bus, c->dev, c->func, 0x42);
+	if ((v & 0xF0u) != 0xF0u)
+		pci_cfg_write8(c->bus, c->dev, c->func, 0x42,
+			       (unsigned char)(v | 0xF0u));
+	v = pci_cfg_read8(c->bus, c->dev, c->func, 0x52);
+	pci_cfg_write8(c->bus, c->dev, c->func, 0x52,
+		       (unsigned char)(v | 0x04u));
 }
 
 /* Point the primary/secondary channels at the PCI IDE interface's native
@@ -123,6 +150,7 @@ void ata_init_ports(void)
 				unsigned int crev, cls, sub, prog;
 				unsigned int bar0, bar1, bar2, bar3, cmd;
 				unsigned short b0, c0, b1, c1;
+				int sata = 0;
 
 				if (idf == 0xFFFFFFFFu || idf == 0)
 					continue;
@@ -130,8 +158,20 @@ void ata_init_ports(void)
 				cls  = (crev >> 24) & 0xFFu;
 				sub  = (crev >> 16) & 0xFFu;
 				prog = (crev >> 8) & 0xFFu;
-				if (cls != 0x01 || sub != 0x01)
+				if (cls != 0x01)
 					continue;
+				if (sub == 0x04) {
+					/* Only the VIA VT6420 has the standard
+					 * BAR0..3 SFF layout; the VT6421's
+					 * third port lives at BAR2 with its
+					 * control block at cmd+8. */
+					if ((idf & 0xFFFFu) != 0x1106u ||
+					    ((idf >> 16) & 0xFFFFu) != 0x3149u)
+						continue;
+					sata = 1;
+				} else if (sub != 0x01) {
+					continue;
+				}
 
 				cmd = pci_cfg_read32(bus, dev, func, 0x04);
 				pci_cfg_write32(bus, dev, func, 0x04, cmd | 0x0005u);
@@ -140,25 +180,52 @@ void ata_init_ports(void)
 				bar2 = pci_cfg_read32(bus, dev, func, 0x18);
 				bar3 = pci_cfg_read32(bus, dev, func, 0x1C);
 
-				/* prog-if bit 0/2: primary/secondary native mode. */
-				if ((prog & 0x01u) && (bar0 & 0x1u)) {
+				if (sata) {
+					/* 8/4/8/4-byte I/O BARs: command and
+					 * control block of each channel. */
+					if (!(bar0 & 1u) || !(bar1 & 1u) ||
+					    !(bar2 & 1u) || !(bar3 & 1u) ||
+					    !(bar0 & 0xFFFCu) || !(bar2 & 0xFFFCu)) {
+						serial_puts(SERIAL_COM1,
+							    "ata: via sata bars ");
+						serial_puthex(SERIAL_COM1, bar0);
+						serial_putc(SERIAL_COM1, ' ');
+						serial_puthex(SERIAL_COM1, bar1);
+						serial_putc(SERIAL_COM1, ' ');
+						serial_puthex(SERIAL_COM1, bar2);
+						serial_putc(SERIAL_COM1, ' ');
+						serial_puthex(SERIAL_COM1, bar3);
+						serial_puts(SERIAL_COM1,
+							    " (no I/O task files)\n");
+						continue;
+					}
 					b0 = (unsigned short)(bar0 & 0xFFFCu);
-					/* A native-mode BAR1 of 0 is malformed;
-					 * the legacy control port is a safer
-					 * fallback than b0+8. */
-					c0 = (bar1 & 0x1u)
-						? (unsigned short)(bar1 & 0xFFFCu)
-						: (unsigned short)0x3F6;
-				} else {
-					b0 = 0x1F0; c0 = 0x3F6;
-				}
-				if ((prog & 0x04u) && (bar2 & 0x1u)) {
+					c0 = (unsigned short)(bar1 & 0xFFFCu);
 					b1 = (unsigned short)(bar2 & 0xFFFCu);
-					c1 = (bar3 & 0x1u)
-						? (unsigned short)(bar3 & 0xFFFCu)
-						: (unsigned short)0x376;
+					c1 = (unsigned short)(bar3 & 0xFFFCu);
 				} else {
-					b1 = 0x170; c1 = 0x376;
+					/* prog-if bit 0/2: primary/secondary
+					 * native mode. */
+					if ((prog & 0x01u) && (bar0 & 0x1u)) {
+						b0 = (unsigned short)(bar0 & 0xFFFCu);
+						/* A native-mode BAR1 of 0 is
+						 * malformed; the legacy control
+						 * port is a safer fallback than
+						 * b0+8. */
+						c0 = (bar1 & 0x1u)
+							? (unsigned short)(bar1 & 0xFFFCu)
+							: (unsigned short)0x3F6;
+					} else {
+						b0 = 0x1F0; c0 = 0x3F6;
+					}
+					if ((prog & 0x04u) && (bar2 & 0x1u)) {
+						b1 = (unsigned short)(bar2 & 0xFFFCu);
+						c1 = (bar3 & 0x1u)
+							? (unsigned short)(bar3 & 0xFFFCu)
+							: (unsigned short)0x376;
+					} else {
+						b1 = 0x170; c1 = 0x376;
+					}
 				}
 
 				/* Remember the candidate and keep looking;
@@ -169,9 +236,12 @@ void ata_init_ports(void)
 
 					c->b[0] = b0; c->c[0] = c0;
 					c->b[1] = b1; c->c[1] = c1;
+					c->bus = bus; c->dev = dev;
+					c->func = func; c->sata = sata;
 					serial_puts(SERIAL_COM1, "ata: ide ");
 					serial_putdec(SERIAL_COM1, ata_ctl_n);
-					serial_puts(SERIAL_COM1, " pci ");
+					serial_puts(SERIAL_COM1, sata
+						    ? " sata pci " : " pci ");
 					serial_putdec(SERIAL_COM1, bus);
 					serial_putc(SERIAL_COM1, ':');
 					serial_putdec(SERIAL_COM1, dev);
@@ -203,6 +273,8 @@ have:
 	}
 	for (i = 0; i < ata_ctl_n; i++) {
 		ata_use_ctl(i);
+		if (ata_ctl[i].sata)
+			via_sata_enable(&ata_ctl[i]);
 		ata_reset_channel(ata_base[0], ata_ctrl[0]);
 		ata_reset_channel(ata_base[1], ata_ctrl[1]);
 		if (ata_any_disk()) {
@@ -232,10 +304,17 @@ static void ata_400ns(unsigned short base)
  * any reset/wait: otherwise an AHCI-only machine spends a full second in
  * ata_reset_channel() for each of the four legacy targets.  (0x00 is left
  * alone: a drive that has not finished spinning up can report it, and the
- * IDENTIFY path already fails fast when it stays 0x00.) */
+ * IDENTIFY path already fails fast when it stays 0x00.)
+ *
+ * A VIA southbridge reports 0x20 (drive write fault, with neither BSY nor
+ * DRDY) on an empty channel; a real device that is ready or busy always
+ * sets DRDY, BSY or DRQ.  Without this the EPIA/VT8237's empty PATA
+ * channels look like four disks and each mount waits its 15 s timeout. */
 static int ata_bus_floating(unsigned short base)
 {
-	return port_inb(base + REG_CMD) == 0xFF;
+	unsigned char st = port_inb(base + REG_CMD);
+
+	return st == 0xFF || st == 0x20;
 }
 
 static int ata_wait_not_busy(unsigned short base, unsigned int timeout_ms)
@@ -322,8 +401,13 @@ static int ata_identify(int bus, int unit, unsigned short *id)
 
 	/* A previous failed transfer can leave the drive waiting for PIO
 	 * data, in which case it ignores IDENTIFY and returns zeros. */
-	if (ata_wait_idle(base, 1000) != 0)
+	if (ata_wait_idle(base, 1000) != 0) {
 		ata_reset_channel(base, ata_ctrl[bus]);
+		/* The reset can turn a phantom channel into the VIA empty
+		 * signature (0x20); stop before writing IDENTIFY again. */
+		if (ata_bus_floating(base))
+			return -1;
+	}
 
 	port_outb(base + REG_DRIVE, (unsigned char)(0xA0 | (unit << 4)));
 	port_outb(base + REG_COUNT, 0);
@@ -356,6 +440,7 @@ static int ata_identify(int bus, int unit, unsigned short *id)
 int ata_identify_parse(const unsigned short *id, unsigned int *total_sectors, char model[41])
 {
 	unsigned int sectors, lo, hi, i;
+	int printable = 0;
 
 	if (id[0] & 0x8000)     /* ATAPI (cdrom/zip): not a data disk */
 		return -1;
@@ -363,8 +448,15 @@ int ata_identify_parse(const unsigned short *id, unsigned int *total_sectors, ch
 	/* Model string: words 27..46, byte-swapped. */
 	for (i = 0; i < 20; i++) {
 		unsigned short w = id[27 + i];
-		model[i * 2]     = (char)(w >> 8);
-		model[i * 2 + 1] = (char)(w & 0xFF);
+		unsigned char a = (unsigned char)(w >> 8);
+		unsigned char b = (unsigned char)(w & 0xFF);
+
+		model[i * 2]     = (char)a;
+		model[i * 2 + 1] = (char)b;
+		if (a > 0x20 && a < 0x7F)
+			printable++;
+		if (b > 0x20 && b < 0x7F)
+			printable++;
 	}
 	model[40] = '\0';
 	for (i = 40; i > 0; i--) {
@@ -373,6 +465,19 @@ int ata_identify_parse(const unsigned short *id, unsigned int *total_sectors, ch
 		else
 			break;
 	}
+
+	/* Reject a floating/undecoded channel that happened to return DRQ.
+	 * A VIA EPIA's empty IDE channels return a constant stream that the
+	 * old code accepted as a disk: an empty model (a NUL as the first
+	 * byte, with stray printable bytes later), no LBA capability and a
+	 * bogus capacity.  A real IDENTIFY response starts with a printable
+	 * model string, has LBA support (word 49 bit 9) and a non-zero
+	 * capacity.  Without this every mount waited the full 15 s PIO
+	 * timeout and four non-existent ide0..3 disks appeared. */
+	if (printable < 4 || model[0] <= 0x20 || model[0] >= 0x7F)
+		return -1;
+	if (!(id[49] & 0x0200))
+		return -1;
 
 	sectors = (unsigned int)id[60] | ((unsigned int)id[61] << 16);
 	if (id[83] & 0x0400) {  /* LBA48 supported */
@@ -383,6 +488,8 @@ int ata_identify_parse(const unsigned short *id, unsigned int *total_sectors, ch
 		if (hi)
 			sectors = 0xFFFFFFFFu;  /* > 2 TB: clamp to 32-bit LBA */
 	}
+	if (sectors == 0)
+		return -1;
 	*total_sectors = sectors;
 	return 0;
 }

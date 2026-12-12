@@ -1343,7 +1343,19 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   channels answer a data disk: a chipset can expose two, and on the Sony VAIO
   PCG-7H1M the first (ICH7-M PATA `27DF` at `00:1F.1`, unassigned BARs, no
   disk) otherwise hides the second (SATA `27C4` at `00:1F.2` in IDE mode,
-  `0x18C8`/`0x18C0`, holding the 100 GB Fujitsu disk);
+  `0x18C8`/`0x18C0`, holding the 100 GB Fujitsu disk).  It also collects the
+  VIA VT6420/VT8237 integrated SATA function (`1106:3149`, class `01:04`),
+  enabling its channels, native mode and the WD FIFO watermark like Linux's
+  `sata_via` before probing the SFF task files behind BAR0..3, so a SATA disk
+  in the BIOS RAID mode appears as a normal ATA disk.  An empty channel that
+  reads back `0x20` (VIA's "no device": drive write fault without DRDY/BSY)
+  is treated as floating, and an IDENTIFY response is accepted only when the
+  model starts with a printable character (at least four printable bytes, no
+  leading NUL), word 49 bit 9 reports LBA support and the capacity is
+  non-zero.  The VT8237's empty PATA channels return a constant stream with
+  an empty model, no LBA bit and a bogus capacity; the old code took it for
+  four disks, so the EPIA boot spent ~90 s in mount timeouts and registered
+  non-existent `ide0..3` entries;
   multi-sector PIO waits for DRQ before every sector, since drives drop it
   between sectors, polls the command-block status rather than the alt-status
   BAR, and falls back to single-sector commands when a bridge leaves DRQ
@@ -1611,7 +1623,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   at once discarded up to 64 good frames per overflow), `e100.c`
   Intel 8255x (82557/82558/82559, 82550/82551 and the 82562 with its
   integrated PHY: the Sony VAIO PCG-7H1M's 8086:1092 82562GT "PRO/100 VE",
-  and QEMU's `i82557a`..`i82562` models), `ne2000.c`
+  and QEMU's `i82557a`..`i82562` models), `via_rhine.c` VIA Rhine
+  (VT86C100A/VT6102/VT6105/6105L/6105M and the VT8235/VT8237 integrated
+  MACs, i.e. the VT6103 PHY on the VIA EPIA boards: I/O BAR0, 16 RX /
+  4 TX descriptor rings in lowmem, EEPROM MAC reload after the chip reset,
+  and MII auto-negotiation over the chip's MDIO with the auto-poller
+  stopped around each access; every wait is a bounded port-0x80 loop, not
+  `get_ticks_ms()`, because the probe also runs from an interrupts-off
+  syscall), `ne2000.c`
   RTL8029AS (PCI, the Pentium 1 board's `10EC:8029`; also ISA/QEMU), `asix.c`
   AX88772 USB Ethernet (bulk over the USB
   core, so an EHCI/xHCI dongle is usable; the ID table also carries the
@@ -3709,6 +3728,13 @@ for the same image.
 Wire protocol (host → target, sent immediately; no handshake):
 `[magic "KXE2"][entry u32 LE][kernel_size u32 LE][pack_size u32 LE]`
 `[kernel][rootfs gzip][checksum u8]`.
+`kexec_send` sets the tty to the matching `B9600`..`B230400` constant (passing
+the raw number to `cfsetispeed()` used to be ignored, so the port kept whatever
+speed it was left at, e.g. 9600 after `picocom` closed) and paces the
+KXE2/KXNP header at one byte per 20 ms before holding the payload back for two
+seconds.  An idle board polls COM1 from the 100 Hz PIT; a back-to-back 16-byte
+header can overrun the 16550 FIFO before the kworker's housekeeping pass
+(`wm_handle_kexec()`) sees the magic and starts the receiver.
 `pack_size == 0` tells the receiver to keep the running rootfs (kernel-only
 reload). A full reload stages both in one page-allocated buffer, copies only
 `kernel_size` bytes over `0x7E00`, and publishes the pack range in boot info;
@@ -5437,3 +5463,25 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `make test-net-link` boots QEMU with an e1000 and toggles `set_link`; QEMU's
     i8255x PHY does not follow `set_link`, so the e100 `link_up()` path is
     hardware-only.
+
+53. VIA EPIA (VT8237 southbridge, the boot log with a C3 Nehemiah at
+    `family 6 model 9`, 448 MB and a 1600x1200x16 VBE mode): boots to the WM
+    from USB on the lite/full pack.  The wired NIC is the integrated VIA Rhine
+    MAC with a VT6103 PHY, driven by `via_rhine.c` (VT6102/VT6105 class,
+    `1106:3065`/`3106`/`3053`; MDIO link polling is part of `link_up()`).
+    Storage: the VT8237's PATA function (`00:0F.1`, `1106:0571`, prog-if 0x8A)
+    reports four *phantom* devices when no PATA disk is attached -- its empty
+    channels read back status 0x20, which is now treated as floating and an
+    IDENTIFY response with a non-printable model / zero capacity is rejected,
+    so the boot no longer spends ~45 s mounting four non-existent `ide0..3`
+    disks.  The integrated SATA controller (`00:0F.0`, `1106:3149`, class
+    `01:04`, the VT6420 in the BIOS' RAID mode) is driven through its standard
+    BAR0..3 SFF task files in PIO after enabling the channels/native mode and
+    the WD FIFO watermark (Linux `sata_via`'s setup), so a single SATA disk is
+    usable; there is no RAID metadata parser and no VT6421 third port.  The C3
+    has no supported P-state/thermal driver (VIA LongHaul is not implemented)
+    and no usable DTS: `power`, `cpufreq` and `thermal` stay on their generic
+    "not supported" paths, and the top bar shows no temperature.  The BIOS'
+    1600x1200 mode is inside the 1920x1080 WM cap and the 8 MB shadow reserve.
+    `lspci`/`storage` and the new `via_rhine:`/`ata: ... sata`/`blk: ideN:
+    <model>` serial lines are the bring-up trail on a serial-only board.

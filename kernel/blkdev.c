@@ -106,6 +106,17 @@ void blk_scan(void)
 				for (j = 0; j < 40; j++)
 					d->model[j] = model[j];
 				d->model[40] = '\0';
+				/* Name the disk that was actually found: on a
+				 * board whose storage ports do not match the
+				 * BIOS mode this line says whether a drive or a
+				 * floating bus answered IDENTIFY. */
+				serial_puts(SERIAL_COM1, "blk: ");
+				serial_puts(SERIAL_COM1, names[i]);
+				serial_puts(SERIAL_COM1, ": ");
+				serial_puts(SERIAL_COM1, d->model);
+				serial_puts(SERIAL_COM1, " ");
+				serial_putdec(SERIAL_COM1, d->total_sectors);
+				serial_puts(SERIAL_COM1, " sectors\n");
 			}
 		}
 	}

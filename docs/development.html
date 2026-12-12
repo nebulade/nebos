@@ -269,8 +269,9 @@
 	<section id="serial">
 		<h2>Serial reload</h2>
 		<p>
-			COM1 runs at 115200 8N1. The WM idle loop watches the receive ring for
-			the <code>KXE2</code> magic and auto-spawns the reload, so a plain
+			COM1 runs at 115200 8N1. The kworker's housekeeping pass
+			(<code>wm_handle_kexec()</code>) watches the receive ring for the
+			<code>KXE2</code> magic and auto-spawns the reload, so a plain
 			<code>make dev</code> is enough. The manual <code>kexec</code> command
 			is a fallback that waits for the same image.
 		</p>
@@ -281,6 +282,7 @@
 			<li><strong>Kernel only.</strong> <code>make kernel-dev</code> sends <code>pack_size == 0</code>; the new kernel keeps the running rootfs.</li>
 			<li><strong>Pack only.</strong> <code>make cmds-dev</code> uses <code>KXNP</code> and <code>ramfs_replace()</code>, without a kernel jump.</li>
 			<li><strong>Monitor.</strong> Run <code>make monitor</code> in a second terminal; each reload prints <code>NebOS v0.2.0 booted</code> on COM1.</li>
+			<li><strong>Host pacing.</strong> <code>kexec_send</code> sets the tty to the matching <code>B9600</code>..<code>B230400</code> constant and sends the 16-byte header one byte per 20 ms, then holds the payload for two seconds. An idle board polls COM1 only from the 100 Hz PIT, so a burst header can overrun the 16550 FIFO before the kworker sees the magic. Do not leave a second reader such as <code>picocom</code> attached at a different speed.</li>
 		</ul>
 		<p>
 			The serial receive drops the BKL while it waits for bytes, so the WM
@@ -301,7 +303,9 @@
 			19288 with the <code>KXN2</code> magic. The host tool sends the
 			kernel and rootfs as one stop-and-wait stream; the board acknowledges
 			every datagram with the next expected offset and verifies a 32-bit
-			checksum before jumping.
+			checksum before jumping. The watcher pauses while a TCP client
+			(<code>telnetd</code> session, <code>websrv</code>, browser/curl) or a
+			raw NIC owner is active, so close those first.
 		</p>
 		<p>
 			<code>make net-install</code> uses <code>KXI2</code> instead. It

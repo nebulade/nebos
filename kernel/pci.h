@@ -46,6 +46,22 @@ static inline unsigned int pci_cfg_read32(unsigned int bus, unsigned int dev,
 	return port_inl(0xCFC);
 }
 
+static inline unsigned short pci_cfg_read16(unsigned int bus, unsigned int dev,
+					    unsigned int func, unsigned int reg)
+{
+	port_outl(0xCF8, 0x80000000 | (bus << 16) | (dev << 11) |
+		  (func << 8) | (reg & 0xFC));
+	return port_inw((unsigned short)(0xCFC + (reg & 2)));
+}
+
+static inline unsigned char pci_cfg_read8(unsigned int bus, unsigned int dev,
+					  unsigned int func, unsigned int reg)
+{
+	port_outl(0xCF8, 0x80000000 | (bus << 16) | (dev << 11) |
+		  (func << 8) | (reg & 0xFC));
+	return port_inb((unsigned short)(0xCFC + (reg & 3)));
+}
+
 static inline void pci_cfg_write32(unsigned int bus, unsigned int dev,
 				   unsigned int func, unsigned int reg,
 				   unsigned int val)
