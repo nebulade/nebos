@@ -73,7 +73,7 @@
 		</p>
 		<ul>
 			<li>Each CPU has a <code>struct cpu</code> holding <code>current</code>, <code>idle</code>, its TSS, LAPIC id, tick period and scheduling flags.</li>
-			<li><code>%gs:0</code> points at the current CPU's <code>current</code> field; <span class="file">switch.S</span> reads it directly. A static assert locks the offsets.</li>
+			<li><code>%gs:0</code> points at the current CPU's <code>current</code> field; <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/switch.S" target="_blank" rel="noopener">switch.S</a> reads it directly. A static assert locks the offsets.</li>
 			<li>The TSS <code>esp0</code> is updated by <code>schedule()</code>, so ring-3 entry always lands on the process's kernel stack.</li>
 			<li><code>process_init()</code> must run before <code>timer_init()</code>: once the PIT starts, the timer stub can switch context on every tick.</li>
 		</ul>
@@ -159,7 +159,7 @@
 		</p>
 		<p>
 			The same table walk reads the FADT's <code>century</code> byte (offset
-			108) and exposes the CMOS register to <span class="file">rtc.c</span>,
+			108) and exposes the CMOS register to <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rtc.c" target="_blank" rel="noopener">rtc.c</a>,
 			which writes it when setting the clock so the two-digit year stays in
 			the intended century. Boards without ACPI get no century write and
 			keep the 1970–2069 read window.
@@ -241,7 +241,7 @@
 			<p><strong>No IOAPIC driver.</strong> Device IRQs never reach an AP,
 			and <code>pit_irq_stub</code> is BSP-only. The kernel masks the
 			IOAPIC's normal redirection entries after ACPI init
-			(<span class="file">ioapic.c</span>) and keeps the 8259 path on
+			(<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ioapic.c" target="_blank" rel="noopener">ioapic.c</a>) and keeps the 8259 path on
 			LAPIC LINT0; ExtINT entries survive so firmware that routes the
 			8259 through an IOAPIC pin still works. The BSP LAPIC is brought up
 			before the first interrupt and every PIC stub also EOIs it.</p>
@@ -418,7 +418,7 @@
 	<section id="idle">
 		<h2>Idle, power &amp; thermals</h2>
 		<p>
-			<code>idle auto</code> is the default. It asks <span class="file">power.c</span>
+			<code>idle auto</code> is the default. It asks <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/power.c" target="_blank" rel="noopener">power.c</a>
 			for the deepest usable hint: C6 (<code>0x20</code>) on
 			Nehalem/Westmere, C6N (<code>0x58</code>) on Airmont/Braswell when
 			CPUID advertises the C6 substates, and HLT on the older Atom boards
@@ -433,10 +433,10 @@
 			<li><strong>Airmont/Braswell P-states.</strong> Family 6 model <code>0x4C</code> reads the Atom ratio/VID MSRs (<code>0x66A..0x66D</code>), <code>MSR_FSB_FREQ</code> and the FSB table. The N3060 reports pstates 6..20, BCLK 80 MHz (1600 MHz nominal), turbo pstate 31 (2480 MHz) and VID 0x2D..0x3C. <code>power_init</code> enters at max non-turbo and the governor drops to pstate 6 (480 MHz); <code>IA32_PERF_CTL</code> carries the pstate in 15:8 and the Linux-interpolated VID in 7:0. Turbo is detected but not requested. The probe deliberately avoids package/power-SKU MSRs; an unsupported <code>rdmsr</code> before the IDT triple-faults.</li>
 			<li><strong>Kaby Lake HWP P-states.</strong> Family 6 model <code>0x8E</code> (the Yoga 720's i7-7500U) uses Speed Shift. <code>IA32_HWP_CAPABILITIES</code> (<code>0x771</code>) gives the highest, guaranteed, most-efficient and lowest ratios; the governor uses guaranteed..lowest (max non-turbo..minimum) and leaves turbo unrequested. <code>IA32_HWP_REQUEST</code> (<code>0x774</code>) carries min/max/desired plus the EPP (<code>balance_performance</code> = 128); <code>IA32_PM_ENABLE</code> bit 0 selects HWP, with legacy <code>IA32_PERF_CTL</code> as the fallback. Linux reports <code>intel_pstate</code> active, 400-3500 MHz, 32 pstates, 25% turbo and <code>balance_performance</code>; the same <code>power</code>/<code>cpufreq</code>/Settings path drives it.</li>
 			<li><strong>Pentium M SpeedStep.</strong> Family 6 model <code>0x0D</code> (the VAIO PCG-7D1M's Dothan) has Enhanced SpeedStep but no <code>PLATFORM_INFO</code>, no APERF/MPERF and no MONITOR/MWAIT. <code>power_init</code> takes the boot ratio from <code>IA32_PERF_STATUS</code> bits 15:8 (13 on the 1.73 GHz part), the minimum ratio 6, and derives the FSB from the CPUID brand string (<code>1.73GHz</code> / 13 &rarr; 133 MHz). The target is the ratio in <code>IA32_PERF_CTL</code> bits 15:8 <em>plus the boot voltage ID in bits 7:0</em>: the low byte is the <code>(mV-700)/16</code> VID code, and writing it as zero requests ~700 mV, which hangs the CPU at 13x. Every target keeps the boot VID, so a lower ratio is only over-volted. The same 100 ms governor drives it, and <code>power</code> reports ratio, FSB, nominal MHz and the live <code>PERF_CTL</code>. Before a kexec the ratio is put back to the maximum, because the reloaded kernel derives the top ratio from <code>IA32_PERF_STATUS</code> and would otherwise read the throttled idle state.</li>
-			<li><strong>ACPI port C-states.</strong> On a CPU without MONITOR/MWAIT, <span class="file">idle.c</span> enters C2 by reading <code>PM1_CNT</code> and C3 by reading <code>PM1_CNT+1</code> (the ACPI 1.0 <code>P_LVL2</code>/<code>P_LVL3</code> registers, gated by the FADT's <code>P_LVL2_LAT</code> &le; 100 &micro;s and <code>P_LVL3_LAT</code> &le; 1000 &micro;s). C3 falls back to C2 for a pass when <code>PM1_STS.BM_STS</code> says a bus master ran, per the ACPI OSPM sequence. The read runs with interrupts enabled; the PIT tick is the wake-up. On the PCG-7D1M <code>idle auto</code> uses C3 (validated under PATA, USB and network DMA), and <code>idle c2</code>/<code>idle c3</code> are explicit test modes.</li>
+			<li><strong>ACPI port C-states.</strong> On a CPU without MONITOR/MWAIT, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/idle.c" target="_blank" rel="noopener">idle.c</a> enters C2 by reading <code>PM1_CNT</code> and C3 by reading <code>PM1_CNT+1</code> (the ACPI 1.0 <code>P_LVL2</code>/<code>P_LVL3</code> registers, gated by the FADT's <code>P_LVL2_LAT</code> &le; 100 &micro;s and <code>P_LVL3_LAT</code> &le; 1000 &micro;s). C3 falls back to C2 for a pass when <code>PM1_STS.BM_STS</code> says a bus master ran, per the ACPI OSPM sequence. The read runs with interrupts enabled; the PIT tick is the wake-up. On the PCG-7D1M <code>idle auto</code> uses C3 (validated under PATA, USB and network DMA), and <code>idle c2</code>/<code>idle c3</code> are explicit test modes.</li>
 			<li><strong>Governor.</strong> A 100 ms window picks min/max/linear target pstates; short busy streaks jump to max immediately. Each CPU writes its own <code>IA32_PERF_CTL</code> (or <code>IA32_HWP_REQUEST</code> on Kaby Lake, with the Pentium M's boot VID kept in bits 7:0); <code>cpufreq [auto|min|max|off|&lt;pstate&gt;]</code> overrides it, and <code>SYS_CPUFREQ</code> exposes the same auto/min/max/off mode to the Settings Power page.</li>
 			<li><strong>Telemetry.</strong> <code>power</code> prints effective MHz from APERF/MPERF, the current/requested pstate, and on Airmont and the Pentium M the FSB, nominal MHz, turbo/VID or boot VID and the live <code>PERF_CTL</code>; <code>sensors</code> prints the CPU temperature, board sensors and all three EC types; <code>powerinfo</code> prints the AC adapter and battery state, and the WM top bar shows the temperature plus a far-right AC plug or level-filled battery icon on ThinkPads, IdeaPads/Yogas and Chromebooks.</li>
-			<li><strong>Thermal.</strong> On Intel, each CPU samples its DTS once a second from its scheduler tick; the hottest core is exposed to ring 3. TjMax comes from <code>IA32_TEMPERATURE_TARGET</code> on Nehalem/Westmere and Kaby Lake, the coretemp 90 °C table on Airmont, and the Bonnell table on older Atoms. Kaby Lake-U (<code>0x8E</code>) reports the package DTS (Linux <code>x86_pkg_temp</code> 61-71 °C on the Yoga; the PCH <code>pch_skylake</code> 49-52 °C is not read because the DPTF/INT3403 tables are not parsed). On AMD family 15h models below <code>0x60</code> (Bulldozer/Piledriver/Steamroller), <span class="file">thermal.c</span> reads the package Tctl from <code>D18F3xA4</code> at PCI <code>0:18.3</code> (k10temp's <code>(raw × 125) m°C</code>, with the 49 °C range offset when bits 17:16 are both set) and publishes it to every CPU from the kworker under the BKL; PCI config space is deliberately not touched from the per-CPU timer interrupt. A pre-Core part has no DTS at all: the VAIO PCG-7D1M's Pentium M keeps its temperature in an ACPI thermal zone, so <span class="file">thermal.c</span> falls back to the Sony EC board sensor (<code>TS1R</code>, see <span class="file">sony.c</span>); that mode has no TjMax or delta and is sampled from the kworker, not the tick, so the top bar, <code>sensors</code> and <code>cpuinfo</code> still show a temperature.</li>
+			<li><strong>Thermal.</strong> On Intel, each CPU samples its DTS once a second from its scheduler tick; the hottest core is exposed to ring 3. TjMax comes from <code>IA32_TEMPERATURE_TARGET</code> on Nehalem/Westmere and Kaby Lake, the coretemp 90 °C table on Airmont, and the Bonnell table on older Atoms. Kaby Lake-U (<code>0x8E</code>) reports the package DTS (Linux <code>x86_pkg_temp</code> 61-71 °C on the Yoga; the PCH <code>pch_skylake</code> 49-52 °C is not read because the DPTF/INT3403 tables are not parsed). On AMD family 15h models below <code>0x60</code> (Bulldozer/Piledriver/Steamroller), <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/thermal.c" target="_blank" rel="noopener">thermal.c</a> reads the package Tctl from <code>D18F3xA4</code> at PCI <code>0:18.3</code> (k10temp's <code>(raw × 125) m°C</code>, with the 49 °C range offset when bits 17:16 are both set) and publishes it to every CPU from the kworker under the BKL; PCI config space is deliberately not touched from the per-CPU timer interrupt. A pre-Core part has no DTS at all: the VAIO PCG-7D1M's Pentium M keeps its temperature in an ACPI thermal zone, so <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/thermal.c" target="_blank" rel="noopener">thermal.c</a> falls back to the Sony EC board sensor (<code>TS1R</code>, see <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sony.c" target="_blank" rel="noopener">sony.c</a>); that mode has no TjMax or delta and is sampled from the kworker, not the tick, so the top bar, <code>sensors</code> and <code>cpuinfo</code> still show a temperature.</li>
 			<li><strong>Limits.</strong> Package C-states/S0ix remain firmware-managed; Airmont reports no C3/C6 residency and does not request the turbo pstate, and Kaby Lake HWP leaves turbo unrequested too. The explicit <code>idle c6</code> override is the Nehalem <code>0x20</code> hint; use <code>idle auto</code> for the Airmont C6N (<code>0x58</code>) path. The Pentium M's governor keeps the boot voltage because per-ratio VID values would come from the DSDT <code>_PSS</code>, which needs an AML interpreter; before a kexec it puts the ratio back to the maximum so the reloaded kernel still finds the real top ratio.</li>
 		</ul>
 	</section>
@@ -444,18 +444,18 @@
 	<section id="sources">
 		<h2>Source map</h2>
 		<ul class="filelist">
-			<li><code>kernel/sched.c</code>, <code>kernel/sched.h</code> — scheduler core and BKL</li>
-			<li><code>kernel/process.c</code>, <code>kernel/process.h</code> — PCBs, parent tracking, subtree kill and lifecycle</li>
-			<li><code>kernel/init.c</code>, <code>kernel/init.h</code> — PID-1 init bootstrap, protection and restart</li>
-			<li><code>kernel/switch.S</code> — context switch</li>
-			<li><code>kernel/tss.c</code>, <code>kernel/tss.h</code> — per-CPU TSS</li>
-			<li><code>kernel/acpi.c</code>, <code>kernel/ioapic.c</code>, <code>kernel/lapic.c</code>, <code>kernel/smp.c</code> — SMP, IOAPIC masking and the FADT S5 shutdown data</li>
-			<li><code>kernel/poweroff.c</code> — ACPI S5 poweroff with the emulator port fallback</li>
-			<li><code>kernel/reboot.c</code> — FADT ACPI reset with PCH/KBC/triple-fault fallbacks</li>
-			<li><code>kernel/ap_tramp.S</code> — AP startup blob</li>
-			<li><code>kernel/timer.S</code>, <code>kernel/idle.c</code>, <code>kernel/power.c</code></li>
-			<li><code>kernel/thermal.c</code> — Intel DTS, AMD D18F3xA4 and EC board-sensor sampling</li>
-			<li><code>kernel/spinlock.h</code> — IRQ-safe spinlocks</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sched.c" target="_blank" rel="noopener">kernel/sched.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sched.h" target="_blank" rel="noopener">kernel/sched.h</a></code> — scheduler core and BKL</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/process.c" target="_blank" rel="noopener">kernel/process.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/process.h" target="_blank" rel="noopener">kernel/process.h</a></code> — PCBs, parent tracking, subtree kill and lifecycle</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/init.c" target="_blank" rel="noopener">kernel/init.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/init.h" target="_blank" rel="noopener">kernel/init.h</a></code> — PID-1 init bootstrap, protection and restart</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/switch.S" target="_blank" rel="noopener">kernel/switch.S</a></code> — context switch</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/tss.c" target="_blank" rel="noopener">kernel/tss.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/tss.h" target="_blank" rel="noopener">kernel/tss.h</a></code> — per-CPU TSS</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/acpi.c" target="_blank" rel="noopener">kernel/acpi.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ioapic.c" target="_blank" rel="noopener">kernel/ioapic.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/lapic.c" target="_blank" rel="noopener">kernel/lapic.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/smp.c" target="_blank" rel="noopener">kernel/smp.c</a></code> — SMP, IOAPIC masking and the FADT S5 shutdown data</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/poweroff.c" target="_blank" rel="noopener">kernel/poweroff.c</a></code> — ACPI S5 poweroff with the emulator port fallback</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/reboot.c" target="_blank" rel="noopener">kernel/reboot.c</a></code> — FADT ACPI reset with PCH/KBC/triple-fault fallbacks</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ap_tramp.S" target="_blank" rel="noopener">kernel/ap_tramp.S</a></code> — AP startup blob</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/timer.S" target="_blank" rel="noopener">kernel/timer.S</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/idle.c" target="_blank" rel="noopener">kernel/idle.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/power.c" target="_blank" rel="noopener">kernel/power.c</a></code></li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/thermal.c" target="_blank" rel="noopener">kernel/thermal.c</a></code> — Intel DTS, AMD D18F3xA4 and EC board-sensor sampling</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/spinlock.h" target="_blank" rel="noopener">kernel/spinlock.h</a></code> — IRQ-safe spinlocks</li>
 		</ul>
 	</section>
 </main>
@@ -463,7 +463,7 @@
 <footer class="site-footer">
 	<div class="inner">
 		<p><strong>NebOS 0.2.0</strong> · Architecture documentation · <a href="index.html">overview</a> · <a href="https://git.nebulon.de/nebulon/nebos">source</a> · <a href="https://www.gnu.org/licenses/gpl-3.0.html">GPL-3.0-or-later</a></p>
-		<p>Maintain alongside <code>AGENTS.md</code> and the source files listed on each page.</p>
+		<p>Maintain alongside <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a></code> and the source files listed on each page.</p>
 	</div>
 </footer>
 </body>

@@ -96,7 +96,7 @@
 			is usable and the unused panel area stays black.
 		</p>
 		<p>
-			<span class="file">vga.c</span> owns the visible surface. On a
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/vga.c" target="_blank" rel="noopener">vga.c</a> owns the visible surface. On a
 			normal boot the render target is a RAM shadow buffer at
 			<code>0x100000</code>, not the LFB; the 8 MB reserve holds a
 			1920×1080 frame at up to 32 bpp (8.29 MB) with about 94 KB to
@@ -136,7 +136,7 @@
 	<section id="blit">
 		<h2>Blit backends</h2>
 		<p>
-			<span class="file">blit.c</span> is the pixel-operation vtable:
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/blit.c" target="_blank" rel="noopener">blit.c</a> is the pixel-operation vtable:
 			fill, copy, blend, canvas, present and flip. Software is the only
 			backend today, but the WM calls the vtable rather than a fixed
 			function, so an accelerator can replace individual operations
@@ -322,7 +322,7 @@
 			The WM is the ring-3 process loaded from
 			<code>/ramfs/bin/wm</code>; init is its only creator and there is
 			no kernel WM fallback. The kernel window server in
-			<span class="file">wm.c</span> owns the shadow mapping, the
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wm.c" target="_blank" rel="noopener">wm.c</a> owns the shadow mapping, the
 			per-window canvases, input routing, the cursor, kexec detection and
 			the boot-console handoff. <code>SYS_WM_ATTACH</code> admits only a
 			process named <code>wm</code> whose parent is the current init pid;
@@ -368,14 +368,14 @@
 		</figure>
 
 		<ul>
-			<li><strong>Terminal windows</strong> are canvas clients: <span class="file">ucmd_term.c</span> renders its rows into the RGB565 window canvas; keys arrive through the generic <code>SYS_KEY_POLL</code> or <code>SYS_WIN_KEY_WAIT</code>. The WM no longer has a text-cell path.</li>
+			<li><strong>Terminal windows</strong> are canvas clients: <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/term/ucmd_term.c" target="_blank" rel="noopener">ucmd_term.c</a> renders its rows into the RGB565 window canvas; keys arrive through the generic <code>SYS_KEY_POLL</code> or <code>SYS_WIN_KEY_WAIT</code>. The WM no longer has a text-cell path.</li>
 			<li><strong>Canvas windows</strong> are generic: the app gets a back buffer, pointer position/buttons/focus and queued press/release edges with capture.</li>
 			<li><strong>Focus and z-order</strong> are explicit; closing a window kills its session and frees its canvas.</li>
 		</ul>
 
 		<h3>Alt+Tab switcher</h3>
 		<p>
-			Either Alt key is tracked in <span class="file">kernel/io.c</span>,
+			Either Alt key is tracked in <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/io.c" target="_blank" rel="noopener">kernel/io.c</a>,
 			which turns Tab while Alt is held into
 			<code>IO_KEY_ALT_TAB</code> (and Shift+Alt+Tab into
 			<code>IO_KEY_ALT_SHIFT_TAB</code>) with the normal typematic
@@ -396,7 +396,7 @@
 		<h3>App runner</h3>
 		<p>
 			Pressing Win/Super toggles the WM's app runner.
-			<span class="file">kernel/io.c</span> reports only the key press
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/io.c" target="_blank" rel="noopener">kernel/io.c</a> reports only the key press
 			(<code>IO_KEY_META</code>, with the keyboard typematic repeats
 			suppressed), and <code>wm_pump_keyboard()</code> flips
 			<code>wm_status.runner_active</code> and routes every following
@@ -617,7 +617,7 @@
 			</table>
 		</div>
 		<p>
-			In ngui, <span class="file">ngui_dialog.c</span> wraps this:
+			In ngui, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui_dialog.c" target="_blank" rel="noopener">ngui_dialog.c</a> wraps this:
 			<code>ngui_dialog_open(d, parent_ui, w, h, title, NGUI_DIALOG_MODAL)</code>
 			creates the window and a <code>struct ngui</code> sharing the
 			parent's theme and font faces; the app calls
@@ -642,7 +642,7 @@
 	<section id="ngui">
 		<h2>ngui toolkit</h2>
 		<p>
-			<span class="file">ngui.c</span>/<span class="file">ngui.h</span> is an
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui.c" target="_blank" rel="noopener">ngui.c</a>/<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui.h" target="_blank" rel="noopener">ngui.h</a> is an
 			immediate-mode GUI toolkit shared by the ring-3 apps. It provides
 			clipped RGB565 primitives, buttons, menu items, horizontal tab
 			strips (<code>ngui_tabs</code>, with an active underline and
@@ -675,7 +675,7 @@
 			<li><strong>No retained widget tree.</strong> Apps redraw from state every frame, which keeps the toolkit small and predictable.</li>
 		</ul>
 		<p>
-			Proportional text comes from <span class="file">ufont.c</span>: a
+			Proportional text comes from <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont.c" target="_blank" rel="noopener">ufont.c</a>: a
 			fixed-point, integer-only TrueType parser and antialiased rasterizer.
 			The pack carries Latin-1 Arimo regular/bold/italic/bold-italic,
 			Liberation Mono and a curated monochrome Noto Emoji subset under
@@ -685,7 +685,7 @@
 			<code>font-style</code> and <code>font-family: monospace</code> to
 			the faces. Pages may bring their own faces with
 			<code>@font-face</code>: TrueType/OpenType (TrueType outlines) or
-			WOFF&nbsp;1.0, which <span class="file">ufont_woff.c</span>
+			WOFF&nbsp;1.0, which <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont_woff.c" target="_blank" rel="noopener">ufont_woff.c</a>
 			unwraps by inflating each table; per family the browser keeps one
 			face per weight/style and picks the nearest one at layout. Its
 			arena is 3&nbsp;MB instead of the default 512&nbsp;KB so web fonts
@@ -795,17 +795,17 @@
 			indicators are GNOME Adwaita symbolic icons
 			(adwaita-icon-theme 51, LGPL-3 or CC-BY-SA-3.0).  The unchanged
 			<code>*-symbolic.svg</code> files live in
-			<span class="file">assets/icons/adwaita/</span>; the host tool
-			<span class="file">tools/mkicons.c</span> rasterizes each one with the
-			browser's <span class="file">svg_raster.c</span> into a 16&times;16
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/assets/icons/adwaita" target="_blank" rel="noopener">assets/icons/adwaita/</a>; the host tool
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/mkicons.c" target="_blank" rel="noopener">tools/mkicons.c</a> rasterizes each one with the
+			browser's <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/browser/svg_raster.c" target="_blank" rel="noopener">svg_raster.c</a> into a 16&times;16
 			8-bit coverage mask and writes one <code>NBICO1</code> bundle,
 			<code>/ramfs/icons/adwaita16.icn</code> (layout in
-			<span class="file">include/icon_abi.h</span>): a 16-byte header and
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/icon_abi.h" target="_blank" rel="noopener">include/icon_abi.h</a>): a 16-byte header and
 			31 masks, ~8&nbsp;KB raw and ~1.7&nbsp;KB gzip, so both the USB
 			and the floppy pack carry it.
 		</p>
 		<ul>
-			<li><strong>Icon list.</strong> <code>ICON_LIST</code> is an X-macro of enum suffix, short name and theme file.  Its order is the icon id and the bundle order (append only); it generates <code>enum ngui_icon</code> and <code>ngui_icon_name()</code>, and the gallery shows every entry.  <code>uwm_lib.h</code> applies the same list to <code>enum uwm_icon</code>, so the ring-3 WM can use ids without linking ngui.</li>
+			<li><strong>Icon list.</strong> <code>ICON_LIST</code> is an X-macro of enum suffix, short name and theme file.  Its order is the icon id and the bundle order (append only); it generates <code>enum ngui_icon</code> and <code>ngui_icon_name()</code>, and the gallery shows every entry.  <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/uwm/uwm_lib.h" target="_blank" rel="noopener">uwm_lib.h</a></code> applies the same list to <code>enum uwm_icon</code>, so the ring-3 WM can use ids without linking ngui.</li>
 			<li><strong>Tinting.</strong> Symbolic icons are one colour, so only coverage is stored.  <code>ngui_icon()</code> blends the mask in the caller's colour (the theme text colour on buttons, <code>icon_folder</code>/<code>icon_disk</code>/<code>icon_file</code> in <code>files</code>), centred and clipped.  <code>usurf_icon()</code> does the same over the WM's 16/24/32 bpp shadow.  The bar's battery clears the striped <code>battery</code> mask's interior to a quarter-brightness shade and draws its level fill over the lower part, so the gauge reads at 16&nbsp;px.</li>
 			<li><strong>Loading.</strong> Each process (every ngui app and the WM) reads the bundle once into a BSS buffer, so the browser's <code>heap_reset()</code> cannot free it.  The read is capped at the ids the process was built with, so an older app still works with a newer bundle.  Without the bundle the icon is left blank; there is no line-drawn fallback, because it cost ~2&nbsp;KB of code in each app.</li>
 			<li><strong>Strict converter.</strong> mkicons reads only what symbolic icons use (<code>&lt;svg viewBox&gt;</code>, <code>&lt;g&gt;</code>, <code>&lt;path&gt;</code>, <code>&lt;rect&gt;</code>, <code>&lt;circle&gt;</code>, <code>&lt;ellipse&gt;</code>, fill, fill-rule, opacity) and fails the build on transforms, strokes, <code>style</code> or unknown elements instead of drawing a wrong icon.  <code>./mkicons assets/icons/adwaita 16 out.icn -v</code> prints an ASCII preview of every mask.</li>
@@ -824,18 +824,18 @@
 			the theme's generic Folder and text-x-generic SVGs supply the two
 			file-manager icons, for 17 in total.  The SVGs are
 			copied unchanged into
-			<span class="file">assets/icons/apps/</span> and rendered once to
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/assets/icons/apps" target="_blank" rel="noopener">assets/icons/apps/</a> and rendered once to
 			96&times;96 PNGs.  The SVGs are the licence/source form; the build
 			never parses them, because these icons use gradients, strokes and
 			transforms that the in-tree SVG rasterizer intentionally does not
-			support.  <span class="file">assets/icons/apps/render_appicons.sh</span>
+			support.  <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/assets/icons/apps/render_appicons.sh" target="_blank" rel="noopener">assets/icons/apps/render_appicons.sh</a>
 			is the maintainer-only rsvg-convert step; the committed PNGs are
 			what every normal build consumes.
 		</p>
 		<ul>
-			<li><strong>Bundle.</strong> <span class="file">tools/mkappicons.c</span> decodes the PNGs with the in-tree image library, premultiplies them and writes one <code>NBAPP1</code> bundle, <code>/ramfs/icons/apps96.icn</code> (layout in <span class="file">include/app_icon_abi.h</span>): a 16-byte header then 18 images of 96&times;96 premultiplied RGB565+alpha, ~486&nbsp;KB raw and ~30&nbsp;KB in the gzip pack.  Both the USB and the floppy lite pack carry it.  <code>APP_ICON_LIST</code> is the append-only id and bundle order; its names are the upstream file basenames, except <code>nebos</code>, the in-tree start-button mark from <code>docs/style.css</code> (<code>.brand-mark</code>).</li>
-			<li><strong>Loading and scaling.</strong> <code>uwm_lib.c</code> reads the bundle once into BSS (the WM has no image decoder).  <code>usurf_app_icon()</code> blits one image at any size: exact copy at 96&nbsp;px, 2&times;2/4&times;4 box sampling for the 48&nbsp;px dock, 18&nbsp;px menu and 20&nbsp;px start-button icons, bilinear for the magnified in-between sizes.  The source spans and the bilinear step are precomputed per size: the old sampling divided by the variable size twice per destination pixel, which is a hardware <code>DIV</code> in this <code>-Os</code> build and made a dock redraw spend more time dividing than sampling.  <code>ngui_app_icon()</code> reads the same bundle for the <code>files</code> grid (2&times;2 sampling at 44&nbsp;px, bilinear for the larger empty-folder placeholder).  Premultiplied source-over avoids dark fringes on the transparent edges.  The same function serves the start button, the start-menu rows and the dock; without the bundle all three fall back to coloured letter tiles.</li>
-			<li><strong>Sources and licences.</strong> <span class="file">assets/icons/apps/README</span> records the upstream project, path, pinned commit and licence per icon; the GPL, LGPL and CC-BY-SA texts are next to it.  The artwork is unchanged apart from the documented raster/format conversion.</li>
+			<li><strong>Bundle.</strong> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/mkappicons.c" target="_blank" rel="noopener">tools/mkappicons.c</a> decodes the PNGs with the in-tree image library, premultiplies them and writes one <code>NBAPP1</code> bundle, <code>/ramfs/icons/apps96.icn</code> (layout in <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/app_icon_abi.h" target="_blank" rel="noopener">include/app_icon_abi.h</a>): a 16-byte header then 18 images of 96&times;96 premultiplied RGB565+alpha, ~486&nbsp;KB raw and ~30&nbsp;KB in the gzip pack.  Both the USB and the floppy lite pack carry it.  <code>APP_ICON_LIST</code> is the append-only id and bundle order; its names are the upstream file basenames, except <code>nebos</code>, the in-tree start-button mark from <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/docs/style.css" target="_blank" rel="noopener">docs/style.css</a></code> (<code>.brand-mark</code>).</li>
+			<li><strong>Loading and scaling.</strong> <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/uwm/uwm_lib.c" target="_blank" rel="noopener">uwm_lib.c</a></code> reads the bundle once into BSS (the WM has no image decoder).  <code>usurf_app_icon()</code> blits one image at any size: exact copy at 96&nbsp;px, 2&times;2/4&times;4 box sampling for the 48&nbsp;px dock, 18&nbsp;px menu and 20&nbsp;px start-button icons, bilinear for the magnified in-between sizes.  The source spans and the bilinear step are precomputed per size: the old sampling divided by the variable size twice per destination pixel, which is a hardware <code>DIV</code> in this <code>-Os</code> build and made a dock redraw spend more time dividing than sampling.  <code>ngui_app_icon()</code> reads the same bundle for the <code>files</code> grid (2&times;2 sampling at 44&nbsp;px, bilinear for the larger empty-folder placeholder).  Premultiplied source-over avoids dark fringes on the transparent edges.  The same function serves the start button, the start-menu rows and the dock; without the bundle all three fall back to coloured letter tiles.</li>
+			<li><strong>Sources and licences.</strong> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/assets/icons/apps/README" target="_blank" rel="noopener">assets/icons/apps/README</a> records the upstream project, path, pinned commit and licence per icon; the GPL, LGPL and CC-BY-SA texts are next to it.  The artwork is unchanged apart from the documented raster/format conversion.</li>
 		</ul>
 	</section>
 
@@ -844,11 +844,11 @@
 		<p>
 			The cursor set is the GNOME Adwaita theme (adwaita-cursors 51,
 			LGPL-3 or CC-BY-SA-3.0).  Its 24&nbsp;px Xcursor images are copied
-			into <span class="file">assets/cursors/adwaita/</span> (trimmed by
-			<span class="file">tools/xcursor_trim.py</span>), and the host tool
-			<span class="file">tools/mkcursors.c</span> turns them into one
+			into <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/assets/cursors/adwaita" target="_blank" rel="noopener">assets/cursors/adwaita/</a> (trimmed by
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/xcursor_trim.py" target="_blank" rel="noopener">tools/xcursor_trim.py</a>), and the host tool
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/mkcursors.c" target="_blank" rel="noopener">tools/mkcursors.c</a> turns them into one
 			<code>NBCUR1</code> bundle, <code>/ramfs/cursors/adwaita24.cur</code>
-			(layout in <span class="file">include/cursor_abi.h</span>):
+			(layout in <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/cursor_abi.h" target="_blank" rel="noopener">include/cursor_abi.h</a>):
 			35 shapes named after the CSS <code>cursor</code> keywords, each
 			with its size, hotspot, frame count and premultiplied ARGB8888
 			frames.  The animated <code>wait</code>/<code>progress</code>
@@ -858,7 +858,7 @@
 			has no room, so a floppy boot keeps the built-in 16&times;16 arrow.
 		</p>
 		<ul>
-			<li><strong>Loading.</strong> <span class="file">cursor.c</span> copies the bundle out of the ramfs into its own pages after <code>ramfs_init()</code> and after every <code>ramfs_replace()</code> (the old pack is freed), then tells <span class="file">mouse.c</span> to re-fetch its image.</li>
+			<li><strong>Loading.</strong> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/cursor.c" target="_blank" rel="noopener">cursor.c</a> copies the bundle out of the ramfs into its own pages after <code>ramfs_init()</code> and after every <code>ramfs_replace()</code> (the old pack is freed), then tells <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/mouse.c" target="_blank" rel="noopener">mouse.c</a> to re-fetch its image.</li>
 			<li><strong>Selection.</strong> On every <code>SYS_WM_POLL</code> the window server resolves the shape: the WM's override (<code>SYS_WM_SET_CURSOR</code>: resize arrows on the resize band and while resizing, the move cross during a title-bar drag, a hand over the start button, the start menu and the status cluster), else the cursor of the window holding the pointer capture, else the content cursor (<code>SYS_WIN_SET_CURSOR</code>) of the window under the pointer, else the arrow.</li>
 			<li><strong>Clients.</strong> ngui resets the cursor to the arrow for each redrawn frame, a hovered text field asks for the I-beam, <code>ngui_cursor_rect()</code>/<code>ngui_set_cursor()</code> serve apps, and <code>ngui_end_ex()</code> sends it when it changed.  The terminal uses the I-beam; the browser maps the inherited CSS <code>cursor</code> property and, for <code>auto</code>, a hand over links, an I-beam over text fields and the progress arrow while a page loads.  The gallery's Cursors section shows every shape.</li>
 			<li><strong>Drawing.</strong> <code>cur_x</code>/<code>cur_y</code> stay the hotspot; the image's top-left is the hotspot minus the image's hotspot and may be off-screen.  The software cursor saves up to 32&times;32 pixels under it and blends the premultiplied pixels over them.  Intel Ironlake and Radeon copy the ARGB image into their 64&times;64 planes (Intel uses CURPOS sign bits for negative positions and follows the matching primary plane's gamma enable, because the display palette is after the plane blender and a cursor-only gamma pass brightens its antialiased edges on a VBE mode whose primary bypasses the palette; Radeon uses <code>HORZ_VERT_OFF</code> plus a shifted <code>CUR_OFFSET</code>); Cirrus reduces it to its two colours and clamps the position at 0.  Animated frames advance from <code>mouse_poll_update()</code>.</li>
@@ -869,10 +869,10 @@
 		<h2>GPU quirks</h2>
 		<ul>
 			<li><strong>ATI Mach64.</strong> A CRTC fixup is applied after mode set. The legacy CRTC is skipped under UEFI.</li>
-			<li><strong>NVIDIA.</strong> VBE/GOP only; the kernel never touches the legacy VGA CRTC. On the ION, the framebuffer is stolen DRAM behind a BAR3 aperture; <span class="file">nvidia.c</span> finds the stolen range and writes through a cached alias once a WC MTRR covers it. The nv50 display-engine probe is gated to the ION/nv50 chipsets so Maxwell parts (the GM206 GTX 960) are not poked through nv50 registers.  On AMD family 15h the WC MTRR path uses only a free variable entry, leaves <code>MTRRdefType</code> untouched and writes a zero high mask (the LFB is below 4 GB); this is validated on the 970A-DS3P.</li>
+			<li><strong>NVIDIA.</strong> VBE/GOP only; the kernel never touches the legacy VGA CRTC. On the ION, the framebuffer is stolen DRAM behind a BAR3 aperture; <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/nvidia.c" target="_blank" rel="noopener">nvidia.c</a> finds the stolen range and writes through a cached alias once a WC MTRR covers it. The nv50 display-engine probe is gated to the ION/nv50 chipsets so Maxwell parts (the GM206 GTX 960) are not poked through nv50 registers.  On AMD family 15h the WC MTRR path uses only a free variable entry, leaves <code>MTRRdefType</code> untouched and writes a zero high mask (the LFB is below 4 GB); this is validated on the 970A-DS3P.</li>
 			<li><strong>ATI Radeon 9200 (RV280).</strong> The Pentium 1 board has a Radeon 9200 (<code>1002:5960</code> plus the <code>5940</code> secondary function) driving the VBE 1280&times;1024&times;16 desktop and the Radeon hardware cursor; the onboard Cirrus GD5446 (<code>1013:00B8</code>) is a second adapter and not the boot VGA. The P54C has no MTRRs, so the LFB at <code>0xF0000000</code> is mapped uncached and the shadow flush runs at ~34&nbsp;MB/s (a full 2.6&nbsp;MB frame is ~76&nbsp;ms). That is why the WM keeps damage-only presents, repaints the dock only when a drag reaches it, and avoids per-pixel divisions in the 16 bpp paths.</li>
 			<li><strong>Intel.</strong> The Ironlake-era path supports a hardware cursor where available; the software cursor is the common fallback. Cherryview/Braswell also exposes the panel backlight (below).</li>
-			<li><strong>UEFI.</strong> <code>vga.c</code> honours the RGBX flag and skips the VBE-only ATI CRTC reset and NVIDIA stolen-VRAM alias. <span class="file">mouse.c</span> forces the software cursor.</li>
+			<li><strong>UEFI.</strong> <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/vga.c" target="_blank" rel="noopener">vga.c</a></code> honours the RGBX flag and skips the VBE-only ATI CRTC reset and NVIDIA stolen-VRAM alias. <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/mouse.c" target="_blank" rel="noopener">mouse.c</a> forces the software cursor.</li>
 		</ul>
 	</section>
 
@@ -888,10 +888,10 @@
 		</p>
 		<ul>
 			<li><strong>Registers.</strong> Cherryview: <code>BLC_PWM_CTL2</code> at GPU BAR0 + <code>0x1E1250</code> (pipe A; pipe B is <code>+0x100</code>): bit 31 enables, bit 28 is polarity. <code>BLC_PWM_CTL</code> at <code>0x1E1254</code>: period in bits 31:16, duty in bits 15:0. The Cherryview PWM clock is 19.2 MHz with a fixed /16 increment, so 200 Hz is a period of 6000. Sunrise Point-LP uses the same layout at <code>BLC_PWM_CTL2 = 0xC8250</code> and <code>BLC_PWM_CTL = 0xC8254</code>; the Yoga 720's firmware leaves period 535 / duty 96, matching Linux's <code>intel_backlight</code> max 535.</li>
-			<li><strong>Probe.</strong> <span class="file">backlight.c</span> matches Intel <code>8086:22b0</code>/<code>22b1</code> (Cherryview) and <code>8086:5916</code>/<code>591e</code>/<code>5926</code> (Kaby Lake), maps the graphics MMIO BAR, reads both pipes, follows the one the firmware enabled and falls back to controller 0. It logs the chosen pipe, period, duty and raw registers to COM1.</li>
-			<li><strong>Sony VAIO (SNC).</strong> The PCG-7D1M's panel hangs off the GeForce Go, so there is no Intel display PWM; its DSDT's SNY5001 <code>SNC</code> device exposes <code>GBRT</code>/<code>SBRT</code>, which are commands to the Sony SMM handler. <span class="file">snc.c</span> reimplements the protocol: the mailbox is an ACPI NVS block at <code>0x7FEFAB38</code> (<code>BCMD</code> at +0, <code>DID</code> 32-bit at +1, <code>INFB</code> 16-bit at +5) mapped uncached, and a write to port <code>0xFE00</code> rings the handler, which clears <code>BCMD</code>. <code>GBRT</code> is <code>PHS 0xC3</code> + <code>PHSB 0xCF</code>, <code>SBRT</code> is <code>PHSB 0xCD</code> + <code>PHSB 0xC4</code>; levels are the firmware's 1..8 (Linux's legacy SNY5001 path uses <code>SBRT(brightness + 1)</code>), and every wait is bounded. The probe only succeeds in ACPI mode (<code>SCI_EN</code>), which the kernel now enters at boot; in legacy mode the SMM handler ignores the command.</li>
-			<li><strong>Use.</strong> The <code>backlight</code> command prints the percentage and PWM state; <code>backlight up|down</code> steps by 10%, <code>backlight 0-100</code> sets a level (clamped to 5..100), and <code>backlight probe</code> dumps both pipes' registers. <code>SYS_BACKLIGHT</code> gives ring 3 the same get/set/step, which drives the quick-settings popover's brightness slider and the Settings Power page. F6/F7 (the ChromeOS EC action-row brightness keys) and the standard <code>E0 14</code>/<code>E0 15</code> brightness scancodes adjust it; the keys are consumed in <span class="file">io.c</span> and never reach a window.</li>
-			<li><strong>Overlay.</strong> <code>SYS_WM_POLL</code> also reports the backlight percentage and a change counter. After each change the ring-3 WM (<span class="file">ucmd_wm.c</span>) draws a centered <em>Brightness</em> bubble with a sun icon, the percentage and a level bar, keeps it up for 3 s, and composits it above the windows on every pass while it is visible.</li>
+			<li><strong>Probe.</strong> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/backlight.c" target="_blank" rel="noopener">backlight.c</a> matches Intel <code>8086:22b0</code>/<code>22b1</code> (Cherryview) and <code>8086:5916</code>/<code>591e</code>/<code>5926</code> (Kaby Lake), maps the graphics MMIO BAR, reads both pipes, follows the one the firmware enabled and falls back to controller 0. It logs the chosen pipe, period, duty and raw registers to COM1.</li>
+			<li><strong>Sony VAIO (SNC).</strong> The PCG-7D1M's panel hangs off the GeForce Go, so there is no Intel display PWM; its DSDT's SNY5001 <code>SNC</code> device exposes <code>GBRT</code>/<code>SBRT</code>, which are commands to the Sony SMM handler. <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/snc.c" target="_blank" rel="noopener">snc.c</a> reimplements the protocol: the mailbox is an ACPI NVS block at <code>0x7FEFAB38</code> (<code>BCMD</code> at +0, <code>DID</code> 32-bit at +1, <code>INFB</code> 16-bit at +5) mapped uncached, and a write to port <code>0xFE00</code> rings the handler, which clears <code>BCMD</code>. <code>GBRT</code> is <code>PHS 0xC3</code> + <code>PHSB 0xCF</code>, <code>SBRT</code> is <code>PHSB 0xCD</code> + <code>PHSB 0xC4</code>; levels are the firmware's 1..8 (Linux's legacy SNY5001 path uses <code>SBRT(brightness + 1)</code>), and every wait is bounded. The probe only succeeds in ACPI mode (<code>SCI_EN</code>), which the kernel now enters at boot; in legacy mode the SMM handler ignores the command.</li>
+			<li><strong>Use.</strong> The <code>backlight</code> command prints the percentage and PWM state; <code>backlight up|down</code> steps by 10%, <code>backlight 0-100</code> sets a level (clamped to 5..100), and <code>backlight probe</code> dumps both pipes' registers. <code>SYS_BACKLIGHT</code> gives ring 3 the same get/set/step, which drives the quick-settings popover's brightness slider and the Settings Power page. F6/F7 (the ChromeOS EC action-row brightness keys) and the standard <code>E0 14</code>/<code>E0 15</code> brightness scancodes adjust it; the keys are consumed in <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/io.c" target="_blank" rel="noopener">io.c</a> and never reach a window.</li>
+			<li><strong>Overlay.</strong> <code>SYS_WM_POLL</code> also reports the backlight percentage and a change counter. After each change the ring-3 WM (<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/wm/ucmd_wm.c" target="_blank" rel="noopener">ucmd_wm.c</a>) draws a centered <em>Brightness</em> bubble with a sun icon, the percentage and a level bar, keeps it up for 3 s, and composits it above the windows on every pass while it is visible.</li>
 			<li><strong>Limits.</strong> The Cherryview/Braswell native PWM (<code>8086:22b0</code>/<code>22b1</code>), the Sunrise Point-LP PCH PWM on Kaby Lake (<code>8086:5916</code>) and the Sony VAIO SNC mailbox are driven. The level is not persisted; a cold boot returns to the firmware's duty. The SNC backend exposes the firmware's eight coarse levels as 5–100%, and its brightness hotkeys are not mapped: Fn+F5/F6 both report the same scancode on the PCG-7D1M, so only the <code>backlight</code> command and the Settings/quick-settings slider change the level. A machine whose panel is driven through yet another path still has no backlight control to offer.</li>
 		</ul>
 	</section>
@@ -899,32 +899,32 @@
 	<section id="sources">
 		<h2>Source map</h2>
 		<ul class="filelist">
-			<li><code>kernel/vga.c</code>, <code>kernel/vga.h</code> — framebuffer and damage</li>
-			<li><code>kernel/bootcon.c</code> — direct-to-LFB boot console</li>
-			<li><code>kernel/vga_copy.S</code> — copy primitives</li>
-			<li><code>kernel/blit.c</code>, <code>kernel/blit.h</code> — pixel vtable</li>
-			<li><code>kernel/cpu.c</code> — SSE2 probing</li>
-			<li><code>kernel/wm.c</code>, <code>kernel/wm.h</code>, <code>include/wm_abi.h</code> — kernel window server and shared ABI</li>
-			<li><code>kernel/init.c</code>, <code>kernel/init.h</code> — starts PID 1; init is the only WM creator</li>
-			<li><code>user/apps/wm/ucmd_wm.c</code>, <code>user/lib/uwm/uwm_lib.c</code> — ring-3 WM</li>
-			<li><code>user/apps/netmenu/ucmd_netmenu.c</code> — top-bar quick-settings popover (summary, brightness and the Settings section pills)</li>
-			<li><code>user/apps/settings/ucmd_settings.c</code> — titled Settings window: Network, Power, Date &amp; Time, Appearance (wallpaper picker), Windows preferences and About</li>
-			<li><code>user/apps/settime/ucmd_settime.c</code>, <code>kernel/rtc.c</code>, <code>kernel/ntp.c</code> — Date &amp; Time editor, RTC access and SNTP sync</li>
-			<li><code>kernel/gfx.c</code>, <code>kernel/gfx.h</code> — RGB565 window canvases</li>
-			<li><code>kernel/sys_wm.c</code>, <code>kernel/sys_wm.h</code> — WM/window ABI</li>
-			<li><code>user/apps/browser/browser.c</code>, <code>user/apps/browser/browser_html.c</code> — HTML/CSS renderer and inline SVG</li>
-			<li><code>user/lib/ngui/ngui.c</code>, <code>user/lib/ngui/ngui_file.c</code>, <code>user/lib/ngui/ngui_dialog.c</code>, <code>user/lib/ngui/ngui.h</code> — toolkit, file dialog and dialog windows</li>
-			<li><code>user/lib/ufont/ufont.c</code>, <code>user/lib/ufont/ufont_ttf.c</code>, <code>user/lib/ufont/ufont_draw.c</code> — fixed-point TrueType text</li>
-			<li><code>user/lib/ufont/ufont_woff.c</code> — WOFF 1.0 to sfnt (browser only)</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/vga.c" target="_blank" rel="noopener">kernel/vga.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/vga.h" target="_blank" rel="noopener">kernel/vga.h</a></code> — framebuffer and damage</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/bootcon.c" target="_blank" rel="noopener">kernel/bootcon.c</a></code> — direct-to-LFB boot console</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/vga_copy.S" target="_blank" rel="noopener">kernel/vga_copy.S</a></code> — copy primitives</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/blit.c" target="_blank" rel="noopener">kernel/blit.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/blit.h" target="_blank" rel="noopener">kernel/blit.h</a></code> — pixel vtable</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/cpu.c" target="_blank" rel="noopener">kernel/cpu.c</a></code> — SSE2 probing</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wm.c" target="_blank" rel="noopener">kernel/wm.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wm.h" target="_blank" rel="noopener">kernel/wm.h</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/wm_abi.h" target="_blank" rel="noopener">include/wm_abi.h</a></code> — kernel window server and shared ABI</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/init.c" target="_blank" rel="noopener">kernel/init.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/init.h" target="_blank" rel="noopener">kernel/init.h</a></code> — starts PID 1; init is the only WM creator</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/wm/ucmd_wm.c" target="_blank" rel="noopener">user/apps/wm/ucmd_wm.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/uwm/uwm_lib.c" target="_blank" rel="noopener">user/lib/uwm/uwm_lib.c</a></code> — ring-3 WM</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/netmenu/ucmd_netmenu.c" target="_blank" rel="noopener">user/apps/netmenu/ucmd_netmenu.c</a></code> — top-bar quick-settings popover (summary, brightness and the Settings section pills)</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/settings/ucmd_settings.c" target="_blank" rel="noopener">user/apps/settings/ucmd_settings.c</a></code> — titled Settings window: Network, Power, Date &amp; Time, Appearance (wallpaper picker), Windows preferences and About</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/settime/ucmd_settime.c" target="_blank" rel="noopener">user/apps/settime/ucmd_settime.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rtc.c" target="_blank" rel="noopener">kernel/rtc.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ntp.c" target="_blank" rel="noopener">kernel/ntp.c</a></code> — Date &amp; Time editor, RTC access and SNTP sync</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/gfx.c" target="_blank" rel="noopener">kernel/gfx.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/gfx.h" target="_blank" rel="noopener">kernel/gfx.h</a></code> — RGB565 window canvases</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sys_wm.c" target="_blank" rel="noopener">kernel/sys_wm.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sys_wm.h" target="_blank" rel="noopener">kernel/sys_wm.h</a></code> — WM/window ABI</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/browser/browser.c" target="_blank" rel="noopener">user/apps/browser/browser.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/browser/browser_html.c" target="_blank" rel="noopener">user/apps/browser/browser_html.c</a></code> — HTML/CSS renderer and inline SVG</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui.c" target="_blank" rel="noopener">user/lib/ngui/ngui.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui_file.c" target="_blank" rel="noopener">user/lib/ngui/ngui_file.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui_dialog.c" target="_blank" rel="noopener">user/lib/ngui/ngui_dialog.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui.h" target="_blank" rel="noopener">user/lib/ngui/ngui.h</a></code> — toolkit, file dialog and dialog windows</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont.c" target="_blank" rel="noopener">user/lib/ufont/ufont.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont_ttf.c" target="_blank" rel="noopener">user/lib/ufont/ufont_ttf.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont_draw.c" target="_blank" rel="noopener">user/lib/ufont/ufont_draw.c</a></code> — fixed-point TrueType text</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont_woff.c" target="_blank" rel="noopener">user/lib/ufont/ufont_woff.c</a></code> — WOFF 1.0 to sfnt (browser only)</li>
 			<li><code>fonts/*.ttf</code> — Arimo / Liberation Mono / Noto Emoji subsets in the pack</li>
-			<li><code>user/apps/files/ucmd_files.c</code>, <code>user/apps/textedit/ucmd_textedit.c</code>, <code>user/apps/process/ucmd_process.c</code>, <code>user/apps/gallery/gallery.c</code>, <code>user/apps/solitaire/ucmd_solitaire.c</code>, <code>user/apps/chat/ucmd_chat.c</code></li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/files/ucmd_files.c" target="_blank" rel="noopener">user/apps/files/ucmd_files.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/textedit/ucmd_textedit.c" target="_blank" rel="noopener">user/apps/textedit/ucmd_textedit.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/process/ucmd_process.c" target="_blank" rel="noopener">user/apps/process/ucmd_process.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/gallery/gallery.c" target="_blank" rel="noopener">user/apps/gallery/gallery.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/solitaire/ucmd_solitaire.c" target="_blank" rel="noopener">user/apps/solitaire/ucmd_solitaire.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/chat/ucmd_chat.c" target="_blank" rel="noopener">user/apps/chat/ucmd_chat.c</a></code></li>
 			<li><code>user/lib/img/img*.c</code> — image codecs</li>
-			<li><code>kernel/ati.c</code>, <code>kernel/nvidia.c</code>, <code>kernel/intel.c</code>, <code>kernel/nv50.c</code></li>
-			<li><code>kernel/backlight.c</code>, <code>kernel/backlight.h</code> — Cherryview/VLV and Sunrise Point-LP PCH panel PWM, plus the Sony SNC fallback (<code>kernel/snc.c</code>, <code>kernel/snc.h</code>)</li>
-			<li><code>kernel/cursor.c</code>, <code>kernel/cursor.h</code>, <code>kernel/mouse.c</code>, <code>kernel/cursor_shape.h</code> — cursor bundle loader, drawing and the built-in fallback arrow; <code>kernel/cirrus.c</code>, <code>kernel/radeon.c</code> — hardware cursors</li>
-			<li><code>include/icon_abi.h</code>, <code>tools/mkicons.c</code>, <code>assets/icons/adwaita/</code> — UI icon list, the NBICO1 bundle and the Adwaita symbolic SVGs</li>
-			<li><code>include/app_icon_abi.h</code>, <code>tools/mkappicons.c</code>, <code>assets/icons/apps/</code> — full-colour app icon list, the NBAPP1 bundle, the upstream GNOME app SVGs and their 96 px renders</li>
-			<li><code>include/cursor_abi.h</code>, <code>tools/mkcursors.c</code>, <code>tools/xcursor_trim.py</code>, <code>tools/cursor_test.c</code>, <code>assets/cursors/adwaita/</code> — cursor shapes, the NBCUR1 bundle and the Adwaita source images</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ati.c" target="_blank" rel="noopener">kernel/ati.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/nvidia.c" target="_blank" rel="noopener">kernel/nvidia.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/intel.c" target="_blank" rel="noopener">kernel/intel.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/nv50.c" target="_blank" rel="noopener">kernel/nv50.c</a></code></li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/backlight.c" target="_blank" rel="noopener">kernel/backlight.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/backlight.h" target="_blank" rel="noopener">kernel/backlight.h</a></code> — Cherryview/VLV and Sunrise Point-LP PCH panel PWM, plus the Sony SNC fallback (<code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/snc.c" target="_blank" rel="noopener">kernel/snc.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/snc.h" target="_blank" rel="noopener">kernel/snc.h</a></code>)</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/cursor.c" target="_blank" rel="noopener">kernel/cursor.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/cursor.h" target="_blank" rel="noopener">kernel/cursor.h</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/mouse.c" target="_blank" rel="noopener">kernel/mouse.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/cursor_shape.h" target="_blank" rel="noopener">kernel/cursor_shape.h</a></code> — cursor bundle loader, drawing and the built-in fallback arrow; <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/cirrus.c" target="_blank" rel="noopener">kernel/cirrus.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/radeon.c" target="_blank" rel="noopener">kernel/radeon.c</a></code> — hardware cursors</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/icon_abi.h" target="_blank" rel="noopener">include/icon_abi.h</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/mkicons.c" target="_blank" rel="noopener">tools/mkicons.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/assets/icons/adwaita" target="_blank" rel="noopener">assets/icons/adwaita/</a></code> — UI icon list, the NBICO1 bundle and the Adwaita symbolic SVGs</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/app_icon_abi.h" target="_blank" rel="noopener">include/app_icon_abi.h</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/mkappicons.c" target="_blank" rel="noopener">tools/mkappicons.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/assets/icons/apps" target="_blank" rel="noopener">assets/icons/apps/</a></code> — full-colour app icon list, the NBAPP1 bundle, the upstream GNOME app SVGs and their 96 px renders</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/cursor_abi.h" target="_blank" rel="noopener">include/cursor_abi.h</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/mkcursors.c" target="_blank" rel="noopener">tools/mkcursors.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/xcursor_trim.py" target="_blank" rel="noopener">tools/xcursor_trim.py</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/cursor_test.c" target="_blank" rel="noopener">tools/cursor_test.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/assets/cursors/adwaita" target="_blank" rel="noopener">assets/cursors/adwaita/</a></code> — cursor shapes, the NBCUR1 bundle and the Adwaita source images</li>
 		</ul>
 	</section>
 </main>
@@ -932,7 +932,7 @@
 <footer class="site-footer">
 	<div class="inner">
 		<p><strong>NebOS 0.2.0</strong> · Architecture documentation · <a href="index.html">overview</a> · <a href="https://git.nebulon.de/nebulon/nebos">source</a> · <a href="https://www.gnu.org/licenses/gpl-3.0.html">GPL-3.0-or-later</a></p>
-		<p>Maintain alongside <code>AGENTS.md</code> and the source files listed on each page.</p>
+		<p>Maintain alongside <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a></code> and the source files listed on each page.</p>
 	</div>
 </footer>
 </body>

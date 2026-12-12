@@ -71,7 +71,7 @@
 		<p>
 			The real-mode stage probes <code>INT 15h</code> E820 and writes the
 			map to <code>0x1000</code>; the UEFI loader synthesises the same
-			structure from <code>GetMemoryMap</code>. <span class="file">mm.c</span>
+			structure from <code>GetMemoryMap</code>. <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/mm.c" target="_blank" rel="noopener">mm.c</a>
 			starts with every page marked used, frees the E820 “usable RAM”
 			ranges, then reserves the regions the kernel already owns.
 		</p>
@@ -100,9 +100,9 @@
 			</svg>
 			<figcaption>
 				<strong>Lowmem ends at 1 GB</strong> (<code>MM_MAX_PHYS</code>,
-				<code>include/phys.h</code>). The identity map covers
+				<code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/phys.h" target="_blank" rel="noopener">include/phys.h</a></code>). The identity map covers
 				<code>[0, 0x40000000)</code> and ring-3 space starts at
-				<code>USER_BASE</code> = <code>0x40000000</code>; <code>paging.c</code>
+				<code>USER_BASE</code> = <code>0x40000000</code>; <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/paging.c" target="_blank" rel="noopener">paging.c</a></code>
 				statically asserts the two never overlap. RAM above 1 GB (up to
 				<code>MM_HIGH_LIMIT</code>, 4 GB) is highmem: tracked by the same
 				bitmap, never identity-mapped, used only for ring-3 pages. Highmem that the firmware's variable MTRRs leave non-write-back (a BIOS short of MTRRs on a 3–4 GB board) is never handed out: <code>mm_init</code> asks <code>mtrr_mem_type()</code> for every MB of free RAM, withholds such highmem, logs <code>mm: RAM not write-back by MTRR</code>, and <code>meminfo</code> shows the counts. Ring-3 code whose heap sits in uncached RAM runs many times slower (a browser's JavaScript heap, for example). The VGA shadow reserve is conservative: the
@@ -125,20 +125,20 @@
 					<tr><th>Address</th><th>Purpose</th><th>Written by / notes</th></tr>
 				</thead>
 				<tbody>
-					<tr><td><code>0x500</code></td><td>Boot info, 12 dwords (the <code>reserved</code> words carry the running IP config and the netlog host across a network reload)</td><td>VESA stage, UEFI loader or kexec; <code>bootinfo.h</code></td></tr>
-					<tr><td><code>0x600</code></td><td>Boot framebuffer info</td><td>VESA stage or UEFI loader; <code>vga.h</code></td></tr>
+					<tr><td><code>0x500</code></td><td>Boot info, 12 dwords (the <code>reserved</code> words carry the running IP config and the netlog host across a network reload)</td><td>VESA stage, UEFI loader or kexec; <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/bootinfo.h" target="_blank" rel="noopener">bootinfo.h</a></code></td></tr>
+					<tr><td><code>0x600</code></td><td>Boot framebuffer info</td><td>VESA stage or UEFI loader; <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/vga.h" target="_blank" rel="noopener">vga.h</a></code></td></tr>
 					<tr><td><code>0x7C00</code></td><td>Boot-sector load address / UEFI handoff stack top</td><td>BIOS and UEFI trampoline</td></tr>
-					<tr><td><code>0x7E00</code></td><td>Kernel load address and VESA-stage entry</td><td><code>kernel.ld</code></td></tr>
+					<tr><td><code>0x7E00</code></td><td>Kernel load address and VESA-stage entry</td><td><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/kernel.ld" target="_blank" rel="noopener">kernel.ld</a></code></td></tr>
 					<tr><td><code>0x800</code></td><td>kexec and UEFI trampoline</td><td>Relocated at runtime; below the kernel</td></tr>
 					<tr><td><code>0x900</code></td><td>kexec/UEFI flat GDT and GDTR</td><td>Built at runtime; below the kernel</td></tr>
-					<tr><td><code>0x1000</code></td><td>E820 memory map</td><td>VESA stage, UEFI loader or kexec; parsed by <code>mm.c</code></td></tr>
+					<tr><td><code>0x1000</code></td><td>E820 memory map</td><td>VESA stage, UEFI loader or kexec; parsed by <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/mm.c" target="_blank" rel="noopener">mm.c</a></code></td></tr>
 					<tr><td><code>0x3000</code></td><td>UHCI frame list</td><td>1024 × 4 bytes, 4 KB aligned</td></tr>
 					<tr><td><code>0x4000</code></td><td>ISA DMA buffer</td><td>One sector, used by the floppy driver</td></tr>
 					<tr><td><code>0x6000</code></td><td>AP real/protected-mode trampoline</td><td>SIPI vector <code>0x06</code>; image ends below <code>0x6C00</code></td></tr>
 					<tr><td><code>0x6C00</code></td><td>AP trampoline real-mode stack top</td><td>Grows down</td></tr>
 					<tr><td><code>0x6F00</code></td><td>AP startup info block</td><td>CR3, stack top, C entry, CPU index</td></tr>
 					<tr><td><code>0x60000</code></td><td>Former rootfs staging</td><td>No longer used by the loader; kernel BSS/stack may use it</td></tr>
-					<tr><td><code>_end</code></td><td>Kernel end</td><td><code>kernel.ld</code> asserts <code>_end ≤ 0x9C000</code>; currently about <code>0x985e0</code></td></tr>
+					<tr><td><code>_end</code></td><td>Kernel end</td><td><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/kernel.ld" target="_blank" rel="noopener">kernel.ld</a></code> asserts <code>_end ≤ 0x9C000</code>; currently about <code>0x985e0</code></td></tr>
 					<tr><td><code>0x900000</code></td><td>Boot pack (written directly by the legacy stage), then the frame bitmap right after it; dynamic stacks and kexec staging</td><td>The pack is freed after <code>ramfs_init</code> takes its copy; the bitmap stays</td></tr>
 					<tr><td><code>0x100000</code></td><td>VGA shadow buffer base</td><td><code>VGA_SHADOW_BASE</code>; 8 MB reserved</td></tr>
 					<tr><td><code>0x40000000</code></td><td>Ring-3 ELF link/load address</td><td><code>USER_BASE</code>, 4 MB window up to <code>0x40400000</code></td></tr>
@@ -156,7 +156,7 @@
 	<section id="paging">
 		<h2>Paging &amp; caching</h2>
 		<p>
-			<span class="file">paging.c</span> builds an identity map of RAM with
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/paging.c" target="_blank" rel="noopener">paging.c</a> builds an identity map of RAM with
 			4 MB pages through <code>CR4.PSE</code>, adds the framebuffer's LFB
 			range (in lowmem; otherwise through the ioremap window), and enables
 			<code>CR0.PG</code> and <code>CR0.WP</code>. Before
@@ -181,7 +181,7 @@
 		<div class="note">
 			<p><strong>NVIDIA ION special case.</strong> On the ION the framebuffer is
 			stolen DRAM and the VBE LFB is a BAR3 window into it. The BIOS leaves a
-			512 MB uncacheable MTRR over the PCIe apertures, so <span class="file">nvidia.c</span>
+			512 MB uncacheable MTRR over the PCIe apertures, so <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/nvidia.c" target="_blank" rel="noopener">nvidia.c</a>
 			locates the framebuffer in the stolen VRAM and writes through that
 			alias once a WC MTRR covers the stolen range. Everything else keeps
 			the uncacheable LFB.</p>
@@ -191,7 +191,7 @@
 	<section id="frame">
 		<h2>Frame allocator</h2>
 		<p>
-			<span class="file">mm.c</span> keeps one bit per 4 KB page for the
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/mm.c" target="_blank" rel="noopener">mm.c</a> keeps one bit per 4 KB page for the
 			RAM below 4 GB: the bitmap is sized to the highest E820 RAM
 			address (32 KB at 1 GB, 96 KB at 3 GB) and is not part of the kernel
 			image. <code>mm_init</code> places it in the first lowmem E820 RAM run at or above
@@ -209,7 +209,7 @@
 		</p>
 		<ul>
 			<li><code>mm_alloc_page()</code> — one lowmem page (physical address 0 means failure).</li>
-			<li><code>mm_alloc_user_page()</code> — one frame for a ring-3 mapping: highmem first, lowmem when highmem is exhausted. Touch it only through <code>kmap()</code> or the user mapping (<span class="file">elf.c</span>, the user stack in <span class="file">process.c</span>, the heap in <span class="file">sys_mem.c</span>).</li>
+			<li><code>mm_alloc_user_page()</code> — one frame for a ring-3 mapping: highmem first, lowmem when highmem is exhausted. Touch it only through <code>kmap()</code> or the user mapping (<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/elf.c" target="_blank" rel="noopener">elf.c</a>, the user stack in <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/process.c" target="_blank" rel="noopener">process.c</a>, the heap in <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sys_mem.c" target="_blank" rel="noopener">sys_mem.c</a>).</li>
 			<li><code>mm_alloc_pages(n)</code> — <code>n</code> contiguous lowmem pages.</li>
 			<li><code>mm_free_page()</code> / <code>mm_free_range()</code> — release a page or a page-aligned boot reservation.</li>
 		</ul>
@@ -223,7 +223,7 @@
 		<p>
 			Fresh pages are <em>not</em> zeroed. Structures whose fields are read
 			before being written must be cleared explicitly; <code>clear_proc()</code>
-			in <span class="file">process.c</span> exists because a stale
+			in <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/process.c" target="_blank" rel="noopener">process.c</a> exists because a stale
 			<code>cr3</code> faulted on real hardware while QEMU's cleared RAM hid
 			the bug.
 		</p>
@@ -232,19 +232,19 @@
 	<section id="heap">
 		<h2>kmalloc</h2>
 		<p>
-			<span class="file">kmalloc.c</span> is a power-of-two heap allocator
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/kmalloc.c" target="_blank" rel="noopener">kmalloc.c</a> is a power-of-two heap allocator
 			on top of the frame allocator. It is intentionally simple: allocation
 			rounds to a size class, free lists are per class, and large objects
 			become contiguous page runs. PCBs, command context and
-			<span class="file">sys_fs.c</span> file loads use it.
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sys_fs.c" target="_blank" rel="noopener">sys_fs.c</a> file loads use it.
 		</p>
 		<p>
 			The kernel heap is separate from userspace. Ring-3 processes get one
 			anonymous arena through <code>SYS_MEM_ALLOC</code>,
 			<code>SYS_MEM_GROW</code> and <code>SYS_MEM_FREE</code>;
 			commands manage it with <code>malloc</code>/<code>free</code>
-			from <span class="file">libc/malloc.c</span>. The syscalls are the
-			backend in <span class="file">libc/ucmd_mem.c</span> and are not
+			from <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/libc/malloc.c" target="_blank" rel="noopener">libc/malloc.c</a>. The syscalls are the
+			backend in <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/libc/ucmd_mem.c" target="_blank" rel="noopener">libc/ucmd_mem.c</a> and are not
 			called by application code.
 		</p>
 	</section>
@@ -282,7 +282,7 @@
 				<strong>Three separate rings.</strong> The image/stack window is
 				fixed at link time; the canvas slot is one 4 MB mapping; the heap is
 				a growable arena. Bar widths are relative to the 128 MB heap cap
-				(<code>USER_HEAP_MAX</code> in <span class="file">process.h</span>; the browser's
+				(<code>USER_HEAP_MAX</code> in <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/process.h" target="_blank" rel="noopener">process.h</a>; the browser's
 				DOM arenas and QuickJS heap use ~30 MB before images; tagesschau.de peaks
 				near 60 MB, which is why the cap is no longer 64 MB).
 			</figcaption>
@@ -302,7 +302,7 @@
 		</div>
 		<p>
 			Ring-3 commands treat that arena as a real heap:
-			<span class="file">libc/malloc.c</span> maps 64 KB on
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/libc/malloc.c" target="_blank" rel="noopener">libc/malloc.c</a> maps 64 KB on
 			first use, grows in page-rounded steps with 64 KB slack, and uses
 			boundary-tag blocks with a first-fit free list and immediate
 			coalescing. <code>heap_reset()</code> discards everything and unmaps
@@ -324,7 +324,7 @@
 	<section id="pack">
 		<h2>Rootfs pack lifetime</h2>
 		<ol>
-			<li>The compressed pack is at most 4 MB (<code>PACK_MAX</code>), so the legacy copy ends below <code>0xD00000</code>, still inside the 16 MB no-E820 fallback; inflated it is about 9.3 MB with the WiFi firmware and the pci.ids/usb.ids device names (the 10 MB <code>RAMFS_MAX_DECOMPRESSED</code> cap applies).</li>
+			<li>The compressed pack is at most 4 MB (<code>PACK_MAX</code>), so the legacy copy ends below <code>0xD00000</code>, still inside the 16 MB no-E820 fallback; inflated it is about 9.3 MB with the WiFi firmware and the <a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/testdata/devids/pci.ids" target="_blank" rel="noopener">pci.ids</a>/<a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/testdata/devids/usb.ids" target="_blank" rel="noopener">usb.ids</a> device names (the 10 MB <code>RAMFS_MAX_DECOMPRESSED</code> cap applies).</li>
 			<li>The boot path places the gzip pack in RAM: the legacy stage copies it directly to <code>0x900000</code> with a protected-mode <code>rep movsb</code>, UEFI into a loader-data buffer below 1 GB, kexec in its staging buffer.</li>
 			<li><code>mm_init</code> reserves <code>[pack_addr, pack_addr + pack_size)</code> so the frame allocator cannot reuse it.</li>
 			<li><code>ramfs_init</code> takes a private page-allocated copy, validates the <code>NBROOT1</code> header and inflates the pack into it.</li>
@@ -351,17 +351,17 @@
 	<section id="sources">
 		<h2>Source map</h2>
 		<ul class="filelist">
-			<li><code>kernel/mm.c</code>, <code>kernel/mm.h</code> — E820 + bitmap allocator</li>
-			<li><code>include/phys.h</code> — lowmem ceiling, kmap window, highmem limit</li>
-			<li><code>kernel/kmalloc.c</code>, <code>kernel/kmalloc.h</code> — kernel heap</li>
-			<li><code>user/lib/libc/malloc.c</code>, <code>user/lib/libc/ucmd_mem.c</code> — ring-3 heap and <code>SYS_MEM_*</code> backend</li>
-			<li><code>user/lib/libc/string.c</code>, <code>user/lib/libc/stdlib.c</code> — ring-3 libc support</li>
-			<li><code>kernel/paging.c</code>, <code>kernel/paging.h</code> — identity map, kmap window, ioremap window, debug physical access</li>
-			<li><code>kernel/mtrr.c</code> — write-combining MTRRs</li>
-			<li><code>kernel/process.c</code>, <code>kernel/process.h</code> — stacks and user layout</li>
-			<li><code>kernel/ramfs.c</code> — pack copy / inflate</li>
-			<li><code>boot/efi/main.c</code> — firmware map conversion</li>
-			<li><code>kernel/kernel.ld</code> — low-memory image limits</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/mm.c" target="_blank" rel="noopener">kernel/mm.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/mm.h" target="_blank" rel="noopener">kernel/mm.h</a></code> — E820 + bitmap allocator</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/phys.h" target="_blank" rel="noopener">include/phys.h</a></code> — lowmem ceiling, kmap window, highmem limit</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/kmalloc.c" target="_blank" rel="noopener">kernel/kmalloc.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/kmalloc.h" target="_blank" rel="noopener">kernel/kmalloc.h</a></code> — kernel heap</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/libc/malloc.c" target="_blank" rel="noopener">user/lib/libc/malloc.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/libc/ucmd_mem.c" target="_blank" rel="noopener">user/lib/libc/ucmd_mem.c</a></code> — ring-3 heap and <code>SYS_MEM_*</code> backend</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/libc/string.c" target="_blank" rel="noopener">user/lib/libc/string.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/libc/stdlib.c" target="_blank" rel="noopener">user/lib/libc/stdlib.c</a></code> — ring-3 libc support</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/paging.c" target="_blank" rel="noopener">kernel/paging.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/paging.h" target="_blank" rel="noopener">kernel/paging.h</a></code> — identity map, kmap window, ioremap window, debug physical access</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/mtrr.c" target="_blank" rel="noopener">kernel/mtrr.c</a></code> — write-combining MTRRs</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/process.c" target="_blank" rel="noopener">kernel/process.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/process.h" target="_blank" rel="noopener">kernel/process.h</a></code> — stacks and user layout</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ramfs.c" target="_blank" rel="noopener">kernel/ramfs.c</a></code> — pack copy / inflate</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/boot/efi/main.c" target="_blank" rel="noopener">boot/efi/main.c</a></code> — firmware map conversion</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/kernel.ld" target="_blank" rel="noopener">kernel/kernel.ld</a></code> — low-memory image limits</li>
 		</ul>
 	</section>
 </main>
@@ -369,7 +369,7 @@
 <footer class="site-footer">
 	<div class="inner">
 		<p><strong>NebOS 0.2.0</strong> · Architecture documentation · <a href="index.html">overview</a> · <a href="https://git.nebulon.de/nebulon/nebos">source</a> · <a href="https://www.gnu.org/licenses/gpl-3.0.html">GPL-3.0-or-later</a></p>
-		<p>Maintain alongside <code>AGENTS.md</code> and the source files listed on each page.</p>
+		<p>Maintain alongside <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a></code> and the source files listed on each page.</p>
 	</div>
 </footer>
 </body>

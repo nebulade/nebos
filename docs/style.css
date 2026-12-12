@@ -635,6 +635,28 @@ pre code {
 	white-space: nowrap;
 }
 
+a.file {
+	color: var(--accent);
+	text-decoration: none;
+}
+
+a.file:hover {
+	border-color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 18%, transparent);
+	color: var(--text);
+}
+
+code a {
+	color: inherit;
+	text-decoration: underline dotted;
+	text-decoration-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+code a:hover {
+	color: var(--accent);
+	text-decoration-color: var(--accent);
+}
+
 .tag {
 	display: inline-block;
 	padding: 0.02rem 0.42rem;
@@ -726,6 +748,18 @@ pre code {
 	font-family: var(--mono);
 	font-size: 13px;
 	font-weight: 600;
+}
+
+.svg-text a,
+.svg-sub a,
+.svg-tiny a {
+	text-decoration: none;
+}
+
+.svg-text a:hover,
+.svg-sub a:hover,
+.svg-tiny a:hover {
+	text-decoration: underline;
 }
 
 .svg-sub {

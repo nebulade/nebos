@@ -322,17 +322,17 @@
 		<p>
 			The canonical repository is
 			<a href="https://git.nebulon.de/nebulon/nebos">git.nebulon.de/nebulon/nebos</a>.
-			The tree is split by privilege and lifetime: <span class="file">boot/</span>
+			The tree is split by privilege and lifetime: <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/boot" target="_blank" rel="noopener">boot/</a>
 			holds the boot stages (boot sector, MBR, VESA stage, UEFI loader),
-			<span class="file">kernel/</span> the ring-0 kernel, and
-			<span class="file">user/</span> the ring-3 world, with one directory per
-			program under <span class="file">user/apps/</span> and one per library
-			under <span class="file">user/lib/</span>.  <span class="file">include/</span>
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel" target="_blank" rel="noopener">kernel/</a> the ring-0 kernel, and
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user" target="_blank" rel="noopener">user/</a> the ring-3 world, with one directory per
+			program under <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps" target="_blank" rel="noopener">user/apps/</a> and one per library
+			under <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib" target="_blank" rel="noopener">user/lib/</a>.  <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include" target="_blank" rel="noopener">include/</a>
 			holds the ABI headers every side shares (syscall numbers, the WM ABI,
-			boot info, the rootfs header), <span class="file">common/</span> the
+			boot info, the rootfs header), <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/common" target="_blank" rel="noopener">common/</a> the
 			few freestanding sources linked into both kernel and userland, and
-			<span class="file">tools/</span> the host-side tools.  The top-level
-			Makefile builds everything; objects go to <span class="file">build/</span>
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools" target="_blank" rel="noopener">tools/</a> the host-side tools.  The top-level
+			<a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/Makefile" target="_blank" rel="noopener">Makefile</a> builds everything; objects go to <span class="file">build/</span>
 			and the images stay at the top.
 		</p>
 		<div class="table-wrap">
@@ -343,37 +343,37 @@
 				<tbody>
 					<tr>
 						<td>Boot chain</td>
-						<td><span class="file">boot/boot.S</span> <span class="file">boot/mbr.S</span> <span class="file">boot/vesa_stage.S</span> <span class="file">boot/efi/</span> <span class="file">kernel/entry.S</span></td>
+						<td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/boot/boot.S" target="_blank" rel="noopener">boot/boot.S</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/boot/mbr.S" target="_blank" rel="noopener">boot/mbr.S</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/boot/vesa_stage.S" target="_blank" rel="noopener">boot/vesa_stage.S</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/boot/efi" target="_blank" rel="noopener">boot/efi/</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/entry.S" target="_blank" rel="noopener">kernel/entry.S</a></td>
 					</tr>
 					<tr>
 						<td>Kernel core</td>
-						<td><span class="file">kernel/kernel.c</span> <span class="file">kernel/sched.c</span> <span class="file">kernel/process.c</span> <span class="file">kernel/mm.c</span> <span class="file">kernel/paging.c</span> <span class="file">kernel/syscall.c</span> <span class="file">include/syscall.h</span></td>
+						<td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/kernel.c" target="_blank" rel="noopener">kernel/kernel.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sched.c" target="_blank" rel="noopener">kernel/sched.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/process.c" target="_blank" rel="noopener">kernel/process.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/mm.c" target="_blank" rel="noopener">kernel/mm.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/paging.c" target="_blank" rel="noopener">kernel/paging.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/syscall.c" target="_blank" rel="noopener">kernel/syscall.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/syscall.h" target="_blank" rel="noopener">include/syscall.h</a></td>
 					</tr>
 					<tr>
 						<td>Devices</td>
-						<td><span class="file">kernel/</span>: <span class="file">usb.c</span> <span class="file">uhci.c</span> <span class="file">ohci.c</span> <span class="file">ehci.c</span> <span class="file">xhci.c</span> <span class="file">usbmsc.c</span> <span class="file">ata.c</span> <span class="file">ahci.c</span></td>
+						<td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel" target="_blank" rel="noopener">kernel/</a>: <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/usb.c" target="_blank" rel="noopener">usb.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/uhci.c" target="_blank" rel="noopener">uhci.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ohci.c" target="_blank" rel="noopener">ohci.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ehci.c" target="_blank" rel="noopener">ehci.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/xhci.c" target="_blank" rel="noopener">xhci.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/usbmsc.c" target="_blank" rel="noopener">usbmsc.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ata.c" target="_blank" rel="noopener">ata.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ahci.c" target="_blank" rel="noopener">ahci.c</a></td>
 					</tr>
 					<tr>
 						<td>Services</td>
-						<td><span class="file">kernel/</span>: <span class="file">sys_fs.c</span> <span class="file">sys_net.c</span> <span class="file">gfx.c</span> <span class="file">sys_wm.c</span> <span class="file">sys_info.c</span> <span class="file">install.c</span></td>
+						<td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel" target="_blank" rel="noopener">kernel/</a>: <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sys_fs.c" target="_blank" rel="noopener">sys_fs.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sys_net.c" target="_blank" rel="noopener">sys_net.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/gfx.c" target="_blank" rel="noopener">gfx.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sys_wm.c" target="_blank" rel="noopener">sys_wm.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sys_info.c" target="_blank" rel="noopener">sys_info.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/install.c" target="_blank" rel="noopener">install.c</a></td>
 					</tr>
 					<tr>
 						<td>Userland</td>
-						<td><span class="file">user/apps/&lt;name&gt;/ucmd_&lt;name&gt;.c</span> <span class="file">user/ucmd_lib.h</span> <span class="file">user/lib/libc/</span> <span class="file">user/lib/ngui/</span> <span class="file">user/lib/ufont/</span> <span class="file">user/lib/img/</span> <span class="file">user/lib/uwm/</span> <span class="file">user/lib/tls/</span> <span class="file">user/lib/uhttp/</span> <span class="file">user/lib/ujson/</span> <span class="file">user/apps/browser/</span> <span class="file">user/apps/chat/</span> <span class="file">third_party/quickjs/</span> <span class="file">fonts/</span> <span class="file">assets/icons/apps/</span></td>
+						<td><span class="file">user/apps/&lt;name&gt;/ucmd_&lt;name&gt;.c</span> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/ucmd_lib.h" target="_blank" rel="noopener">user/ucmd_lib.h</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/libc" target="_blank" rel="noopener">user/lib/libc/</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui" target="_blank" rel="noopener">user/lib/ngui/</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont" target="_blank" rel="noopener">user/lib/ufont/</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/img" target="_blank" rel="noopener">user/lib/img/</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/uwm" target="_blank" rel="noopener">user/lib/uwm/</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/tls" target="_blank" rel="noopener">user/lib/tls/</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/uhttp" target="_blank" rel="noopener">user/lib/uhttp/</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ujson" target="_blank" rel="noopener">user/lib/ujson/</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/browser" target="_blank" rel="noopener">user/apps/browser/</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/chat" target="_blank" rel="noopener">user/apps/chat/</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/third_party/quickjs" target="_blank" rel="noopener">third_party/quickjs/</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/fonts" target="_blank" rel="noopener">fonts/</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/assets/icons/apps" target="_blank" rel="noopener">assets/icons/apps/</a></td>
 					</tr>
 					<tr>
 						<td>Build &amp; pack</td>
-						<td><span class="file">Makefile</span> <span class="file">tools/mkpack.c</span> <span class="file">tools/mkrootfs.c</span> <span class="file">tools/mkappicons.c</span> <span class="file">tools/mkdevids.c</span> <span class="file">include/app_icon_abi.h</span> <span class="file">include/devid_abi.h</span> <span class="file">kernel/kernel.ld</span> <span class="file">user/ucmd.ld</span></td>
+						<td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/Makefile" target="_blank" rel="noopener">Makefile</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/mkpack.c" target="_blank" rel="noopener">tools/mkpack.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/mkrootfs.c" target="_blank" rel="noopener">tools/mkrootfs.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/mkappicons.c" target="_blank" rel="noopener">tools/mkappicons.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/mkdevids.c" target="_blank" rel="noopener">tools/mkdevids.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/app_icon_abi.h" target="_blank" rel="noopener">include/app_icon_abi.h</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/devid_abi.h" target="_blank" rel="noopener">include/devid_abi.h</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/kernel.ld" target="_blank" rel="noopener">kernel/kernel.ld</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/ucmd.ld" target="_blank" rel="noopener">user/ucmd.ld</a></td>
 					</tr>
 					<tr>
 						<td>Documentation</td>
-						<td><span class="file">AGENTS.md</span> and this <span class="file">docs/</span> folder</td>
+						<td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a> and this <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/docs" target="_blank" rel="noopener">docs/</a> folder</td>
 					</tr>
 				</tbody>
 			</table>
 		</div>
 		<div class="tip">
-			<p><strong>Keep both maps current.</strong> Architecture changes belong in <code>AGENTS.md</code> and in the matching page under <code>docs/</code>. The maintenance rule is repeated in <code>AGENTS.md</code>.</p>
+			<p><strong>Keep both maps current.</strong> Architecture changes belong in <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a></code> and in the matching page under <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/docs" target="_blank" rel="noopener">docs/</a></code>. The maintenance rule is repeated in <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a></code>.</p>
 		</div>
 	</section>
 </main>
@@ -381,7 +381,7 @@
 <footer class="site-footer">
 	<div class="inner">
 		<p><strong>NebOS 0.2.0</strong> · Architecture documentation · <a href="index.html">overview</a> · <a href="https://git.nebulon.de/nebulon/nebos">source</a> · <a href="https://www.gnu.org/licenses/gpl-3.0.html">GPL-3.0-or-later</a></p>
-		<p>Maintain alongside <code>AGENTS.md</code> and the source files listed on each page.</p>
+		<p>Maintain alongside <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a></code> and the source files listed on each page.</p>
 	</div>
 </footer>
 </body>

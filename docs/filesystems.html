@@ -74,7 +74,7 @@
 	<section id="vfs">
 		<h2>VFS layer</h2>
 		<p>
-			<span class="file">vfs.c</span> mounts every detected FAT or ext volume under
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/vfs.c" target="_blank" rel="noopener">vfs.c</a> mounts every detected FAT or ext volume under
 			<code>/</code>, keeps the two memory filesystems available throughout
 			the boot scan, and dispatches file operations through
 			<code>struct fs_ops</code>. The shell, the file service and the
@@ -95,7 +95,7 @@
 				<text class="svg-sub" x="275" y="76">ring-3 file service</text>
 
 				<rect class="svg-box accent" x="485" y="30" width="200" height="60" rx="9"/>
-				<text class="svg-text" x="505" y="56">vfs.c</text>
+				<text class="svg-text" x="505" y="56"><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/vfs.c" target="_blank" rel="noopener">vfs.c</a></text>
 				<text class="svg-sub" x="505" y="76">mount table · fs_ops</text>
 
 				<path class="svg-line blue" d="M230 60h18"/>
@@ -165,24 +165,24 @@
 	<section id="fat">
 		<h2>FAT</h2>
 		<p>
-			<span class="file">fat.c</span> supports FAT12, FAT16 and FAT32 on
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/fat.c" target="_blank" rel="noopener">fat.c</a> supports FAT12, FAT16 and FAT32 on
 			any registered block device. It reads the BPB, validates the media
 			byte and mounts partitions as separate entries such as
 			<code>ide0p1</code>, <code>sata0p2</code> or <code>usb0p1</code>.
 			USB mass-storage devices are registered by
-			<span class="file">usbmsc.c</span> and mount exactly like an
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/usbmsc.c" target="_blank" rel="noopener">usbmsc.c</a> and mount exactly like an
 			internal disk; the <code>install</code> command is separate and
 			clones raw image sectors without parsing FAT.
 		</p>
 		<ul>
 			<li><strong>Read/write.</strong> Read, write, delete, mkdir, rmdir and rename/move are implemented; a rename within a directory rewrites the entry name, a cross-directory move writes the entry into the destination and marks the source deleted, and a moved directory's <code>..</code> entry is repointed at its new parent. A created or rewritten entry gets the RTC wall clock in its creation/write/access fields (an RTC before 1980 clamps to the FAT epoch, so the date is never the invalid 1980-00-00). FAT32 allocation uses an FSInfo-seeded free-cluster hint.</li>
 			<li><strong>8.3 names.</strong> The on-disk name is the canonical one. The shell and <code>files</code> display the trimmed <code>NAME.EXT</code> form; a long name cannot be created.</li>
-			<li><strong>Directory cache.</strong> The last FAT directory's first 8 entries are cached in <code>vfs.c</code>, so WebDAV's index sequence is one walk instead of N. Any write invalidates the cache.</li>
+			<li><strong>Directory cache.</strong> The last FAT directory's first 8 entries are cached in <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/vfs.c" target="_blank" rel="noopener">vfs.c</a></code>, so WebDAV's index sequence is one walk instead of N. Any write invalidates the cache.</li>
 			<li><strong>Serialization.</strong> A file operation runs in a non-preemptible section because the FAT driver has static state and the floppy needs IRQ 6 (the enter/exit pair saves and restores the caller's interrupt flag, so a syscall enters with IF clear and gets it back, while a kernel thread such as the boot storage scan or an ELF spawn keeps interrupts enabled); <code>vfs_scan_busy</code>/<code>format_busy</code> make it sleep first while a mount scan or a format owns the disks. A format releases the BKL for its raw-sector loop, the final cache flush and the remount. Its <code>format_target</code> names the device being rewritten, so only mounts on that device wait: <code>/ramfs</code>, <code>/share</code> and a <code>/data</code> volume on another disk stay usable. The <code>storage</code> command skips its rescan while a format runs instead of sleeping for the whole job.  A rescan (the <code>bootscan</code> thread or the <code>storage</code> command) re-adds <code>/ramfs</code>/<code>/share</code> first and is skipped by their operations too (<code>vfs_mount_is_ram</code>); it runs preemptible, and the floppy/ATA/AHCI/SDHCI wait loops (including the SDHCI command and CMD1 power-up polls) call <code>vfs_scan_poll</code>/<code>vfs_scan_relax</code>, which sleep (dropping the BKL) once a wait passes 2 ms and only for the scan's owning process.  A USB disk read by the rescan claims the USB bus (<code>usb_bus_claim_wait()</code>), so its host-controller waits yield too; a kernel-thread storage command (format/install, which run on the BSP) lets USB HID (mouse/keyboard) keep being polled during it, so a long format does not freeze input, while a bus scan or a ring-3 storage operation still blocks HID polling (the EHCI driver has no lock against a poll from another CPU).  <code>storage</code> no longer freezes the WM.  A raw-sector read (<code>SYS_BLK_READ</code>, the Disks partition view) takes a scan-owned but preemptible section: disk file operations wait, while the USB waits yield and a USB read is best-effort (one 5&nbsp;s attempt), so an unresponsive stick cannot freeze the WM. Once a USB slot has failed its probe, later raw reads return <code>EIO</code> immediately; a <code>storage</code> rescan clears the failure and retries.  The floppy probe is skipped for a drive whose CMOS type (register <code>0x10</code>) is 0.</li>
 			<li><strong>Mount scan.</strong> <code>mount_device()</code> recognises the NebOS MBR layout (<code>mbr_is_nebos_layout()</code>: active type-0x06 P1 at LBA 63 of 1024 sectors, P2 at LBA 1088) and skips P1 without reading it, so the boot stick costs only its MBR read. A valid MBR whose partitions are all non-FAT is not probed as a superfloppy, and an unreadable partition boot sector is skipped rather than mounted as FAT. The boot scan calls <code>vfs_mount_all(1)</code>, which logs USB devices as <code>deferred</code>; <code>vfs_mount_usb()</code> appends them after the bootscan window has closed, so a card reader that NAKs its first read for seconds cannot delay the other mounts or the desktop. The background pass is best-effort: one 5 s first read without the reset/retry chain (<code>usbmsc_set_probe_only</code>). The <code>storage</code> command's rescan still does the full scan (<code>vfs_mount_all(0)</code>) with the normal 15 s first-read deadline and retries.  Before rebuilding the table, <code>blk_scan()</code> drops a USB mass-storage slot whose root port reads disconnected (a storage rescan does not re-enumerate the bus), so an unplugged <code>usbN</code> disappears from both the block registry and the mount table on Rescan; a reinserted device on the same root port reuses its slot.  A full <code>usb_scan</code> clears every slot first (<code>usbmsc_scan_begin()</code>).</li>
 		</ul>
 		<p>
-			<span class="file">fatdetect.c</span> and <span class="file">fatformat.c</span>
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/fatdetect.c" target="_blank" rel="noopener">fatdetect.c</a> and <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/fatformat.c" target="_blank" rel="noopener">fatformat.c</a>
 			back the <code>format</code> command. A disk can be formatted in
 			binary units (<code>format ide0 100mb</code>, <code>1gb</code>) or
 			whole-disk; the Chromebook eMMC is <code>format mmc0</code>.
@@ -197,7 +197,7 @@
 	<section id="ext">
 		<h2>ext2 / ext3 / ext4</h2>
 		<p>
-			<span class="file">ext.c</span> is a second disk filesystem backend:
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ext.c" target="_blank" rel="noopener">ext.c</a> is a second disk filesystem backend:
 			one driver for the ext2, ext3 and ext4 family.  It reads the
 			superblock at byte 1024, the 32- or 64-byte group descriptors, the
 			inode table, direct/indirect block maps and ext4 extent trees.  A
@@ -234,7 +234,7 @@
 			<li><strong>Mount scan.</strong> The VFS probes every partition (not
 			only the FAT MBR types) with FAT and then ext, so ext partitions
 			(type <code>0x83</code>) and the UEFI ESP (type <code>0xEF</code>)
-			mount.  <span class="file">gpt.c</span> reads a GPT disk's primary
+			mount.  <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/gpt.c" target="_blank" rel="noopener">gpt.c</a> reads a GPT disk's primary
 			header and up to 16 entries; GPT is mount-only (NebOS install and
 			boot remain MBR).  Mount policies and the read-only flag work as for
 			FAT.</li>
@@ -283,9 +283,9 @@
 			ring-3 command is a static ELF linked at <code>0x40000000</code>,
 			packed as <code>bin/&lt;name&gt;</code>, gzipped and wrapped in a
 			one-sector <code>NBROOT1</code> header. At boot the path loads the
-			pack into RAM and <span class="file">ramfs.c</span> inflates it into a
+			pack into RAM and <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ramfs.c" target="_blank" rel="noopener">ramfs.c</a> inflates it into a
 			private page-allocated copy mounted read-only at <code>/ramfs</code>.
-			The whole-buffer helpers in <span class="file">inflate.c</span>
+			The whole-buffer helpers in <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/common/inflate.c" target="_blank" rel="noopener">inflate.c</a>
 			(<code>inflate_gzip_mem</code> and friends, also used by the image
 			decoders) decode with 10-bit Huffman lookup tables straight into the
 			output buffer and checksum once at the end, about five times faster
@@ -369,7 +369,7 @@
 		</div>
 
 		<p>
-			The pack build is part of the normal Makefile. Add a
+			The pack build is part of the normal <a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/Makefile" target="_blank" rel="noopener">Makefile</a>. Add a
 			<code>user/apps/&lt;name&gt;/ucmd_&lt;name&gt;.c</code> and its name to
 			<code>UCMDS</code> and the pack,
 			the mount and the PATH listing pick it up automatically. Runtime
@@ -381,7 +381,7 @@
 	<section id="share">
 		<h2>/share</h2>
 		<p>
-			<span class="file">share.c</span> is a writable, page-backed in-memory
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/share.c" target="_blank" rel="noopener">share.c</a> is a writable, page-backed in-memory
 			filesystem for network uploads. It matters on boards with no writable
 			disk, or when the only writable medium is a floppy. Entries are full
 			relative paths plus explicit directory entries, so empty directories
@@ -422,7 +422,7 @@
 	<section id="disks">
 		<h2>Storage manager &amp; mount policies</h2>
 		<p>
-			<code>disks</code> (<span class="file">ucmd_disks.c</span>, also the
+			<code>disks</code> (<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/disks/ucmd_disks.c" target="_blank" rel="noopener">ucmd_disks.c</a>, also the
 			start menu's <em>Disks</em> entry and the <em>Disks</em> button in
 			<code>files</code>) is the ngui front end to
 			storage; <code>storage</code> stays the text view. It lists every
@@ -433,7 +433,7 @@
 			Floppies are never read raw (no media means seconds of retries).
 		</p>
 		<ul>
-			<li><strong>Mount policies.</strong> <code>SYS_MOUNT_CTL</code> (120) sets or reads a <code>struct sys_mount_policy</code>: a mount name, <code>SYS_MOUNT_RO</code> and <code>SYS_MOUNT_NOAUTO</code>, keyed by the volume's default name (<code>ide0p1</code>, or <code>usb0</code>/<code>floppy1</code> for a whole-device volume). <span class="file">vfs.c</span> keeps up to 16 in RAM; <code>mount_one()</code> honours them on every scan and a set remounts the device at once. Names are 1–15 of <code>[a-z0-9_-]</code>; <code>ramfs</code>/<code>share</code> are refused and a name already in use falls back to the default.</li>
+			<li><strong>Mount policies.</strong> <code>SYS_MOUNT_CTL</code> (120) sets or reads a <code>struct sys_mount_policy</code>: a mount name, <code>SYS_MOUNT_RO</code> and <code>SYS_MOUNT_NOAUTO</code>, keyed by the volume's default name (<code>ide0p1</code>, or <code>usb0</code>/<code>floppy1</code> for a whole-device volume). <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/vfs.c" target="_blank" rel="noopener">vfs.c</a> keeps up to 16 in RAM; <code>mount_one()</code> honours them on every scan and a set remounts the device at once. Names are 1–15 of <code>[a-z0-9_-]</code>; <code>ramfs</code>/<code>share</code> are refused and a name already in use falls back to the default.</li>
 			<li><strong>Read-only.</strong> Write, unlink, mkdir, rmdir and rename on a mount with <code>ro</code> set return <code>SYS_EROFS</code> before reaching the backend (this also covers the ramfs).</li>
 			<li><strong>Persistence.</strong> The app writes the table to <code>MOUNTS.CFG</code> on the <code>NEBOSDATA</code> volume (<code>"NBMNT1\n\0"</code> then the records); the <code>bootscan</code> thread reads <code>/data/MOUNTS.CFG</code> after <code>vfs_mount_all()</code> and applies it. Without <code>/data</code> the settings last until reboot. The data volume itself cannot be edited, since it stores the file.</li>
 			<li><strong>Format and install.</strong> The app confirms in its own dialog (with a FAT/ext4 filesystem toggle), then runs <code>format -y &lt;dev&gt; [size] [ext4]</code> or <code>install -y &lt;dev&gt; [self]</code> through <code>SYS_SPAWN_KCMD</code> on a private tty and shows the output; <code>-y</code> skips the commands' raw-keyboard y/n prompt. The install clones when another NebOS disk is attached (that keeps the EFI ESP); with none it runs <code>self</code>, which writes the running image and lets the kernel create the BIOS layout on a blank disk. An installed disk with a clone source offers <em>Update</em> (<code>self</code>) and <em>Reinstall</em> (clone), a blank one <em>Install</em>; without a clone source only <em>Update</em> is offered.</li>
@@ -453,7 +453,7 @@
 			manager adds <code>SYS_BLK_READ</code> and
 			<code>SYS_MOUNT_CTL</code>. <code>struct sys_mount</code> carries the
 			source device and the volume key.
-			<span class="file">sys_fs.c</span> validates the path, resolves it
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sys_fs.c" target="_blank" rel="noopener">sys_fs.c</a> validates the path, resolves it
 			against the caller's cwd, calls the VFS and maps backend errors to
 			the stable <code>SYS_E*</code> values.
 		</p>
@@ -544,23 +544,23 @@
 	<section id="sources">
 		<h2>Source map</h2>
 		<ul class="filelist">
-			<li><code>kernel/vfs.c</code>, <code>kernel/vfs.h</code> — mounts and dispatch</li>
-			<li><code>kernel/fat.c</code>, <code>kernel/fat.h</code> — FAT12/16/32</li>
-			<li><code>kernel/ext.c</code>, <code>kernel/ext.h</code> — ext2/3/4 read/write driver</li>
-			<li><code>kernel/extformat.c</code>, <code>kernel/extformat.h</code> — ext4-lite formatter</li>
-			<li><code>kernel/gpt.c</code>, <code>kernel/gpt.h</code> — GPT partition reader</li>
-			<li><code>kernel/ext_test.c</code> — host read/write/formatter test (<code>make test-ext</code>)</li>
-			<li><code>kernel/ramfs.c</code>, <code>kernel/ramfs.h</code> — pack inflate</li>
-			<li><code>kernel/share.c</code>, <code>kernel/share.h</code> — /share</li>
-			<li><code>kernel/sys_fs.c</code> — ring-3 file service, raw sector read, mount policies and <code>MOUNTS.CFG</code> loader</li>
-			<li><code>user/apps/disks/ucmd_disks.c</code> — storage manager app</li>
-			<li><code>tools/mkpack.c</code>, <code>tools/mkrootfs.c</code>, <code>include/rootfs.h</code></li>
-			<li><code>common/inflate.c</code> — DEFLATE/gzip</li>
-			<li><code>user/apps/websrv/ucmd_websrv.c</code> — HTTP/WebDAV</li>
-			<li><code>kernel/fatdetect.c</code>, <code>kernel/fatformat.c</code>, <code>kernel/extformat.c</code>, <code>kernel/format.c</code> — format (FAT and ext4)</li>
-			<li><code>kernel/usbmsc.c</code>, <code>kernel/usbmsc.h</code> — USB mass-storage block devices</li>
-			<li><code>kernel/install.c</code>, <code>kernel/install.h</code> — clone, self-update and net-install writer</li>
-			<li><code>include/rootfs.h</code> — installed image geometry and NBROOT1 header</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/vfs.c" target="_blank" rel="noopener">kernel/vfs.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/vfs.h" target="_blank" rel="noopener">kernel/vfs.h</a></code> — mounts and dispatch</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/fat.c" target="_blank" rel="noopener">kernel/fat.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/fat.h" target="_blank" rel="noopener">kernel/fat.h</a></code> — FAT12/16/32</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ext.c" target="_blank" rel="noopener">kernel/ext.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ext.h" target="_blank" rel="noopener">kernel/ext.h</a></code> — ext2/3/4 read/write driver</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/extformat.c" target="_blank" rel="noopener">kernel/extformat.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/extformat.h" target="_blank" rel="noopener">kernel/extformat.h</a></code> — ext4-lite formatter</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/gpt.c" target="_blank" rel="noopener">kernel/gpt.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/gpt.h" target="_blank" rel="noopener">kernel/gpt.h</a></code> — GPT partition reader</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ext_test.c" target="_blank" rel="noopener">kernel/ext_test.c</a></code> — host read/write/formatter test (<code>make test-ext</code>)</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ramfs.c" target="_blank" rel="noopener">kernel/ramfs.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ramfs.h" target="_blank" rel="noopener">kernel/ramfs.h</a></code> — pack inflate</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/share.c" target="_blank" rel="noopener">kernel/share.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/share.h" target="_blank" rel="noopener">kernel/share.h</a></code> — /share</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sys_fs.c" target="_blank" rel="noopener">kernel/sys_fs.c</a></code> — ring-3 file service, raw sector read, mount policies and <code>MOUNTS.CFG</code> loader</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/disks/ucmd_disks.c" target="_blank" rel="noopener">user/apps/disks/ucmd_disks.c</a></code> — storage manager app</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/mkpack.c" target="_blank" rel="noopener">tools/mkpack.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/mkrootfs.c" target="_blank" rel="noopener">tools/mkrootfs.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/rootfs.h" target="_blank" rel="noopener">include/rootfs.h</a></code></li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/common/inflate.c" target="_blank" rel="noopener">common/inflate.c</a></code> — DEFLATE/gzip</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/websrv/ucmd_websrv.c" target="_blank" rel="noopener">user/apps/websrv/ucmd_websrv.c</a></code> — HTTP/WebDAV</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/fatdetect.c" target="_blank" rel="noopener">kernel/fatdetect.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/fatformat.c" target="_blank" rel="noopener">kernel/fatformat.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/extformat.c" target="_blank" rel="noopener">kernel/extformat.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/format.c" target="_blank" rel="noopener">kernel/format.c</a></code> — format (FAT and ext4)</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/usbmsc.c" target="_blank" rel="noopener">kernel/usbmsc.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/usbmsc.h" target="_blank" rel="noopener">kernel/usbmsc.h</a></code> — USB mass-storage block devices</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/install.c" target="_blank" rel="noopener">kernel/install.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/install.h" target="_blank" rel="noopener">kernel/install.h</a></code> — clone, self-update and net-install writer</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/rootfs.h" target="_blank" rel="noopener">include/rootfs.h</a></code> — installed image geometry and NBROOT1 header</li>
 		</ul>
 	</section>
 </main>
@@ -568,7 +568,7 @@
 <footer class="site-footer">
 	<div class="inner">
 		<p><strong>NebOS 0.2.0</strong> · Architecture documentation · <a href="index.html">overview</a> · <a href="https://git.nebulon.de/nebulon/nebos">source</a> · <a href="https://www.gnu.org/licenses/gpl-3.0.html">GPL-3.0-or-later</a></p>
-		<p>Maintain alongside <code>AGENTS.md</code> and the source files listed on each page.</p>
+		<p>Maintain alongside <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a></code> and the source files listed on each page.</p>
 	</div>
 </footer>
 </body>

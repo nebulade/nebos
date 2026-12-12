@@ -88,6 +88,10 @@ Rules:
   source constant/table; cite the defining file in the caption or source map.
 - Keep internal links working, the active nav item correct, the layout usable
   from a phone width to a wide desktop, and the site readable from `file://`.
+- Every source filename shown on a page is a link to its file in the repository
+  (`https://git.nebulon.de/nebulon/nebos/src/branch/master/<path>`, the same
+  form Gitea uses for files and directories), while a name that only looks like
+  one (a shell command, an image not tracked in git, a template) stays plain.
 - Keep version strings in the page heads and footers in sync with
   `OS_NAME`/`OS_VERSION` in `version.h`.
 

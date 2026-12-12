@@ -97,7 +97,7 @@
 				<path class="svg-line" d="M454 90l6 7 6-7"/>
 
 				<rect class="svg-box blue" x="70" y="98" width="380" height="58" rx="9"/>
-				<text class="svg-text" x="92" y="123">uhttp · tls.c</text>
+				<text class="svg-text" x="92" y="123">uhttp · <a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/tls/tls.c" target="_blank" rel="noopener">tls.c</a></text>
 				<text class="svg-sub" x="92" y="143">HTTP/1.1 · redirects · chunked · TLS 1.3/1.2</text>
 
 				<rect class="svg-box" x="470" y="98" width="380" height="58" rx="9"/>
@@ -117,7 +117,7 @@
 				<path class="svg-line green" d="M454 248l6 7 6-7"/>
 
 				<rect class="svg-box" x="70" y="256" width="780" height="58" rx="9"/>
-				<text class="svg-text" x="92" y="281">tcp.c · dns.c · dhcp.c</text>
+				<text class="svg-text" x="92" y="281"><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/tcp.c" target="_blank" rel="noopener">tcp.c</a> · <a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/dns.c" target="_blank" rel="noopener">dns.c</a> · <a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/dhcp.c" target="_blank" rel="noopener">dhcp.c</a></text>
 				<text class="svg-sub" x="92" y="301">TCP client table + listener · one pending A query · DISCOVER/OFFER/REQUEST/ACK</text>
 
 				<path class="svg-line" d="M460 314v16"/>
@@ -138,7 +138,7 @@
 	<section id="netdev">
 		<h2>NIC drivers</h2>
 		<p>
-			<span class="file">netdev.c</span> keeps a registry of
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/netdev.c" target="_blank" rel="noopener">netdev.c</a> keeps a registry of
 			<code>struct netdev</code> drivers; the first one whose probe succeeds
 			becomes active. All drivers are polled and share the same transmit,
 			receive, register-dump and reset interface. <code>netdev</code> with
@@ -149,9 +149,9 @@
 		<p>
 			The right top-bar status area (network, battery, clock and
 			temperature) is one button that opens
-			<span class="file">ucmd_netmenu.c</span>, the quick-settings
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/netmenu/ucmd_netmenu.c" target="_blank" rel="noopener">ucmd_netmenu.c</a>, the quick-settings
 			popover.  Its Network pill asks the WM to open (or focus)
-			<span class="file">ucmd_settings.c</span> at the Network
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/settings/ucmd_settings.c" target="_blank" rel="noopener">ucmd_settings.c</a> at the Network
 			section.  That page asks the kernel for every present driver
 			through <code>SYS_NET_DEVLIST</code> (111), so an RNDIS phone or
 			a USB Ethernet dongle that was not the boot-time winner still
@@ -165,7 +165,7 @@
 			join them.
 		</p>
 		<p>
-			<span class="file">rndis.c</span> is the USB tethering path, not a
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rndis.c" target="_blank" rel="noopener">rndis.c</a> is the USB tethering path, not a
 			WiFi driver: an Android phone (or QEMU's <code>usb-net</code>) is
 			parsed for an RNDIS control/data interface pair, initialized with
 			RNDIS INIT/QUERY/SET messages, and then presented as an ordinary
@@ -177,7 +177,7 @@
 			implemented.
 		</p>
 		<p>
-			<span class="file">wifi.c</span> is the built-in WiFi of the
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi.c" target="_blank" rel="noopener">wifi.c</a> is the built-in WiFi of the
 			Chromebook (Intel 7265D/3165), the Yoga 720 (Intel 8265) and the
 			ThinkPad X201 (Intel 6200/6300), or a Realtek RTL8821AU USB stick
 			when one is plugged in, see the
@@ -238,13 +238,13 @@
 					<tr><th>Driver</th><th>Hardware</th><th>Transport</th><th>Notes</th></tr>
 				</thead>
 				<tbody>
-					<tr><td><span class="file">e1000e.c</span></td><td>Intel 82540EM, 82577LM, 82578, 82579</td><td>PCI MMIO</td><td>PCI INTx disabled before MMIO; PCH D0; skips the global MAC reset while the link is up; extended RX descriptors only when <code>RFCTL.EXTEN</code> reads back set; the 82540EM (<code>0x100E</code>) is pinned to legacy descriptors, because it has no RFCTL but QEMU stores the register, so EXTEN reads back set.</td></tr>
-					<tr><td><span class="file">r8168.c</span></td><td>RTL8111/8168 family (RTL8111E on the 970A-DS3P)</td><td>PCIe MMIO</td><td>C+ mode, 64-entry RX ring, polled; an RX overflow re-arms the ring only after the frames in it were read.</td></tr>
-					<tr><td><span class="file">e100.c</span></td><td>Intel 8255x: 82557/82558/82559, 82550/82551, 82562 (the 82562GT "PRO/100 VE" of the Sony VAIO PCG-7H1M, <code>8086:1092</code>, and the 82562 PRO/100 VE LOM of the PCG-7D1M, <code>8086:1068</code>), QEMU <code>i82557a..i82562</code></td><td>PCI MMIO</td><td>SCB command blocks with one TBD per TxCB (plus a zero-length spare entry for the extended TCB path), a 32-entry RFD list in simplified memory mode with a size-0 end-of-list marker, MDI PHY discovery and autonegotiation, and a bit-banged 93C46 EEPROM read (the address width is discovered from the dummy zero) for the MAC. ICH 10 Mb/s half-duplex TX workaround. <code>make run-e100</code> uses QEMU's <code>i82559c</code>.</td></tr>
-					<tr><td><span class="file">ne2000.c</span></td><td>RTL8029AS</td><td>PCI (the Pentium 1 board) / ISA / QEMU PCI</td><td>Simple DP8390 path; also used by <code>make run-net</code>.</td></tr>
-					<tr><td><span class="file">asix.c</span></td><td>AX88772 / AX88772A / AX88772B, D-Link DUB-E100 rev B1 (<code>2001:3c05</code>, <code>07d1:3c05</code>)</td><td>USB bulk</td><td>Runs over the USB core, so an EHCI/xHCI dongle is usable. The DUB-E100 carries an external ICPlus IP101 PHY: the chip's own PHY address selects the embedded or the external reset sequence, autonegotiation follows the reported duplex/speed into the MAC medium mode, and a transfer that would end on a max-packet boundary is padded with an empty header word instead of a zero-length packet. The link is sampled by the probe (2 s autoneg wait); <code>netinfo</code> re-reads the PHY and <code>netreset</code> re-inits.</td></tr>
-					<tr><td><span class="file">rndis.c</span></td><td>Android USB tethering, QEMU <code>usb-net</code></td><td>USB control + bulk</td><td>RNDIS INIT/QUERY/packet filter; presents the phone's tethering link as an Ethernet netdev.</td></tr>
-					<tr><td><span class="file">wifi.c</span></td><td>Intel 7265D / 3165 (Chromebook), 8265 (Yoga 720), 6200 / 6300 (X201), Realtek RTL8821AU USB stick</td><td>PCIe (firmware) or USB</td><td>Open and WPA2-PSK/CCMP; firmware loaded on first use; link down until <code>wifi connect</code>.</td></tr>
+					<tr><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/e1000e.c" target="_blank" rel="noopener">e1000e.c</a></td><td>Intel 82540EM, 82577LM, 82578, 82579</td><td>PCI MMIO</td><td>PCI INTx disabled before MMIO; PCH D0; skips the global MAC reset while the link is up; extended RX descriptors only when <code>RFCTL.EXTEN</code> reads back set; the 82540EM (<code>0x100E</code>) is pinned to legacy descriptors, because it has no RFCTL but QEMU stores the register, so EXTEN reads back set.</td></tr>
+					<tr><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/r8168.c" target="_blank" rel="noopener">r8168.c</a></td><td>RTL8111/8168 family (RTL8111E on the 970A-DS3P)</td><td>PCIe MMIO</td><td>C+ mode, 64-entry RX ring, polled; an RX overflow re-arms the ring only after the frames in it were read.</td></tr>
+					<tr><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/e100.c" target="_blank" rel="noopener">e100.c</a></td><td>Intel 8255x: 82557/82558/82559, 82550/82551, 82562 (the 82562GT "PRO/100 VE" of the Sony VAIO PCG-7H1M, <code>8086:1092</code>, and the 82562 PRO/100 VE LOM of the PCG-7D1M, <code>8086:1068</code>), QEMU <code>i82557a..i82562</code></td><td>PCI MMIO</td><td>SCB command blocks with one TBD per TxCB (plus a zero-length spare entry for the extended TCB path), a 32-entry RFD list in simplified memory mode with a size-0 end-of-list marker, MDI PHY discovery and autonegotiation, and a bit-banged 93C46 EEPROM read (the address width is discovered from the dummy zero) for the MAC. ICH 10 Mb/s half-duplex TX workaround. <code>make run-e100</code> uses QEMU's <code>i82559c</code>.</td></tr>
+					<tr><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ne2000.c" target="_blank" rel="noopener">ne2000.c</a></td><td>RTL8029AS</td><td>PCI (the Pentium 1 board) / ISA / QEMU PCI</td><td>Simple DP8390 path; also used by <code>make run-net</code>.</td></tr>
+					<tr><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/asix.c" target="_blank" rel="noopener">asix.c</a></td><td>AX88772 / AX88772A / AX88772B, D-Link DUB-E100 rev B1 (<code>2001:3c05</code>, <code>07d1:3c05</code>)</td><td>USB bulk</td><td>Runs over the USB core, so an EHCI/xHCI dongle is usable. The DUB-E100 carries an external ICPlus IP101 PHY: the chip's own PHY address selects the embedded or the external reset sequence, autonegotiation follows the reported duplex/speed into the MAC medium mode, and a transfer that would end on a max-packet boundary is padded with an empty header word instead of a zero-length packet. The link is sampled by the probe (2 s autoneg wait); <code>netinfo</code> re-reads the PHY and <code>netreset</code> re-inits.</td></tr>
+					<tr><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rndis.c" target="_blank" rel="noopener">rndis.c</a></td><td>Android USB tethering, QEMU <code>usb-net</code></td><td>USB control + bulk</td><td>RNDIS INIT/QUERY/packet filter; presents the phone's tethering link as an Ethernet netdev.</td></tr>
+					<tr><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi.c" target="_blank" rel="noopener">wifi.c</a></td><td>Intel 7265D / 3165 (Chromebook), 8265 (Yoga 720), 6200 / 6300 (X201), Realtek RTL8821AU USB stick</td><td>PCIe (firmware) or USB</td><td>Open and WPA2-PSK/CCMP; firmware loaded on first use; link down until <code>wifi connect</code>.</td></tr>
 				</tbody>
 			</table>
 		</div>
@@ -260,7 +260,7 @@
 	<section id="policy">
 		<h2>Automatic link policy</h2>
 		<p>
-			<code>kernel/netmgr.c</code> keeps the best usable connection up
+			<code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/netmgr.c" target="_blank" rel="noopener">kernel/netmgr.c</a></code> keeps the best usable connection up
 			without asking. A present wired NIC whose cable reports link is
 			preferred; otherwise the saved WiFi networks are tried. The policy
 			runs once a second from the kworker's housekeeping and reacts to
@@ -321,7 +321,7 @@
 			</table>
 		</div>
 		<p class="note">
-			Values from <code>kernel/netmgr.c</code>.  The
+			Values from <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/netmgr.c" target="_blank" rel="noopener">kernel/netmgr.c</a></code>.  The
 			<code>netmgr: ethernet link up/down</code>, <code>switched to</code>
 			and <code>dhcp ...</code> lines go to COM1, so they show up in
 			<code>netmon</code> and the <code>bootscan</code> window's
@@ -358,7 +358,7 @@
 		<h2>DHCP, DNS &amp; NTP</h2>
 		<h3>DHCP</h3>
 		<p>
-			<span class="file">dhcp.c</span> is a minimal client:
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/dhcp.c" target="_blank" rel="noopener">dhcp.c</a> is a minimal client:
 			DISCOVER → OFFER → REQUEST → ACK. It learns the mask, gateway and DNS
 			server (option 6), and <code>dhcp</code> re-runs it on demand. The
 			configuration is retained across kexec through the boot-info
@@ -366,7 +366,7 @@
 		</p>
 		<h3>DNS</h3>
 		<p>
-			<span class="file">dns.c</span> sends one recursive A query over UDP
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/dns.c" target="_blank" rel="noopener">dns.c</a> sends one recursive A query over UDP
 			and handles name compression in the response.  One query is in
 			flight at a time; parallel stack callers wait for it and then hit a
 			small five-minute A-record cache, so three browser workers asking
@@ -376,7 +376,7 @@
 		</p>
 		<h3>NTP</h3>
 		<p>
-			<span class="file">ntp.c</span> is a minimal SNTP (RFC 4330)
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ntp.c" target="_blank" rel="noopener">ntp.c</a> is a minimal SNTP (RFC 4330)
 			client: one 48-byte request to UDP port 123, three one-second
 			tries, DNS unless the server is a dotted address, and the shared
 			ARP/router path.  An empty name uses <code>pool.ntp.org</code>.
@@ -403,7 +403,7 @@
 	<section id="tcp">
 		<h2>TCP</h2>
 		<p>
-			<span class="file">tcp.c</span> implements a small client table, not a
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/tcp.c" target="_blank" rel="noopener">tcp.c</a> implements a small client table, not a
 			general socket layer: each process may hold one connect/send/receive/
 			close connection, and up to <code>TCP_CLIENT_MAX</code> (twelve)
 			connections can be active.  Every connection owns a receive queue
@@ -414,7 +414,7 @@
 		</p>
 		<ul>
 			<li><strong>Demultiplexing.</strong> <code>net_pump()</code> feeds every received frame to <code>tcp_client_input()</code>, which matches the destination IP and port pair and updates that connection's sequence state.</li>
-			<li><strong>MSS / window.</strong> Our MSS is 1460 bytes and clients advertise up to a 64 KB window (the connection's receive queue; no window scaling).  At a 30 ms round trip that is ~2 MB/s per connection instead of the old 4 KB window's ~133 KB/s.  The open client connections share a budget of 32 full segments (<code>TCP_RX_BUDGET</code> in <span class="file">tcp.c</span>; at least 4 segments each), so one download is still offered ~45 KB, while four parallel ones cannot overrun a 64-descriptor polled RX ring: the ION's browser used to stall on retransmission timeouts while loading a Vite app's modules.</li>
+			<li><strong>MSS / window.</strong> Our MSS is 1460 bytes and clients advertise up to a 64 KB window (the connection's receive queue; no window scaling).  At a 30 ms round trip that is ~2 MB/s per connection instead of the old 4 KB window's ~133 KB/s.  The open client connections share a budget of 32 full segments (<code>TCP_RX_BUDGET</code> in <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/tcp.c" target="_blank" rel="noopener">tcp.c</a>; at least 4 segments each), so one download is still offered ~45 KB, while four parallel ones cannot overrun a 64-descriptor polled RX ring: the ION's browser used to stall on retransmission timeouts while loading a Vite app's modules.</li>
 			<li><strong>Close.</strong> <code>tcp_client_close()</code> sends FIN and frees the slot immediately instead of waiting for the peer's FIN; every send is synchronous, so no data is outstanding, and a late FIN matches no client and is dropped.  <code>uhttp</code> also skips the TLS close_notify when a redirect leaves the origin, so a redirect hop costs no extra round trips.</li>
 			<li><strong>Retransmit.</strong> A 500 ms retry timer with a small retry count carries the connection through loss; there is no full congestion-control state machine.</li>
 			<li><strong>Listener.</strong> The server side has one port, one active connection plus three backlog/closing slots, in two modes. An <em>exclusive</em> listener (websrv) owns the raw NIC lease and polls the device itself. A <em>shared</em> listener (telnetd) does not take the lease and runs off <code>net_pump()</code> like a client, so it coexists with the browser, curl and DHCP. SYN-ACK advertises a zero window while queued; a queued connection may hold 1 KB of early request, and the window opens when <code>tcp_srv_accept()</code> runs.</li>
@@ -431,7 +431,7 @@
 	<section id="telnetd">
 		<h2>Remote shell (telnetd)</h2>
 		<p>
-			<span class="file">user/apps/telnetd/ucmd_telnetd.c</span> is the
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/telnetd/ucmd_telnetd.c" target="_blank" rel="noopener">user/apps/telnetd/ucmd_telnetd.c</a> is the
 			remote command shell. It listens on TCP port 23 as a shared
 			listener and is the <code>telnetd</code> service (autostart on).
 			The protocol is raw lines with minimal telnet IAC handling:
@@ -465,7 +465,7 @@
 	<section id="tls">
 		<h2>TLS 1.3 and 1.2</h2>
 		<p>
-			<span class="file">tls.c</span> is a ring-3 client with a deliberately
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/tls/tls.c" target="_blank" rel="noopener">tls.c</a> is a ring-3 client with a deliberately
 			narrow cipher set: TLS 1.3 <code>TLS_CHACHA20_POLY1305_SHA256</code>
 			with X25519, plus a TLS 1.2 fallback for servers without 1.3. It is
 			stream-oriented over the existing TCP connection and prints the leaf
@@ -473,11 +473,11 @@
 		</p>
 		<ul>
 			<li><strong>One ClientHello, two state machines.</strong> The hello offers 1.3 and 1.2; a ServerHello without <code>supported_versions</code> switches to the RFC 5246 flow (ServerKeyExchange, ClientKeyExchange, CCS, Finished). The 1.3 middlebox CCS is sent before the client Finished, because a 1.2 server rejects a CCS right after the hello.</li>
-			<li><strong>TLS 1.2 suites.</strong> ECDHE over X25519 or P-256 (<span class="file">tls_p256.c</span>, ECDH only) with ChaCha20-Poly1305 (<code>0xCCA8/0xCCA9</code>) or AES-128-GCM (<code>0xC02F/0xC02B</code>, <span class="file">tls_gcm.c</span> on <span class="file">wpa_crypto.c</span>'s AES); the P_SHA256 PRF and the extended master secret when the server echoes it. RSA key exchange, CBC suites and P-384 are not offered.</li>
+			<li><strong>TLS 1.2 suites.</strong> ECDHE over X25519 or P-256 (<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/tls/tls_p256.c" target="_blank" rel="noopener">tls_p256.c</a>, ECDH only) with ChaCha20-Poly1305 (<code>0xCCA8/0xCCA9</code>) or AES-128-GCM (<code>0xC02F/0xC02B</code>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/tls/tls_gcm.c" target="_blank" rel="noopener">tls_gcm.c</a> on <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/tls/wpa_crypto.c" target="_blank" rel="noopener">wpa_crypto.c</a>'s AES); the P_SHA256 PRF and the extended master secret when the server echoes it. RSA key exchange, CBC suites and P-384 are not offered.</li>
 			<li><strong>Limits.</strong> The 1.3 key share is X25519 only (no HelloRetryRequest), and the ServerKeyExchange signature is not checked (like every certificate).</li>
 			<li><strong>Not verified.</strong> Phase A provides encryption without authentication; a MITM is undetected. <code>curl</code> warns, and the browser marks HTTPS as unverified.</li>
-			<li><strong>Weak DRBG.</strong> <span class="file">tls_rng.c</span> mixes RDTSC jitter, ticks and the MAC; it is not a hardware-backed CSPRNG.</li>
-			<li><strong>Host tests.</strong> The crypto files are pure freestanding C with host vectors (<code>make test-crypto</code>, <code>tls_test.c</code>).</li>
+			<li><strong>Weak DRBG.</strong> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/tls/tls_rng.c" target="_blank" rel="noopener">tls_rng.c</a> mixes RDTSC jitter, ticks and the MAC; it is not a hardware-backed CSPRNG.</li>
+			<li><strong>Host tests.</strong> The crypto files are pure freestanding C with host vectors (<code>make test-crypto</code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/tls/tls_test.c" target="_blank" rel="noopener">tls_test.c</a></code>).</li>
 		</ul>
 		<div class="warn">
 			<p><strong>Do not treat HTTPS as secure authentication.</strong> The
@@ -490,7 +490,7 @@
 	<section id="abi">
 		<h2>sys_net ABI &amp; ownership</h2>
 		<p>
-			<span class="file">sys_net.c</span> exposes NIC info, MAC/IP/mask/
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sys_net.c" target="_blank" rel="noopener">sys_net.c</a> exposes NIC info, MAC/IP/mask/
 			gateway/DNS getters and setters, raw frame TX/RX, decode, reply,
 			loopback, register dump, reset, speed and MAC overrides. It also
 			exposes the DNS, DHCP and NTP clients and the TCP/HTTP helpers.
@@ -508,7 +508,7 @@
 	<section id="console">
 		<h2>Netconsole &amp; netkexec</h2>
 		<p>
-			<span class="file">netlog.c</span> mirrors the serial console and
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/netlog.c" target="_blank" rel="noopener">netlog.c</a> mirrors the serial console and
 			terminal output to UDP port 19290. The mirror is on by default and
 			broadcasts; <code>netconsole host &lt;laptop-ip&gt;</code> narrows it,
 			<code>netconsole off</code>/<code>on</code> toggles it, and
@@ -522,11 +522,11 @@
 			use the board's terminal or the <code>bootscan</code> tabs there.
 			A network reload carries the sender's address across the jump in
 			the boot-info block's <code>reserved[4]</code> (see
-			<code>bootinfo.h</code>), so <code>make net-dev</code> points the
+			<code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/bootinfo.h" target="_blank" rel="noopener">bootinfo.h</a></code>), so <code>make net-dev</code> points the
 			reloaded kernel's mirror at the host that sent the image.
 		</p>
 		<p>
-			<span class="file">netkexec.c</span> receives a new kernel/rootfs over
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/netkexec.c" target="_blank" rel="noopener">netkexec.c</a> receives a new kernel/rootfs over
 			UDP port 19288 using <code>KXN2</code>, a runtime command pack using
 			<code>KXNP</code>, and a persistent install using <code>KXI2</code>.
 			Datagrams are acknowledged with the next expected offset and verified
@@ -569,7 +569,7 @@
 		<ul>
 			<li><strong>curl</strong> — <code>http://</code> or <code>https://</code> GET with DNS, ARP, redirects (up to five hops), chunked decoding, status/headers/body dump and a TLS warning.</li>
 			<li><strong>uhttp</strong> — shared ring-3 HTTP/1.1 client used by curl, the browser and chat: URL parsing (spaces, controls, quotes and non-ASCII bytes in the path are percent-encoded, and <code>//</code>/<code>.</code>/<code>..</code> normalization stops at the query, which may carry a URL such as <code>redirect_uri=https://…</code>), redirects (up to eight hops; 4 KB paths and 4.5 KB header lines, enough for OIDC URLs and google.com's 3.7 KB script URL), chunked decoding (the empty line after the last chunk ends the response cleanly, so the connection stays reusable), timeouts and TLS.  Requests and bodies of any size are split into pieces the transport accepts (1024-byte TLS records, one peer MSS for plain TCP).  Optional per-request fields set the <code>Accept</code> header, extra header lines and a cookie jar; 1xx/204/304 responses are treated as bodyless so keep-alive does not wait for an idle timeout.</li>
-			<li><strong>uhttp_cookie</strong> — the cookie jar (<span class="file">uhttp_cookie.c</span>, 48 cookies of up to 768 bytes; a full jar evicts the cookie set or updated longest ago, so a session cookie the server refreshes outlives a burst of one-shot OIDC interaction cookies).  Every <code>Set-Cookie</code>, including those on redirect responses, is stored; matching cookies are sent on every request and redirect hop.  Cookies are host-only (<code>Domain</code> is ignored), <code>Path</code> is a prefix match, <code>Secure</code> cookies only go over https, and <code>Max-Age&lt;=0</code> or a 1970 <code>Expires</code> deletes a cookie.  The jar outlives the connection, so a cross-origin redirect that reconnects keeps the session.</li>
+			<li><strong>uhttp_cookie</strong> — the cookie jar (<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/uhttp/uhttp_cookie.c" target="_blank" rel="noopener">uhttp_cookie.c</a>, 48 cookies of up to 768 bytes; a full jar evicts the cookie set or updated longest ago, so a session cookie the server refreshes outlives a burst of one-shot OIDC interaction cookies).  Every <code>Set-Cookie</code>, including those on redirect responses, is stored; matching cookies are sent on every request and redirect hop.  Cookies are host-only (<code>Domain</code> is ignored), <code>Path</code> is a prefix match, <code>Secure</code> cookies only go over https, and <code>Max-Age&lt;=0</code> or a 1970 <code>Expires</code> deletes a cookie.  The jar outlives the connection, so a cross-origin redirect that reconnects keeps the session.</li>
 			<li><strong>browser</strong> — runs network fetches in up to four headless <code>curl __serve</code> workers, each with its own request/body/meta files under <code>/share/bf&lt;session&gt;_&lt;slot&gt;*</code>.  A request line is <code>&lt;seq&gt; &lt;cap&gt; [POST &lt;len&gt;] &lt;url&gt;</code> for page/form loads or <code>&lt;seq&gt; &lt;cap&gt; X &lt;method&gt; &lt;len&gt; &lt;content-type|-&gt; &lt;url&gt;</code> for script <code>fetch()</code>/XHR and empty-body form POSTs.  The worker's optional third argument names its cookie jar (default <code>/share/bcookies</code>).  An image job can use <code>&lt;seq&gt; &lt;cap&gt; D &lt;max_w&gt; &lt;max_h&gt; &lt;url&gt;</code>: the helper decodes the body at those bounds (JPEG reduced IDCT; other formats scaled with <code>img_draw</code>) and publishes <code>/share/bf...px</code> (RGB565, optionally followed by an alpha plane) plus its dimensions in the meta file, so the browser only reads the bitmap.  A download uses <code>&lt;seq&gt; &lt;cap&gt; DL &lt;url&gt;</code>: the helper keeps the body uncompressed (no <code>Accept-Encoding: gzip</code>), reads it in 16 KB slices and writes <code>/share/bf...prog</code> (sequence, bytes received, Content-Length or 0) at most every 100 ms, so the browser's download panel can show a live percentage while the file is still arriving.  The browser gives downloads their own fifth <code>curl __serve</code> slot outside the page pool, so a navigation that cancels the image workers does not cancel an in-flight download.  All helpers share one cookie jar in <code>/share/bcookies</code>: it is attached to every request (a POST resets the connection and used to drop it, so the request after an OIDC login POST went out without the interaction cookie and the server answered &ldquo;authorization request has expired&rdquo;), re-read before each request, and saved by merging only that request's additions, changes and deletions into the current file, so parallel helpers do not overwrite each other's cookies, so a login session survives helper restarts and the parallel workers.  When <code>/data</code> is mounted the browser copies the jar to <code>/data/BCOOKIES.BIN</code> (at most every 3 s, when it changed) and restores it at start, so sessions survive a reboot; the file is a plaintext bearer credential, like <code>/data/CHAT.CFG</code>.  The session id comes from the browser pid, so multiple browser windows do not share queue files.  Stylesheet and external-script bodies are downloaded in parallel but parsed/executed in document order; one image starts before the script phase, and the remaining images are prefetched in parallel and decoded as jobs complete, so the UI keeps drawing and scrolling.  Each worker keeps its own TCP/TLS connection; idle helpers stay warm across navigations (a cross-origin job just drops the old connection, and only busy helpers are killed), and helpers also exit after ten idle seconds or when the window loses focus.  A synchronous foreground fetch (the page, a module, a script's <code>fetch()</code>/XHR) that finds every helper busy takes over the newest image job's helper; the image is re-armed and loads later, instead of the script seeing a network error.  A DNS failure is retried once after tearing the helpers down.  The helpers' DNS/TLS log lines go to a private tty that the browser drains and discards from every poll loop; a full tty ring blocks its writers, so an undrained one used to hang every helper after about sixteen TLS connections.  The status bar reports the page's total, header and first-byte times.</li>
 			<li><strong>chat</strong> — message images, link-preview thumbnails and avatars use one warm <code>curl __serve</code> worker with the same request files.  The worker takes an optional third argument naming a per-session cookie jar; chat writes its cookie jar to <code>/share/bchat.jar</code> and passes that path.  The chat main loop submits a request and polls the done marker, stopping the worker when the window loses focus.  Message images and preview thumbnails carry <code>D 480 320</code> and come back as a decoded bitmap; avatars still decode on the chat thread at 32x32, so a media download no longer freezes the UI.</li>
 			<li><strong>websrv</strong> — the server side, speaking HTTP/1.1 + WebDAV over the TCP listener; see <a href="filesystems.html#webdav">Filesystems → WebDAV</a>.  It is also the first init service (<code>/ramfs/bin/websrv 8080</code>): <code>service start websrv</code> runs it in the background with a captured log, but while it runs it owns the raw NIC receiver, so stop it before browsing/curl or before <code>make net-dev</code>.</li>
@@ -584,12 +584,12 @@
 	<section id="chat">
 		<h2>Chat client &amp; OIDC login</h2>
 		<p>
-			<code>chat</code> (<span class="file">ucmd_chat.c</span>) is a native
+			<code>chat</code> (<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/chat/ucmd_chat.c" target="_blank" rel="noopener">ucmd_chat.c</a>) is a native
 			client for Cloudron Chat built on uhttp, the cookie jar, the
-			<span class="file">ujson.c</span> arena JSON parser (fixed node pool,
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ujson/ujson.c" target="_blank" rel="noopener">ujson.c</a> arena JSON parser (fixed node pool,
 			escapes, surrogate pairs) and ngui.  The web login is a Vue
 			ES-module SPA the browser cannot run, so
-			<span class="file">chat_login.c</span> drives the API underneath:
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/chat/chat_login.c" target="_blank" rel="noopener">chat_login.c</a> drives the API underneath:
 		</p>
 		<ol>
 			<li><code>GET &lt;server&gt;/auth/login</code> follows the redirect to the Cloudron OIDC provider's <code>/openid/interaction/&lt;uid&gt;</code> page, collecting the PKCE pre-session cookie on the Chat host and the interaction cookies on the provider.</li>
@@ -669,24 +669,24 @@
 	<section id="sources">
 		<h2>Source map</h2>
 		<ul class="filelist">
-			<li><code>kernel/netdev.c</code>, <code>kernel/netdev.h</code> — registry</li>
-			<li><code>kernel/netmgr.c</code>, <code>kernel/netmgr.h</code> — automatic wired/WiFi link policy, the <code>netdhcp</code> job and the <code>netmgr</code> command (<code>make test-net-link</code>)</li>
-			<li><code>kernel/e1000e.c</code>, <code>kernel/r8168.c</code>, <code>kernel/e100.c</code>, <code>kernel/ne2000.c</code>, <code>kernel/asix.c</code>, <code>kernel/rndis.c</code></li>
-			<li><code>kernel/wifi.c</code>, <code>kernel/wifi_fw.c</code>, <code>kernel/iwl_mvm.c</code>, <code>kernel/iwl_dvm.c</code>, <code>kernel/iwl_trans.c</code>, <code>kernel/rtl8821au.c</code> — Intel 7265D/3165/8265 and 6200/6300 WiFi, Realtek RTL8821AU USB WiFi</li>
-			<li><code>user/lib/wifi/wpa.c</code>, <code>user/lib/tls/wpa_crypto.c</code>, <code>user/apps/wifi/ucmd_wifi.c</code> — WPA2-PSK supplicant and the <code>wifi</code> command (<code>make test-wpa</code>)</li>
-			<li><code>user/apps/netmenu/ucmd_netmenu.c</code>, <code>user/apps/settings/ucmd_settings.c</code>, <code>include/wifi_cfg.h</code>, <code>user/lib/wifi/wifi_store.c/h</code> — top-bar quick popover, Settings window (NIC/WiFi pages), staged WiFi connect request and the saved-network list</li>
-			<li><code>kernel/net.c</code>, <code>kernel/net.h</code> — ARP cache/ICMP/UDP/IP</li>
-			<li><code>kernel/netcore.c</code>, <code>kernel/netcore.h</code> — shared receive pump and IRQ helpers</li>
-			<li><code>kernel/dhcp.c</code>, <code>kernel/dns.c</code>, <code>kernel/ntp.c</code></li>
-			<li><code>kernel/tcp.c</code>, <code>kernel/tcp.h</code> — client table + exclusive/shared listener</li>
-			<li><code>user/apps/telnetd/ucmd_telnetd.c</code> — the remote command shell on port 23</li>
-			<li><code>user/lib/tls/tls.c</code>, <code>user/lib/tls/tls_*.c</code> — TLS 1.3/1.2 (<code>user/lib/tls/tls_gcm.c</code> AES-128-GCM, <code>user/lib/tls/tls_p256.c</code> P-256 ECDH)</li>
-			<li><code>kernel/sys_net.c</code> — ring-3 service</li>
-			<li><code>kernel/netlog.c</code>, <code>kernel/netkexec.c</code></li>
-			<li><code>user/lib/uhttp/uhttp.c</code>, <code>user/apps/curl/ucmd_curl.c</code>, <code>user/apps/websrv/ucmd_websrv.c</code></li>
-			<li><code>user/lib/uhttp/uhttp_cookie.c</code>, <code>user/lib/ujson/ujson.c</code> — cookie jar, JSON parser</li>
-			<li><code>user/apps/chat/chat_login.c</code>, <code>user/apps/chat/ucmd_chat.c</code> — OIDC login driver, chat client</li>
-			<li><code>tools/mock_chat.py</code>, <code>tools/qmp_chat_test.py</code> — mock server, QEMU end-to-end test</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/netdev.c" target="_blank" rel="noopener">kernel/netdev.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/netdev.h" target="_blank" rel="noopener">kernel/netdev.h</a></code> — registry</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/netmgr.c" target="_blank" rel="noopener">kernel/netmgr.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/netmgr.h" target="_blank" rel="noopener">kernel/netmgr.h</a></code> — automatic wired/WiFi link policy, the <code>netdhcp</code> job and the <code>netmgr</code> command (<code>make test-net-link</code>)</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/e1000e.c" target="_blank" rel="noopener">kernel/e1000e.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/r8168.c" target="_blank" rel="noopener">kernel/r8168.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/e100.c" target="_blank" rel="noopener">kernel/e100.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ne2000.c" target="_blank" rel="noopener">kernel/ne2000.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/asix.c" target="_blank" rel="noopener">kernel/asix.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rndis.c" target="_blank" rel="noopener">kernel/rndis.c</a></code></li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi.c" target="_blank" rel="noopener">kernel/wifi.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi_fw.c" target="_blank" rel="noopener">kernel/wifi_fw.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_mvm.c" target="_blank" rel="noopener">kernel/iwl_mvm.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_dvm.c" target="_blank" rel="noopener">kernel/iwl_dvm.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_trans.c" target="_blank" rel="noopener">kernel/iwl_trans.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rtl8821au.c" target="_blank" rel="noopener">kernel/rtl8821au.c</a></code> — Intel 7265D/3165/8265 and 6200/6300 WiFi, Realtek RTL8821AU USB WiFi</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/wifi/wpa.c" target="_blank" rel="noopener">user/lib/wifi/wpa.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/tls/wpa_crypto.c" target="_blank" rel="noopener">user/lib/tls/wpa_crypto.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/wifi/ucmd_wifi.c" target="_blank" rel="noopener">user/apps/wifi/ucmd_wifi.c</a></code> — WPA2-PSK supplicant and the <code>wifi</code> command (<code>make test-wpa</code>)</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/netmenu/ucmd_netmenu.c" target="_blank" rel="noopener">user/apps/netmenu/ucmd_netmenu.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/settings/ucmd_settings.c" target="_blank" rel="noopener">user/apps/settings/ucmd_settings.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/wifi_cfg.h" target="_blank" rel="noopener">include/wifi_cfg.h</a></code>, <code>user/lib/wifi/wifi_store.c/h</code> — top-bar quick popover, Settings window (NIC/WiFi pages), staged WiFi connect request and the saved-network list</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/net.c" target="_blank" rel="noopener">kernel/net.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/net.h" target="_blank" rel="noopener">kernel/net.h</a></code> — ARP cache/ICMP/UDP/IP</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/netcore.c" target="_blank" rel="noopener">kernel/netcore.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/netcore.h" target="_blank" rel="noopener">kernel/netcore.h</a></code> — shared receive pump and IRQ helpers</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/dhcp.c" target="_blank" rel="noopener">kernel/dhcp.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/dns.c" target="_blank" rel="noopener">kernel/dns.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ntp.c" target="_blank" rel="noopener">kernel/ntp.c</a></code></li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/tcp.c" target="_blank" rel="noopener">kernel/tcp.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/tcp.h" target="_blank" rel="noopener">kernel/tcp.h</a></code> — client table + exclusive/shared listener</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/telnetd/ucmd_telnetd.c" target="_blank" rel="noopener">user/apps/telnetd/ucmd_telnetd.c</a></code> — the remote command shell on port 23</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/tls/tls.c" target="_blank" rel="noopener">user/lib/tls/tls.c</a></code>, <code>user/lib/tls/tls_*.c</code> — TLS 1.3/1.2 (<code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/tls/tls_gcm.c" target="_blank" rel="noopener">user/lib/tls/tls_gcm.c</a></code> AES-128-GCM, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/tls/tls_p256.c" target="_blank" rel="noopener">user/lib/tls/tls_p256.c</a></code> P-256 ECDH)</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sys_net.c" target="_blank" rel="noopener">kernel/sys_net.c</a></code> — ring-3 service</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/netlog.c" target="_blank" rel="noopener">kernel/netlog.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/netkexec.c" target="_blank" rel="noopener">kernel/netkexec.c</a></code></li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/uhttp/uhttp.c" target="_blank" rel="noopener">user/lib/uhttp/uhttp.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/curl/ucmd_curl.c" target="_blank" rel="noopener">user/apps/curl/ucmd_curl.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/websrv/ucmd_websrv.c" target="_blank" rel="noopener">user/apps/websrv/ucmd_websrv.c</a></code></li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/uhttp/uhttp_cookie.c" target="_blank" rel="noopener">user/lib/uhttp/uhttp_cookie.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ujson/ujson.c" target="_blank" rel="noopener">user/lib/ujson/ujson.c</a></code> — cookie jar, JSON parser</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/chat/chat_login.c" target="_blank" rel="noopener">user/apps/chat/chat_login.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/chat/ucmd_chat.c" target="_blank" rel="noopener">user/apps/chat/ucmd_chat.c</a></code> — OIDC login driver, chat client</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/mock_chat.py" target="_blank" rel="noopener">tools/mock_chat.py</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/qmp_chat_test.py" target="_blank" rel="noopener">tools/qmp_chat_test.py</a></code> — mock server, QEMU end-to-end test</li>
 		</ul>
 	</section>
 </main>
@@ -694,7 +694,7 @@
 <footer class="site-footer">
 	<div class="inner">
 		<p><strong>NebOS 0.2.0</strong> · Architecture documentation · <a href="index.html">overview</a> · <a href="https://git.nebulon.de/nebulon/nebos">source</a> · <a href="https://www.gnu.org/licenses/gpl-3.0.html">GPL-3.0-or-later</a></p>
-		<p>Maintain alongside <code>AGENTS.md</code> and the source files listed on each page.</p>
+		<p>Maintain alongside <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a></code> and the source files listed on each page.</p>
 	</div>
 </footer>
 </body>

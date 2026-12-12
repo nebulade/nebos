@@ -80,26 +80,26 @@
 					<tr><th>Subsystem</th><th>Driver</th><th>Bus / access</th><th>Service model</th></tr>
 				</thead>
 				<tbody>
-					<tr><td>Floppy</td><td><span class="file">disk.c</span></td><td>ISA FDC + DMA channel 2</td><td>IRQ 6; FAT operations set <code>sys_fs_busy</code></td></tr>
-					<tr><td>PATA</td><td><span class="file">ata.c</span></td><td>Legacy ports or PCI native BARs</td><td>Polled PIO, DRQ wait per sector</td></tr>
-					<tr><td>SATA</td><td><span class="file">ahci.c</span></td><td>PCI AHCI MMIO</td><td>Polled, READ/WRITE DMA EXT</td></tr>
-					<tr><td>eMMC</td><td><span class="file">sdhci.c</span></td><td>Intel Braswell SDHCI, PCI <code>00:10.0</code> (<code>8086:2294</code>)</td><td>Polled PIO, 1-bit/25 MHz; no DMA/IRQ</td></tr>
-					<tr><td>USB</td><td><span class="file">usb.c</span> + <span class="file">uhci.c</span> <span class="file">ohci.c</span> <span class="file">ehci.c</span> <span class="file">xhci.c</span></td><td>PCI I/O ports or MMIO</td><td>Polled; hotplug watcher in the WM loop</td></tr>
-					<tr><td>Network</td><td><span class="file">e1000e.c</span> <span class="file">r8168.c</span> <span class="file">e100.c</span> <span class="file">ne2000.c</span> <span class="file">asix.c</span> <span class="file">rndis.c</span></td><td>PCI or USB</td><td>Polled, one active receiver; <code>r8168</code> covers the RTL8111E/8168 family (970A-DS3P) as well as the AT3IONT-I's RTL8112L; <code>e100</code> covers the 8255x/82562 family (the Sony VAIO PCG-7H1M's PRO/100 VE at <code>8086:1092</code> and the PCG-7D1M's at <code>8086:1068</code>).</td></tr>
-					<tr><td>WiFi</td><td><span class="file">iwl_trans.c</span> <span class="file">iwl_mvm.c</span> <span class="file">iwl_dvm.c</span> <span class="file">wifi.c</span></td><td>PCIe, Intel 7265D/3165 (<code>8086:095a/095b/3165/3166</code>), 8265 (<code>8086:24fd</code>) and 6200/6300 (<code>8086:4239/422c</code>, <code>4238/422b</code>)</td><td>Polled RX ring; firmware from <code>/ramfs/firmware</code>, loaded on first use</td></tr>
-					<tr><td>USB WiFi</td><td><span class="file">rtl8821au.c</span> <span class="file">wifi.c</span></td><td>USB 2.0 high speed, Realtek RTL8821AU/8811AU (TP-Link Archer T2U Nano <code>2357:011f</code> and the other Linux <code>rtw88_8821au</code> IDs)</td><td>Vendor control requests for registers, one bulk-IN/one bulk-OUT endpoint; firmware + register tables from <code>/ramfs/firmware</code></td></tr>
-					<tr><td>Panel backlight</td><td><span class="file">backlight.c</span>, <span class="file">snc.c</span></td><td>Intel graphics MMIO: Braswell/Cherryview display engine (<code>8086:22b0/22b1</code>, <code>0x1E1250</code>/<code>0x1E1254</code>) and Kaby Lake Sunrise Point-LP PCH PWM (<code>8086:5916/591e/5926</code>, <code>0xC8250</code>/<code>0xC8254</code>); GeForce Go display PWM in PMC <code>0x15F0</code> (level bits 20:16 against the firmware's scale in bits 4:0); Sony VAIO SNC mailbox (<code>GBRT</code>/<code>SBRT</code>) last</td><td>Polled register writes; F6/F7 and <code>E0 14</code>/<code>E0 15</code> step 10%; <code>SYS_BACKLIGHT</code> drives the control-panel slider</td></tr>
-					<tr><td>PS/2</td><td><span class="file">mouse.c</span>, <span class="file">io.c</span></td><td>i8042</td><td>IRQ 1 keyboard, IRQ 12 mouse; polling fallback</td></tr>
-					<tr><td>Touchpad</td><td><span class="file">i2c.c</span>, <span class="file">touchpad.c</span>, <span class="file">touchpad_gesture.c</span></td><td>LPSS DesignWare I2C; Elan <code>0x15</code>, Synaptics <code>0x2C</code></td><td>Polled input register every 25 ms; software tap and two-finger scroll gestures; no GPIO interrupt driver</td></tr>
-					<tr><td>Serial</td><td><span class="file">serial.c</span></td><td>16550 UART, COM1</td><td>COM1 presence probe; PIT-polled receive ring, polled transmitter</td></tr>
-					<tr><td>Thermal</td><td><span class="file">thermal.c</span></td><td>Intel DTS MSR</td><td>Sampled once a second from the scheduler tick</td></tr>
-					<tr><td>Board sensors / EC</td><td><span class="file">it87.c</span>, <span class="file">tpec.c</span>, <span class="file">ec.c</span>, <span class="file">cros_ec.c</span>, <span class="file">ideapad.c</span>, <span class="file">sony.c</span>, <span class="file">smbios.c</span></td><td>Super I/O, ThinkPad H8 EC, Chrome OS EC, IdeaPad EC, Sony VAIO EC and thermal zone (temps, fans, battery, AC, switches)</td><td>Polled; EC battery-index/FIFO/page-selector writes and the IdeaPad OS handshake only (the Sony map is read-only)</td></tr>
-					<tr><td>Wall clock</td><td><span class="file">rtc.c</span></td><td>CMOS RTC ports <code>0x70/0x71</code></td><td>Read/write under the BKL; update-cycle retries and a 1970–2069 two-digit year window</td></tr>
+					<tr><td>Floppy</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/disk.c" target="_blank" rel="noopener">disk.c</a></td><td>ISA FDC + DMA channel 2</td><td>IRQ 6; FAT operations set <code>sys_fs_busy</code></td></tr>
+					<tr><td>PATA</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ata.c" target="_blank" rel="noopener">ata.c</a></td><td>Legacy ports or PCI native BARs</td><td>Polled PIO, DRQ wait per sector</td></tr>
+					<tr><td>SATA</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ahci.c" target="_blank" rel="noopener">ahci.c</a></td><td>PCI AHCI MMIO</td><td>Polled, READ/WRITE DMA EXT</td></tr>
+					<tr><td>eMMC</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sdhci.c" target="_blank" rel="noopener">sdhci.c</a></td><td>Intel Braswell SDHCI, PCI <code>00:10.0</code> (<code>8086:2294</code>)</td><td>Polled PIO, 1-bit/25 MHz; no DMA/IRQ</td></tr>
+					<tr><td>USB</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/usb.c" target="_blank" rel="noopener">usb.c</a> + <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/uhci.c" target="_blank" rel="noopener">uhci.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ohci.c" target="_blank" rel="noopener">ohci.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ehci.c" target="_blank" rel="noopener">ehci.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/xhci.c" target="_blank" rel="noopener">xhci.c</a></td><td>PCI I/O ports or MMIO</td><td>Polled; hotplug watcher in the WM loop</td></tr>
+					<tr><td>Network</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/e1000e.c" target="_blank" rel="noopener">e1000e.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/r8168.c" target="_blank" rel="noopener">r8168.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/e100.c" target="_blank" rel="noopener">e100.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ne2000.c" target="_blank" rel="noopener">ne2000.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/asix.c" target="_blank" rel="noopener">asix.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rndis.c" target="_blank" rel="noopener">rndis.c</a></td><td>PCI or USB</td><td>Polled, one active receiver; <code>r8168</code> covers the RTL8111E/8168 family (970A-DS3P) as well as the AT3IONT-I's RTL8112L; <code>e100</code> covers the 8255x/82562 family (the Sony VAIO PCG-7H1M's PRO/100 VE at <code>8086:1092</code> and the PCG-7D1M's at <code>8086:1068</code>).</td></tr>
+					<tr><td>WiFi</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_trans.c" target="_blank" rel="noopener">iwl_trans.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_mvm.c" target="_blank" rel="noopener">iwl_mvm.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_dvm.c" target="_blank" rel="noopener">iwl_dvm.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi.c" target="_blank" rel="noopener">wifi.c</a></td><td>PCIe, Intel 7265D/3165 (<code>8086:095a/095b/3165/3166</code>), 8265 (<code>8086:24fd</code>) and 6200/6300 (<code>8086:4239/422c</code>, <code>4238/422b</code>)</td><td>Polled RX ring; firmware from <code>/ramfs/firmware</code>, loaded on first use</td></tr>
+					<tr><td>USB WiFi</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rtl8821au.c" target="_blank" rel="noopener">rtl8821au.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi.c" target="_blank" rel="noopener">wifi.c</a></td><td>USB 2.0 high speed, Realtek RTL8821AU/8811AU (TP-Link Archer T2U Nano <code>2357:011f</code> and the other Linux <code>rtw88_8821au</code> IDs)</td><td>Vendor control requests for registers, one bulk-IN/one bulk-OUT endpoint; firmware + register tables from <code>/ramfs/firmware</code></td></tr>
+					<tr><td>Panel backlight</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/backlight.c" target="_blank" rel="noopener">backlight.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/snc.c" target="_blank" rel="noopener">snc.c</a></td><td>Intel graphics MMIO: Braswell/Cherryview display engine (<code>8086:22b0/22b1</code>, <code>0x1E1250</code>/<code>0x1E1254</code>) and Kaby Lake Sunrise Point-LP PCH PWM (<code>8086:5916/591e/5926</code>, <code>0xC8250</code>/<code>0xC8254</code>); GeForce Go display PWM in PMC <code>0x15F0</code> (level bits 20:16 against the firmware's scale in bits 4:0); Sony VAIO SNC mailbox (<code>GBRT</code>/<code>SBRT</code>) last</td><td>Polled register writes; F6/F7 and <code>E0 14</code>/<code>E0 15</code> step 10%; <code>SYS_BACKLIGHT</code> drives the control-panel slider</td></tr>
+					<tr><td>PS/2</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/mouse.c" target="_blank" rel="noopener">mouse.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/io.c" target="_blank" rel="noopener">io.c</a></td><td>i8042</td><td>IRQ 1 keyboard, IRQ 12 mouse; polling fallback</td></tr>
+					<tr><td>Touchpad</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/i2c.c" target="_blank" rel="noopener">i2c.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/touchpad.c" target="_blank" rel="noopener">touchpad.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/touchpad_gesture.c" target="_blank" rel="noopener">touchpad_gesture.c</a></td><td>LPSS DesignWare I2C; Elan <code>0x15</code>, Synaptics <code>0x2C</code></td><td>Polled input register every 25 ms; software tap and two-finger scroll gestures; no GPIO interrupt driver</td></tr>
+					<tr><td>Serial</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/serial.c" target="_blank" rel="noopener">serial.c</a></td><td>16550 UART, COM1</td><td>COM1 presence probe; PIT-polled receive ring, polled transmitter</td></tr>
+					<tr><td>Thermal</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/thermal.c" target="_blank" rel="noopener">thermal.c</a></td><td>Intel DTS MSR</td><td>Sampled once a second from the scheduler tick</td></tr>
+					<tr><td>Board sensors / EC</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/it87.c" target="_blank" rel="noopener">it87.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/tpec.c" target="_blank" rel="noopener">tpec.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ec.c" target="_blank" rel="noopener">ec.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/cros_ec.c" target="_blank" rel="noopener">cros_ec.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ideapad.c" target="_blank" rel="noopener">ideapad.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sony.c" target="_blank" rel="noopener">sony.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/smbios.c" target="_blank" rel="noopener">smbios.c</a></td><td>Super I/O, ThinkPad H8 EC, Chrome OS EC, IdeaPad EC, Sony VAIO EC and thermal zone (temps, fans, battery, AC, switches)</td><td>Polled; EC battery-index/FIFO/page-selector writes and the IdeaPad OS handshake only (the Sony map is read-only)</td></tr>
+					<tr><td>Wall clock</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rtc.c" target="_blank" rel="noopener">rtc.c</a></td><td>CMOS RTC ports <code>0x70/0x71</code></td><td>Read/write under the BKL; update-cycle retries and a 1970–2069 two-digit year window</td></tr>
 				</tbody>
 			</table>
 		</div>
 		<p>
-			<strong>Panel backlight.</strong> <span class="file">backlight.c</span>
+			<strong>Panel backlight.</strong> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/backlight.c" target="_blank" rel="noopener">backlight.c</a>
 			probes in order: the Intel display engine (Braswell/Cherryview and
 			Sunrise Point-LP, see the table), the GeForce Go display PWM in the
 			GPU's PMC register <code>0x15F0</code>, then the Sony VAIO SNC
@@ -108,7 +108,7 @@
 			the PCG-7H1M), so a percentage maps onto <code>1..scale</code>; a
 			level-only write leaves the scale at zero, which switches the PWM off
 			and makes every later level change invisible. The SNC path
-			(<span class="file">snc.c</span>) reproduces the DSDT's
+			(<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/snc.c" target="_blank" rel="noopener">snc.c</a>) reproduces the DSDT's
 			<code>PHS</code>/<code>PHSB</code> protocol over the SMM mailbox and
 			is the backend of the PCG-7D1M; on the PCG-7H1M the SMM stores the
 			SNC level without programming anything, which is why its G72M is the
@@ -132,7 +132,7 @@
 			the physical BAR only for logging. PCI
 			interrupts are disabled before touching MMIO, so every driver polls
 			its own status registers. <code>lspci</code> lists every function
-			with vendor, device and class names from the pci.ids database (the
+			with vendor, device and class names from the <a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/testdata/devids/pci.ids" target="_blank" rel="noopener">pci.ids</a> database (the
 			subclass plus its programming interface, e.g.
 			<code>USB controller (OHCI)</code>); with a filter it prints BAR
 			type, size and address details, and the filter matches the names as
@@ -140,11 +140,11 @@
 		</p>
 		<p>
 			<code>lspci</code> and <code>lsusb</code> share one name database:
-			<span class="file">tools/mkdevids.c</span> converts the host's
-			<code>pci.ids</code> and <code>usb.ids</code> into a compact
-			<code>NBDID1</code> bundle (<span class="file">include/devid_abi.h</span>)
-			in the command pack, and <span class="file">kernel/devids.c</span> /
-			<span class="file">common/idsdb.c</span> look ids up in it straight
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/mkdevids.c" target="_blank" rel="noopener">tools/mkdevids.c</a> converts the host's
+			<code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/testdata/devids/pci.ids" target="_blank" rel="noopener">pci.ids</a></code> and <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/testdata/devids/usb.ids" target="_blank" rel="noopener">usb.ids</a></code> into a compact
+			<code>NBDID1</code> bundle (<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/devid_abi.h" target="_blank" rel="noopener">include/devid_abi.h</a>)
+			in the command pack, and <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/devids.c" target="_blank" rel="noopener">kernel/devids.c</a> /
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/common/idsdb.c" target="_blank" rel="noopener">common/idsdb.c</a> look ids up in it straight
 			through the ramfs, without allocating. The full pack carries vendor,
 			device and class names; the floppy/CD lite pack only vendors and
 			classes, because the device tables still need ~0.4&nbsp;MB
@@ -167,12 +167,12 @@
 				<tbody>
 					<tr><td>00:00.0</td><td><code>8086:1250</code></td><td>0600 host bridge</td><td>430HX 82439HX Triton II</td></tr>
 					<tr><td>00:03.0</td><td><code>110A:0005</code></td><td>FF00 unclassified</td><td>Siemens AG device, not claimed</td></tr>
-					<tr><td>00:07.1</td><td><code>8086:7010</code></td><td>0101 IDE</td><td>PIIX3 IDE, <code>ide0</code> (<span class="file">ata.c</span>)</td></tr>
-					<tr><td>00:07.2</td><td><code>8086:7020</code></td><td>0C03 USB</td><td>PIIX3 UHCI (<span class="file">uhci.c</span>); HID only</td></tr>
+					<tr><td>00:07.1</td><td><code>8086:7010</code></td><td>0101 IDE</td><td>PIIX3 IDE, <code>ide0</code> (<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ata.c" target="_blank" rel="noopener">ata.c</a>)</td></tr>
+					<tr><td>00:07.2</td><td><code>8086:7020</code></td><td>0C03 USB</td><td>PIIX3 UHCI (<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/uhci.c" target="_blank" rel="noopener">uhci.c</a>); HID only</td></tr>
 					<tr><td>00:08.0</td><td><code>1013:00B8</code></td><td>0300 display</td><td>Cirrus GD5446, a second adapter (not the boot VGA)</td></tr>
 					<tr><td>00:12.0</td><td><code>1002:5960</code></td><td>0300 display</td><td>Radeon 9200 / RV280, VBE 1280&times;1024&times;16 and the hardware cursor</td></tr>
 					<tr><td>00:12.1</td><td><code>1002:5940</code></td><td>0380 display</td><td>RV280 secondary function, unused</td></tr>
-					<tr><td>00:13.0</td><td><code>10EC:8029</code></td><td>0200 network</td><td>RTL8029AS NE2000 (<span class="file">ne2000.c</span>)</td></tr>
+					<tr><td>00:13.0</td><td><code>10EC:8029</code></td><td>0200 network</td><td>RTL8029AS NE2000 (<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ne2000.c" target="_blank" rel="noopener">ne2000.c</a>)</td></tr>
 				</tbody>
 			</table>
 		</div>
@@ -195,7 +195,7 @@
 	<section id="storage">
 		<h2>Storage</h2>
 		<p>
-			<span class="file">blkdev.c</span> is a small registry of block
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/blkdev.c" target="_blank" rel="noopener">blkdev.c</a> is a small registry of block
 			devices. Each device exposes sector read/write plus geometry; FAT,
 			the format command and the installer sit above that interface and
 			never talk to a controller directly. Devices are named
@@ -267,14 +267,14 @@
 
 		<h3>Floppy</h3>
 		<p>
-			<span class="file">disk.c</span> drives the 8272-compatible FDC
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/disk.c" target="_blank" rel="noopener">disk.c</a> drives the 8272-compatible FDC
 			through ISA DMA channel 2, with the single-sector DMA buffer at
 			<code>0x4000</code>. Retries handle the usual real-hardware flakiness.
 			The second floppy slot can hold <code>root.img</code>.
 		</p>
 		<h3>PATA</h3>
 		<p>
-			<span class="file">ata.c</span> uses the legacy command block or the
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ata.c" target="_blank" rel="noopener">ata.c</a> uses the legacy command block or the
 			PCI IDE interface's native BARs. Every class <code>01:01</code>
 			function is collected and the first one whose channels answer a data
 			disk is used: the Sony VAIO PCG-7H1M exposes the ICH7-M PATA
@@ -287,7 +287,7 @@
 		</p>
 		<h3>SATA/AHCI</h3>
 		<p>
-			<span class="file">ahci.c</span> drives the first AHCI controller
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ahci.c" target="_blank" rel="noopener">ahci.c</a> drives the first AHCI controller
 			only, with no IRQs and no NCQ. It does COMRESET, IDENTIFY through the
 			shared <code>ata_identify_parse()</code>, and READ/WRITE DMA EXT
 			through a page-allocated bounce buffer. A disk added after boot needs
@@ -295,7 +295,7 @@
 		</p>
 		<h3>eMMC/SDHCI</h3>
 		<p>
-			<span class="file">sdhci.c</span> drives the Intel Braswell MMC
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sdhci.c" target="_blank" rel="noopener">sdhci.c</a> drives the Intel Braswell MMC
 			function at PCI <code>00:10.0</code> (<code>8086:2294</code>, class
 			<code>0805</code>), the HP Chromebook's eMMC. It resets the SDHCI
 			host, selects the 1.8 V rail and Host Control 2's 1.8 V signalling,
@@ -316,11 +316,11 @@
 	<section id="usb">
 		<h2>USB stack</h2>
 		<p>
-			<span class="file">usb.c</span> is controller-agnostic. It handles
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/usb.c" target="_blank" rel="noopener">usb.c</a> is controller-agnostic. It handles
 			enumeration, descriptor parsing, hub recursion, bus scans, per-controller
 			addresses, the hotplug watcher and interrupt-IN consumers. Each host
 			controller implements the <code>usb_hcd_ops</code> vtable in
-			<span class="file">usb_hcd.h</span>.
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/usb_hcd.h" target="_blank" rel="noopener">usb_hcd.h</a>.
 		</p>
 
 		<figure class="figure">
@@ -388,7 +388,7 @@
 			AMD SB600/SB700/SB800/SB950 firmware can leave the OHCI controllers
 			owned by the SMM and keep the southbridge USB SMI enabled. The
 			driver requests ownership and clears the SMI enable before scanning
-			(<code>ohci.c</code>), so USB2 ports on the 970A-DS3P's SB950 work
+			(<code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ohci.c" target="_blank" rel="noopener">ohci.c</a></code>), so USB2 ports on the 970A-DS3P's SB950 work
 			after the firmware handoff. The SB950's legacy OHCI DMA does not
 			snoop dirty CPU cache lines, so the EDs, TDs, setup packet,
 			interrupt buffers and the per-controller HCCAs (interrupt table
@@ -416,7 +416,7 @@
 			connect-change bit to wake the per-port path.
 		</p>
 		<p>
-			Hubs are class-9 devices: <code>usb.c</code> sets their configuration,
+			Hubs are class-9 devices: <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/usb.c" target="_blank" rel="noopener">usb.c</a></code> sets their configuration,
 			powers every downstream port (honouring <code>bPwrOn2PwrGood</code>),
 			resets and waits for <code>PORT_ENABLE</code>, then enumerates
 			recursively. This is what makes the X201's internal PCH hubs work.
@@ -461,7 +461,7 @@
 
 		<h3>Mass storage</h3>
 		<p>
-			<span class="file">usbmsc.c</span> is a device-level probe alongside
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/usbmsc.c" target="_blank" rel="noopener">usbmsc.c</a> is a device-level probe alongside
 			the ASIX Ethernet driver. It claims an interface with class 8,
 			subclass 6 and protocol 0x50, parses its bulk IN/OUT endpoints and
 			identifies the disk with SCSI INQUIRY + READ CAPACITY. Commands use
@@ -528,7 +528,7 @@
 		<p>
 			Bulk transfers exist on UHCI, EHCI and xHCI; an OHCI-only machine
 			leaves a mass-storage device unclaimed. UHCI moves one packet per
-			transfer descriptor, so <span class="file">uhci.c</span> chains
+			transfer descriptor, so <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/uhci.c" target="_blank" rel="noopener">uhci.c</a> chains
 			up to 32 max-packet TDs per batch, keeps separate bulk-IN and
 			bulk-OUT queues, tracks the data toggle per direction and
 			reactivates a NAKed TD that the controller retired instead of
@@ -552,7 +552,7 @@
 
 		<h3>USB tethering</h3>
 		<p>
-			<span class="file">rndis.c</span> is another device-level probe. It
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rndis.c" target="_blank" rel="noopener">rndis.c</a> is another device-level probe. It
 			scans every configuration for an RNDIS control function
 			(<code>02/02/FF</code>, <code>E0/01/03</code> or an <code>EF</code>
 			variant) and a data interface with bulk endpoints, selects that
@@ -572,14 +572,14 @@
 			Three Intel generations share one PCIe transport. The HP
 			Chromebook's Wireless-AC 7265 rev D or 3165 and the Yoga 720's
 			8265 run the newer <em>MVM</em> firmware
-			(<span class="file">iwl_mvm.c</span>); the ThinkPad X201's Centrino
+			(<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_mvm.c" target="_blank" rel="noopener">iwl_mvm.c</a>); the ThinkPad X201's Centrino
 			Advanced-N 6200 (or Ultimate-N 6300) runs the older <em>DVM</em>
-			firmware (<span class="file">iwl_dvm.c</span>).
+			firmware (<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_dvm.c" target="_blank" rel="noopener">iwl_dvm.c</a>).
 			A Realtek RTL8821AU USB stick is the third backend
-			(<span class="file">rtl8821au.c</span>, below).
-			<span class="file">wifi_fw.c</span> picks the backend when the radio
+			(<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rtl8821au.c" target="_blank" rel="noopener">rtl8821au.c</a>, below).
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi_fw.c" target="_blank" rel="noopener">wifi_fw.c</a> picks the backend when the radio
 			comes up — a plugged-in stick wins over the built-in card, otherwise
-			the PCI probe decides — so <span class="file">wifi.c</span> and the
+			the PCI probe decides — so <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi.c" target="_blank" rel="noopener">wifi.c</a> and the
 			<code>wifi</code> command are the same for all three. Everything is
 			polled; every ring and buffer is page-allocated so nothing big lands
 			in the kernel BSS. Cards older than these are deliberately not
@@ -593,7 +593,7 @@
 				<desc id="wifi-desc">The ring-3 wifi command runs the WPA2 handshake and talks to wifi.c through SYS_WIFI; the network stack uses wifi.c as a normal netdev. wifi.c uses iwl_mvm.c for firmware commands, which uses the iwl_trans.c PCIe transport to reach the card.</desc>
 
 				<rect class="svg-box blue" x="40" y="20" width="400" height="56" rx="9"/>
-				<text class="svg-text" x="60" y="44">wifi command + wpa.c (ring 3)</text>
+				<text class="svg-text" x="60" y="44">wifi command + <a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/wifi/wpa.c" target="_blank" rel="noopener">wpa.c</a> (ring 3)</text>
 				<text class="svg-sub" x="60" y="64">scan · PBKDF2 · 4-way / group handshake</text>
 
 				<rect class="svg-box blue" x="480" y="20" width="400" height="56" rx="9"/>
@@ -601,14 +601,14 @@
 				<text class="svg-sub" x="500" y="64">DHCP · DNS · TCP via struct netdev</text>
 
 				<rect class="svg-box accent" x="40" y="112" width="840" height="50" rx="9"/>
-				<text class="svg-text" x="60" y="134">wifi.c — 802.11 station + the wifi netdev</text>
+				<text class="svg-text" x="60" y="134"><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi.c" target="_blank" rel="noopener">wifi.c</a> — 802.11 station + the wifi netdev</text>
 				<text class="svg-sub" x="60" y="152">auth/assoc · 802.11 ↔ Ethernet (LLC/SNAP, CCMP header) · EAPOL queue · SYS_WIFI</text>
 
 				<rect class="svg-box" x="40" y="182" width="840" height="44" rx="9"/>
-				<text class="svg-text" x="60" y="209">iwl_mvm.c (7265D/8265) · iwl_dvm.c (6200/6300) · rtl8821au.c (USB) — via wifi_fw.c</text>
+				<text class="svg-text" x="60" y="209"><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_mvm.c" target="_blank" rel="noopener">iwl_mvm.c</a> (7265D/8265) · <a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_dvm.c" target="_blank" rel="noopener">iwl_dvm.c</a> (6200/6300) · <a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rtl8821au.c" target="_blank" rel="noopener">rtl8821au.c</a> (USB) — via <a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi_fw.c" target="_blank" rel="noopener">wifi_fw.c</a></text>
 
 				<rect class="svg-box green" x="40" y="246" width="840" height="44" rx="9"/>
-				<text class="svg-text" x="60" y="273">iwl_trans.c (PCIe rings, firmware DMA) · usb.c bulk + vendor control (RTL8821AU)</text>
+				<text class="svg-text" x="60" y="273"><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_trans.c" target="_blank" rel="noopener">iwl_trans.c</a> (PCIe rings, firmware DMA) · <a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/usb.c" target="_blank" rel="noopener">usb.c</a> bulk + vendor control (RTL8821AU)</text>
 
 				<path class="svg-line blue" d="M240 76v28"/>
 				<path class="svg-line blue" d="M234 98l6 7 6-7"/>
@@ -621,20 +621,20 @@
 				<strong>Keys stay in ring 3 until installed.</strong> The supplicant
 				derives the PTK and unwraps the GTK; the kernel only moves EAPOL
 				frames and hands the TK/GTK to the firmware, which does CCMP.
-				Sources: <span class="file">ucmd_wifi.c</span>,
-				<span class="file">wpa.c</span>, <span class="file">wifi.c</span>,
-				<span class="file">wifi_fw.c</span>, <span class="file">iwl_mvm.c</span>,
-				<span class="file">rtl8821au.c</span>,
-				<span class="file">iwl_dvm.c</span>, <span class="file">iwl_trans.c</span>.
+				Sources: <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/wifi/ucmd_wifi.c" target="_blank" rel="noopener">ucmd_wifi.c</a>,
+				<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/wifi/wpa.c" target="_blank" rel="noopener">wpa.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi.c" target="_blank" rel="noopener">wifi.c</a>,
+				<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi_fw.c" target="_blank" rel="noopener">wifi_fw.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_mvm.c" target="_blank" rel="noopener">iwl_mvm.c</a>,
+				<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rtl8821au.c" target="_blank" rel="noopener">rtl8821au.c</a>,
+				<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_dvm.c" target="_blank" rel="noopener">iwl_dvm.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_trans.c" target="_blank" rel="noopener">iwl_trans.c</a>.
 			</figcaption>
 		</figure>
 		<ul>
-			<li><strong>Transport.</strong> <span class="file">iwl_trans.c</span> follows Linux iwlwifi for the 7000 family: APM init, one legacy RX queue of 256 × 4 KB RBDs, gen1 128-byte TFDs, byte-count tables in dwords, and the FH service channel loading firmware sections through a 128 KB bounce buffer. The NIC is kept awake (MAC access request held) and interrupts stay masked; PCI INTx is disabled. Host commands use the wide 8-byte header (legacy commands go out as group 1).</li>
-			<li><strong>Firmware.</strong> <code>iwlwifi-7265D-29.ucode</code> ships in the command pack as <code>firmware/iwlwifi-7265D-29.ucode</code> (1,036,312 bytes). It is a single-CPU image with LMAC scan, DQA queues and the old station API. <span class="file">iwl_mvm.c</span> runs the INIT image (NVM read for the MAC address, calibration, PHY-DB collection), then the runtime image (PHY-DB replay, DQA, aux station, PHY context, CAM power, MCC <code>ZZ</code>, station MAC context).</li>
-			<li><strong>8000 firmware (8265).</strong> <code>iwlwifi-8265-36.ucode</code> (API 36, ~2.4 MB) is the Yoga's image. Its TLV section list is split into CPU1 and CPU2 lists by separator entries; every loaded section is acknowledged in <code>FH_UCODE_LOAD_STATUS</code> and the CPU reset is released through <code>RELEASE_CPU_RESET</code>/<code>WFPM_GP2</code> (<code>load_sections_8000</code> in <span class="file">iwl_trans.c</span>). The APMG clock block is skipped (<code>apmg_not_supported</code>), and the MAC comes from the extended NVM's <code>MAC_OVERRIDE</code> section 11 (word 1), falling back to the WFMP <code>0xA03080</code>/<code>0xA03084</code> registers. The transport writes the 8000 NIC config (MAC step, radio type/step/dash) before the rings. The runtime image pages part of the UMAC code from host DRAM: <code>send_paging()</code> copies the CSS block and paging image that follow the paging separator (<code>iwl_fw_paging()</code>) into 32 KB blocks and sends <code>FW_PAGING_BLOCK_CMD</code> right after ALIVE. The firmware's API/capability flags select <code>ADD_STA</code> v10, <code>TIME_QUOTA_CMD</code> v2 and the UMAC scan (<code>SCAN_CFG_CMD</code> once, <code>SCAN_REQ_UMAC</code> v7 per scan, <code>SCAN_COMPLETE_UMAC</code>); the 7265D keeps the LMAC scan. A firmware assert during a command dumps the LMAC and UMAC error tables. The firmware boots and scans on the Yoga; connecting is not yet hardware-validated.</li>
+			<li><strong>Transport.</strong> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_trans.c" target="_blank" rel="noopener">iwl_trans.c</a> follows Linux iwlwifi for the 7000 family: APM init, one legacy RX queue of 256 × 4 KB RBDs, gen1 128-byte TFDs, byte-count tables in dwords, and the FH service channel loading firmware sections through a 128 KB bounce buffer. The NIC is kept awake (MAC access request held) and interrupts stay masked; PCI INTx is disabled. Host commands use the wide 8-byte header (legacy commands go out as group 1).</li>
+			<li><strong>Firmware.</strong> <code>iwlwifi-7265D-29.ucode</code> ships in the command pack as <code>firmware/iwlwifi-7265D-29.ucode</code> (1,036,312 bytes). It is a single-CPU image with LMAC scan, DQA queues and the old station API. <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_mvm.c" target="_blank" rel="noopener">iwl_mvm.c</a> runs the INIT image (NVM read for the MAC address, calibration, PHY-DB collection), then the runtime image (PHY-DB replay, DQA, aux station, PHY context, CAM power, MCC <code>ZZ</code>, station MAC context).</li>
+			<li><strong>8000 firmware (8265).</strong> <code>iwlwifi-8265-36.ucode</code> (API 36, ~2.4 MB) is the Yoga's image. Its TLV section list is split into CPU1 and CPU2 lists by separator entries; every loaded section is acknowledged in <code>FH_UCODE_LOAD_STATUS</code> and the CPU reset is released through <code>RELEASE_CPU_RESET</code>/<code>WFPM_GP2</code> (<code>load_sections_8000</code> in <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_trans.c" target="_blank" rel="noopener">iwl_trans.c</a>). The APMG clock block is skipped (<code>apmg_not_supported</code>), and the MAC comes from the extended NVM's <code>MAC_OVERRIDE</code> section 11 (word 1), falling back to the WFMP <code>0xA03080</code>/<code>0xA03084</code> registers. The transport writes the 8000 NIC config (MAC step, radio type/step/dash) before the rings. The runtime image pages part of the UMAC code from host DRAM: <code>send_paging()</code> copies the CSS block and paging image that follow the paging separator (<code>iwl_fw_paging()</code>) into 32 KB blocks and sends <code>FW_PAGING_BLOCK_CMD</code> right after ALIVE. The firmware's API/capability flags select <code>ADD_STA</code> v10, <code>TIME_QUOTA_CMD</code> v2 and the UMAC scan (<code>SCAN_CFG_CMD</code> once, <code>SCAN_REQ_UMAC</code> v7 per scan, <code>SCAN_COMPLETE_UMAC</code>); the 7265D keeps the LMAC scan. A firmware assert during a command dumps the LMAC and UMAC error tables. The firmware boots and scans on the Yoga; connecting is not yet hardware-validated.</li>
 			<li><strong>Queues.</strong> Command queue 0 (FIFO 7), aux queue 1 (scan probes), BSS queue 4 for the AP station (management and data, BE FIFO).</li>
-			<li><strong>Station.</strong> <span class="file">wifi.c</span> builds open-system authentication and the association request itself, without WMM or HT IEs, so data frames are plain non-QoS 802.11 + LLC/SNAP. Management frames go at 1 Mb/s CCK (6 Mb/s on 5 GHz), data at a fixed 12 Mb/s OFDM (no rate scaling table yet).</li>
-			<li><strong>Security.</strong> WPA2-PSK with CCMP only. The 4-way and group handshakes run in ring 3 (<span class="file">wpa.c</span>); the kernel queues EAPOL frames and installs the TK/GTK with <code>ADD_STA_KEY</code>. TX uses the firmware's CCMP engine with the key embedded in <code>TX_CMD</code>; the host builds the 8-byte CCMP header and its packet number. On the tested 7265D-29 the firmware does not use the installed keys for RX and reports <code>SEC_ENC_ERR</code>, so RX CCMP is decrypted in software by <span class="file">ccmp.c</span> (AES-CCM, RFC 3610) with the same TK/GTK. There is no software replay window yet.</li>
+			<li><strong>Station.</strong> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi.c" target="_blank" rel="noopener">wifi.c</a> builds open-system authentication and the association request itself, without WMM or HT IEs, so data frames are plain non-QoS 802.11 + LLC/SNAP. Management frames go at 1 Mb/s CCK (6 Mb/s on 5 GHz), data at a fixed 12 Mb/s OFDM (no rate scaling table yet).</li>
+			<li><strong>Security.</strong> WPA2-PSK with CCMP only. The 4-way and group handshakes run in ring 3 (<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/wifi/wpa.c" target="_blank" rel="noopener">wpa.c</a>); the kernel queues EAPOL frames and installs the TK/GTK with <code>ADD_STA_KEY</code>. TX uses the firmware's CCMP engine with the key embedded in <code>TX_CMD</code>; the host builds the 8-byte CCMP header and its packet number. On the tested 7265D-29 the firmware does not use the installed keys for RX and reports <code>SEC_ENC_ERR</code>, so RX CCMP is decrypted in software by <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ccmp.c" target="_blank" rel="noopener">ccmp.c</a> (AES-CCM, RFC 3610) with the same TK/GTK. There is no software replay window yet.</li>
 			<li><strong>Bring-up on first use.</strong> The boot probe only finds the PCI function. The firmware is loaded by the first <code>wifi</code> command, so boot time and RAM do not change when WiFi is unused. The netdev reports <code>link_up() = 0</code> until it is connected, so the boot DHCP is skipped.</li>
 			<li><strong>kexec.</strong> <code>netdev_shutdown()</code> always stops the card through <code>wifi_shutdown()</code>, even when it is not the active netdev, because its RX ring would keep writing into pages the next kernel reuses.</li>
 		</ul>
@@ -642,7 +642,7 @@
 		<p>
 			The transport differences live in one per-family descriptor
 			(<code>fam_7000</code>/<code>fam_8000</code>/<code>fam_6000</code> in
-			<span class="file">iwl_trans.c</span>). The 8265 reuses the 7000
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_trans.c" target="_blank" rel="noopener">iwl_trans.c</a>). The 8265 reuses the 7000
 			layout (31 queues, wide headers, dword byte counts) with the 8000
 			section loader above; the MVM command flow is the same as the
 			7265D's.
@@ -667,11 +667,11 @@
 			<li><strong>Bring-up.</strong> The host reads the 2 KB OTP (MAC at word 0x15, radio config at 0x48, crystal calibration through the calibration link), writes the radio SKU bits during NIC init, then runs the INIT image: <code>CALIBRATION_CFG_CMD</code> and every <code>CALIBRATION_RES_NOTIFICATION</code> stored by op code until <code>CALIBRATION_COMPLETE</code>. The runtime image gets the stored results back as <code>REPLY_PHY_CALIBRATION_CMD</code>, DC calibration, TX antennas, an RXON, TX power and a CAM power table.</li>
 			<li><strong>RXON.</strong> DVM has no MAC/PHY contexts: one <code>REPLY_RXON</code> carries channel, BSSID, filters and association. A full RXON first clears the association, which wipes the firmware's station table, so the broadcast station (15) and the AP station (0) are re-added with their fixed-rate <code>LINK_QUALITY</code> tables, and a new TX power command follows every retune.</li>
 			<li><strong>Scan.</strong> One <code>REPLY_SCAN_CMD</code> per band: 2.4 GHz, then 5 GHz after <code>SCAN_COMPLETE_NOTIFICATION</code>. Only channels the EEPROM regulatory tables mark valid are scanned, and probes are only sent where they are marked active and not radar. A firmware assert makes the next scan or connect reload the firmware instead of failing until reboot.</li>
-			<li><strong>Keys.</strong> <code>REPLY_ADD_STA</code> in modify mode on the AP station (pairwise offset 0, group offset 1). RX frames are the same <code>RX_PHY</code> + <code>RX_MPDU</code> pair as on the 7265D, so the software CCMP fallback in <span class="file">wifi.c</span> covers both cards. The 6200 transmits on antenna B (its <code>ANT_BC</code> configuration).</li>
+			<li><strong>Keys.</strong> <code>REPLY_ADD_STA</code> in modify mode on the AP station (pairwise offset 0, group offset 1). RX frames are the same <code>RX_PHY</code> + <code>RX_MPDU</code> pair as on the 7265D, so the software CCMP fallback in <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi.c" target="_blank" rel="noopener">wifi.c</a> covers both cards. The 6200 transmits on antenna B (its <code>ANT_BC</code> configuration).</li>
 		</ul>
 		<h3 id="rtl8821au">RTL8821AU USB stick</h3>
 		<p>
-			<span class="file">rtl8821au.c</span> ports the Linux
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rtl8821au.c" target="_blank" rel="noopener">rtl8821au.c</a> ports the Linux
 			<code>rtw88</code> 8821A/USB bring-up (<code>rtw88xxa_power_on()</code>
 			and the helpers it calls) and implements the same entry points as
 			the Intel layers. Registers are USB vendor requests
@@ -696,20 +696,20 @@
 			</table>
 		</div>
 		<ul>
-			<li><strong>Tables outside the kernel.</strong> The MAC/BB/AGC/RF-A register tables and the power sequences (~11 KB) are taken unchanged from Linux into <code>third_party/rtw88/rtw8821a_table.inc</code> (BSD-3-Clause). The host tool <span class="file">mkrtwtbl.c</span> turns them into <code>firmware/rtl8821a.tbl</code> (layout in <span class="file">rtl8821a_tbl.h</span>), which ships in the full pack next to <code>firmware/rtw8821a_fw.bin</code> (31,898 bytes from linux-firmware). Only the driver code is in the kernel image (~12 KB).</li>
+			<li><strong>Tables outside the kernel.</strong> The MAC/BB/AGC/RF-A register tables and the power sequences (~11 KB) are taken unchanged from Linux into <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/third_party/rtw88/rtw8821a_table.inc" target="_blank" rel="noopener">third_party/rtw88/rtw8821a_table.inc</a></code> (BSD-3-Clause). The host tool <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/mkrtwtbl.c" target="_blank" rel="noopener">mkrtwtbl.c</a> turns them into <code>firmware/rtl8821a.tbl</code> (layout in <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/rtl8821a_tbl.h" target="_blank" rel="noopener">rtl8821a_tbl.h</a>), which ships in the full pack next to <code>firmware/rtw8821a_fw.bin</code> (31,898 bytes from linux-firmware). Only the driver code is in the kernel image (~12 KB).</li>
 			<li><strong>One TX endpoint.</strong> The xHCI driver keeps a single bulk-OUT ring and reconfigures it when the endpoint changes, so every TX queue (management and data) is mapped to one DMA queue — LOW with 3–4 bulk-OUT endpoints, NORMAL with 2 — and therefore one endpoint. A TX transfer that would be an exact multiple of 512 bytes is shifted by 8 bytes (<code>PKT_OFFSET</code> 1) instead of needing a zero-length packet.</li>
 			<li><strong>RX.</strong> RX aggregation is off, so a bulk-IN transfer (8 KB buffer) normally holds one packet; the parser still walks several. RSSI comes from the PHY status (CCK LNA/VGA table, OFDM gain − 110 dBm). <code>rtl8821au_poll()</code> drains up to 64 transfers per call.</li>
 			<li><strong>Scan.</strong> A software channel hop driven by the poll: 2.4 GHz 1–13 and 5 GHz 36–48 active (wildcard probe request, 70 ms), 52–64/100–140/149–165 passive (120 ms).</li>
-			<li><strong>Crypto in software.</strong> The chip's security engine is not used: <span class="file">wifi.c</span> decrypts CCMP RX with <span class="file">ccmp.c</span>, and the driver encrypts CCMP TX with <code>ccmp_tx_encrypt()</code> (802.11 and RFC 3610 vectors in <code>make test-ccmp</code>). TX uses fixed rates with fallback disabled: 1 Mb/s (2.4 GHz) / 6 Mb/s (5 GHz) management, 12 Mb/s data, hardware sequence numbers.</li>
+			<li><strong>Crypto in software.</strong> The chip's security engine is not used: <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi.c" target="_blank" rel="noopener">wifi.c</a> decrypts CCMP RX with <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ccmp.c" target="_blank" rel="noopener">ccmp.c</a>, and the driver encrypts CCMP TX with <code>ccmp_tx_encrypt()</code> (802.11 and RFC 3610 vectors in <code>make test-ccmp</code>). TX uses fixed rates with fallback disabled: 1 Mb/s (2.4 GHz) / 6 Mb/s (5 GHz) management, 12 Mb/s data, hardware sequence numbers.</li>
 			<li><strong>Delays.</strong> <code>SYS_WIFI</code> runs with interrupts off, so the millisecond tick does not advance inside a call: all bring-up delays are busy waits; only the scan dwell uses the tick (between polls).</li>
-			<li><strong>Unplug.</strong> Repeated USB errors, a disconnected root port or a re-enumeration mark the device dead; <span class="file">wifi.c</span> drops to DOWN and the next <code>wifi</code> command brings it up again.</li>
+			<li><strong>Unplug.</strong> Repeated USB errors, a disconnected root port or a re-enumeration mark the device dead; <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi.c" target="_blank" rel="noopener">wifi.c</a> drops to DOWN and the next <code>wifi</code> command brings it up again.</li>
 		</ul>
 	</section>
 
 	<section id="hid">
 		<h2>Input</h2>
 		<p>
-			<span class="file">usbhid.c</span> gives every HID class-3 interface
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/usbhid.c" target="_blank" rel="noopener">usbhid.c</a> gives every HID class-3 interface
 			with an interrupt-IN endpoint one of the six USB interrupt slots. Boot
 			interfaces (subclass 1, protocol 1/2) are used as-is, except a
 			wheel-capable mouse: its report descriptor is parsed and the mouse is
@@ -720,11 +720,11 @@
 		</p>
 		<ul>
 			<li><strong>Mouse.</strong> A mouse whose report descriptor has X/Y and a wheel runs in report protocol and is decoded from the descriptor's exact field layout (report ID, button bits, 8/12/16-bit X/Y and the wheel), so the wheel reaches the shared scroll accumulator; a wheel-less mouse, an unusable descriptor or a refused protocol switch keeps the fixed three-byte boot report (buttons in <code>b0 &amp; 7</code>, signed <code>dx/dy</code>). HID's +y is flipped to the PS/2 convention.</li>
-			<li><strong>Logitech Unifying receiver.</strong> The <code>046d:c52b</code> receiver's interface 2 is a vendor HID++/DJ channel. <span class="file">usbhid.c</span> claims it and decodes the paired device's DJ reports: report type 2 carries a 16-button, 12-bit X/Y, wheel and pan mouse report. Unlike Linux's <code>hid-logitech-dj</code> it does not send the HID++ switch command: a receiver in boot mode carries reports on the boot mouse interface (1), while one already in DJ mode (the warm-reboot case after Linux used it) sends DJ reports directly. The receiver's USB path is the second xHCI (the Lenovo USB-C hub), so both the controller and the DJ decode are needed for the M705.</li>
+			<li><strong>Logitech Unifying receiver.</strong> The <code>046d:c52b</code> receiver's interface 2 is a vendor HID++/DJ channel. <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/usbhid.c" target="_blank" rel="noopener">usbhid.c</a> claims it and decodes the paired device's DJ reports: report type 2 carries a 16-button, 12-bit X/Y, wheel and pan mouse report. Unlike Linux's <code>hid-logitech-dj</code> it does not send the HID++ switch command: a receiver in boot mode carries reports on the boot mouse interface (1), while one already in DJ mode (the warm-reboot case after Linux used it) sends DJ reports directly. The receiver's USB path is the second xHCI (the Lenovo USB-C hub), so both the controller and the DJ decode are needed for the M705.</li>
 			<li><strong>Keyboard.</strong> Eight-byte boot reports (modifier + six keycodes). Reports are diffed and decoded through a HID-usage → scancode-set-1 table, then injected with <code>io_inject_scancode()</code>.</li>
-			<li><strong>Repeat.</strong> A boot keyboard only reports changes, so <code>io.c</code> adds software typematic repeat (500 ms delay, 33 ms rate).</li>
+			<li><strong>Repeat.</strong> A boot keyboard only reports changes, so <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/io.c" target="_blank" rel="noopener">io.c</a></code> adds software typematic repeat (500 ms delay, 33 ms rate).</li>
 			<li><strong>PS/2.</strong> The i8042 path shares the cursor and keyboard code; an IntelliMouse ID 3/4 switches the packet to four bytes and its Z byte feeds the same 48 px/notch scroll accumulator. The BIOS legacy USB emulation is disabled because the kernel owns the devices. The controller init does not trust the firmware or a previous kernel: it disables both ports, reads and verifies a known-good configuration (keyboard and AUX interrupts on, both clocks enabled, translation on) instead of read-modify-writing the 0x20 answer — a stale scancode or mouse packet read back there could disable a clock and leave the keyboard and/or mouse dead — re-enables them, resets the keyboard and the mouse with bounded ACK/self-test waits (retrying the reset and the probe once), and logs each step as a <code>ps2:</code> line. The kworker also drains AUX bytes while IRQ12 is enabled, so a missing mouse interrupt cannot hold the shared output buffer and block the keyboard behind it.</li>
-			<li><strong>Pointer settings.</strong> <span class="file">mouse.c</span> applies the pointer preferences from <code>struct wm_prefs</code> (edited by the Settings <em>Mouse &amp; Touchpad</em> page and pushed through <code>SYS_WM_PREFS</code>): a fixed-point speed multiplier (16 = 1:1) plus a quadratic acceleration term, applied to PS/2, USB HID and I2C touchpad motion. Scrolling is the two-finger gesture of the I2C touchpads (<code>touchpad_set_scroll()</code>); a plain PS/2 pad reports only relative motion, so a second contact cannot be detected. <code>pointer [speed N|accel N|scroll off|two|natural]</code> sets the same values from the shell and <code>mouseinfo</code> prints them.</li>
+			<li><strong>Pointer settings.</strong> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/mouse.c" target="_blank" rel="noopener">mouse.c</a> applies the pointer preferences from <code>struct wm_prefs</code> (edited by the Settings <em>Mouse &amp; Touchpad</em> page and pushed through <code>SYS_WM_PREFS</code>): a fixed-point speed multiplier (16 = 1:1) plus a quadratic acceleration term, applied to PS/2, USB HID and I2C touchpad motion. Scrolling is the two-finger gesture of the I2C touchpads (<code>touchpad_set_scroll()</code>); a plain PS/2 pad reports only relative motion, so a second contact cannot be detected. <code>pointer [speed N|accel N|scroll off|two|natural]</code> sets the same values from the shell and <code>mouseinfo</code> prints them.</li>
 		</ul>
 		<p>
 			<code>mouseinfo</code> shows the active backend, whether a USB
@@ -743,7 +743,7 @@
 			<code>06CB:7F8F</code> Windows-Precision touchpad on Sunrise
 			Point-LP LPSS I2C0, PCI <code>00:15.0</code>, at slave
 			<code>0x2C</code>. The Braswell LPSS I2C functions are hidden from
-			PCI in ACPI mode, so on Airmont <span class="file">touchpad.c</span>
+			PCI in ACPI mode, so on Airmont <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/touchpad.c" target="_blank" rel="noopener">touchpad.c</a>
 			scans the two firmware BAR windows for a DesignWare component;
 			on Skylake/Kaby Lake it finds the PCI <code>00:15.0/1/2</code>
 			functions, enables their memory decode and puts them in D0
@@ -759,12 +759,12 @@
 			<code>intel-lpss</code>), maps their BARs. On the Yoga the
 			touchpad answers only after the EC was told an ACPI OS is
 			running (<code>EC0._REG</code>'s <code>OSTY</code>/<code>ECRD</code>
-			write, done by <span class="file">ideapad.c</span> at boot), so
+			write, done by <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ideapad.c" target="_blank" rel="noopener">ideapad.c</a> at boot), so
 			the I2C0 probe retries the address for up to a second.
 			The BIOS already leaves GPP_C16/C17 in native function 1
 			(Linux's <code>pins</code> output shows
 			<code>mode 1 0x84000702 0x58</code>), so the kernel does not
-			rewrite the pads. <span class="file">i2c.c</span> drives either
+			rewrite the pads. <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/i2c.c" target="_blank" rel="noopener">i2c.c</a> drives either
 			controller in fast mode, polled and without interrupts.
 		</p>
 		<ul>
@@ -796,7 +796,7 @@
 			carries five 5-byte finger records (tip/confidence, contact id,
 			16-bit X/Y), then scan time, contact count and the clickpad bit.
 			Both decoders feed the device-independent
-			<span class="file">touchpad_gesture.c</span> engine; another
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/touchpad_gesture.c" target="_blank" rel="noopener">touchpad_gesture.c</a> engine; another
 			touchpad backend only has to produce the same two-contact frame.
 			The Synaptics Y axis is inverted by default to match the Elan's
 			upward frame; <code>touchpad invert on|off</code> selects it.</li>
@@ -839,7 +839,7 @@
 	<section id="serial">
 		<h2>Serial</h2>
 		<p>
-			<span class="file">serial.c</span> drives the 16550 at COM1, 115200
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/serial.c" target="_blank" rel="noopener">serial.c</a> drives the 16550 at COM1, 115200
 			8N1, with a receive ring drained from the PIT stub. It is used for the
 			boot trace, the netlog mirror source, the <code>dbg</code> monitor and
 			the <code>KXE2</code> kexec receiver.
@@ -869,13 +869,13 @@
 	<section id="sensors">
 		<h2>Sensors, power &amp; thermals</h2>
 		<ul>
-			<li><strong>DTS / AMD Tctl.</strong> <span class="file">thermal.c</span> reads <code>IA32_THERM_STATUS</code> on an allowlist of Core/Core 2, Nehalem/Westmere, Bonnell, Airmont/Braswell and Kaby Lake-U (<code>0x8E</code>, the Yoga) models. TjMax comes from <code>IA32_TEMPERATURE_TARGET</code> on Nehalem/Westmere and Kaby Lake; Airmont uses coretemp's 90 °C table (the kernel does not read the MSR before the IDT exists), and Bonnell uses the table. The Yoga's Linux <code>x86_pkg_temp</code> reads 61-71 °C; the PCH <code>pch_skylake</code> (49-52 °C) and the INT3403 <code>SEN1</code>/<code>SEN2</code>/<code>B0D4</code> sensors are not read because the DPTF tables are not parsed. AMD family 15h models below <code>0x60</code> (Bulldozer/Piledriver) read <code>D18F3xA4</code> at PCI <code>0:18.3</code>; the package value is sampled from the kworker under the BKL and copied to every CPU. A pre-Core part has no DTS at all: the Pentium M of the Sony VAIO PCG-7D1M keeps its temperature in an ACPI thermal zone, whose <code>TS1R</code> EC register <span class="file">sony.c</span> reads directly. That board-sensor mode reports <code>temp_c</code> with <code>tjmax_c</code> 0 and no delta, is sampled once a second from the kworker (an EC port read is far too slow for the timer tick) and is shown by the top bar, <code>sensors</code> (as <code>board max</code>), <code>cpuinfo</code> and Settings like a DTS reading.</li>
-			<li><strong>IT87xx.</strong> <span class="file">it87.c</span> reads the Super I/O temperatures and fan tachometers on the ASUS AT3IONT-I and the Gigabyte 970A-DS3P (IT8728F). Nothing is written to fan control.</li>
-			<li><strong>ThinkPad EC.</strong> <span class="file">tpec.c</span> is gated on an SMBIOS Lenovo/IBM vendor and a <code>ThinkPad</code> product or version string; IdeaPads/Yogas share the vendor but have a different ACPI EC register map, so the ThinkPad probe leaves them alone (the IdeaPad backend below handles theirs). It reads temperatures and fan mode through the shared ACPI EC protocol in <span class="file">ec.c</span> (ports <code>0x62/0x66</code>, command <code>0x80</code> read / <code>0x81</code> write, OBF/IBF waits, stale-byte drain, bounded polls). Battery/AC state comes from <code>0x38/0x39</code> (present, charging, discharging), <code>0x46</code> bit 4 (AC online), and the page-selected 16-byte window at <code>0xA0..0xAF</code>; <code>0x81</code> selects the battery and page (0 dynamic, 1 mode, 2 design, 5 manufacturer, 6 model). That page selector is the only EC write, and it is restored when it changed.</li>
-			<li><strong>Chrome EC.</strong> <span class="file">cros_ec.c</span> probes the Chrome OS EC, gated on the ACPI memory version, the <code>'E','C'</code> memmap id and the device feature bits; it skips the probe when the ThinkPad EC is present. Its ACPI window <code>0x20..0xFF</code> mirrors memmap <code>0x00..0xDF</code>: temperature sensors <code>0x00..0x0f</code>/<code>0x18..0x1f</code> (raw − 73 °C), fans <code>0x10..0x17</code> (<code>0xffff</code> absent), switches <code>0x30</code> (lid/power button), and the battery block <code>0x40..0x7f</code> (AC/present/charging flags at <code>0x4c</code>, voltage/rate/remaining/design/last-full/cycle count, and the 8-byte strings). <code>EC_ACPI_MEM_BATTERY_INDEX</code> <code>0x12</code> selects the battery and waits for <code>BATT_INDEX</code> <code>0x4e</code>; <code>EC_ACPI_MEM_STRINGS_FIFO</code> <code>0x16</code> returns longer strings when supported. The Cyan full-charge workaround is applied, and the units are mAh/mA. <span class="file">power_src.c</span> picks the ThinkPad backend first, then the Chrome EC; <code>SYS_CROS_EC_SENSORS</code> (107) exposes the EC temperature/fan/switch snapshot.</li>
-			<li><strong>IdeaPad/Yoga EC.</strong> <span class="file">ideapad.c</span> reads <code>BAT1</code> and <code>ACAD</code> without an ACPI interpreter. The DSDT's <code>BAT1</code> methods take their fields from the PCH EC memory window at <code>0xFF000800</code> (a <code>SystemMemory</code> OperationRegion, not the <code>0x62/0x66</code> EC): <code>BST0</code> <code>0xC1</code>, <code>BRC0</code> <code>0xC2</code>, <code>BPV0</code> <code>0xC6</code>, <code>BDV0</code> <code>0xC8</code>, <code>BDC0</code> <code>0xCA</code>, <code>BFC0</code> <code>0xCC</code>, <code>CYC0</code> <code>0xCF</code>, <code>BAC0</code> <code>0xD2</code>, <code>BFCB</code> <code>0xED</code>, <code>ORRF</code> <code>0xF1</code> bit 6 and <code>ADPT</code> <code>0xA3</code> bit 7. <code>BAM0</code> (0xC0 bit 1) selects the 1/10 capacity scale and the mA-to-mW rate conversion, and <code>BMF0</code> (bits 4..7, 6 = SIMPLO) the pack vendor. The probe validates capacity, voltage and the status/vendor bits. Its one write is the DSDT's <code>EC0._REG</code> OS handshake at boot: <code>0xA3</code> gets <code>OSTY</code> = 6 (bits 0..3) and <code>ECRD</code> = 1 (bit 6) in a read-modify-write that keeps <code>ADPT</code>; the EC hands the I2C touchpad to the OS only after it. Linux's <code>BAT1</code> on the Yoga reports 29.78/29.9 Wh, 8.657 V, 3.2 W, model <code>PABAS0241231</code> (SIMPLO), <code>ACAD</code> online; <span class="file">power_src.c</span> selects the ThinkPad EC first, then the IdeaPad EC, then the Chrome EC.</li>
-			<li><strong>Sony VAIO EC.</strong> <span class="file">sony.c</span> reads the PCG-7D1M's DSDT (OEM <code>Sony</code>) embedded-controller map without an ACPI interpreter. The DSDT declares <code>OperationRegion (ECF2, EmbeddedControl, 0, 0xFF)</code> and <code>BAT0</code>/<code>_BIF</code>/<code>_BST</code> plus the <code>THRM</code> thermal zone's <code>_TMP</code> read it: byte <code>0x00</code> bit 6 <code>BATP</code> (present) and bit 7 <code>RPWR</code> (AC online), byte <code>0x01</code> bit 4 <code>CHGE</code> (charging), little-endian pairs <code>0x24</code> design capacity, <code>0x26</code> design voltage, <code>0x28</code> present voltage, <code>0x2A</code> present current, <code>0x2C</code> relative charge, <code>0x2E</code> remaining and <code>0x30</code> last-full capacity, <code>0x35</code> <code>OMFH</code> bit 7 selecting the power unit (capacities &times;10), and <code>0x40</code> <code>TS1R</code>, the thermal-zone temperature in &deg;C. The probe is gated on the SMBIOS type-1 vendor (the shared <span class="file">smbios.c</span> decoder, also used by <span class="file">tpec.c</span>), so the EC is untouched elsewhere. The DSDT reports no rate or voltage in <code>_BST</code>, so the percentage is remaining/full and the rate/voltage come from the cached SBS values.</li>
-			<li><strong>MTRRs.</strong> <span class="file">mtrr.c</span> manages write-combining ranges for the framebuffer and reports the effective mapping.</li>
+			<li><strong>DTS / AMD Tctl.</strong> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/thermal.c" target="_blank" rel="noopener">thermal.c</a> reads <code>IA32_THERM_STATUS</code> on an allowlist of Core/Core 2, Nehalem/Westmere, Bonnell, Airmont/Braswell and Kaby Lake-U (<code>0x8E</code>, the Yoga) models. TjMax comes from <code>IA32_TEMPERATURE_TARGET</code> on Nehalem/Westmere and Kaby Lake; Airmont uses coretemp's 90 °C table (the kernel does not read the MSR before the IDT exists), and Bonnell uses the table. The Yoga's Linux <code>x86_pkg_temp</code> reads 61-71 °C; the PCH <code>pch_skylake</code> (49-52 °C) and the INT3403 <code>SEN1</code>/<code>SEN2</code>/<code>B0D4</code> sensors are not read because the DPTF tables are not parsed. AMD family 15h models below <code>0x60</code> (Bulldozer/Piledriver) read <code>D18F3xA4</code> at PCI <code>0:18.3</code>; the package value is sampled from the kworker under the BKL and copied to every CPU. A pre-Core part has no DTS at all: the Pentium M of the Sony VAIO PCG-7D1M keeps its temperature in an ACPI thermal zone, whose <code>TS1R</code> EC register <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sony.c" target="_blank" rel="noopener">sony.c</a> reads directly. That board-sensor mode reports <code>temp_c</code> with <code>tjmax_c</code> 0 and no delta, is sampled once a second from the kworker (an EC port read is far too slow for the timer tick) and is shown by the top bar, <code>sensors</code> (as <code>board max</code>), <code>cpuinfo</code> and Settings like a DTS reading.</li>
+			<li><strong>IT87xx.</strong> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/it87.c" target="_blank" rel="noopener">it87.c</a> reads the Super I/O temperatures and fan tachometers on the ASUS AT3IONT-I and the Gigabyte 970A-DS3P (IT8728F). Nothing is written to fan control.</li>
+			<li><strong>ThinkPad EC.</strong> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/tpec.c" target="_blank" rel="noopener">tpec.c</a> is gated on an SMBIOS Lenovo/IBM vendor and a <code>ThinkPad</code> product or version string; IdeaPads/Yogas share the vendor but have a different ACPI EC register map, so the ThinkPad probe leaves them alone (the IdeaPad backend below handles theirs). It reads temperatures and fan mode through the shared ACPI EC protocol in <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ec.c" target="_blank" rel="noopener">ec.c</a> (ports <code>0x62/0x66</code>, command <code>0x80</code> read / <code>0x81</code> write, OBF/IBF waits, stale-byte drain, bounded polls). Battery/AC state comes from <code>0x38/0x39</code> (present, charging, discharging), <code>0x46</code> bit 4 (AC online), and the page-selected 16-byte window at <code>0xA0..0xAF</code>; <code>0x81</code> selects the battery and page (0 dynamic, 1 mode, 2 design, 5 manufacturer, 6 model). That page selector is the only EC write, and it is restored when it changed.</li>
+			<li><strong>Chrome EC.</strong> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/cros_ec.c" target="_blank" rel="noopener">cros_ec.c</a> probes the Chrome OS EC, gated on the ACPI memory version, the <code>'E','C'</code> memmap id and the device feature bits; it skips the probe when the ThinkPad EC is present. Its ACPI window <code>0x20..0xFF</code> mirrors memmap <code>0x00..0xDF</code>: temperature sensors <code>0x00..0x0f</code>/<code>0x18..0x1f</code> (raw − 73 °C), fans <code>0x10..0x17</code> (<code>0xffff</code> absent), switches <code>0x30</code> (lid/power button), and the battery block <code>0x40..0x7f</code> (AC/present/charging flags at <code>0x4c</code>, voltage/rate/remaining/design/last-full/cycle count, and the 8-byte strings). <code>EC_ACPI_MEM_BATTERY_INDEX</code> <code>0x12</code> selects the battery and waits for <code>BATT_INDEX</code> <code>0x4e</code>; <code>EC_ACPI_MEM_STRINGS_FIFO</code> <code>0x16</code> returns longer strings when supported. The Cyan full-charge workaround is applied, and the units are mAh/mA. <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/power_src.c" target="_blank" rel="noopener">power_src.c</a> picks the ThinkPad backend first, then the Chrome EC; <code>SYS_CROS_EC_SENSORS</code> (107) exposes the EC temperature/fan/switch snapshot.</li>
+			<li><strong>IdeaPad/Yoga EC.</strong> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ideapad.c" target="_blank" rel="noopener">ideapad.c</a> reads <code>BAT1</code> and <code>ACAD</code> without an ACPI interpreter. The DSDT's <code>BAT1</code> methods take their fields from the PCH EC memory window at <code>0xFF000800</code> (a <code>SystemMemory</code> OperationRegion, not the <code>0x62/0x66</code> EC): <code>BST0</code> <code>0xC1</code>, <code>BRC0</code> <code>0xC2</code>, <code>BPV0</code> <code>0xC6</code>, <code>BDV0</code> <code>0xC8</code>, <code>BDC0</code> <code>0xCA</code>, <code>BFC0</code> <code>0xCC</code>, <code>CYC0</code> <code>0xCF</code>, <code>BAC0</code> <code>0xD2</code>, <code>BFCB</code> <code>0xED</code>, <code>ORRF</code> <code>0xF1</code> bit 6 and <code>ADPT</code> <code>0xA3</code> bit 7. <code>BAM0</code> (0xC0 bit 1) selects the 1/10 capacity scale and the mA-to-mW rate conversion, and <code>BMF0</code> (bits 4..7, 6 = SIMPLO) the pack vendor. The probe validates capacity, voltage and the status/vendor bits. Its one write is the DSDT's <code>EC0._REG</code> OS handshake at boot: <code>0xA3</code> gets <code>OSTY</code> = 6 (bits 0..3) and <code>ECRD</code> = 1 (bit 6) in a read-modify-write that keeps <code>ADPT</code>; the EC hands the I2C touchpad to the OS only after it. Linux's <code>BAT1</code> on the Yoga reports 29.78/29.9 Wh, 8.657 V, 3.2 W, model <code>PABAS0241231</code> (SIMPLO), <code>ACAD</code> online; <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/power_src.c" target="_blank" rel="noopener">power_src.c</a> selects the ThinkPad EC first, then the IdeaPad EC, then the Chrome EC.</li>
+			<li><strong>Sony VAIO EC.</strong> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sony.c" target="_blank" rel="noopener">sony.c</a> reads the PCG-7D1M's DSDT (OEM <code>Sony</code>) embedded-controller map without an ACPI interpreter. The DSDT declares <code>OperationRegion (ECF2, EmbeddedControl, 0, 0xFF)</code> and <code>BAT0</code>/<code>_BIF</code>/<code>_BST</code> plus the <code>THRM</code> thermal zone's <code>_TMP</code> read it: byte <code>0x00</code> bit 6 <code>BATP</code> (present) and bit 7 <code>RPWR</code> (AC online), byte <code>0x01</code> bit 4 <code>CHGE</code> (charging), little-endian pairs <code>0x24</code> design capacity, <code>0x26</code> design voltage, <code>0x28</code> present voltage, <code>0x2A</code> present current, <code>0x2C</code> relative charge, <code>0x2E</code> remaining and <code>0x30</code> last-full capacity, <code>0x35</code> <code>OMFH</code> bit 7 selecting the power unit (capacities &times;10), and <code>0x40</code> <code>TS1R</code>, the thermal-zone temperature in &deg;C. The probe is gated on the SMBIOS type-1 vendor (the shared <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/smbios.c" target="_blank" rel="noopener">smbios.c</a> decoder, also used by <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/tpec.c" target="_blank" rel="noopener">tpec.c</a>), so the EC is untouched elsewhere. The DSDT reports no rate or voltage in <code>_BST</code>, so the percentage is remaining/full and the rate/voltage come from the cached SBS values.</li>
+			<li><strong>MTRRs.</strong> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/mtrr.c" target="_blank" rel="noopener">mtrr.c</a> manages write-combining ranges for the framebuffer and reports the effective mapping.</li>
 		</ul>
 		<p>
 			<code>sensors</code> prints supported CPU temperatures (and the
@@ -898,7 +898,7 @@
 	<section id="rtc">
 		<h2>Wall clock (RTC)</h2>
 		<p>
-			<span class="file">rtc.c</span> talks to the MC146818-compatible
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rtc.c" target="_blank" rel="noopener">rtc.c</a> talks to the MC146818-compatible
 			CMOS clock through ports <code>0x70/0x71</code>. Reads honour the
 			register-B BCD/binary and 12/24-hour modes, retry when the
 			update-in-progress bit is set, and decode the hour's PM flag. The
@@ -921,7 +921,7 @@
 			quick-settings popover; its Date &amp; Time pill opens the
 			Settings page, whose <em>Sync NTP</em> button fetches UTC through
 			<code>SYS_NTP_SYNC</code> (106), backed
-			by the SNTP client in <span class="file">ntp.c</span>, and writes
+			by the SNTP client in <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ntp.c" target="_blank" rel="noopener">ntp.c</a>, and writes
 			it with <code>SYS_RTC_SET</code>. The <code>date</code> command
 			prints the same clock in the classic Linux format.
 		</p>
@@ -930,7 +930,7 @@
 	<section id="panic">
 		<h2>Panic screen</h2>
 		<p>
-			On a ring-0 fault, <span class="file">panic.c</span> draws straight
+			On a ring-0 fault, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/panic.c" target="_blank" rel="noopener">panic.c</a> draws straight
 			into the framebuffer — bypassing the shadow buffer and the WM — and
 			mirrors the same data to COM1 before halting. The banner includes the
 			vector and error code, GPRs, control registers, current pid/name,
@@ -965,38 +965,38 @@
 	<section id="sources">
 		<h2>Source map</h2>
 		<ul class="filelist">
-			<li><code>kernel/pci.h</code> — enumeration</li>
-			<li><code>kernel/blkdev.c</code> — block registry</li>
-			<li><code>kernel/sdhci.c</code>, <code>kernel/sdhci.h</code> — Intel Braswell eMMC</li>
-			<li><code>kernel/disk.c</code> — floppy / DMA</li>
-			<li><code>kernel/ata.c</code>, <code>kernel/ahci.c</code> — PATA/SATA</li>
-			<li><code>kernel/usb.c</code>, <code>kernel/usb_hcd.h</code> — USB core</li>
-			<li><code>kernel/uhci.c</code>, <code>kernel/ohci.c</code>, <code>kernel/ehci.c</code>, <code>kernel/xhci.c</code></li>
-			<li><code>kernel/usbmsc.c</code>, <code>kernel/usbmsc.h</code> — USB BOT/SCSI mass storage</li>
-			<li><code>kernel/rndis.c</code>, <code>kernel/rndis.h</code> — USB RNDIS tethering</li>
-			<li><code>kernel/iwl_trans.c</code>, <code>kernel/iwl_trans.h</code> — Intel WiFi PCIe transport (7000, 8000 and 6000 families)</li>
-			<li><code>kernel/iwl_mvm.c</code>, <code>kernel/iwl_mvm.h</code> — 7265D/3165/8265 firmware commands (MVM)</li>
-			<li><code>kernel/iwl_dvm.c</code>, <code>kernel/iwl_dvm.h</code> — 6200/6300 firmware commands (DVM)</li>
-			<li><code>kernel/wifi_fw.c</code>, <code>kernel/wifi_fw.h</code> — WiFi backend dispatch (Intel MVM/DVM, RTL8821AU)</li>
-			<li><code>kernel/rtl8821au.c</code>, <code>kernel/rtl8821au.h</code> — Realtek RTL8821AU USB WiFi</li>
-			<li><code>tools/mkrtwtbl.c</code>, <code>include/rtl8821a_tbl.h</code>, <code>third_party/rtw88/</code> — RTL8821A register tables → <code>firmware/rtl8821a.tbl</code></li>
-			<li><code>kernel/wifi.c</code>, <code>kernel/wifi.h</code> — 802.11 station, <code>wifi</code> netdev, <code>SYS_WIFI</code></li>
-			<li><code>kernel/ccmp.c</code>, <code>kernel/ccmp.h</code> — software CCMP (AES-CCM): RX fallback, RTL8821AU TX</li>
-			<li><code>kernel/install.c</code> — live-image clone installer</li>
-			<li><code>kernel/backlight.c</code>, <code>kernel/backlight.h</code> — panel PWM: Intel display engine, GeForce Go PMC register and Sony SNC</li>
-			<li><code>kernel/snc.c</code>, <code>kernel/snc.h</code> — Sony SNC SMI mailbox (brightness levels, raw diagnostics)</li>
-			<li><code>kernel/hotkey.c</code>, <code>kernel/hotkey.h</code> — VAIO EC hotkey GPE polling (<code>_Q</code> query dispatch)</li>
-			<li><code>kernel/usbhid.c</code>, <code>kernel/mouse.c</code>, <code>kernel/io.c</code> — input</li>
-			<li><code>kernel/hid_report.c</code>, <code>kernel/hid_report.h</code> — HID mouse report-descriptor parser (report protocol wheel)</li>
-			<li><code>kernel/hid_report_test.c</code> — host test (<code>make test-hid</code>)</li>
-			<li><code>kernel/i2c.c</code>, <code>kernel/i2c.h</code> — DesignWare/LPSS I2C master</li>
-			<li><code>kernel/touchpad.c</code>, <code>kernel/touchpad.h</code> — Elan/Synaptics HID-over-I2C touchpads</li>
-			<li><code>kernel/touchpad_gesture.c</code>, <code>kernel/touchpad_gesture.h</code> — device-independent contact gestures (tap, right-click zones, scroll)</li>
-			<li><code>kernel/touchpad_gesture_test.c</code> — host test (<code>make test-touchpad</code>)</li>
-			<li><code>kernel/serial.c</code>, <code>kernel/serial_ring_buf.c</code></li>
-			<li><code>kernel/thermal.c</code>, <code>kernel/it87.c</code>, <code>kernel/tpec.c</code>, <code>kernel/ec.c</code>, <code>kernel/cros_ec.c</code>, <code>kernel/ideapad.c</code>, <code>kernel/sony.c</code>, <code>kernel/smbios.c</code>, <code>kernel/power_src.c</code>, <code>kernel/mtrr.c</code></li>
-			<li><code>kernel/rtc.c</code> — CMOS wall clock read/write</li>
-			<li><code>kernel/panic.c</code>, <code>kernel/timer.S</code> — fatal exceptions</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/pci.h" target="_blank" rel="noopener">kernel/pci.h</a></code> — enumeration</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/blkdev.c" target="_blank" rel="noopener">kernel/blkdev.c</a></code> — block registry</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sdhci.c" target="_blank" rel="noopener">kernel/sdhci.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sdhci.h" target="_blank" rel="noopener">kernel/sdhci.h</a></code> — Intel Braswell eMMC</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/disk.c" target="_blank" rel="noopener">kernel/disk.c</a></code> — floppy / DMA</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ata.c" target="_blank" rel="noopener">kernel/ata.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ahci.c" target="_blank" rel="noopener">kernel/ahci.c</a></code> — PATA/SATA</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/usb.c" target="_blank" rel="noopener">kernel/usb.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/usb_hcd.h" target="_blank" rel="noopener">kernel/usb_hcd.h</a></code> — USB core</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/uhci.c" target="_blank" rel="noopener">kernel/uhci.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ohci.c" target="_blank" rel="noopener">kernel/ohci.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ehci.c" target="_blank" rel="noopener">kernel/ehci.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/xhci.c" target="_blank" rel="noopener">kernel/xhci.c</a></code></li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/usbmsc.c" target="_blank" rel="noopener">kernel/usbmsc.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/usbmsc.h" target="_blank" rel="noopener">kernel/usbmsc.h</a></code> — USB BOT/SCSI mass storage</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rndis.c" target="_blank" rel="noopener">kernel/rndis.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rndis.h" target="_blank" rel="noopener">kernel/rndis.h</a></code> — USB RNDIS tethering</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_trans.c" target="_blank" rel="noopener">kernel/iwl_trans.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_trans.h" target="_blank" rel="noopener">kernel/iwl_trans.h</a></code> — Intel WiFi PCIe transport (7000, 8000 and 6000 families)</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_mvm.c" target="_blank" rel="noopener">kernel/iwl_mvm.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_mvm.h" target="_blank" rel="noopener">kernel/iwl_mvm.h</a></code> — 7265D/3165/8265 firmware commands (MVM)</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_dvm.c" target="_blank" rel="noopener">kernel/iwl_dvm.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_dvm.h" target="_blank" rel="noopener">kernel/iwl_dvm.h</a></code> — 6200/6300 firmware commands (DVM)</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi_fw.c" target="_blank" rel="noopener">kernel/wifi_fw.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi_fw.h" target="_blank" rel="noopener">kernel/wifi_fw.h</a></code> — WiFi backend dispatch (Intel MVM/DVM, RTL8821AU)</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rtl8821au.c" target="_blank" rel="noopener">kernel/rtl8821au.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rtl8821au.h" target="_blank" rel="noopener">kernel/rtl8821au.h</a></code> — Realtek RTL8821AU USB WiFi</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/mkrtwtbl.c" target="_blank" rel="noopener">tools/mkrtwtbl.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/rtl8821a_tbl.h" target="_blank" rel="noopener">include/rtl8821a_tbl.h</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/third_party/rtw88" target="_blank" rel="noopener">third_party/rtw88/</a></code> — RTL8821A register tables → <code>firmware/rtl8821a.tbl</code></li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi.c" target="_blank" rel="noopener">kernel/wifi.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi.h" target="_blank" rel="noopener">kernel/wifi.h</a></code> — 802.11 station, <code>wifi</code> netdev, <code>SYS_WIFI</code></li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ccmp.c" target="_blank" rel="noopener">kernel/ccmp.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ccmp.h" target="_blank" rel="noopener">kernel/ccmp.h</a></code> — software CCMP (AES-CCM): RX fallback, RTL8821AU TX</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/install.c" target="_blank" rel="noopener">kernel/install.c</a></code> — live-image clone installer</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/backlight.c" target="_blank" rel="noopener">kernel/backlight.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/backlight.h" target="_blank" rel="noopener">kernel/backlight.h</a></code> — panel PWM: Intel display engine, GeForce Go PMC register and Sony SNC</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/snc.c" target="_blank" rel="noopener">kernel/snc.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/snc.h" target="_blank" rel="noopener">kernel/snc.h</a></code> — Sony SNC SMI mailbox (brightness levels, raw diagnostics)</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/hotkey.c" target="_blank" rel="noopener">kernel/hotkey.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/hotkey.h" target="_blank" rel="noopener">kernel/hotkey.h</a></code> — VAIO EC hotkey GPE polling (<code>_Q</code> query dispatch)</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/usbhid.c" target="_blank" rel="noopener">kernel/usbhid.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/mouse.c" target="_blank" rel="noopener">kernel/mouse.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/io.c" target="_blank" rel="noopener">kernel/io.c</a></code> — input</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/hid_report.c" target="_blank" rel="noopener">kernel/hid_report.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/hid_report.h" target="_blank" rel="noopener">kernel/hid_report.h</a></code> — HID mouse report-descriptor parser (report protocol wheel)</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/hid_report_test.c" target="_blank" rel="noopener">kernel/hid_report_test.c</a></code> — host test (<code>make test-hid</code>)</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/i2c.c" target="_blank" rel="noopener">kernel/i2c.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/i2c.h" target="_blank" rel="noopener">kernel/i2c.h</a></code> — DesignWare/LPSS I2C master</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/touchpad.c" target="_blank" rel="noopener">kernel/touchpad.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/touchpad.h" target="_blank" rel="noopener">kernel/touchpad.h</a></code> — Elan/Synaptics HID-over-I2C touchpads</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/touchpad_gesture.c" target="_blank" rel="noopener">kernel/touchpad_gesture.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/touchpad_gesture.h" target="_blank" rel="noopener">kernel/touchpad_gesture.h</a></code> — device-independent contact gestures (tap, right-click zones, scroll)</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/touchpad_gesture_test.c" target="_blank" rel="noopener">kernel/touchpad_gesture_test.c</a></code> — host test (<code>make test-touchpad</code>)</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/serial.c" target="_blank" rel="noopener">kernel/serial.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/serial_ring_buf.c" target="_blank" rel="noopener">kernel/serial_ring_buf.c</a></code></li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/thermal.c" target="_blank" rel="noopener">kernel/thermal.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/it87.c" target="_blank" rel="noopener">kernel/it87.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/tpec.c" target="_blank" rel="noopener">kernel/tpec.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ec.c" target="_blank" rel="noopener">kernel/ec.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/cros_ec.c" target="_blank" rel="noopener">kernel/cros_ec.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ideapad.c" target="_blank" rel="noopener">kernel/ideapad.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sony.c" target="_blank" rel="noopener">kernel/sony.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/smbios.c" target="_blank" rel="noopener">kernel/smbios.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/power_src.c" target="_blank" rel="noopener">kernel/power_src.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/mtrr.c" target="_blank" rel="noopener">kernel/mtrr.c</a></code></li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rtc.c" target="_blank" rel="noopener">kernel/rtc.c</a></code> — CMOS wall clock read/write</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/panic.c" target="_blank" rel="noopener">kernel/panic.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/timer.S" target="_blank" rel="noopener">kernel/timer.S</a></code> — fatal exceptions</li>
 		</ul>
 	</section>
 </main>
@@ -1004,7 +1004,7 @@
 <footer class="site-footer">
 	<div class="inner">
 		<p><strong>NebOS 0.2.0</strong> · Architecture documentation · <a href="index.html">overview</a> · <a href="https://git.nebulon.de/nebulon/nebos">source</a> · <a href="https://www.gnu.org/licenses/gpl-3.0.html">GPL-3.0-or-later</a></p>
-		<p>Maintain alongside <code>AGENTS.md</code> and the source files listed on each page.</p>
+		<p>Maintain alongside <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a></code> and the source files listed on each page.</p>
 	</div>
 </footer>
 </body>

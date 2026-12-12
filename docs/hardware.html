@@ -422,14 +422,14 @@ sudo dd if=usb-efi.img of=/dev/sdX bs=4M conv=fsync status=progress</code></pre>
 	<section id="sources">
 		<h2>Source map</h2>
 		<ul class="filelist">
-			<li><code>Makefile</code> — image rules, <code>flash</code>, OVMF and QEMU targets</li>
-			<li><code>tools/flash.sh</code> — safe USB writer, 512-byte-sector and ESP checks</li>
-			<li><code>boot/boot.S</code>, <code>boot/mbr.S</code>, <code>boot/vesa_stage.S</code> — the legacy chain and the <code>MBR hdd/fdd/CHS</code> messages</li>
-			<li><code>boot/efi/</code> — <code>BOOTX64.EFI</code>, the GOP mode choice and the embedded fallback payload</li>
-			<li><code>kernel/install.c</code>, <code>kernel/kernel.c</code> — the <code>install</code> command, clone and self paths, fresh-layout templates</li>
-			<li><code>tools/netkexec_send.c</code>, <code>kernel/netkexec.c</code> — <code>net-install</code> (<code>KXI2</code>)</li>
-			<li><code>kernel/kernel.ld</code>, <code>include/phys.h</code>, <code>include/rootfs.h</code> — load addresses, RAM limits and the <code>NBROOT1</code> pack</li>
-			<li><code>AGENTS.md</code> — build requirements and the hardware notes this page summarizes</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/Makefile" target="_blank" rel="noopener">Makefile</a></code> — image rules, <code>flash</code>, OVMF and QEMU targets</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/flash.sh" target="_blank" rel="noopener">tools/flash.sh</a></code> — safe USB writer, 512-byte-sector and ESP checks</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/boot/boot.S" target="_blank" rel="noopener">boot/boot.S</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/boot/mbr.S" target="_blank" rel="noopener">boot/mbr.S</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/boot/vesa_stage.S" target="_blank" rel="noopener">boot/vesa_stage.S</a></code> — the legacy chain and the <code>MBR hdd/fdd/CHS</code> messages</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/boot/efi" target="_blank" rel="noopener">boot/efi/</a></code> — <code>BOOTX64.EFI</code>, the GOP mode choice and the embedded fallback payload</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/install.c" target="_blank" rel="noopener">kernel/install.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/kernel.c" target="_blank" rel="noopener">kernel/kernel.c</a></code> — the <code>install</code> command, clone and self paths, fresh-layout templates</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/netkexec_send.c" target="_blank" rel="noopener">tools/netkexec_send.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/netkexec.c" target="_blank" rel="noopener">kernel/netkexec.c</a></code> — <code>net-install</code> (<code>KXI2</code>)</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/kernel.ld" target="_blank" rel="noopener">kernel/kernel.ld</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/phys.h" target="_blank" rel="noopener">include/phys.h</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/rootfs.h" target="_blank" rel="noopener">include/rootfs.h</a></code> — load addresses, RAM limits and the <code>NBROOT1</code> pack</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a></code> — build requirements and the hardware notes this page summarizes</li>
 		</ul>
 	</section>
 </main>
@@ -437,7 +437,7 @@ sudo dd if=usb-efi.img of=/dev/sdX bs=4M conv=fsync status=progress</code></pre>
 <footer class="site-footer">
 	<div class="inner">
 		<p><strong>NebOS 0.2.0</strong> · Architecture documentation · <a href="index.html">overview</a> · <a href="https://git.nebulon.de/nebulon/nebos">source</a> · <a href="https://www.gnu.org/licenses/gpl-3.0.html">GPL-3.0-or-later</a></p>
-		<p>Maintain alongside <code>AGENTS.md</code> and the source files listed on each page.</p>
+		<p>Maintain alongside <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a></code> and the source files listed on each page.</p>
 	</div>
 </footer>
 </body>
