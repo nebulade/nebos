@@ -1,8 +1,9 @@
-/* date: print the RTC date and time in the classic Linux format.
+/* date: print the wall clock in the classic Linux format.
  *
- * No timezone database exists in NebOS, so the default output has no zone
- * suffix; the CMOS RTC is the system's wall clock.  A small +FORMAT subset
- * is supported for scripts and quick checks. */
+ * The RTC is UTC; SYS_TZ_LOCAL applies the configured zone, so the default
+ * output is local time with the zone abbreviation ("Sat Dec 12 14:33:07 CET
+ * 2026").  `-u` prints UTC instead.  A small +FORMAT subset is supported for
+ * scripts and quick checks, including the %z/%Z zone fields. */
 
 #include "ucmd_lib.h"
 
@@ -45,7 +46,18 @@ static void put_e(unsigned int d)
 	u_putc((char)('0' + d % 10));
 }
 
-static void format(const char *fmt, const struct sys_datetime *dt)
+static void put_offset(int minutes)
+{
+	unsigned int a = minutes < 0 ? (unsigned int)-minutes
+				     : (unsigned int)minutes;
+
+	u_putc(minutes < 0 ? '-' : '+');
+	put2(a / 60);
+	put2(a % 60);
+}
+
+static void format(const char *fmt, const struct sys_datetime *dt,
+		   const char *zone, int off_min)
 {
 	for (; *fmt; fmt++) {
 		char c;
@@ -98,11 +110,17 @@ static void format(const char *fmt, const struct sys_datetime *dt)
 		case 'p':
 			u_puts(dt->hour < 12 ? "AM" : "PM");
 			break;
+		case 'z':
+			put_offset(off_min);
+			break;
+		case 'Z':
+			u_puts(zone);
+			break;
 		case 'F':
-			format("%Y-%m-%d", dt);
+			format("%Y-%m-%d", dt, zone, off_min);
 			break;
 		case 'T':
-			format("%H:%M:%S", dt);
+			format("%H:%M:%S", dt, zone, off_min);
 			break;
 		case '%':
 			u_putc('%');
@@ -117,26 +135,48 @@ static void format(const char *fmt, const struct sys_datetime *dt)
 
 void _start(const char *arg)
 {
-	struct sys_datetime dt;
-	const char *fmt = "%a %b %e %H:%M:%S %Y";
+	struct sys_local_time lt;
+	struct sys_datetime utc;
+	const struct sys_datetime *dt;
+	const char *zone = "UTC";
+	const char *fmt = "%a %b %e %H:%M:%S %Z %Y";
+	const char *p = arg;
+	int off_min = 0;
+	int want_utc = 0;
 
-	if (u_rtc_get(&dt) != 0) {
-		u_puts("date: cannot read the RTC\n");
+	while (p && (*p == ' ' || *p == '\t'))
+		p++;
+	if (p && p[0] == '-' && p[1] == 'u' &&
+	    (p[2] == '\0' || p[2] == ' ' || p[2] == '\t')) {
+		want_utc = 1;
+		p += 2;
+		while (*p == ' ' || *p == '\t')
+			p++;
+	}
+	if (p && *p == '+') {
+		fmt = p + 1;
+	} else if (p && *p) {
+		u_puts("usage: date [-u] [+FORMAT]\n");
 		u_exit(1);
 	}
 
-	if (arg) {
-		while (*arg == ' ' || *arg == '\t')
-			arg++;
-		if (*arg == '+') {
-			fmt = arg + 1;
-		} else if (*arg) {
-			u_puts("usage: date [+FORMAT]\n");
+	if (want_utc) {
+		if (u_rtc_get(&utc) != 0) {
+			u_puts("date: cannot read the RTC\n");
 			u_exit(1);
 		}
+		dt = &utc;
+	} else {
+		if (u_tz_local(&lt) != 0) {
+			u_puts("date: cannot read the RTC\n");
+			u_exit(1);
+		}
+		dt = &lt.dt;
+		zone = lt.abbrev;
+		off_min = lt.offset_min;
 	}
 
-	format(fmt, &dt);
+	format(fmt, dt, zone, off_min);
 	u_putc('\n');
 	u_exit(0);
 }

@@ -25,6 +25,7 @@ malloc_test
 format_test
 math_test
 div64_test
+/tz_test
 setjmp_test
 js_test
 ujson_test

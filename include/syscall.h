@@ -75,7 +75,7 @@
 #define SYS_PROCINFO     49  /* (unsigned int index, struct sys_procinfo *out)
 				-> 1 when found, 0 at the end of the table */
 #define SYS_KEY_POLL     55  /* () -> 0 none, ASCII, or IO_KEY_* for the caller's window */
-#define SYS_RTC_HMS      56  /* (struct sys_time *out) -> 0/-1 */
+#define SYS_RTC_HMS      56  /* (struct sys_time *out): local wall clock, 0/-1 */
 #define SYS_RTC_GET     104  /* (struct sys_datetime *out) -> 0/-1 */
 #define SYS_RTC_SET     105  /* (const struct sys_datetime *in) -> 0/-1 */
 #define SYS_NTP_SYNC    106  /* (const char *server, unsigned timeout_ms,
@@ -106,7 +106,8 @@
 #define SYS_WM_BEGIN       66  /* () -> 0/-1; erase cursor, frame active */
 #define SYS_WM_PRESENT     67  /* (struct wm_present_info *in) -> 0/-1 */
 #define SYS_WM_SYNC        68  /* () -> 0/-1; run deferred gfx cleanup */
-#define SYS_RTC_DATETIME   69  /* (char *buf, unsigned max) -> 0/-1 */
+#define SYS_RTC_DATETIME   69  /* (char *buf, unsigned max): local wall clock
+				  "YYYY-MM-DD HH:MM:SS" -> 0/-1 */
 #define SYS_WIN_CREATE     70  /* (struct win_create *in, struct win_info *out) */
 #define SYS_WIN_PRESENT    71  /* (const struct wm_win_present *in) -> 0/-1;
 				  NULL or w/h 0 publishes the whole canvas */
@@ -333,6 +334,22 @@ struct sys_spawn {
  * SET_CURSOR/KEY_WAIT, SYS_KEY_POLL) act on: a window id from
  * struct win_info.id, or -1 for the primary (first non-dialog) window. */
 #define SYS_WIN_SELECT    130 /* (int id) -> 0/-1 */
+
+/* Time zone (kernel/tzconf.c).  The CMOS RTC, time_t and NTP stay UTC; the
+ * zone is applied wherever civil time is shown or edited.  One multiplexed
+ * call: (op, a2, a3).  SYS_TZ_LOCAL reads the RTC and returns the local
+ * wall clock with the offset/abbreviation in effect. */
+#define SYS_TZ            134
+#define SYS_TZ_GET           0 /* (struct sys_tz *out) -> 0/-1 */
+#define SYS_TZ_SET           1 /* (const struct sys_tz *in) -> 0/-1; only
+				  name/posix are used, the spec is validated */
+#define SYS_TZ_LOCAL         2 /* (struct sys_local_time *out) -> 0/-1 */
+#define SYS_RTC_SET_LOCAL 135  /* (const struct sys_datetime *local) -> 0/-1:
+				  interpret the fields as local time and write
+				  the UTC RTC */
+#define SYS_TZ_CFG_DATA   "/data/TZ.CFG"
+#define SYS_TZ_CFG_SHARE  "/share/tz.cfg"
+#define SYS_TZ_CFG_MAGIC  "NBTZ1\n"
 
 struct sys_netinfo {
 	unsigned int present;
@@ -563,8 +580,9 @@ struct sys_time {
 	unsigned int second;   /* 0-59 */
 };
 
-/* Full RTC wall clock for `date` and the Date & Time app.  The CMOS RTC
- * stores a two-digit year; the kernel expands it with a 1970-2069 window
+/* Full RTC wall clock for `date` and the Date & Time app.  SYS_RTC_GET/SET
+ * are UTC (the CMOS clock); the local civil time is SYS_TZ_LOCAL.  The CMOS
+ * RTC stores a two-digit year; the kernel expands it with a 1970-2069 window
  * (70-99 -> 1900s, 00-69 -> 2000s), so a dead-battery default such as 1980
  * or 1990 reads correctly.  SYS_RTC_SET accepts the same range. */
 struct sys_datetime {
@@ -575,6 +593,35 @@ struct sys_datetime {
 	unsigned int minute;   /* 0-59 */
 	unsigned int second;   /* 0-59 */
 	unsigned int wday;     /* 0 = Sunday */
+};
+
+/* Time zone (SYS_TZ).  The RTC, time_t and NTP stay UTC; this is the civil
+ * time applied on top.  The field sizes mirror TZ_NAME_MAX/TZ_SPEC_MAX/
+ * TZ_ABBR_MAX in common/tz.h; the kernel statically asserts they agree. */
+struct sys_tz {
+	char name[24];       /* "Europe/Berlin" (a label, not a tzdata key) */
+	char posix[48];      /* "CET-1CEST,M3.5.0,M10.5.0/3" */
+	int offset_min;      /* in effect now, minutes east of UTC */
+	int isdst;           /* DST is in effect now */
+	char abbrev[8];      /* "CEST" */
+	unsigned int seq;    /* bumped by every successful SYS_TZ_SET */
+};
+
+/* The RTC read through the zone (SYS_TZ_LOCAL): the civil fields are local. */
+struct sys_local_time {
+	struct sys_datetime dt;
+	int offset_min;
+	int isdst;
+	char abbrev[8];
+	unsigned int seq;
+};
+
+/* /data/TZ.CFG: SYS_TZ_CFG_MAGIC followed by this record.  Written by the
+ * Settings app and the `tz` command, loaded by the kernel after the mounts. */
+struct sys_tz_file {
+	char magic[8];
+	char name[24];
+	char posix[48];
 };
 
 struct sys_e820 {

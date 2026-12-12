@@ -32,6 +32,35 @@ static unsigned int linux_ticks(void)
 			      (unsigned long long)ts.tv_nsec / 1000000ull);
 }
 
+/* The harness has no kernel time-zone setting: report the host's current
+ * offset as a fixed POSIX zone, so localtime()/Date.toString() render the
+ * way they would on a board set to the host's zone. */
+static char harness_tz_name[24] = "Local";
+static char harness_tz_spec[48];
+static unsigned int harness_tz_seq = 1;
+
+static void harness_tz_init(void)
+{
+	time_t t = time(0);
+	struct tm tm;
+	unsigned int a;
+	char name_sign, posix_sign;
+
+	if (harness_tz_spec[0])
+		return;
+	if (!localtime_r(&t, &tm)) {
+		snprintf(harness_tz_spec, sizeof(harness_tz_spec), "UTC0");
+		return;
+	}
+	a = (unsigned int)(tm.tm_gmtoff < 0 ? -tm.tm_gmtoff : tm.tm_gmtoff);
+	a = (a + 30u) / 60u;
+	name_sign = tm.tm_gmtoff < 0 ? '-' : '+';
+	posix_sign = tm.tm_gmtoff < 0 ? '+' : '-';
+	snprintf(harness_tz_spec, sizeof(harness_tz_spec),
+		 "<%c%02u%02u>%c%u:%02u", name_sign, a / 60u, a % 60u,
+		 posix_sign, a / 60u, a % 60u);
+}
+
 static int rtc_now(struct sys_datetime *dt)
 {
 	time_t t = time(0);
@@ -156,6 +185,68 @@ int u_syscall3(int num, int a1, int a2, int a3)
 		return rtc_now(out);
 	}
 	case SYS_RTC_SET:
+		return -1;
+
+	case SYS_TZ:
+		switch (a1) {
+		case SYS_TZ_GET: {
+			struct sys_tz *out = (struct sys_tz *)argp(a2);
+			struct tm tm;
+			time_t t = time(0);
+
+			if (!out)
+				return -1;
+			harness_tz_init();
+			memset(out, 0, sizeof(*out));
+			snprintf(out->name, sizeof(out->name), "%s", harness_tz_name);
+			snprintf(out->posix, sizeof(out->posix), "%s",
+				 harness_tz_spec);
+			if (localtime_r(&t, &tm)) {
+				out->offset_min = (int)(tm.tm_gmtoff / 60);
+				out->isdst = tm.tm_isdst > 0;
+				snprintf(out->abbrev, sizeof(out->abbrev), "%s",
+					 tm.tm_zone ? tm.tm_zone : "UTC");
+			}
+			out->seq = harness_tz_seq;
+			return 0;
+		}
+		case SYS_TZ_SET: {
+			const struct sys_tz *in = (const struct sys_tz *)argp(a2);
+
+			if (!in)
+				return -1;
+			snprintf(harness_tz_name, sizeof(harness_tz_name), "%s",
+				 in->name);
+			snprintf(harness_tz_spec, sizeof(harness_tz_spec), "%s",
+				 in->posix);
+			harness_tz_seq++;
+			return 0;
+		}
+		case SYS_TZ_LOCAL: {
+			struct sys_local_time *out =
+				(struct sys_local_time *)argp(a2);
+			struct tm tm;
+			time_t t = time(0);
+
+			if (!out || !localtime_r(&t, &tm))
+				return -1;
+			out->dt.year = (unsigned int)(tm.tm_year + 1900);
+			out->dt.month = (unsigned int)(tm.tm_mon + 1);
+			out->dt.day = (unsigned int)tm.tm_mday;
+			out->dt.hour = (unsigned int)tm.tm_hour;
+			out->dt.minute = (unsigned int)tm.tm_min;
+			out->dt.second = (unsigned int)tm.tm_sec;
+			out->dt.wday = (unsigned int)tm.tm_wday;
+			out->offset_min = (int)(tm.tm_gmtoff / 60);
+			out->isdst = tm.tm_isdst > 0;
+			snprintf(out->abbrev, sizeof(out->abbrev), "%s",
+				 tm.tm_zone ? tm.tm_zone : "UTC");
+			out->seq = harness_tz_seq;
+			return 0;
+		}
+		}
+		return -1;
+	case SYS_RTC_SET_LOCAL:
 		return -1;
 
 	case SYS_KEY_POLL:

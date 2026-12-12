@@ -17,6 +17,7 @@
 #include "sys_wm.h"
 #include "terminal.h"
 #include "timer.h"
+#include "tzconf.h"
 #include "tty.h"
 #include "vfs.h"
 #include "vga.h"
@@ -216,26 +217,30 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 		return sys_wm_key_poll();
 	case SYS_RTC_HMS: {
 		struct sys_time *out = (struct sys_time *)a1;
-		unsigned int h, m, s;
+		struct sys_local_time lt;
 
 		if (!out)
 			return -1;
-		rtc_read_hms(&h, &m, &s);
-		out->hour = h;
-		out->minute = m;
-		out->second = s;
+		if (tzconf_local_now(&lt) != 0)
+			return -1;
+		out->hour = lt.dt.hour;
+		out->minute = lt.dt.minute;
+		out->second = lt.dt.second;
 		return 0;
 	}
 	case SYS_RTC_DATETIME: {
 		char buf[20];
 		char *out = (char *)a1;
+		struct sys_local_time lt;
 		unsigned int i;
 
 		if ((unsigned int)a2 < sizeof(buf) ||
 		    !paging_user_range_ok(current_proc()->cr3,
 					  (unsigned int)out, sizeof(buf), 1))
 			return -1;
-		rtc_read_datetime(buf);
+		if (tzconf_local_now(&lt) != 0)
+			return -1;
+		rtc_format_datetime(buf, &lt.dt);
 		for (i = 0; i < sizeof(buf); i++)
 			out[i] = buf[i];
 		return 0;
@@ -264,6 +269,41 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 			d[i] = in[i];
 		return rtc_set_datetime(&dt);
 	}
+	case SYS_RTC_SET_LOCAL: {
+		struct sys_datetime dt;
+		const unsigned char *in = (const unsigned char *)a1;
+		unsigned char *d = (unsigned char *)&dt;
+		unsigned int i;
+
+		if (!paging_user_range_ok(current_proc()->cr3, (unsigned int)in,
+					  sizeof(dt), 0))
+			return -1;
+		for (i = 0; i < sizeof(dt); i++)
+			d[i] = in[i];
+		return tzconf_set_local(&dt);
+	}
+	case SYS_TZ:
+		switch ((int)a1) {
+		case SYS_TZ_GET:
+			if (!paging_user_range_ok(current_proc()->cr3,
+						  (unsigned int)a2,
+						  sizeof(struct sys_tz), 1))
+				return -1;
+			return tzconf_get((struct sys_tz *)a2);
+		case SYS_TZ_SET:
+			if (!paging_user_range_ok(current_proc()->cr3,
+						  (unsigned int)a2,
+						  sizeof(struct sys_tz), 0))
+				return -1;
+			return tzconf_set((const struct sys_tz *)a2);
+		case SYS_TZ_LOCAL:
+			if (!paging_user_range_ok(current_proc()->cr3,
+						  (unsigned int)a2,
+						  sizeof(struct sys_local_time), 1))
+				return -1;
+			return tzconf_local_now((struct sys_local_time *)a2);
+		}
+		return -1;
 	case SYS_NTP_SYNC: {
 		struct sys_datetime dt;
 		struct sys_datetime *out = (struct sys_datetime *)a3;

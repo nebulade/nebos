@@ -2,7 +2,7 @@
 
 #include "fat.h"
 #include "io.h"
-#include "rtc.h"
+#include "tzconf.h"
 
 #define SECTOR_SIZE     512
 #define ROOT_ENTRY_SIZE 32
@@ -592,21 +592,25 @@ static int dir_find_free(fat_fs_t *fs, unsigned int dir_cluster,
 /* FAT directory-entry timestamps.  Leaving the fields zero makes a file read
  * as 1980-00-00 (an invalid month/day), so a created or rewritten entry gets
  * the wall clock: tenths, creation time/date, access date and write time/date.
- * A dead-battery RTC before 1980 is clamped to the FAT epoch. */
+ * FAT stores local time (that is how another OS shows the file), so the UTC
+ * RTC is converted through the current zone.  A dead-battery RTC before 1980
+ * is clamped to the FAT epoch. */
 static void fat_timestamp(unsigned char *e)
 {
-	struct sys_datetime dt;
+	struct sys_local_time lt;
+	const struct sys_datetime *dt;
 	unsigned int date, time;
 
-	rtc_read_datetime_full(&dt);
-	if (dt.year < 1980 || dt.year > 2107 ||
-	    dt.month < 1 || dt.month > 12 ||
-	    dt.day < 1 || dt.day > 31) {
+	tzconf_local_now(&lt);
+	dt = &lt.dt;
+	if (dt->year < 1980 || dt->year > 2107 ||
+	    dt->month < 1 || dt->month > 12 ||
+	    dt->day < 1 || dt->day > 31) {
 		date = (1u << 5) | 1u;		/* 1980-01-01 */
 		time = 0;
 	} else {
-		date = ((dt.year - 1980) << 9) | (dt.month << 5) | dt.day;
-		time = (dt.hour << 11) | (dt.minute << 5) | (dt.second / 2);
+		date = ((dt->year - 1980) << 9) | (dt->month << 5) | dt->day;
+		time = (dt->hour << 11) | (dt->minute << 5) | (dt->second / 2);
 	}
 	e[13] = 0;				/* creation tenths */
 	e[14] = (unsigned char)(time & 0xFF);

@@ -71,7 +71,7 @@ EFI_LDFLAGS = -nostdlib -Wl,--subsystem,10 -Wl,-e,efi_main \
               -Wl,--image-base,0x0 -Wl,--dynamicbase \
               -Wl,--enable-reloc-section -Wl,--no-insert-timestamp
 
-.PHONY: size all clean run run-smp run-floppy run-cd run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-net-link test-listeners test-install test-net-install run-serial floppy iso usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors test-devids fonts appicons kernel-dev kernel-net-dev rootfs nowm
+.PHONY: size all clean run run-smp run-floppy run-cd run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-net-link test-listeners test-install test-net-install run-serial floppy iso usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors test-devids test-tz fonts appicons kernel-dev kernel-net-dev rootfs nowm
 
 all: floppy.img usb.img final.bin nebos.iso root.img image.bin
 
@@ -110,7 +110,7 @@ $(B)/$(QJS_DIR)/%.o: $(QJS_DIR)/%.c
 # from boot/ (it is the 0x7E00 entry), font_8x16/inflate from common/.
 KERNEL_LINK_ORDER = vesa_stage entry kernel timer switch sched process init mm \
 	kmalloc paging elf tss syscall sys_wm syscall_stub screen io tty rtc \
-	terminal wm reboot poweroff disk fat serial serial_ring_buf serial_loop \
+	tzconf terminal wm reboot poweroff disk fat serial serial_ring_buf serial_loop \
 	vga blit cpu thermal it87 tpec smbios ec cros_ec ideapad sony power_src power vga_copy \
 	gfxbench gpu backlight snc hotkey ati cirrus intel nvidia nv50 radeon mtrr \
 	font_8x8 font_8x16 fbtext gfx display cursor mouse i2c touchpad \
@@ -119,9 +119,9 @@ KERNEL_LINK_ORDER = vesa_stage entry kernel timer switch sched process init mm \
 	bootcon blkdev sdhci ata ahci fatdetect gpt fatformat format ext extformat install vfs \
 	sys_fs sys_info sys_mem sys_net idle kexec kexec_tramp dbg lspci peek \
 	ne2000 r8168 e1000e e100 via_rhine netdev netmgr net netcore netkexec netlog dhcp dns ntp tcp \
-	acpi ioapic lapic smp ap_tramp_embed inflate ramfs share payload devids idsdb
+	acpi ioapic lapic smp ap_tramp_embed inflate ramfs share payload devids idsdb tz
 kobj = $(if $(filter vesa_stage,$(1)),$(B)/boot/$(1).o,$(if $(filter \
-       font_8x16 inflate idsdb,$(1)),$(B)/common/$(1).o,$(B)/kernel/$(1).o))
+       font_8x16 inflate idsdb tz,$(1)),$(B)/common/$(1).o,$(B)/kernel/$(1).o))
 KERNEL_OBJS = $(foreach n,$(KERNEL_LINK_ORDER),$(call kobj,$(n)))
 
 # Size-sensitive kernel objects build -Os.  wm/sys_wm carry the settings
@@ -131,7 +131,7 @@ KERNEL_OS = terminal disk fat ext extformat gpt nvidia nv50 uhci ohci ehci xhci 
 	iwl_trans iwl_mvm iwl_dvm wifi_fw rtl8821au wifi ccmp usb lsusb lspci \
 	peek ne2000 r8168 e100 via_rhine blkdev fatdetect fatformat format install usbmsc dbg vfs \
 	wm sys_wm ideapad i2c touchpad hid_report usbhid tpec cros_ec thermal it87 \
-	sony smbios snc hotkey backlight
+	sony smbios snc hotkey backlight tzconf
 $(addprefix $(B)/kernel/,$(addsuffix .o,$(KERNEL_OS))): OPT = -Os
 # The visible window frame's geometry costs wm.o a few bytes at -Os, which
 # crosses the .data page boundary and moves the 4 KB-aligned BSS up a page.
@@ -426,8 +426,11 @@ LIBC_OBJS = $(addprefix $(UL)/libc/,malloc.o string.o strdup.o stdlib.o \
 LIBC_A = $(UL)/libc/libc.a
 $(filter-out %/setjmp.o,$(LIBC_OBJS)): OPT = -Os
 $(filter-out %/setjmp.o,$(LIBC_OBJS)): XFLAGS = $(SECTION_CFLAGS) -fno-builtin $(LIBC_INC)
+# The POSIX TZ engine is shared with the kernel (common/) and lives in the
+# archive so any command that calls localtime()/mktime() gets one copy.
+LIBC_TZ = $(B)/common/tz.o
 
-$(LIBC_A): $(LIBC_OBJS)
+$(LIBC_A): $(LIBC_OBJS) $(LIBC_TZ)
 	rm -f $@
 	ar rcs $@ $^
 
@@ -516,7 +519,7 @@ UCMDS = cpuinfo ls cat save rm mkdir rmdir \
         netsend netrecv ping pong netlog \
         netconsole netregs netloop netreset net100 netmac curl \
         files view sensors powerinfo mines solitaire \
-        settime date gallery websrv browser chat \
+        settime date tz gallery websrv browser chat \
         wifi netmenu settings disks membench init service telnetd
 
 app = $(U)/apps/$(1)/ucmd_$(1)
@@ -926,6 +929,14 @@ test-libc: malloc_test format_test math_test div64_test setjmp_test
 	./div64_test
 	./setjmp_test
 
+# POSIX TZ engine (shared with the kernel): parser, transition boundaries,
+# southern hemisphere, the local->UTC inverse and the civil helpers.
+tz_test: tools/tz_test.c common/tz.c common/tz.h include/tz_zones.h
+	gcc -O2 -Wall -Wextra -Icommon -Iinclude -o $@ tools/tz_test.c common/tz.c
+
+test-tz: tz_test
+	./tz_test
+
 QJS_HOST_SRCS = $(addprefix $(QJS_DIR)/,quickjs.c cutils.c dtoa.c libregexp.c libunicode.c)
 JS_TEST_SRCS = user/apps/browser/js_test.c user/apps/browser/js_mu.c
 js_test: $(JS_TEST_SRCS) user/apps/browser/js_mu.h $(QJS_HOST_SRCS) $(wildcard $(QJS_DIR)/*.h)
@@ -1048,6 +1059,15 @@ PACK_FILES = $(foreach a,$(UCMDS),bin/$(a)=$(call app,$(a)).elf) \
              $(foreach f,$(FONT_FILES),$(f)=$(f)) \
              $(ICON_FILE)=$(ICON_FILE) \
              $(APPICON_FILE)=$(APPICON_FILE)
+# Commands that only fit the full pack: the floppy's lite pack is at its
+# 1.44 MB wall, and the Settings Date & Time page can set the zone there.
+UCMDS_LITE_SKIP = tz
+PACK_FILES_LITE = $(foreach a,$(filter-out $(UCMDS_LITE_SKIP),$(UCMDS)),bin/$(a)=$(call app,$(a)).elf) \
+             bin/hello=$(HELLO_ELF) \
+             bin/gallery.app=gallery.elf \
+             $(foreach f,$(FONT_FILES),$(f)=$(f)) \
+             $(ICON_FILE)=$(ICON_FILE) \
+             $(APPICON_FILE)=$(APPICON_FILE)
 PACK_DEPS = $(UCMD_ELFS) $(HELLO_ELF) browser.elf gallery.elf $(FONT_FILES) \
             $(ICON_FILE) $(APPICON_FILE) mbr.bin boot.bin mkpack
 PACK_CURSOR_FILES = $(CURSOR_FILE)=$(CURSOR_FILE)
@@ -1156,7 +1176,7 @@ cmds.pack: $(PACK_DEPS) $(DEVID_DEPS) $(WIFI_FW_FILE) $(CURSOR_FILE) kernel.bin
 # The floppy images cannot hold the ~1 MB firmware: they get the same pack
 # without firmware/* (and without the cursor bundle or bin/browser.app).
 cmds-lite.pack: $(PACK_DEPS) $(DEVID_DEPS)
-	./mkpack $@ $(PACK_FILES) $(PACK_BOOT_TEMPLATES) \
+	./mkpack $@ $(PACK_FILES_LITE) $(PACK_BOOT_TEMPLATES) \
 	    $(PACK_DEVICE_FILES_LITE)
 
 # The boot-time rootfs is gzip-compressed; the raw cmds.pack is still what
@@ -1578,7 +1598,7 @@ clean:
 	      ufont_test ufont_test_asan svg_test touchpad_gesture_test hid_report_test \
 	      ujson_test uhttp_cookie_test chat_login_test tls_test wpa_test \
 	      wifi_store_test ccmp_test img_test img_test_asan malloc_test \
-	      format_test math_test div64_test setjmp_test js_test
+	      format_test math_test div64_test setjmp_test js_test tz_test
 
 # Compiler-generated header dependencies.
 -include $(shell find $(B) linux/build -name '*.d' 2>/dev/null)

@@ -34,7 +34,7 @@ static struct sys_netinfo net;
 static int net_present;
 static struct sys_powerinfo powerinfo;
 static int power_ok;
-static struct sys_datetime now;
+static struct sys_local_time now;
 static int now_ok;
 static int brightness = -1;
 static int cpufreq_mode = -1;
@@ -181,7 +181,7 @@ static void load_status(void)
 {
 	net_present = (u_net_info(&net) == 1 && net.present);
 	power_ok = (u_power_info(&powerinfo, 0) == 0);
-	now_ok = (u_rtc_get(&now) == 0);
+	now_ok = (u_tz_local(&now) == 0);
 	brightness = u_backlight_get();
 	cpufreq_mode = u_cpufreq_get();
 }
@@ -255,8 +255,8 @@ static void draw_summary(struct ngui_rect r)
 		ui.theme.button);
 
 	if (now_ok) {
-		format_time(tbuf, &now);
-		format_date(dbuf, &now);
+		format_time(tbuf, &now.dt);
+		format_date(dbuf, &now.dt);
 	} else {
 		s_put(tbuf, "--:--");
 		s_put(dbuf, "No clock");
@@ -323,10 +323,13 @@ static void draw_tiles(struct ngui_rect area, int *yy)
 	s_put(subs[1], power_mode_name(cpufreq_mode));
 
 	s_put(titles[2], "Date & Time");
-	if (now_ok)
-		format_time(subs[2], &now);
-	else
+	if (now_ok) {
+		format_time(subs[2], &now.dt);
+		s_put(subs[2] + s_len(subs[2]), " ");
+		s_put(subs[2] + s_len(subs[2]), now.abbrev);
+	} else {
 		s_put(subs[2], "Set clock");
+	}
 
 	s_put(titles[3], "Appearance");
 	s_put(subs[3], "Wallpaper and colour");

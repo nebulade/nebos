@@ -389,9 +389,13 @@
 			to a UTC <code>struct sys_datetime</code> (with the 2036 era wrap
 			handled).  <code>SYS_NTP_SYNC</code> returns that value to ring 3;
 			the Date &amp; Time editor then writes it through
-			<code>SYS_RTC_SET</code>.  The service owns the raw receiver for the
-			duration, so it reports <code>SYS_NTP_EBUSY</code> while another raw
-			command or a TCP client is active.
+			<code>SYS_RTC_SET</code>.  NTP always sets UTC: the configured
+			time zone (<code>SYS_TZ</code>, a POSIX TZ rule) is applied only when
+			civil time is displayed or edited, so a sync never has to know the
+			zone and a zone change never moves the clock.  The service owns the
+			raw receiver for the duration, so it reports
+			<code>SYS_NTP_EBUSY</code> while another raw command or a TCP client
+			is active.
 		</p>
 		<div class="warn">
 			<p><strong>NTP is unauthenticated.</strong> The origin-timestamp

@@ -26,6 +26,8 @@ static struct ngui_input date_in;
 static struct ngui_input time_in;
 static struct ngui_input ntp_in;
 static struct sys_datetime current;
+static char zone_abbrev[8] = "UTC";
+static int zone_off_min;
 static char status[64];
 static int status_error;
 static unsigned int status_until;
@@ -83,6 +85,24 @@ static char *put_time(char *p, const struct sys_datetime *dt)
 	return p;
 }
 
+static char *put_zone_offset(char *p, int minutes)
+{
+	unsigned int a = minutes < 0 ? (unsigned int)-minutes
+				     : (unsigned int)minutes;
+
+	*p++ = ' ';
+	*p++ = '(';
+	*p++ = 'U';
+	*p++ = 'T';
+	*p++ = 'C';
+	*p++ = minutes < 0 ? '-' : '+';
+	p = put_2(p, a / 60);
+	*p++ = ':';
+	p = put_2(p, a % 60);
+	*p++ = ')';
+	return p;
+}
+
 static void set_status(const char *msg, int err)
 {
 	unsigned int i;
@@ -110,15 +130,20 @@ static void set_fields(const struct sys_datetime *dt)
 
 static void load_current(int fill)
 {
-	struct sys_datetime dt;
+	struct sys_local_time lt;
+	unsigned int i;
 
-	if (u_rtc_get(&dt) != 0) {
+	if (u_tz_local(&lt) != 0) {
 		set_status("Cannot read the RTC", 1);
 		return;
 	}
-	current = dt;
+	current = lt.dt;
+	for (i = 0; i + 1 < sizeof(zone_abbrev) && lt.abbrev[i]; i++)
+		zone_abbrev[i] = lt.abbrev[i];
+	zone_abbrev[i] = '\0';
+	zone_off_min = lt.offset_min;
 	if (fill)
-		set_fields(&dt);
+		set_fields(&current);
 }
 
 static int parse_num(const char *s, unsigned int n, unsigned int *out)
@@ -208,12 +233,12 @@ static void apply_now(void)
 	dt.minute = mi;
 	dt.second = s;
 	dt.wday = 0;             /* the kernel recomputes the weekday */
-	if (u_rtc_set(&dt) != 0) {
+	if (u_rtc_set_local(&dt) != 0) {
 		set_status("RTC write failed", 1);
 		return;
 	}
 	load_current(1);
-	set_status("Date and time updated", 0);
+	set_status("Local date and time updated", 0);
 }
 
 static const char *ntp_error(int r)
@@ -266,16 +291,24 @@ static unsigned int draw(void)
 	p = put_date(p, &current);
 	*p++ = ' ';
 	p = put_time(p, &current);
+	*p++ = ' ';
+	{
+		const char *z = zone_abbrev;
+
+		while (*z)
+			*p++ = *z++;
+	}
+	p = put_zone_offset(p, zone_off_min);
 	*p = '\0';
 	r = ngui_cut_top(&body, 24);
 	ngui_text(&ui, r.x, r.y, line, ui.theme.text_dim);
 
 	r = ngui_cut_top(&body, 18);
-	ngui_text(&ui, r.x, r.y, "Date (YYYY-MM-DD)", ui.theme.text_dim);
+	ngui_text(&ui, r.x, r.y, "Date (YYYY-MM-DD, local)", ui.theme.text_dim);
 	date_r = ngui_cut_top(&body, 32);
 	ngui_cut_top(&body, 8);
 	r = ngui_cut_top(&body, 18);
-	ngui_text(&ui, r.x, r.y, "Time (HH:MM:SS)", ui.theme.text_dim);
+	ngui_text(&ui, r.x, r.y, "Time (HH:MM:SS, local)", ui.theme.text_dim);
 	time_r = ngui_cut_top(&body, 32);
 	ngui_cut_top(&body, 8);
 
@@ -318,7 +351,7 @@ static unsigned int draw(void)
 
 	r = ngui_cut_top(&body, 20);
 	ngui_text(&ui, r.x, r.y,
-		  "Sync NTP fetches UTC and writes the RTC.",
+		  "Sync NTP fetches UTC; the zone is applied by the kernel.",
 		  ui.theme.text_dim);
 	r = ngui_cut_top(&body, 20);
 	ngui_text(&ui, r.x, r.y,
@@ -377,8 +410,7 @@ static void sync_ntp(void)
 		set_status("NTP time received, RTC write failed", 1);
 		return;
 	}
-	current = dt;
-	set_fields(&dt);
+	load_current(1);
 	set_status("NTP time applied (UTC)", 0);
 }
 
@@ -399,11 +431,7 @@ void _start(const char *arg)
 	ntp_in.placeholder = "pool.ntp.org";
 	ngui_input_set(&ntp_in, "pool.ntp.org");
 
-	if (u_rtc_get(&current) == 0) {
-		set_fields(&current);
-	} else {
-		set_status("Cannot read the RTC", 1);
-	}
+	load_current(1);
 
 	for (;;) {
 		unsigned int now = u_ticks_ms();

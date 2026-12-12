@@ -27,6 +27,8 @@
 #include "img_file.h"
 #include "wifi_store.h"
 #include "version.h"
+#include "tz.h"
+#include "tz_zones.h"
 
 #define MAX_DEVS 8
 #define MAX_BSS  32
@@ -73,6 +75,9 @@
 #define ID_DATE_SET     403
 #define ID_DATE_NOW     404
 #define ID_DATE_NTP     405
+#define ID_TZ_ROW_BASE  420
+#define ID_TZ_OFF_FIELD 450
+#define ID_TZ_OFF_APPLY 451
 #define ID_BG_BASE      500
 #define ID_WALL_CHOOSE  540
 #define ID_WALL_REMOVE  541
@@ -122,6 +127,8 @@ enum {
 	A_DATE_SET,
 	A_DATE_NOW,
 	A_DATE_NTP,
+	A_TZ,
+	A_TZ_FIXED,
 	A_BG,
 	A_WALL_CHOOSE,
 	A_WALL_REMOVE,
@@ -233,12 +240,25 @@ static struct sys_powerinfo powerinfo;
 static int power_ok;
 
 /* Clock state. */
-static struct sys_datetime now;
+static struct sys_local_time now;
 static int now_ok;
 static int date_loaded;
 static struct ngui_input date_in;
 static struct ngui_input time_in;
 static struct ngui_input ntp_in;
+
+/* Time zone: the kernel's current zone plus the named table below. */
+static char zone_name[24];
+static char zone_spec[TZ_SPEC_MAX];
+static int zone_idx = -1;
+static struct ngui_input tz_off_in;
+
+static const struct tz_zone_entry zone_tab[] = {
+#define X(n, s) { n, s },
+	TZ_ZONE_LIST(X)
+#undef X
+};
+#define TZ_COUNT ((int)(sizeof(zone_tab) / sizeof(zone_tab[0])))
 
 /* Appearance state. */
 static int wallpaper_present;
@@ -639,6 +659,22 @@ static int bss_is_active(const struct sys_wifi_bss *b)
 	return 1;
 }
 
+static void load_zone(void)
+{
+	struct sys_tz tz;
+	unsigned int i;
+
+	if (u_tz_get(&tz) != 0)
+		return;
+	for (i = 0; i + 1 < sizeof(zone_name) && tz.name[i]; i++)
+		zone_name[i] = tz.name[i];
+	zone_name[i] = '\0';
+	for (i = 0; i + 1 < sizeof(zone_spec) && tz.posix[i]; i++)
+		zone_spec[i] = tz.posix[i];
+	zone_spec[i] = '\0';
+	zone_idx = tz_zone_lookup(zone_tab, TZ_COUNT, zone_name);
+}
+
 static void load_status(void)
 {
 	int i;
@@ -660,7 +696,8 @@ static void load_status(void)
 			devs[i].link = net.link;
 	}
 	power_ok = (u_power_info(&powerinfo, 0) == 0);
-	now_ok = (u_rtc_get(&now) == 0);
+	now_ok = (u_tz_local(&now) == 0);
+	load_zone();
 	brightness = u_backlight_get();
 	cpufreq_mode = u_cpufreq_get();
 }
@@ -1694,15 +1731,15 @@ static void load_datetime_fields(int force)
 	if (date_loaded && !force)
 		return;
 	if (force || !now_ok) {
-		if (u_rtc_get(&now) != 0) {
+		if (u_tz_local(&now) != 0) {
 			now_ok = 0;
 			return;
 		}
 		now_ok = 1;
 	}
-	format_date(b, &now);
+	format_date(b, &now.dt);
 	ngui_input_set(&date_in, b);
-	format_time_sec(b, &now);
+	format_time_sec(b, &now.dt);
 	ngui_input_set(&time_in, b);
 	if (!ntp_in.len)
 		ngui_input_set(&ntp_in, "pool.ntp.org");
@@ -1746,13 +1783,13 @@ static void apply_datetime(void)
 	dt.minute = mi;
 	dt.second = s;
 	dt.wday = 0;
-	if (u_rtc_set(&dt) != 0) {
+	if (u_rtc_set_local(&dt) != 0) {
 		set_status("RTC write failed", 1);
 		return;
 	}
 	load_status();
 	load_datetime_fields(1);
-	set_status("Date and time updated", 0);
+	set_status("Local date and time updated", 0);
 }
 
 static const char *ntp_error(int r)
@@ -1799,6 +1836,121 @@ static void sync_ntp(void)
 	set_status("Date and time synced", 0);
 }
 
+static void apply_zone(int idx)
+{
+	char msg[64];
+	unsigned int n;
+
+	if (idx < 0 || idx >= TZ_COUNT)
+		return;
+	if (u_tz_apply(zone_tab[idx].name, zone_tab[idx].spec) != 0) {
+		set_status("Time zone not supported", 1);
+		return;
+	}
+	load_status();
+	load_datetime_fields(1);
+	s_copy(msg, "Time zone: ", sizeof(msg));
+	n = s_len(msg);
+	s_copy(msg + n, zone_tab[idx].name, sizeof(msg) - n);
+	set_status(msg, 0);
+}
+
+/* "UTC+02:00", "+05:30", "-8" -> minutes east of UTC. */
+static int parse_offset_text(const char *s, int *out_min)
+{
+	int sign = 1, h = 0, m = 0;
+
+	while (*s == ' ' || *s == '\t')
+		s++;
+	if ((s[0] == 'U' || s[0] == 'u') && (s[1] == 'T' || s[1] == 't') &&
+	    (s[2] == 'C' || s[2] == 'c'))
+		s += 3;
+	if (*s == '+' || *s == '-') {
+		if (*s == '-')
+			sign = -1;
+		s++;
+	} else {
+		return -1;
+	}
+	if (s[0] < '0' || s[0] > '9')
+		return -1;
+	h = s[0] - '0';
+	s++;
+	if (s[0] >= '0' && s[0] <= '9') {
+		h = h * 10 + (s[0] - '0');
+		s++;
+	}
+	if (*s == ':') {
+		s++;
+		if (s[0] < '0' || s[0] > '9' || s[1] < '0' || s[1] > '9')
+			return -1;
+		m = (s[0] - '0') * 10 + (s[1] - '0');
+		s += 2;
+	}
+	if (*s || h > 14 || m > 59)
+		return -1;
+	*out_min = sign * (h * 60 + m);
+	return 0;
+}
+
+static void apply_fixed_offset(void)
+{
+	char name[24];
+	char spec[24];
+	char *q;
+	int off = 0;
+	unsigned int a;
+	char name_sign, posix_sign;
+
+	if (parse_offset_text(tz_off_in.text, &off) != 0) {
+		set_status("Offset must be like +02:00 or -05:30", 1);
+		return;
+	}
+	if (off == 0) {
+		if (u_tz_apply("UTC", "UTC0") != 0) {
+			set_status("Time zone not supported", 1);
+			return;
+		}
+	} else {
+		a = off < 0 ? (unsigned int)-off : (unsigned int)off;
+		name_sign = off < 0 ? '-' : '+';
+		posix_sign = off < 0 ? '+' : '-';
+		q = name;
+		*q++ = 'U';
+		*q++ = 'T';
+		*q++ = 'C';
+		*q++ = name_sign;
+		*q++ = (char)('0' + (a / 60) / 10);
+		*q++ = (char)('0' + (a / 60) % 10);
+		*q++ = ':';
+		*q++ = (char)('0' + (a % 60) / 10);
+		*q++ = (char)('0' + (a % 60) % 10);
+		*q = '\0';
+		q = spec;
+		*q++ = '<';
+		*q++ = name_sign;
+		*q++ = (char)('0' + (a / 60) / 10);
+		*q++ = (char)('0' + (a / 60) % 10);
+		*q++ = (char)('0' + (a % 60) / 10);
+		*q++ = (char)('0' + (a % 60) % 10);
+		*q++ = '>';
+		*q++ = posix_sign;
+		*q++ = (char)('0' + (a / 60) / 10);
+		*q++ = (char)('0' + (a / 60) % 10);
+		*q++ = ':';
+		*q++ = (char)('0' + (a % 60) / 10);
+		*q++ = (char)('0' + (a % 60) % 10);
+		*q = '\0';
+		if (u_tz_apply(name, spec) != 0) {
+			set_status("Time zone not supported", 1);
+			return;
+		}
+	}
+	load_status();
+	load_datetime_fields(1);
+	set_status("Fixed-offset time zone applied", 0);
+}
+
 static void date_field(struct ngui_rect area, int *yy, const char *label,
 		       unsigned int id, struct ngui_input *in,
 		       unsigned int next_id)
@@ -1825,6 +1977,7 @@ static void draw_datetime(struct ngui_rect area, int *yy)
 	struct ngui_rect r;
 	char current[64], *p;
 	int y = *yy;
+	int i;
 
 	r = (struct ngui_rect){ area.x, y, area.w, SECTION_H };
 	ngui_section(&ui, r, "Date & Time", 0, 0);
@@ -1833,22 +1986,40 @@ static void draw_datetime(struct ngui_rect area, int *yy)
 	p = current;
 	p = s_put(p, "Current: ");
 	if (now_ok) {
-		format_date(p, &now);
+		int minutes = now.offset_min;
+		unsigned int a = minutes < 0 ? (unsigned int)-minutes
+					     : (unsigned int)minutes;
+
+		format_date(p, &now.dt);
 		p += s_len(p);
 		*p++ = ' ';
-		format_time_sec(p, &now);
+		format_time_sec(p, &now.dt);
+		p += s_len(p);
+		*p++ = ' ';
+		p = s_put(p, now.abbrev);
+		*p++ = ' ';
+		*p++ = '(';
+		p = s_put(p, "UTC");
+		*p++ = minutes < 0 ? '-' : '+';
+		p = s_put_2(p, a / 60);
+		*p++ = ':';
+		p = s_put_2(p, a % 60);
+		*p++ = ')';
+		*p = '\0';
 	} else {
 		s_put(p, "unavailable");
 	}
-	ngui_text_utf8(&ui, area.x + 10, y, current, ui.theme.text_dim);
+	ngui_text_ellipsis_utf8(&ui,
+		(struct ngui_rect){ area.x + 10, y, area.w - 20, 18 },
+		area.x + 10, y, current, ui.theme.text_dim);
 	y += 24;
 
-	date_field(area, &y, "Date (YYYY-MM-DD)", ID_DATE_FIELD, &date_in,
+	date_field(area, &y, "Date (YYYY-MM-DD, local)", ID_DATE_FIELD, &date_in,
 		   ID_TIME_FIELD);
-	date_field(area, &y, "Time (HH:MM:SS)", ID_TIME_FIELD, &time_in,
+	date_field(area, &y, "Time (HH:MM:SS, local)", ID_TIME_FIELD, &time_in,
 		   ID_NTP_FIELD);
 	date_field(area, &y, "NTP server (UTC)", ID_NTP_FIELD, &ntp_in,
-		   ID_DATE_FIELD);
+		   ID_TZ_OFF_FIELD);
 
 	r = (struct ngui_rect){ area.x + 10, y, 80, 28 };
 	if (ngui_button(&ui, ID_DATE_SET, r, "Set"))
@@ -1863,13 +2034,73 @@ static void draw_datetime(struct ngui_rect area, int *yy)
 	y += 28 + GAP;
 
 	ngui_text_utf8(&ui, area.x + 10, y,
-		       "Sync NTP fetches UTC and writes the RTC.",
+		       "Sync NTP fetches UTC; the zone is applied on display.",
 		       ui.theme.text_dim);
 	y += 22;
 	ngui_text_utf8(&ui, area.x + 10, y,
 		       "Year range: 1970-2069. Enter applies.",
 		       ui.theme.text_dim);
 	y += 22;
+
+	/* Time zone.  Rows come from include/tz_zones.h (a POSIX TZ rule per
+	 * name); a click applies the zone and persists it. */
+	r = (struct ngui_rect){ area.x, y, area.w, SECTION_H };
+	ngui_section(&ui, r, "Time zone", 0, 0);
+	y += SECTION_H;
+	{
+		char line[96], *q = line;
+
+		q = s_put(q, "Current: ");
+		q = s_put(q, zone_name);
+		q = s_put(q, "  ");
+		q = s_put(q, zone_spec);
+		ngui_text_ellipsis_utf8(&ui,
+			(struct ngui_rect){ area.x + 10, y, area.w - 20, 18 },
+			area.x + 10, y, line, ui.theme.text_dim);
+	}
+	y += 24;
+	ngui_text_utf8(&ui, area.x + 10, y,
+		       "Tap a zone to apply it; daylight saving follows its rule.",
+		       ui.theme.text_dim);
+	y += 22;
+
+	for (i = 0; i < TZ_COUNT; i++) {
+		struct ngui_row desc;
+		struct ngui_rect row = { area.x, y, area.w, 34 };
+
+		if (row.y + row.h > area.y && row.y < area.y + area.h) {
+			desc.title = zone_tab[i].name;
+			desc.subtitle = zone_tab[i].spec;
+			desc.trailing = i == zone_idx ? "active" : 0;
+			desc.bars = -1;
+			desc.selected = i == zone_idx;
+			if (ngui_list_row(&ui, ID_TZ_ROW_BASE + i, row, &desc))
+				request_action(A_TZ, i);
+		}
+		y += 34;
+	}
+
+	ngui_text_utf8(&ui, area.x + 10, y,
+		       "Fixed offset (UTC+02:00 or -05:30), no DST",
+		       ui.theme.text_dim);
+	y += 18;
+	{
+		int ev;
+
+		r = (struct ngui_rect){ area.x + 10, y, 160, 32 };
+		ev = ngui_text_input(&ui, ID_TZ_OFF_FIELD, r, &tz_off_in);
+		if (ev & NGUI_INPUT_SUBMIT)
+			request_action(A_TZ_FIXED, 0);
+		if (ev & NGUI_INPUT_NEXT)
+			ngui_set_focus(&ui, ID_DATE_FIELD);
+		if (ev & NGUI_INPUT_CANCEL)
+			ngui_set_focus(&ui, 0);
+		r.x += 168;
+		r.w = 90;
+		if (ngui_button(&ui, ID_TZ_OFF_APPLY, r, "Apply"))
+			request_action(A_TZ_FIXED, 0);
+	}
+	y += 32 + GAP;
 	*yy = y;
 }
 
@@ -2848,6 +3079,12 @@ static void handle_action(void)
 	case A_DATE_NTP:
 		sync_ntp();
 		break;
+	case A_TZ:
+		apply_zone(arg);
+		break;
+	case A_TZ_FIXED:
+		apply_fixed_offset();
+		break;
 	case A_BG:
 		if (arg >= 0 && arg < NBG) {
 			prefs.bg_rgb = bg_choices[arg].rgb;
@@ -2995,6 +3232,7 @@ void _start(const char *arg)
 	pass_in.secret = 1;
 	pass_in.placeholder = "WPA2 passphrase";
 	ntp_in.placeholder = "pool.ntp.org";
+	tz_off_in.placeholder = "+02:00";
 	if (cur_section == SEC_NETWORK) {
 		set_status("Loading network devices...", 0);
 		paint_current();

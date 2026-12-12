@@ -135,6 +135,7 @@ make test-listeners # headless websrv + telnetd concurrent-listener check (QEMU)
 make test-net-link # headless link policy: QMP set_link toggles the cable (e1000)
 make test-images  # host image-decoder + blit tests (ASan variant: test-images-asan)
 make test-libc  # host tests for ring-3 malloc, stdio, math, div64 and setjmp
+make test-tz    # host tests for the POSIX TZ engine (parser, DST, inverse)
 make test-js    # host tests: QuickJS through the js_mu stack API (ASan/UBSan)
 make test-font  # host TrueType parser/rasterizer specimen test
 make test-font-asan  # ASan/UBSan variant
@@ -179,11 +180,15 @@ make clean
   `install/kernel.bin`, `bin/browser.app` and the device tables of the name
   database), because the ~1 MB WiFi firmware and the ~500 KB gzip browser do
   not fit a 1.44 MB floppy; a floppy boot runs the browser from `BROWSER` on
-  `root.img`.  `bin/init` and `bin/service` are in **both** packs; the current
-  lite gzip pack is ~942 KB and the floppy image has ~59 KB free.  The kernel
+  `root.img`.  `bin/init` and `bin/service` are in **both** packs; `bin/tz` is in the full
+  pack only (the lite pack's 1.44 MB wall; its Settings Date & Time page
+  sets the zone).  The current
+  lite gzip pack is ~2.28 MB raw / ~981 KB gzip and the floppy image has only
+  ~4 KB free (`make size` prints the live number), so a new always-linked
+  drawing helper needs a size check.  The kernel
   itself no longer carries the pack; the boot path loads it into RAM and
   `ramfs_init` takes a private copy (`bin/<name>` mounted at `/ramfs`).  The
-  full pack is ~3.84 MB gzip / ~9.3 MB raw (WiFi firmware plus the device
+  full pack is ~3.89 MB gzip / ~9.37 MB raw (WiFi firmware plus the device
   names); the raw pack cap is `RAMFS_MAX_DECOMPRESSED` (10 MB, `ramfs.c`),
   matched by the buffer in `mkpack.c` and by `KEXEC_MAX` (10 MB) for the
   runtime pack.
@@ -1265,21 +1270,35 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `screen_damage_*` remains for the fallback screen's own bookkeeping.
   `fbtext` and `panic` stay 8×8; userland proportional text uses `ufont`
   (below).
-- **Wall clock**: `rtc.c/h` reads and writes the CMOS RTC.  Reads honour the
-  register-B BCD/binary and 12/24-hour modes, retry around the update cycle,
-  and expand the two-digit year with a 1970-2069 window (70-99 -> 1900s,
-  00-69 -> 2000s), so a dead-battery default such as 1980 or 1990 reads
-  correctly.  Writes use the RTC's SET bit, preserve its mode bits and
-  validate leap years and 1970-2069; on ACPI machines the FADT century byte
-  (exposed by `acpi_rtc_century_reg()`) is written too, so other software
-  sees the right century.  `SYS_RTC_GET`/`SYS_RTC_SET` (104/105)
-  expose the full `struct sys_datetime`; `SYS_RTC_HMS`/`SYS_RTC_DATETIME`
-  (56/69) stay the small read-only views.  The WM top-bar date/time is a
+- **Wall clock / time zone**: `rtc.c/h` reads and writes the CMOS RTC.  Reads
+  honour the register-B BCD/binary and 12/24-hour modes, retry around the
+  update cycle, and expand the two-digit year with a 1970-2069 window
+  (70-99 -> 1900s, 00-69 -> 2000s), so a dead-battery default such as 1980 or
+  1990 reads correctly.  Writes use the RTC's SET bit, preserve its mode bits
+  and validate leap years and 1970-2069; on ACPI machines the FADT century
+  byte (exposed by `acpi_rtc_century_reg()`) is written too, so other software
+  sees the right century.  `SYS_RTC_GET`/`SYS_RTC_SET` (104/105) expose the
+  full `struct sys_datetime` in **UTC** (the clock, `time_t` and NTP never
+  move with the zone).  The civil zone is `kernel/tzconf.c/h`: a POSIX TZ
+  string (`CET-1CEST,M3.5.0,M10.5.0/3`) parsed and resolved by the shared
+  freestanding engine `common/tz.c/h` (also linked into libc), persisted in
+  `/data/TZ.CFG` (magic `NBTZ1`, else `/share/tz.cfg`) and loaded by the
+  boot-scan thread next to `sys_mount_load_config()`; the default is `UTC0`
+  and `tzconf_init()` logs `tz: UTC (UTC0)`.  `SYS_TZ` (134: get/set/local-now)
+  and `SYS_RTC_SET_LOCAL` (135, local fields -> UTC RTC) are the ABI;
+  `SYS_RTC_HMS`/`SYS_RTC_DATETIME` (56/69) are the display views in the
+  configured zone.  The zone table for the UI is `include/tz_zones.h`
+  (append-only X-macro: label + POSIX rule).  The WM top-bar date/time is a
   click target for the quick-settings popover; the Settings app's Date &
-  Time page has the editor (the start menu's Date & Time entry still
-  spawns `/ramfs/bin/settime`, whose "Sync NTP" button fetches UTC through
-  `SYS_NTP_SYNC` and writes it with `SYS_RTC_SET`; the `date` command prints
-  the classic `date` line and a small `+FORMAT` subset).
+  Time page has the local-time editor, a time-zone list and a fixed-offset
+  field (the start menu's Date & Time entry still spawns
+  `/ramfs/bin/settime`, whose "Sync NTP" button fetches UTC through
+  `SYS_NTP_SYNC` and writes it with `SYS_RTC_SET`).  The `date` command prints
+  the local classic `date` line (`-u` for UTC) and a small `+FORMAT` subset
+  with `%z`/`%Z`; `tz` shows/sets the zone (`tz list`, `tz Europe/Berlin`,
+  `tz +05:30`, `tz posix <SPEC>`); chat renders message times in the local
+  zone and FAT entry timestamps are written in local time.  A boot can show
+  UTC in the bar for the first second or two until `/data` is mounted.
 - **Fonts**: `ufont.c/h`, `ufont_ttf.c`, `ufont_draw.c`, `ufont_file.c`,
   `ufont_woff.c` — a
   fixed-point (26.6, no FPU) TrueType parser and antialiased rasterizer for
@@ -2530,7 +2549,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `printf`/`snprintf`/`sprintf` formatting and a read-only whole-file `FILE`
   (`fopen("rb")`, `fread`, `fseek`, `ftell`, `fclose`; stdout/stderr are
   console streams; stdin is EOF).  `time` uses `SYS_RTC_GET`/`SYS_RTC_SET`
-  with UTC-only `gmtime`/`localtime` and 64-bit `time_t`; `math` is the x87
+  with UTC `gmtime`/`timegm` and 64-bit `time_t`; `localtime`/`localtime_r`
+  apply the kernel's zone (`SYS_TZ` op 0) through the shared
+  `common/tz.c` engine, cached per process and revalidated at most once a
+  second, and `mktime` is local per POSIX.  `struct tm` carries the
+  glibc/BSD `tm_gmtoff`/`tm_zone` extensions (QuickJS reads `tm_gmtoff`),
+  `strftime` implements `%z`/`%Z` and `%s`, and the `__nebos__`
+  `getTimezoneOffset()` branch in `third_party/quickjs/quickjs.c` uses them.
+  `math` is the x87
   double set used by QuickJS (plus the C99 additions `hypot`, `cbrt`,
   `log2`, `log1p`, `expm1`, the hyperbolic functions and `lrint`, and
   `memchr`/`malloc_usable_size`).  The archive plus
@@ -3735,7 +3761,7 @@ disassembler), `ecdump [path]` (hex-dumps EC RAM 0x00..0xFF through the
 ACPI EC protocol and optionally writes the text to a file), `reboot`,
 `poweroff`,
 `display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb` (vendor/product/class names from `devids/devids.bin`), `touchpad [probe] [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional] [invert on|off]`, `lspci [filter]` (BARs and vendor/device/class names; the filter matches hex ids and names), `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `bootscan` (the live boot-log window with Boot/Serial/Scan tabs), `bootlog [save <path>]` (the boot console text), `seriallog save <path>|show` (the newest COM1 capture), `sched`, `format [-y] <device> [size] [ext4]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `ext4` writes the ext4-lite formatter instead of FAT; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; a target without the NebOS layout gets one created, BIOS-only; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
-`ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c2|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `spin [ms]`, `membench` (ring-3 speed check: TSC, ALU, heap/BSS memcpy, syscall rates), `backlight [0-100|up|down]` (also `probe`), `keytest` (raw scancode tap), `help`, `clear`, `serial test`, `kexec`, `dbg`, `service [list|status <name>|start|stop|restart|kill <name>|logs <name>|logtail <name>|--gui]` (init's client; `websrv` is the first service and a shared TCP listener), `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), `textedit [file]` (Notepad-like plain-text editor; start menu/dock *Textedit*), `browser [url|file]` (disk app launcher; waits for the app so a terminal launch is foreground), and `chat [config-path]` (Cloudron Chat client).
+`ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c2|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `date [-u] [+FORMAT]` (the local classic date line, UTC with `-u`, `%z`/`%Z` supported), `tz [list|<zone>|UTC+hh:mm|posix <SPEC>]` (show or set the time zone; saved to `/data/TZ.CFG`), `spin [ms]`, `membench` (ring-3 speed check: TSC, ALU, heap/BSS memcpy, syscall rates), `backlight [0-100|up|down]` (also `probe`), `keytest` (raw scancode tap), `help`, `clear`, `serial test`, `kexec`, `dbg`, `service [list|status <name>|start|stop|restart|kill <name>|logs <name>|logtail <name>|--gui]` (init's client; `websrv` is the first service and a shared TCP listener), `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), `textedit [file]` (Notepad-like plain-text editor; start menu/dock *Textedit*), `browser [url|file]` (disk app launcher; waits for the app so a terminal launch is foreground), and `chat [config-path]` (Cloudron Chat client).
 
 Network: `netinfo`, `netrecv`, `netsend`, `netip [a.b.c.d]`, `dhcp` (re-run the
 DHCP client), `netdev [name]` (kernel command: show the active NIC driver or
@@ -3768,7 +3794,7 @@ nested). `/` is the read-only VFS root listing the mounted filesystems (the
 filesystem commands operate inside a mount, e.g. `cat /floppy1/HELLO.TXT`).
 
 `cpuinfo`, `ls`, `cat`, `save`, `rm`, `mkdir`, `rmdir`, `meminfo`, `top`, `process`, `spin`,
-`clock`, `colors`, `settime`, `date`, `files`, `textedit`, `disks`, `gallery`, `chat`, `view`, `sensors`, `powerinfo`, `mouseinfo`, `storage`, `netinfo`, `netip`, `netdns`, `host`, `dhcp`, `ping`,
+`clock`, `colors`, `settime`, `date`, `tz`, `files`, `textedit`, `disks`, `gallery`, `chat`, `view`, `sensors`, `powerinfo`, `mouseinfo`, `storage`, `netinfo`, `netip`, `netdns`, `host`, `dhcp`, `ping`,
 `pong`, `netsend`, `netrecv`, `netlog`, `netconsole`, `netregs`, `netloop`,
 `netreset`, `websrv`, `curl`, `wifi`, `netmenu`, `settings`, `solitaire` and `hello` are files in `/ramfs/bin`
 (packed by the Makefile), found through the shell's PATH; the rest are kernel
@@ -4491,7 +4517,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
 - **FAT is read/write** — FAT12/16/32 read plus write/delete/mkdir/rmdir
   and rename/move (same-directory renames and cross-directory moves; a
   moved directory's `..` is repointed at its new parent).  A created or
-  rewritten entry is stamped with the RTC wall clock (creation, write and
+  rewritten entry is stamped with the local wall clock (creation, write and
   access date/time); an RTC before 1980 clamps to the FAT epoch, so an entry
   never reads back as the invalid 1980-00-00.
   FAT32 allocation uses an FSInfo-seeded free-cluster hint; the FSInfo
@@ -4566,12 +4592,12 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    firmware and tables (31,898 + 11,668
    bytes), the 18 full-colour app icons, the pci.ids/usb.ids name bundle
    (1,531,755 bytes, ~0.5 MB gzip) and `install/kernel.bin` is
-   ~3.84 MB gzip (~0.35 MB under the cap), inflating to ~9.3 MB, which adds
-   about two seconds to the boot; the floppy lite pack is ~942 KB gzip
+   ~3.89 MB gzip (~0.30 MB under the cap), inflating to ~9.37 MB, which adds
+   about two seconds to the boot; the floppy lite pack is ~981 KB gzip
    (vendors and classes only, no device names) and deliberately omits the
-   firmware, the cursor bundle, `install/kernel.bin` and the browser
+   firmware, the cursor bundle, `install/kernel.bin`, `bin/tz` and the browser
    (`BROWSER` on `root.img` is the floppy copy).  `libdeflate-gzip -12` is
-   still preferred.  Over 115200 serial a raw `cmds-dev` pack (9.3 MB) now
+   still preferred.  Over 115200 serial a raw `cmds-dev` pack (9.4 MB) now
    takes about twelve minutes; use `net-cmds` (~45 s in QEMU).
 9. SMP is **ACPI/MADT only**: no Intel MP-table fallback, so a Pentium II SMP
     board that exposes only MP tables stays UP (deliberate; there is no test
@@ -4974,8 +5000,12 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     (4 MB cap); there is no `open/read/write/lseek`/fd layer yet, and
     `stdin` is EOF.  The TODO is in `user/lib/libc/stdio_file.c`; writable files and
     streaming need kernel `SYS_OPEN/READ/WRITE/LSEEK/CLOSE` plus offset
-    `fs_ops`.  `time` is UTC-only, `time_t` is 64-bit, and the RTC range is
-    1970-2069; there is no timezone database.  `math` is an x87
+    `fs_ops`.  `time` keeps the UTC clock in 64-bit `time_t` (RTC range
+    1970-2069) and applies the kernel's POSIX TZ zone in
+    `localtime`/`mktime`; there is no IANA zoneinfo/tzdata database, only a
+    fixed offset plus one recurring DST rule (no historical transitions, no
+    leap seconds, no zones whose rules changed over time), and the browser's
+    `Intl` formatter stays UTC.  `math` is an x87
     double-rounding implementation, not a full fdlibm; `long double`, `%a`
     and some exact edge cases are not supported.  Float printf supports
     `%f/%e/%g` with a 900-digit precision cap.  These are sufficient for
@@ -5134,7 +5164,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     device rows plus a "+N more devices" line, and WiFi scanning is refused
     while associated (use Disconnect first).  Brightness and the P-state rows
     are hidden when the machine has no panel PWM / frequency control.  The
-    Date & Time page writes the RTC and its Sync NTP can block the app for a
+    Date & Time page edits local time, lists the named zones and has a
+    fixed-offset field; a zone change goes through `SYS_TZ_SET` and is saved
+    to `/data/TZ.CFG`.  Its Sync NTP can block the app for a
     5 s NTP timeout.  Closing Settings does not cancel an already started
     `wifi` helper.  The staged `/share/netmenu.wifi` record contains the WPA2
     passphrase until the `wifi` helper reads and unlinks it.  The `wifi`

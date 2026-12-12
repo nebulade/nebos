@@ -47273,7 +47273,13 @@ static int getTimezoneOffset(int64_t time)
         res = (gm_ti - loc_ti) / 60;
     }
 #elif defined(__nebos__)
-    res = 0;  /* NebOS keeps the RTC in UTC */
+    {
+        /* NebOS: the RTC/time_t are UTC and libc's localtime applies the
+           kernel's POSIX TZ rule (see common/tz.c). */
+        struct tm tm;
+        localtime_r(&ti, &tm);
+        res = -tm.tm_gmtoff / 60;
+    }
 #else
     {
         struct tm tm;

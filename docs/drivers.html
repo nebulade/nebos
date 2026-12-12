@@ -94,7 +94,7 @@
 					<tr><td>Serial</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/serial.c" target="_blank" rel="noopener">serial.c</a></td><td>16550 UART, COM1</td><td>COM1 presence probe; PIT-polled receive ring, polled transmitter</td></tr>
 					<tr><td>Thermal</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/thermal.c" target="_blank" rel="noopener">thermal.c</a></td><td>Intel DTS MSR</td><td>Sampled once a second from the scheduler tick</td></tr>
 					<tr><td>Board sensors / EC</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/it87.c" target="_blank" rel="noopener">it87.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/tpec.c" target="_blank" rel="noopener">tpec.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ec.c" target="_blank" rel="noopener">ec.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/cros_ec.c" target="_blank" rel="noopener">cros_ec.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ideapad.c" target="_blank" rel="noopener">ideapad.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sony.c" target="_blank" rel="noopener">sony.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/smbios.c" target="_blank" rel="noopener">smbios.c</a></td><td>Super I/O (IT87xx, VIA VT1211), ThinkPad H8 EC, Chrome OS EC, IdeaPad EC, Sony VAIO EC and thermal zone (temps, fans, battery, AC, switches)</td><td>Polled; EC battery-index/FIFO/page-selector writes and the IdeaPad OS handshake only (the Sony map is read-only)</td></tr>
-					<tr><td>Wall clock</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rtc.c" target="_blank" rel="noopener">rtc.c</a></td><td>CMOS RTC ports <code>0x70/0x71</code></td><td>Read/write under the BKL; update-cycle retries and a 1970–2069 two-digit year window</td></tr>
+					<tr><td>Wall clock</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rtc.c" target="_blank" rel="noopener">rtc.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/tzconf.c" target="_blank" rel="noopener">tzconf.c</a></td><td>CMOS RTC ports <code>0x70/0x71</code>, POSIX TZ rule (<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/common/tz.c" target="_blank" rel="noopener">common/tz.c</a>)</td><td>Read/write under the BKL; update-cycle retries, a 1970–2069 two-digit year window and the persisted zone</td></tr>
 				</tbody>
 			</table>
 		</div>
@@ -915,15 +915,28 @@
 		</p>
 		<p>
 			<code>SYS_RTC_GET</code>/<code>SYS_RTC_SET</code> (104/105) expose
-			the full <code>struct sys_datetime</code>; the older
-			<code>SYS_RTC_HMS</code>/<code>SYS_RTC_DATETIME</code> calls remain
-			the small read-only views. The WM’s top-bar date/time opens the
+			the full UTC <code>struct sys_datetime</code>. The RTC, <code>time_t</code>
+			and NTP are always UTC; civil time comes from
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/tzconf.c" target="_blank" rel="noopener">tzconf.c</a>,
+			which keeps the zone as a POSIX TZ string
+			(<code>Europe/Berlin = CET-1CEST,M3.5.0,M10.5.0/3</code>) and is loaded
+			at boot from <code>/data/TZ.CFG</code> (else
+			<code>/share/tz.cfg</code>). <code>SYS_TZ</code> (134) gets/sets it and
+			returns the local wall clock, <code>SYS_RTC_SET_LOCAL</code> (135)
+			writes local fields back as UTC, and the older
+			<code>SYS_RTC_HMS</code>/<code>SYS_RTC_DATETIME</code> calls are the
+			small read-only views in the configured zone. DST transitions come
+			from the shared <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/common/tz.c" target="_blank" rel="noopener">tz.c</a>
+			engine, which ring-3 <code>localtime()</code>/<code>mktime()</code> use
+			too. FAT directory timestamps are written in local time, like any other
+			OS reading the volume. The WM’s top-bar date/time opens the
 			quick-settings popover; its Date &amp; Time pill opens the
 			Settings page, whose <em>Sync NTP</em> button fetches UTC through
 			<code>SYS_NTP_SYNC</code> (106), backed
 			by the SNTP client in <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ntp.c" target="_blank" rel="noopener">ntp.c</a>, and writes
 			it with <code>SYS_RTC_SET</code>. The <code>date</code> command
-			prints the same clock in the classic Linux format.
+			prints the local clock in the classic Linux format and the <code>tz</code>
+			command sets the zone from the terminal.
 		</p>
 	</section>
 
@@ -995,7 +1008,7 @@
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/touchpad_gesture_test.c" target="_blank" rel="noopener">kernel/touchpad_gesture_test.c</a></code> — host test (<code>make test-touchpad</code>)</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/serial.c" target="_blank" rel="noopener">kernel/serial.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/serial_ring_buf.c" target="_blank" rel="noopener">kernel/serial_ring_buf.c</a></code></li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/thermal.c" target="_blank" rel="noopener">kernel/thermal.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/it87.c" target="_blank" rel="noopener">kernel/it87.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/tpec.c" target="_blank" rel="noopener">kernel/tpec.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ec.c" target="_blank" rel="noopener">kernel/ec.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/cros_ec.c" target="_blank" rel="noopener">kernel/cros_ec.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ideapad.c" target="_blank" rel="noopener">kernel/ideapad.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sony.c" target="_blank" rel="noopener">kernel/sony.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/smbios.c" target="_blank" rel="noopener">kernel/smbios.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/power_src.c" target="_blank" rel="noopener">kernel/power_src.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/mtrr.c" target="_blank" rel="noopener">kernel/mtrr.c</a></code></li>
-			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rtc.c" target="_blank" rel="noopener">kernel/rtc.c</a></code> — CMOS wall clock read/write</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rtc.c" target="_blank" rel="noopener">kernel/rtc.c</a></code> — CMOS wall clock read/write; <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/tzconf.c" target="_blank" rel="noopener">kernel/tzconf.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/common/tz.c" target="_blank" rel="noopener">common/tz.c</a></code> — the time zone and its POSIX rule engine (host test <code>make test-tz</code>)</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/panic.c" target="_blank" rel="noopener">kernel/panic.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/timer.S" target="_blank" rel="noopener">kernel/timer.S</a></code> — fatal exceptions</li>
 		</ul>
 	</section>

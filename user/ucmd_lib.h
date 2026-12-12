@@ -220,6 +220,30 @@ static inline int u_rtc_set(const struct sys_datetime *t)
 	return u_syscall1(SYS_RTC_SET, (int)t);
 }
 
+/* Time zone (SYS_TZ, kernel/tzconf.c).  The RTC, time_t and NTP stay UTC;
+ * these apply the civil zone on top.  u_tz_local reads the RTC through the
+ * zone and returns the local fields plus the offset/abbreviation in effect.
+ * u_rtc_set_local interprets the fields as local time and writes UTC. */
+static inline int u_tz_get(struct sys_tz *tz)
+{
+	return u_syscall2(SYS_TZ, SYS_TZ_GET, (int)tz);
+}
+
+static inline int u_tz_set(const struct sys_tz *tz)
+{
+	return u_syscall2(SYS_TZ, SYS_TZ_SET, (int)tz);
+}
+
+static inline int u_tz_local(struct sys_local_time *lt)
+{
+	return u_syscall2(SYS_TZ, SYS_TZ_LOCAL, (int)lt);
+}
+
+static inline int u_rtc_set_local(const struct sys_datetime *t)
+{
+	return u_syscall1(SYS_RTC_SET_LOCAL, (int)t);
+}
+
 /* Fetch the UTC time from an SNTP server (empty name = pool.ntp.org) and
  * fill `dt`.  Returns SYS_NTP_*; the kernel owns the NIC for the duration. */
 static inline int u_ntp_sync(const char *server, unsigned int timeout_ms,
@@ -636,6 +660,56 @@ static inline int u_write_file(const char *path, const void *buf,
 			       unsigned int len)
 {
 	return u_syscall3(SYS_WRITE_FILE, (int)path, (int)buf, (int)len);
+}
+
+/* Persist the time zone the way Settings and `tz` do: /data/TZ.CFG when the
+ * data volume is mounted, else the RAM-only /share/tz.cfg. */
+static inline int u_tz_save(const struct sys_tz *tz)
+{
+	struct sys_tz_file f;
+	const char *magic = SYS_TZ_CFG_MAGIC;
+	unsigned int i;
+
+	for (i = 0; i < sizeof(f.magic); i++)
+		f.magic[i] = '\0';
+	for (i = 0; i < sizeof(f.magic) - 1 && magic[i]; i++)
+		f.magic[i] = magic[i];
+	for (i = 0; i + 1 < sizeof(f.name) && tz->name[i]; i++)
+		f.name[i] = tz->name[i];
+	f.name[i] = '\0';
+	for (i = 0; i + 1 < sizeof(f.posix) && tz->posix[i]; i++)
+		f.posix[i] = tz->posix[i];
+	f.posix[i] = '\0';
+	if (u_write_file(SYS_TZ_CFG_DATA, &f, sizeof(f)) == 0)
+		return 0;
+	return u_write_file(SYS_TZ_CFG_SHARE, &f, sizeof(f));
+}
+
+/* Apply a zone (name + POSIX TZ string) and persist it.  Returns 0 on
+ * success. */
+static inline int u_tz_apply(const char *name, const char *spec)
+{
+	struct sys_tz tz;
+	unsigned int i;
+
+	for (i = 0; i < sizeof(tz.name); i++)
+		tz.name[i] = '\0';
+	for (i = 0; i < sizeof(tz.posix); i++)
+		tz.posix[i] = '\0';
+	for (i = 0; i + 1 < sizeof(tz.name) && name[i]; i++)
+		tz.name[i] = name[i];
+	for (i = 0; i + 1 < sizeof(tz.posix) && spec[i]; i++)
+		tz.posix[i] = spec[i];
+	tz.offset_min = 0;
+	tz.isdst = 0;
+	for (i = 0; i < sizeof(tz.abbrev); i++)
+		tz.abbrev[i] = '\0';
+	tz.seq = 0;
+	if (u_tz_set(&tz) != 0)
+		return -1;
+	/* Persistence is best effort: the zone already applies to this boot. */
+	(void)u_tz_save(&tz);
+	return 0;
 }
 
 static inline int u_unlink(const char *path)

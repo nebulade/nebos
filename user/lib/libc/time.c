@@ -1,14 +1,20 @@
-/* UTC wall-clock support for ring-3 commands.
+/* Wall-clock support for ring-3 commands.
  *
- * The CMOS RTC is exposed through SYS_RTC_GET/SYS_RTC_SET.  time_t is 64-bit
- * so the RTC's 1970-2069 range is representable (a signed 32-bit time_t would
- * stop at 2038).  There is no timezone database: localtime == gmtime. */
+ * The CMOS RTC is exposed through SYS_RTC_GET/SYS_RTC_SET and is UTC; time_t
+ * is 64-bit so the RTC's 1970-2069 range is representable (a signed 32-bit
+ * time_t would stop at 2038).  The civil zone comes from the kernel
+ * (SYS_TZ_GET, a POSIX TZ string) and is parsed with the shared engine in
+ * common/tz.c, so localtime()/mktime() agree with the WM clock and the
+ * Settings editor.  The parsed rule table is cached and revalidated at most
+ * once a second, which bounds the staleness after a zone change. */
 
 #include <time.h>
 #include <sys/time.h>
 #include <errno.h>
 #include <string.h>
 #include <ucmd_lib.h>
+
+#include "tz.h"
 
 static const char *const wday_abbr[7] = {
 	"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"
@@ -26,42 +32,6 @@ static const char *const mon_full[12] = {
 	"July", "August", "September", "October", "November", "December"
 };
 
-static long long days_from_civil(int y, unsigned m, unsigned d)
-{
-	long long era;
-	unsigned yoe, doy, doe;
-
-	y -= m <= 2;
-	era = (y >= 0 ? y : y - 399) / 400;
-	yoe = (unsigned)(y - era * 400);
-	doy = (153u * (m + (m > 2 ? (unsigned)-3 : 9u)) + 2u) / 5u + d - 1u;
-	doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
-	return era * 146097LL + (long long)doe - 719468LL;
-}
-
-static void civil_from_days(long long z, int *year, unsigned *month,
-			    unsigned *day)
-{
-	long long era;
-	unsigned doe, yoe, doy, mp;
-
-	z += 719468LL;
-	era = (z >= 0 ? z : z - 146096LL) / 146097LL;
-	doe = (unsigned)(z - era * 146097LL);
-	yoe = (doe - doe / 1460u + doe / 36524u - doe / 146096u) / 365u;
-	*month = 0;
-	*day = 0;
-	{
-		int y = (int)yoe + (int)era * 400;
-		doy = doe - (365u * yoe + yoe / 4u - yoe / 100u);
-		mp = (5u * doy + 2u) / 153u;
-		*day = doy - (153u * mp + 2u) / 5u + 1u;
-		*month = mp + (mp < 10u ? 3u : (unsigned)-9);
-		y += (*month <= 2u);
-		*year = y;
-	}
-}
-
 static int epoch_from_tm(const struct tm *tm, time_t *out)
 {
 	long long days;
@@ -76,9 +46,9 @@ static int epoch_from_tm(const struct tm *tm, time_t *out)
 	if (tm->tm_year < -1900 || tm->tm_year > 8099)
 		return -1;
 
-	days = days_from_civil(tm->tm_year + 1900,
-			       (unsigned)(tm->tm_mon + 1),
-			       (unsigned)tm->tm_mday);
+	days = tz_days_from_civil(tm->tm_year + 1900,
+				  (unsigned int)(tm->tm_mon + 1),
+				  (unsigned int)tm->tm_mday);
 	sec = days * 86400LL + tm->tm_hour * 3600LL +
 	      tm->tm_min * 60LL + tm->tm_sec;
 	*out = (time_t)sec;
@@ -108,10 +78,13 @@ static int rtc_now(struct tm *tm)
 	tm->tm_mon = (int)dt.month - 1;
 	tm->tm_year = (int)dt.year - 1900;
 	tm->tm_wday = (int)(dt.wday % 7u);
-	tm->tm_yday = (int)(days_from_civil((int)dt.year, (unsigned)dt.month,
-					   (unsigned)dt.day) -
-			    days_from_civil((int)dt.year, 1u, 1u));
+	tm->tm_yday = (int)(tz_days_from_civil((int)dt.year,
+					      (unsigned int)dt.month,
+					      (unsigned int)dt.day) -
+			    tz_days_from_civil((int)dt.year, 1u, 1u));
 	tm->tm_isdst = 0;
+	tm->tm_gmtoff = 0;
+	tm->tm_zone = "UTC";
 	return 0;
 }
 
@@ -131,59 +104,166 @@ time_t time(time_t *tloc)
 	return t;
 }
 
-struct tm *gmtime(const time_t *timer)
-{
-	static struct tm tm;
-	long long sec;
-	long long days;
-	unsigned sod;
-	int y;
-	unsigned m, d;
+/* ---- time zone cache ---------------------------------------------------- */
 
-	if (!timer) {
+static struct tz_zone tz_zone_cache;
+static unsigned int tz_zone_seq;
+static unsigned int tz_zone_checked_ms;
+static unsigned char tz_zone_valid;
+
+/* Refresh the cached zone.  The syscall is only made about once a second: a
+ * zone change (SYS_TZ_SET bumps `seq`) is picked up within that window, and
+ * a page that formats many dates does not pay a syscall per Date. */
+static int tz_zone_update(void)
+{
+	struct sys_tz tz;
+	unsigned int now = u_ticks_ms();
+
+	if (tz_zone_valid && now - tz_zone_checked_ms < 1000u)
+		return 0;
+	tz_zone_checked_ms = now;
+	if (u_tz_get(&tz) != 0)
+		return -1;
+	if (!tz_zone_valid || tz.seq != tz_zone_seq) {
+		if (tz_parse_zone(tz.posix, &tz_zone_cache) != 0)
+			return -1;
+		tz_zone_seq = tz.seq;
+		tz_zone_valid = 1;
+	}
+	return 0;
+}
+
+static void derive_yday(struct tm *tm)
+{
+	tm->tm_yday = (int)(tz_days_from_civil(tm->tm_year + 1900,
+					      (unsigned int)(tm->tm_mon + 1),
+					      (unsigned int)tm->tm_mday) -
+			    tz_days_from_civil(tm->tm_year + 1900, 1u, 1u));
+}
+
+static void epoch_to_tm(long long sec, struct tm *tm)
+{
+	long long days = tz_floor_div_days(sec);
+	unsigned int sod = (unsigned int)(sec - days * 86400LL);
+	int y;
+	unsigned int m, d;
+
+	tz_civil_from_days(days, &y, &m, &d);
+	tm->tm_year = y - 1900;
+	tm->tm_mon = (int)m - 1;
+	tm->tm_mday = (int)d;
+	tm->tm_hour = (int)(sod / 3600u);
+	tm->tm_min = (int)((sod / 60u) % 60u);
+	tm->tm_sec = (int)(sod % 60u);
+	tm->tm_wday = tz_weekday(days);
+	tm->tm_yday = (int)(days - tz_days_from_civil(y, 1u, 1u));
+	tm->tm_isdst = 0;
+	tm->tm_gmtoff = 0;
+	tm->tm_zone = "UTC";
+}
+
+struct tm *gmtime_r(const time_t *timer, struct tm *out)
+{
+	if (!timer || !out) {
 		errno = EINVAL;
 		return 0;
 	}
-	sec = (long long)*timer;
-	if (sec >= 0) {
-		days = sec / 86400LL;
-		sod = (unsigned)(sec % 86400LL);
-	} else {
-		long long q = (-sec + 86399LL) / 86400LL;
+	epoch_to_tm((long long)*timer, out);
+	return out;
+}
 
-		days = -q;
-		sod = (unsigned)(sec - days * 86400LL);
+struct tm *gmtime(const time_t *timer)
+{
+	static struct tm tm;
+
+	return gmtime_r(timer, &tm);
+}
+
+struct tm *localtime_r(const time_t *timer, struct tm *out)
+{
+	long long sec;
+	char abbr[TZ_ABBR_MAX];
+	int off, dst = 0;
+
+	if (!timer || !out) {
+		errno = EINVAL;
+		return 0;
 	}
-	civil_from_days(days, &y, &m, &d);
-
-	tm.tm_year = y - 1900;
-	tm.tm_mon = (int)m - 1;
-	tm.tm_mday = (int)d;
-	tm.tm_hour = (int)(sod / 3600u);
-	tm.tm_min = (int)((sod / 60u) % 60u);
-	tm.tm_sec = (int)(sod % 60u);
-	tm.tm_wday = (int)((days + 4) % 7);
-	if (tm.tm_wday < 0)
-		tm.tm_wday += 7;
-	tm.tm_yday = (int)(days - days_from_civil(y, 1u, 1u));
-	tm.tm_isdst = 0;
-	return &tm;
+	if (tz_zone_update() != 0)
+		return gmtime_r(timer, out);
+	sec = (long long)*timer;
+	off = tz_zone_offset(&tz_zone_cache, sec, &dst, abbr);
+	epoch_to_tm(sec + off, out);
+	out->tm_isdst = dst;
+	out->tm_gmtoff = off;
+	out->tm_zone = dst ? tz_zone_cache.dst_name : tz_zone_cache.std_name;
+	return out;
 }
 
 struct tm *localtime(const time_t *timer)
 {
-	/* No timezone database: the RTC is UTC. */
-	return gmtime(timer);
+	static struct tm tm;
+
+	return localtime_r(timer, &tm);
 }
 
-time_t mktime(struct tm *tm)
+/* The tm fields as a UTC instant (timegm) or a local one (mktime/%s). */
+static time_t tm_to_utc(const struct tm *tm, int local)
 {
-	time_t t;
+	long long t, utc;
+	int dst;
 
 	if (epoch_from_tm(tm, &t) != 0) {
 		errno = EINVAL;
 		return (time_t)-1;
 	}
+	if (!local || tz_zone_update() != 0)
+		return (time_t)t;
+	if (tz_zone_utc_from_local(&tz_zone_cache, t, tm->tm_isdst, &utc, &dst,
+				   0) != 0) {
+		errno = EINVAL;
+		return (time_t)-1;
+	}
+	return (time_t)utc;
+}
+
+time_t timegm(struct tm *tm)
+{
+	time_t t;
+
+	if (!tm) {
+		errno = EINVAL;
+		return (time_t)-1;
+	}
+	t = tm_to_utc(tm, 0);
+	if (t == (time_t)-1)
+		return t;
+	tm->tm_wday = tz_weekday(tz_floor_div_days((long long)t));
+	tm->tm_isdst = 0;
+	tm->tm_gmtoff = 0;
+	tm->tm_zone = "UTC";
+	derive_yday(tm);
+	return t;
+}
+
+time_t mktime(struct tm *tm)
+{
+	time_t t;
+	struct tm local;
+
+	if (!tm) {
+		errno = EINVAL;
+		return (time_t)-1;
+	}
+	local = *tm;
+	t = tm_to_utc(tm, 1);
+	if (t == (time_t)-1)
+		return t;
+	/* Normalise the caller's fields, as POSIX requires: the input may name
+	 * a repeated local time or one in the spring gap. */
+	if (localtime_r(&t, &local) == 0)
+		return (time_t)-1;
+	*tm = local;
 	return t;
 }
 
@@ -341,7 +421,8 @@ size_t strftime(char *s, size_t max, const char *format, const struct tm *tm)
 			unsigned long long u;
 			int neg;
 
-			if (epoch_from_tm(tm, &t) != 0)
+			t = tm_to_utc(tm, 1);
+			if (t == (time_t)-1)
 				return 0;
 			v = (long long)t;
 			neg = v < 0;
@@ -357,9 +438,21 @@ size_t strftime(char *s, size_t max, const char *format, const struct tm *tm)
 				return 0;
 			break;
 		}
-		case 'z':
+		case 'z': {
+			long off = tm->tm_gmtoff;
+			unsigned int a;
+
+			if (out_ch(&p, end, off < 0 ? '-' : '+'))
+				return 0;
+			a = (unsigned int)(off < 0 ? -off : off);
+			if (out_dec(&p, end, a / 3600u, 2) ||
+			    out_dec(&p, end, (a / 60u) % 60u, 2))
+				return 0;
+			break;
+		}
 		case 'Z':
-			/* UTC / no timezone database. */
+			if (out_str(&p, end, tm->tm_zone ? tm->tm_zone : ""))
+				return 0;
 			break;
 		case '%':
 			if (out_ch(&p, end, '%'))

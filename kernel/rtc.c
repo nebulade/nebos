@@ -196,18 +196,16 @@ void rtc_read_datetime_full(struct sys_datetime *out)
 	*out = last_dt;
 }
 
-void rtc_read_datetime(char *buf)
+void rtc_format_datetime(char *buf, const struct sys_datetime *dt)
 {
-	struct sys_datetime dt;
 	unsigned int y, mo, d, h, m, s;
 
-	rtc_read_datetime_full(&dt);
-	y = dt.year;
-	mo = dt.month;
-	d = dt.day;
-	h = dt.hour;
-	m = dt.minute;
-	s = dt.second;
+	y = dt->year;
+	mo = dt->month;
+	d = dt->day;
+	h = dt->hour;
+	m = dt->minute;
+	s = dt->second;
 
 	buf[0]  = (char)('0' + (y / 1000));
 	buf[1]  = (char)('0' + ((y / 100) % 10));
@@ -229,19 +227,6 @@ void rtc_read_datetime(char *buf)
 	buf[17] = (char)('0' + (s / 10));
 	buf[18] = (char)('0' + (s % 10));
 	buf[19] = '\0';
-}
-
-void rtc_read_hms(unsigned int *hour, unsigned int *minute, unsigned int *second)
-{
-	struct sys_datetime dt;
-
-	rtc_read_datetime_full(&dt);
-	if (hour)
-		*hour = dt.hour;
-	if (minute)
-		*minute = dt.minute;
-	if (second)
-		*second = dt.second;
 }
 
 int rtc_set_datetime(const struct sys_datetime *in)

@@ -27,6 +27,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #define DEFAULT_CFG_DATA  "/data/CHAT.CFG"
 #define DEFAULT_CFG_SHARE "/share/chat.cfg"
@@ -105,6 +106,8 @@ struct msg {
 	char author[48];
 	char *author_pic;       /* profile picture URL, or NULL */
 	char created[32];       /* ISO 8601 UTC, sorts as text */
+	char local_date[11];    /* YYYY-MM-DD in the current zone */
+	char local_time[6];     /* HH:MM in the current zone */
 	char reply[96];         /* "Name: snippet" */
 	char extra[112];        /* attachments / thread / reactions line */
 	char *body;             /* Latin-1, malloc'd */
@@ -1895,6 +1898,75 @@ static void build_extra(struct msg *m, int o)
 }
 
 /* Fill m from a message object; 0 ok, -1 skip (deleted/thread reply). */
+static int iso_digits(const char *s, int n, int *out)
+{
+	int v = 0, i;
+
+	for (i = 0; i < n; i++) {
+		if (s[i] < '0' || s[i] > '9')
+			return -1;
+		v = v * 10 + (s[i] - '0');
+	}
+	*out = v;
+	return 0;
+}
+
+static char *iso_put2(char *p, int v)
+{
+	*p++ = (char)('0' + (v / 10) % 10);
+	*p++ = (char)('0' + v % 10);
+	return p;
+}
+
+/* Keep the wire timestamp (UTC, sorts as text) and derive the local date/time
+ * shown in the timeline.  The zone can change while chat runs; new messages
+ * then use the new zone, and a reopen re-localises the history. */
+static void msg_localize(struct msg *m)
+{
+	struct tm utc, loc;
+	time_t t;
+	int y, mo, d, h, mi, se;
+	char *p;
+
+	if (strlen(m->created) < 19 ||
+	    iso_digits(m->created, 4, &y) != 0 || m->created[4] != '-' ||
+	    iso_digits(m->created + 5, 2, &mo) != 0 || m->created[7] != '-' ||
+	    iso_digits(m->created + 8, 2, &d) != 0 ||
+	    (m->created[10] != 'T' && m->created[10] != ' ') ||
+	    iso_digits(m->created + 11, 2, &h) != 0 || m->created[13] != ':' ||
+	    iso_digits(m->created + 14, 2, &mi) != 0 ||
+	    m->created[16] != ':' ||
+	    iso_digits(m->created + 17, 2, &se) != 0)
+		goto raw;
+	memset(&utc, 0, sizeof(utc));
+	utc.tm_year = y - 1900;
+	utc.tm_mon = mo - 1;
+	utc.tm_mday = d;
+	utc.tm_hour = h;
+	utc.tm_min = mi;
+	utc.tm_sec = se;
+	t = timegm(&utc);
+	if (t == (time_t)-1 || !localtime_r(&t, &loc))
+		goto raw;
+	p = m->local_date;
+	p = iso_put2(p, (loc.tm_year + 1900) / 100);
+	p = iso_put2(p, (loc.tm_year + 1900) % 100);
+	p = iso_put2(p, loc.tm_mon + 1);
+	*p++ = '-';
+	p = iso_put2(p, loc.tm_mday);
+	*p = '\0';
+	p = m->local_time;
+	p = iso_put2(p, loc.tm_hour);
+	*p++ = ':';
+	p = iso_put2(p, loc.tm_min);
+	*p = '\0';
+	return;
+raw:
+	s_copy(m->local_date, m->created, sizeof(m->local_date));
+	s_copy(m->local_time, m->created + 11, sizeof(m->local_time));
+}
+
+/* Fill m from a message object; 0 ok, -1 skip (deleted/thread reply). */
 static int msg_from_json(struct msg *m, int o)
 {
 	static char body[BODY_MAX + 8];
@@ -1919,6 +1991,7 @@ static int msg_from_json(struct msg *m, int o)
 	msg_set_author_pic(m, ujson_get_str(&json, o, "authorPicture"));
 	s_copy(m->created, ujson_get_str(&json, o, "createdAt"),
 	       sizeof(m->created));
+	msg_localize(m);
 	m->action = strcmp(ujson_get_str(&json, o, "type"), "me") == 0;
 	len = to_latin1(body, BODY_MAX, ujson_get_str(&json, o, "body"));
 	if (len + 1 >= BODY_MAX) {
@@ -2725,7 +2798,7 @@ static int count_lines(const char *s, int maxw)
 
 static int same_day(const struct msg *a, const struct msg *b)
 {
-	return strncmp(a->created, b->created, 10) == 0;
+	return strncmp(a->local_date, b->local_date, 10) == 0;
 }
 
 static int same_group(const struct msg *a, const struct msg *b)
@@ -2735,11 +2808,11 @@ static int same_group(const struct msg *a, const struct msg *b)
 	if (strcmp(a->user_id, b->user_id) != 0 || !same_day(a, b) ||
 	    b->reply[0] || b->action)
 		return 0;
-	/* HH:MM at offsets 11..15: within five minutes */
-	ta = (unsigned int)atoi(a->created + 11) * 60 +
-	     (unsigned int)atoi(a->created + 14);
-	tb = (unsigned int)atoi(b->created + 11) * 60 +
-	     (unsigned int)atoi(b->created + 14);
+	/* HH:MM at offsets 0..4: within five minutes */
+	ta = (unsigned int)atoi(a->local_time) * 60 +
+	     (unsigned int)atoi(a->local_time + 3);
+	tb = (unsigned int)atoi(b->local_time) * 60 +
+	     (unsigned int)atoi(b->local_time + 3);
 	return tb >= ta && tb - ta <= 5;
 }
 
@@ -3138,7 +3211,7 @@ static void draw_message(struct msg *m, int x, int y, int width)
 		int dw;
 		struct ngui_rect line = { x + 12, y + 6 + lh / 2, width - 24, 1 };
 
-		s_copy(d, m->created, 11);
+		s_copy(d, m->local_date, 11);
 		dw = text_w(d, (unsigned int)strlen(d), 0);
 		ngui_fill_rect(&ui, line, ui.theme.border);
 		ngui_fill_rect(&ui, (struct ngui_rect){ x + (width - dw) / 2 - 8,
@@ -3156,7 +3229,7 @@ static void draw_message(struct msg *m, int x, int y, int width)
 		ngui_text_px(&ui, tx, y, m->author, (unsigned int)strlen(m->author),
 			     ui.theme.text, ui.font_px, 1, 0, 0);
 		aw = text_w(m->author, (unsigned int)strlen(m->author), 1);
-		s_copy(tm, m->created + 11, 6);
+		s_copy(tm, m->local_time, 6);
 		ngui_text_px(&ui, tx + aw + 10, y, tm, (unsigned int)strlen(tm),
 			     ui.theme.text_dim, 12, 0, 0, 0);
 		y += lh + 2;

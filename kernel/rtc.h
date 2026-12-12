@@ -3,11 +3,10 @@
 
 #include "syscall.h"
 
-/* Write formatted date/time into buf: "YYYY-MM-DD HH:MM:SS" (19 chars + NUL). */
-void rtc_read_datetime(char *buf);
-
-/* Read current hour (0-23), minute (0-59), second (0-59). */
-void rtc_read_hms(unsigned int *hour, unsigned int *minute, unsigned int *second);
+/* Format date/time fields into buf: "YYYY-MM-DD HH:MM:SS" (19 chars + NUL).
+ * The caller chooses the fields, so the local wall clock (tzconf_local_now)
+ * and the raw UTC RTC share the formatting. */
+void rtc_format_datetime(char *buf, const struct sys_datetime *dt);
 
 /* Read the full date/time.  The two-digit RTC year is expanded with a
  * 1970-2069 window (70-99 -> 1900s, 00-69 -> 2000s), so a dead-battery

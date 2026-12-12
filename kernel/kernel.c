@@ -37,6 +37,7 @@
 #include "timer.h"
 #include "tpec.h"
 #include "tss.h"
+#include "tzconf.h"
 #include "usbhid.h"
 #include "usbmsc.h"
 #include "wm.h"
@@ -425,6 +426,7 @@ static void boot_storage_main(void)
 	bootcon_scan_begin();
 	vfs_mount_all(1);
 	sys_mount_load_config();
+	tzconf_load_config();
 	boot_trace("storage");
 	/* USB storage can NAK its first read for seconds while a card reader or
 	 * stick initialises.  Close the live scan first, then mount it behind
@@ -432,6 +434,7 @@ static void boot_storage_main(void)
 	bootcon_scan_end();
 	vfs_mount_usb();
 	sys_mount_load_config();
+	tzconf_load_config();
 	/* The saved-network join stays behind the boot DHCP attempt, so two
 	 * DHCP clients never overlap; netmgr then owns every later link
 	 * change (cable plug/unplug, USB NIC hotplug). */
@@ -525,6 +528,9 @@ void kernel_main(void)
 	timer_init();
 	boot_t0 = get_ticks_ms();
 	boot_trace("timer");
+	/* Civil-time default (UTC) before the first clock read.  The saved zone
+	 * is applied after the storage scan mounts /data (tzconf_load_config). */
+	tzconf_init();
 	if (!pit_ticking()) {
 		bootcon_puts("*** PIT NOT TICKING ***\n");
 		serial_puts(SERIAL_COM1, "*** PIT NOT TICKING ***\n");
