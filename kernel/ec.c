@@ -9,6 +9,7 @@
 #define EC_IBF  0x02   /* input buffer full */
 #define EC_READ 0x80
 #define EC_WRITE 0x81
+#define EC_QUERY 0x84
 
 /* Enough for a slow EC command (tens of milliseconds of port polls) but
  * short enough that a dead controller cannot stall the boot or a syscall. */
@@ -78,6 +79,24 @@ int ec_write(unsigned char reg, unsigned char val)
 	port_outb(EC_DATA, val);
 	if (ec_wait(EC_IBF, 0))
 		return -1;
+	return 0;
+}
+
+int ec_query(unsigned char *q)
+{
+	if (ec_wait(EC_IBF, 0))
+		return -1;
+	/* Some ECs queue the event byte themselves (OBF set) and only expect
+	 * the Query command when they have not; a pending byte here is the
+	 * event, so it must not be drained like a stale read/write result. */
+	if (port_inb(EC_STS) & EC_OBF) {
+		*q = port_inb(EC_DATA);
+		return 0;
+	}
+	port_outb(EC_STS, EC_QUERY);
+	if (ec_wait(EC_OBF, 1))
+		return -1;
+	*q = port_inb(EC_DATA);
 	return 0;
 }
 

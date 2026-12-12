@@ -2,6 +2,7 @@
    Commands are spawned as separate processes for preemptive multitasking. */
 
 #include "io.h"
+#include "hotkey.h"
 #include "acpi.h"
 #include "backlight.h"
 #include "ec.h"
@@ -78,6 +79,7 @@ static int cmd_kexec(struct term *t, const char *args);
 static int cmd_keytest(struct term *t, const char *args);
 static int cmd_kill(struct term *t, const char *args);
 static int cmd_backlight(struct term *t, const char *args);
+static int cmd_parse_hex(const char **pp, unsigned int *out);
 static int cmd_ps(struct term *t, const char *args);
 static int cmd_renice(struct term *t, const char *args);
 static int cmd_sched(struct term *t, const char *args);
@@ -624,9 +626,23 @@ static int cmd_keytest(struct term *t, const char *args)
 
 	(void)t;
 	(void)args;
+	unsigned int hot_seq = 0, hot_seen = 0;
+	unsigned char hot_code = 0;
+
 	io_keytap_reset();
 	io_putstr("keytest: press keys (Ctrl+C to stop; E0 = prefix)\n");
+	io_putstr("keytest: EC hotkeys (the Fn row) appear as 'hotkey NN'\n");
 	for (;;) {
+		/* Fn keys never reach the keyboard controller: the embedded
+		 * controller reports them through its GPE (see hotkey.c). */
+		if (hotkey_last(&hot_code, &hot_seq) && hot_seq != hot_seen) {
+			hot_seen = hot_seq;
+			io_putstr("hotkey 0x");
+			cmd_put_hex(hot_code, 2);
+			io_putstr(" (EC query _Q");
+			cmd_put_hex(hot_code, 2);
+			io_putstr(")\n");
+		}
 		while (io_keytap_read(&e)) {
 			const char *name;
 
@@ -671,16 +687,30 @@ static void backlight_print(int probe)
 
 	if (backlight_status(&st) != 0) {
 		io_putstr("backlight: no supported panel PWM\n");
-		if (probe)
+		if (probe) {
 			snc_debug();
+			hotkey_debug();
+		}
 		return;
 	}
+	if (probe)
+		hotkey_debug();
 	io_putstr("backlight: ");
 	cmd_put_dec((unsigned int)st.level);
 	if (st.kind == 2) {
 		io_putstr("% (sony snc, level ");
 		cmd_put_dec((unsigned int)st.raw_level);
 		io_putstr("/8, ");
+		io_putstr(st.enabled ? "enabled" : "disabled");
+		io_putstr(")\n");
+		return;
+	}
+	if (st.kind == 3) {
+		io_putstr("% (nv4x gpu, raw ");
+		cmd_put_dec((unsigned int)st.raw_level);
+		io_putstr("/");
+		cmd_put_dec(st.period);
+		io_putstr(", ");
 		io_putstr(st.enabled ? "enabled" : "disabled");
 		io_putstr(")\n");
 		return;
@@ -755,8 +785,122 @@ static int cmd_backlight(struct term *t, const char *args)
 			return 0;
 		}
 	}
-	io_putstr("backlight: usage backlight [0-100|up|down|probe]\n");
+	/* Bring-up: raw SNC commands and EC registers (the panel brightness
+	 * path is firmware-specific, so these are how it gets mapped). */
+	if (*p == 's' && p[1] == 'n' && p[2] == 'c' && p[3] == ' ') {
+		const char *a = p + 4;
+		unsigned int cmd = 0, val = 0, out = 0;
+
+		while (*a == ' ')
+			a++;
+		if (a[0] == 'g' && a[1] == 'e' && a[2] == 't' && a[3] == ' ') {
+			a += 4;
+			while (*a == ' ')
+				a++;
+			if (!cmd_parse_hex(&a, &cmd)) {
+				io_putstr("backlight: snc get <cmd>\n");
+				return 0;
+			}
+			if (snc_raw(cmd, 0, 0, &out) != 0)
+				io_putstr("backlight: snc get failed\n");
+			else {
+				io_putstr("backlight: snc get 0x");
+				cmd_put_hex(cmd, 2);
+				io_putstr(" -> 0x");
+				cmd_put_hex(out, 8);
+				io_putchar('\n');
+			}
+			return 0;
+		}
+		if (a[0] == 's' && a[1] == 'e' && a[2] == 't' && a[3] == ' ') {
+			a += 4;
+			while (*a == ' ')
+				a++;
+			if (!cmd_parse_hex(&a, &cmd)) {
+				io_putstr("backlight: snc set <cmd> <val>\n");
+				return 0;
+			}
+			while (*a == ' ')
+				a++;
+			val = 0;
+			while (*a >= '0' && *a <= '9') {
+				val = val * 10 + (unsigned int)(*a - '0');
+				a++;
+			}
+			if (snc_raw(cmd, 1, val, &out) != 0)
+				io_putstr("backlight: snc set failed\n");
+			else {
+				io_putstr("backlight: snc set 0x");
+				cmd_put_hex(cmd, 2);
+				io_putstr(" -> 0x");
+				cmd_put_hex(out, 8);
+				io_putchar('\n');
+			}
+			return 0;
+		}
+	}
+	if (p[0] == 'e' && p[1] == 'c' && p[2] == ' ') {
+		const char *a = p + 3;
+		unsigned int reg = 0, val = 0;
+		unsigned char v;
+
+		while (*a == ' ')
+			a++;
+		if (!cmd_parse_hex(&a, &reg) || reg > 0xFFu) {
+			io_putstr("backlight: ec <reg> [val]  (hex reg, dec val)\n");
+			return 0;
+		}
+		while (*a == ' ')
+			a++;
+		if (*a) {
+			while (*a >= '0' && *a <= '9') {
+				val = val * 10 + (unsigned int)(*a - '0');
+				a++;
+			}
+			if (ec_write((unsigned char)reg, (unsigned char)val) != 0) {
+				io_putstr("backlight: ec write failed\n");
+				return 0;
+			}
+		}
+		if (ec_read((unsigned char)reg, &v) != 0) {
+			io_putstr("backlight: ec read failed\n");
+			return 0;
+		}
+		io_putstr("backlight: ec 0x");
+		cmd_put_hex(reg, 2);
+		io_putstr(" = 0x");
+		cmd_put_hex(v, 2);
+		io_putchar('\n');
+		return 0;
+	}
+	io_putstr("backlight: usage backlight [0-100|up|down|probe|snc get|set|ec]\n");
 	return 0;
+}
+
+/* Parse a hexadecimal number (optional 0x prefix) and advance the cursor. */
+static int cmd_parse_hex(const char **pp, unsigned int *out)
+{
+	const char *p = *pp;
+	unsigned int v = 0, n = 0;
+
+	if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X'))
+		p += 2;
+	for (;; p++, n++) {
+		unsigned int d;
+
+		if (*p >= '0' && *p <= '9')
+			d = (unsigned int)(*p - '0');
+		else if (*p >= 'a' && *p <= 'f')
+			d = (unsigned int)(*p - 'a' + 10);
+		else if (*p >= 'A' && *p <= 'F')
+			d = (unsigned int)(*p - 'A' + 10);
+		else
+			break;
+		v = (v << 4) | d;
+	}
+	*pp = p;
+	*out = v;
+	return n != 0;
 }
 
 static int cmd_cpufreq(struct term *t, const char *args)

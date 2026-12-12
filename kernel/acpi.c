@@ -66,6 +66,11 @@ static unsigned int fadt_pm1a_evt;
 static unsigned int fadt_pm1_cnt_len;
 static unsigned int fadt_smi_cmd;
 static unsigned int fadt_acpi_enable;
+/* GPE0 block (status then enable, half the length each) and the DSDT-derived
+ * answers for the parts without an ACPI interpreter (see acpi.h). */
+static unsigned int gpe0_blk;
+static unsigned int gpe0_len;
+static int ec_gpe = -2;         /* -2 unprobed, -1 not found */
 static unsigned int fadt_flags;
 static unsigned int fadt_reset_space;
 static unsigned int fadt_reset_addr;
@@ -324,6 +329,8 @@ static void parse_fadt(const unsigned char *t, unsigned int len)
 	fadt_pm1_cnt_len = t[89];
 	fadt_smi_cmd = *(const unsigned int *)(t + 48);
 	fadt_acpi_enable = t[52];
+	gpe0_blk = *(const unsigned int *)(t + 80);
+	gpe0_len = t[92];
 	if (len >= 116)
 		fadt_flags = *(const unsigned int *)(t + 112);
 	/* ACPI 2.0+ reset register (GAS at 116, value at 128). */
@@ -819,6 +826,156 @@ int acpi_enable(void)
 		port_inb(0x80);
 	}
 	return 0;
+}
+
+/* ---- DSDT lookups (see acpi.h) ---- */
+
+/* Kernel pointer to the DSDT bytes and their length, or NULL. */
+static const unsigned char *dsdt_bytes(unsigned int *len)
+{
+	const struct acpi_sdt *t;
+	const unsigned char *p;
+	unsigned int l;
+
+	if (!dsdt_addr || !range_ok(dsdt_addr, sizeof(*t)))
+		return 0;
+	t = table_ptr(dsdt_addr, sizeof(*t));
+	if (!t)
+		return 0;
+	l = t->length;
+	if (l < sizeof(*t) || l > 0x100000u || !range_ok(dsdt_addr, l))
+		return 0;
+	p = table_ptr(dsdt_addr, l);
+	if (!p)
+		return 0;
+	*len = l;
+	return p;
+}
+
+/* Decode one AML integer term (Zero/One/Byte/Word/DWord prefixes) at p.
+ * Returns the number of bytes the term occupies, or 0 when it is not a
+ * constant integer (a BIOS that computes the address at run time). */
+static int aml_uint(const unsigned char *p, const unsigned char *end,
+		    unsigned int *v)
+{
+	if (p >= end)
+		return 0;
+	switch (p[0]) {
+	case 0x00:                      /* Zero */
+		*v = 0;
+		return 1;
+	case 0x01:                      /* One */
+		*v = 1;
+		return 1;
+	case 0x0A:                      /* BytePrefix */
+		if (p + 2 > end)
+			return 0;
+		*v = p[1];
+		return 2;
+	case 0x0B:                      /* WordPrefix */
+		if (p + 3 > end)
+			return 0;
+		*v = (unsigned int)p[1] | ((unsigned int)p[2] << 8);
+		return 3;
+	case 0x0C:                      /* DWordPrefix */
+		if (p + 5 > end)
+			return 0;
+		*v = (unsigned int)p[1] | ((unsigned int)p[2] << 8) |
+		     ((unsigned int)p[3] << 16) | ((unsigned int)p[4] << 24);
+		return 5;
+	default:
+		return 0;
+	}
+}
+
+int acpi_dsdt_region(const char name[4], int *space, unsigned int *base,
+		     unsigned int *len)
+{
+	const unsigned char *d, *end;
+	unsigned int n = 0, i;
+	int no, nl;
+
+	d = dsdt_bytes(&n);
+	if (!d)
+		return -1;
+	end = d + n;
+	for (i = 0; i + 8 <= n; i++) {
+		if (d[i] != 0x5B || d[i + 1] != 0x80)
+			continue;               /* OperationRegion opcode */
+		if (d[i + 2] != (unsigned char)name[0] ||
+		    d[i + 3] != (unsigned char)name[1] ||
+		    d[i + 4] != (unsigned char)name[2] ||
+		    d[i + 5] != (unsigned char)name[3])
+			continue;
+		/* RegionSpace, then the offset and length terms; the BIOSes
+		 * encode either as a Byte/Word/DWord constant. */
+		no = aml_uint(d + i + 7, end, base);
+		if (!no)
+			return -1;
+		nl = aml_uint(d + i + 7 + no, end, len);
+		if (!nl)
+			return -1;
+		*space = d[i + 6];
+		return 0;
+	}
+	return -1;
+}
+
+int acpi_ec_gpe(void)
+{
+	const unsigned char *d;
+	unsigned int n = 0, i, j;
+
+	if (ec_gpe != -2)
+		return ec_gpe;
+	ec_gpe = -1;
+	d = dsdt_bytes(&n);
+	if (!d)
+		return ec_gpe;
+	for (i = 0; i + 10 <= n; i++) {
+		/* The EC device's _HID: EisaId ("PNP0C09") as a DWORD, or the
+		 * ASCII string in a firmware that used a string HID. */
+		if (!((d[i] == 0x41 && d[i + 1] == 0xD0 &&
+		       d[i + 2] == 0x0C && d[i + 3] == 0x09) ||
+		      (d[i] == 'P' && d[i + 1] == 'N' && d[i + 2] == 'P' &&
+		       d[i + 3] == '0' && d[i + 4] == 'C' && d[i + 5] == '0' &&
+		       d[i + 6] == '9')))
+			continue;
+		/* Name (_GPE, <integer>) follows inside the EC device. */
+		for (j = i + 4; j + 7 < n && j < i + 1024; j++) {
+			if (d[j] != 0x08 || d[j + 1] != 0x5F ||
+			    d[j + 2] != 0x47 || d[j + 3] != 0x50 ||
+			    d[j + 4] != 0x45)
+				continue;
+			switch (d[j + 5]) {
+			case 0x00:              /* Zero */
+				ec_gpe = 0;
+				return ec_gpe;
+			case 0x01:              /* One */
+				ec_gpe = 1;
+				return ec_gpe;
+			case 0x0A:              /* BytePrefix */
+				ec_gpe = d[j + 6];
+				return ec_gpe;
+			case 0x0B:              /* WordPrefix */
+				ec_gpe = d[j + 6] | (d[j + 7] << 8);
+				return ec_gpe;
+			default:
+				return ec_gpe;
+			}
+		}
+	}
+	return ec_gpe;
+}
+
+unsigned int acpi_gpe0_base(void)
+{
+	return fadt_ok ? gpe0_blk : 0;
+}
+
+unsigned int acpi_gpe0_len(void)
+{
+	return fadt_ok ? gpe0_len : 0;
 }
 
 /* Dump the DSDT, the FADT and every SSDT (up to four) into dir (default

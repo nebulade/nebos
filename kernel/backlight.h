@@ -12,8 +12,8 @@ struct backlight_status {
 	int present;
 	int level;              /* percent, 5..100 */
 	int enabled;
-	int kind;               /* 0 = VLV, 1 = PCH, 2 = Sony SNC */
-	int raw_level;          /* SNC brightness level 1..8, else 0 */
+	int kind;               /* 0 = VLV, 1 = PCH, 2 = Sony SNC, 3 = nv4x GPU */
+	int raw_level;          /* SNC level 1..8 or nv4x PMC value 0..31 */
 	unsigned int pipe;      /* 0 = A, 1 = B */
 	unsigned int period;    /* raw PWM period from BLC_PWM_CTL */
 	unsigned int duty;      /* raw duty from BLC_PWM_CTL */

@@ -475,6 +475,11 @@
 						<td>Kaby Lake PCH PWM (<code>8086:5916</code>, registers at <code>0xc8250</code>/<code>0xc8254</code>), same steps.</td>
 					</tr>
 					<tr>
+						<td>Backlight — GeForce Go</td>
+						<td><span class="tag green">full</span></td>
+						<td>G72M of the VAIO PCG-7H1M (<code>10DE:01D8</code>): PMC <code>0x15F0</code>, level bits 20:16 against the firmware's scale in bits 4:0 (21). The NV44M of the PCG-7D1M stays on the SNC path.</td>
+					</tr>
+					<tr>
 						<td>Backlight — Sony SNC</td>
 						<td><span class="tag green">full</span></td>
 						<td>DSDT <code>SNY5001</code> mailbox (<code>GBRT</code>/<code>SBRT</code>) on the VAIO, 8 firmware levels. Needs ACPI mode; Fn hotkeys are not mapped.</td>
@@ -747,7 +752,7 @@
 			<li><code>kernel/usb.c</code>, <code>uhci.c</code>, <code>ohci.c</code>, <code>ehci.c</code>, <code>xhci.c</code>, <code>usbhid.c</code>, <code>hid_report.c</code> — USB core, controllers and HID</li>
 			<li><code>kernel/e1000e.c</code>, <code>r8168.c</code>, <code>e100.c</code>, <code>ne2000.c</code>, <code>asix.c</code>, <code>rndis.c</code> — wired NICs</li>
 			<li><code>kernel/iwl_trans.c</code>, <code>iwl_mvm.c</code>, <code>iwl_dvm.c</code>, <code>rtl8821au.c</code>, <code>wifi.c</code>, <code>ccmp.c</code> — WiFi</li>
-			<li><code>kernel/vga.c</code>, <code>gpu.c</code>, <code>ati.c</code>, <code>nvidia.c</code>, <code>nv50.c</code>, <code>backlight.c</code>, <code>snc.c</code> — display, cursors and backlights</li>
+			<li><code>kernel/vga.c</code>, <code>gpu.c</code>, <code>ati.c</code>, <code>nvidia.c</code>, <code>nv50.c</code>, <code>backlight.c</code>, <code>snc.c</code>, <code>hotkey.c</code> — display, cursors and backlights</li>
 			<li><code>kernel/mouse.c</code>, <code>touchpad.c</code>, <code>touchpad_gesture.c</code>, <code>i2c.c</code>, <code>io.c</code> — input</li>
 			<li><code>kernel/power.c</code>, <code>thermal.c</code>, <code>it87.c</code>, <code>tpec.c</code>, <code>ideapad.c</code>, <code>sony.c</code>, <code>cros_ec.c</code>, <code>ec.c</code>, <code>rtc.c</code> — power, thermal and sensors</li>
 			<li><code>AGENTS.md</code> — the maintenance notes and board list this index summarizes</li>

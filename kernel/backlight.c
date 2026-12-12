@@ -42,7 +42,22 @@ enum {
 	BLC_KIND_VLV,
 	BLC_KIND_PCH,
 	BLC_KIND_SNC,	/* Sony VAIO: brightness over the SNC SMI mailbox */
+	BLC_KIND_NV,	/* GeForce Go (nv4x) PMC backlight register */
 };
+
+/* NVIDIA nv4x/G7x PMC backlight (nouveau's nv40 ops): bits 20:16 hold the
+ * level and bits 4:0 the full-scale value it is measured against, which the
+ * firmware programs to 21 on the PCG-7H1M (nvclock's maximum as well).  Only
+ * the level is ever changed; clearing the scale switches the PWM off and a
+ * level-only write then does nothing visible.  The Sony VAIO PCG-7H1M's
+ * panel is driven by the GeForce Go 7400's (G72M) PWM; its SNC mailbox
+ * stores the level but does not program it. */
+#define NV_PMC_BACKLIGHT	0x000015F0u
+#define NV_BACKLIGHT_MASK	0x001F0000u
+#define NV_BACKLIGHT_SCALE_MASK	0x0000001Fu
+#define NV_BACKLIGHT_SCALE_DEF	21u
+#define NV_BACKLIGHT_MAX	31
+#define NV_DEV_7H1M		0x01D8u
 
 #define BLM_PWM_ENABLE		(1u << 31)
 #define BLC_DUTY_MASK		0xFFFFu
@@ -60,6 +75,8 @@ static int blc_level;
 static int blc_present;
 static int blc_enabled;
 static int blc_snc_tried;
+static int blc_probe_tried;
+static unsigned char *blc_nv_mmio;
 static unsigned int blc_seq;	/* bumped on every user-visible change */
 
 static unsigned int blc_ctl2_reg(unsigned int pipe)
@@ -223,12 +240,92 @@ static int blc_snc_probe(void)
 	return 0;
 }
 
+/* NVIDIA nv4x display device: the panel PWM is PMC bits 20:16, measured
+ * against the scale the firmware leaves in bits 4:0.  Only the G72M of the
+ * VAIO PCG-7H1M (10DE:01D8) is claimed: the same family in the PCG-7D1M
+ * (NV44M, 10DE:0168) has its panel wired to the Sony SNC/EC instead, and
+ * taking it over with this register would lose the brightness control it
+ * already has.  A machine whose panel really is on the GPU PWM can be added
+ * here once that has been verified on hardware. */
+static int blc_nv_probe(void)
+{
+	unsigned int bus, dev, id, cls, bar, v, raw, period;
+
+	for (bus = 0; bus < 256; bus++) {
+		for (dev = 0; dev < 32; dev++) {
+			id = pci_cfg_read32(bus, dev, 0, 0x00);
+			if (id == 0xFFFFFFFFu || (id & 0xFFFFu) != 0x10DEu)
+				continue;
+			cls = (pci_cfg_read32(bus, dev, 0, 0x08) >> 24) & 0xFFu;
+			if (cls != 0x03u)
+				continue;
+			v = (id >> 16) & 0xFFFFu;
+			if (v != NV_DEV_7H1M)
+				continue;
+			bar = pci_cfg_read32(bus, dev, 0, 0x10);
+			if (!bar || (bar & 0xFu) != 0)
+				continue;
+			blc_nv_mmio = (unsigned char *)ioremap(bar & 0xFFFFFFF0u,
+							      0x2000,
+							      IOREMAP_MMIO);
+			if (!blc_nv_mmio)
+				continue;
+			v = *(volatile unsigned int *)(blc_nv_mmio +
+						       NV_PMC_BACKLIGHT);
+			if (v == 0xFFFFFFFFu) {
+				blc_nv_mmio = 0;
+				continue;
+			}
+			raw = (v & NV_BACKLIGHT_MASK) >> 16;
+			if (raw > NV_BACKLIGHT_MAX)
+				raw = NV_BACKLIGHT_MAX;
+			period = v & NV_BACKLIGHT_SCALE_MASK;
+			if (!period) {
+				/* The PWM is off: put back the scale the
+				 * firmware normally leaves, or no later level
+				 * can take effect. */
+				period = NV_BACKLIGHT_SCALE_DEF;
+				v |= period;
+				*(volatile unsigned int *)
+					(blc_nv_mmio + NV_PMC_BACKLIGHT) = v;
+				(void)*(volatile unsigned int *)
+					(blc_nv_mmio + NV_PMC_BACKLIGHT);
+			}
+			if (raw > period)
+				raw = period;
+			blc_kind = BLC_KIND_NV;
+			blc_bar = bar & 0xFFFFFFF0u;
+			blc_period = period;
+			blc_duty = raw;
+			blc_present = 1;
+			blc_enabled = 1;
+			blc_level = (int)((raw * 100u + period / 2) / period);
+			if (blc_level < BLC_MIN_PERCENT)
+				blc_level = BLC_MIN_PERCENT;
+			serial_puts(SERIAL_COM1, "backlight: nv4x PMC, raw ");
+			serial_putdec(SERIAL_COM1, raw);
+			serial_puts(SERIAL_COM1, "/");
+			serial_putdec(SERIAL_COM1, period);
+			serial_puts(SERIAL_COM1, "\n");
+			return 0;
+		}
+	}
+	return -1;
+}
+
 /* Make sure the lazy board probe has run (Intel init already covered the
- * graphics-engine path). */
+ * graphics-engine path).  Order: the GPU's own PWM first (a VAIO with a
+ * GeForce Go has no Intel display engine and its SNC level is not wired to
+ * the panel), then the Sony SNC mailbox. */
 static int blc_ensure(void)
 {
-	if (!blc_present && !blc_snc_tried)
-		(void)blc_snc_probe();
+	if (blc_present)
+		return 1;
+	if (!blc_probe_tried) {
+		blc_probe_tried = 1;
+		if (blc_nv_probe() != 0)
+			(void)blc_snc_probe();
+	}
 	return blc_present;
 }
 
@@ -261,6 +358,26 @@ void backlight_set_percent(int percent)
 		percent = 100;
 	blc_seq++;
 
+	if (blc_kind == BLC_KIND_NV) {
+		unsigned int period = blc_period ? blc_period :
+						   NV_BACKLIGHT_SCALE_DEF;
+		unsigned int raw = ((unsigned int)percent * period + 50u) / 100u;
+		unsigned int v;
+
+		if (raw < 1)
+			raw = 1;
+		if (raw > period)
+			raw = period;
+		v = *(volatile unsigned int *)(blc_nv_mmio + NV_PMC_BACKLIGHT);
+		if (!(v & NV_BACKLIGHT_SCALE_MASK))
+			v |= period;    /* heal a level-only write */
+		v = (v & ~NV_BACKLIGHT_MASK) | (raw << 16);
+		*(volatile unsigned int *)(blc_nv_mmio + NV_PMC_BACKLIGHT) = v;
+		(void)*(volatile unsigned int *)(blc_nv_mmio + NV_PMC_BACKLIGHT);
+		blc_level = percent;
+		blc_duty = raw;
+		return;
+	}
 	if (blc_kind == BLC_KIND_SNC) {
 		int level = (percent * 8 + 50) / 100;
 
@@ -304,7 +421,7 @@ void backlight_step(int dir)
 {
 	int level;
 
-	if (!blc_present)
+	if (!blc_ensure())
 		return;
 	level = blc_level + (dir > 0 ? BLC_STEP_PERCENT : -BLC_STEP_PERCENT);
 	backlight_set_percent(level);
@@ -329,15 +446,29 @@ int backlight_status(struct backlight_status *out)
 		int raw = snc_brightness_get();
 
 		out->raw_level = raw > 0 ? raw : 0;
+	} else if (blc_kind == BLC_KIND_NV && blc_nv_mmio) {
+		unsigned int v = *(volatile unsigned int *)(blc_nv_mmio +
+							NV_PMC_BACKLIGHT);
+
+		out->raw_level = (int)((v & NV_BACKLIGHT_MASK) >> 16);
+		/* Report the scale the register really carries; a PWM left
+		 * switched off by a level-only write reads zero. */
+		blc_period = v & NV_BACKLIGHT_SCALE_MASK;
+		if (!blc_period)
+			blc_period = NV_BACKLIGHT_SCALE_DEF;
+		blc_duty = (unsigned int)out->raw_level;
 	}
 	out->pipe = blc_pipe;
 	out->period = blc_period;
 	out->duty = blc_duty;
 	out->bar = blc_bar;
-	/* Keep the two pipe snapshots live for the `backlight probe` dump. */
-	out->ctl2[0] = blc_read(blc_ctl2_reg(0));
-	out->ctl2[1] = blc_read(blc_ctl2_reg(1));
-	out->ctl[0] = blc_read(blc_ctl_reg(0));
-	out->ctl[1] = blc_read(blc_ctl_reg(1));
+	/* Keep the two pipe snapshots live for the `backlight probe` dump.
+	 * The offsets only exist in an Intel display engine's BAR. */
+	if (blc_kind == BLC_KIND_VLV || blc_kind == BLC_KIND_PCH) {
+		out->ctl2[0] = blc_read(blc_ctl2_reg(0));
+		out->ctl2[1] = blc_read(blc_ctl2_reg(1));
+		out->ctl[0] = blc_read(blc_ctl_reg(0));
+		out->ctl[1] = blc_read(blc_ctl_reg(1));
+	}
 	return 0;
 }

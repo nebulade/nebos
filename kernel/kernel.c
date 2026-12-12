@@ -7,6 +7,7 @@
 #include "cpu.h"
 #include "cros_ec.h"
 #include "idle.h"
+#include "hotkey.h"
 #include "init.h"
 #include "ideapad.h"
 #include "io.h"
@@ -273,6 +274,7 @@ static int kworker_pid = -1;
 static void system_housekeeping(void)
 {
 	process_reap_dead();
+	hotkey_poll();          /* VAIO Fn row: the EC's GPE, see hotkey.c */
 	thermal_housekeeping();
 	mouse_poll_update();
 	netmgr_poll();

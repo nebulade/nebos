@@ -521,7 +521,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   so the chipset is in ACPI mode like on any other ACPI OS.  Firmware SMI
   services only exist there - on the VAIO the Sony brightness mailbox
   ignores commands in legacy mode, and the machine boots with `SCI_EN`
-  clear.  `acpi_poweroff()` calls the same helper, then sets
+  clear.  The PCG-7H1M's `_INI` SMI handshake (`SMIF` = 0x3D, then a write
+  to the TRP0 trap at port `0x808`) is deliberately **not** done: it starts
+  a firmware SMI service that steals CPU time continuously (the sampled TSC
+  clock reads ~10 GHz against the 1.66 GHz core, the mouse stutters and
+  telnetd stops answering until a power cycle).  Setting only GNVS `OSYS`
+  (what `_INI` does first) was tried too; it changed neither the EC hotkey
+  behaviour nor the SNC brightness, so it was dropped again.
+  `acpi_poweroff()` calls the same helper, then sets
   `SLP_TYP` and `SLP_EN` in PM1a/PM1b with a read-modify-write that keeps
   `SCI_EN` set (the type first, `SLP_EN` in a second write).  The values
   come from the FADT and the decoded `\_S5` package.  Intel-style
@@ -1161,6 +1168,27 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   The panel is on the GeForce Go, so there is no Intel PWM on this machine
   and `backlight_present()` falls back to the SNC probe when no Intel
   display engine was initialised.
+  A VAIO whose GPU is a GeForce Go 7-series (the PCG-7H1M's `10DE:01D8`
+  G72M) gets the GPU's own PWM instead, probed before the SNC one:
+  `blc_nv_probe()` maps BAR0 and drives PMC `0x15F0`, where bits 20:16 are
+  the level and bits 4:0 the full-scale value the firmware programmed
+  (`0x15` = 21 on this board, which is also nvclock's SmartDimmer maximum).
+  The level is a fraction of that scale (`0x00010015` is the dimmest step,
+  `0x00150015` full), so a percentage maps onto 1..scale; a level-only write
+  zeroes the scale, which switches the PWM off and then makes every later
+  level change invisible (the register changes, the panel does not).  Only
+  `10DE:01D8` is claimed: the PCG-7D1M's NV44M (`10DE:0168`) has its panel
+  wired to the SNC/EC and keeps that path.  On the PCG-7H1M the SNC level
+  is stored by the SMM without programming anything (`SBRT` answers and
+  even computes a duty word, the panel ignores it), the same result as
+  Linux's sony-laptop on the VGN-FE models, where nvclock's SmartDimmer was
+  the working workaround.  The probe order is Intel -> GPU -> SNC.
+  The Fn+F5/F6 keys are EC query events on these machines: `hotkey.c` polls
+  the EC GPE (the SCI line is masked at the PIC) and dispatches the `_Q50`/
+  `_Q52` codes, with `keytest` printing them and `backlight probe` showing
+  the GPE/EC state.  The PCG-7H1M's EC never raises `SCI_EVT` (the GPE line
+  stays asserted while every query returns 0x00), so its Fn brightness keys
+  do not reach the OS; the firmware keeps the event handling to itself.
   The `backlight [0-100|up|down|probe]` kernel command and `SYS_BACKLIGHT`
   (op 0 get, 1 set, 2 step) are the other interfaces.
   `struct wm_status` carries the level and a change counter
@@ -5138,8 +5166,19 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     design (its own transport, TX/RX descriptor arrays and command set, and
     `iwlwifi-3945-2.ucode`), so none of `iwl_trans.c`/`iwl_mvm.c`/
     `iwl_dvm.c` applies; WiFi on this laptop needs a new driver family
-    (+firmware in the pack).  The GeForce Go (`10DE:01D8`) uses the VBE LFB
-    only (`nv50.c` probes the ION's display engine, not this one).  The
+    (+firmware in the pack).  The GeForce Go (`10DE:01D8`, G72M) uses the
+    VBE LFB only (`nv50.c` probes the ION's display engine, not this one),
+    but its own display PWM drives the panel backlight: `blc_nv_probe()` in
+    `backlight.c` writes PMC `0x15F0` (level in bits 20:16 against the
+    firmware's scale `0x15` in bits 4:0), so the Settings slider,
+    `backlight [0-100|up|down]` and the WM OSD change the panel; the SNC
+    `SBRT` path answers and even computes a duty word but the SMM never
+    programs anything.  Fn+F5/F6 never reach the OS: the EC raises no
+    `SCI_EVT` (GPE 23 stays asserted and every query returns 0x00), so they
+    do not appear in `keytest` and `hotkey.c` has nothing to dispatch.  The
+    firmware `_INI` SMI handshake (SMIF 0x3D on port 0x808) is deliberately
+    skipped: it starts an SMI service that nearly wedges the machine (see
+    the ACPI bullet).  The
     32-bit T2300 and the i945PM chipset need no new CPU/ACPI work; the boot
     console is the only log (no legacy COM1), so `bootlog save` and the
     `bootscan` Serial tab are the bring-up trail.  USB boot: the firmware

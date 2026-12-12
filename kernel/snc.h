@@ -22,4 +22,9 @@ int snc_brightness_set(int level);
 /* Print the mailbox state and one raw query (for `backlight probe`). */
 void snc_debug(void);
 
+/* Raw SNC command for bring-up (`backlight snc get|set`): PHSB(cmd, val)
+ * when has_val, PHS(cmd) otherwise.  Returns 0 and the mailbox word, -1 when
+ * the SMM handler does not answer. */
+int snc_raw(unsigned int cmd, int has_val, unsigned int val, unsigned int *out);
+
 #endif

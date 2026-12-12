@@ -25,4 +25,10 @@ int ec_write(unsigned char reg, unsigned char val);
 /* Read a little-endian 16-bit value from two consecutive EC registers. */
 int ec_read16(unsigned char reg, unsigned int *out);
 
+/* Read the pending EC event (ACPI "query", command 0x84).  The value is the
+ * EC query code the firmware's _Qxx methods are named after; the EC raises
+ * its SCI first, so call this only when its GPE status is set (see
+ * hotkey.c).  Returns 0 and the code, or -1 when the EC did not answer. */
+int ec_query(unsigned char *q);
+
 #endif

@@ -31,15 +31,26 @@
  * SBRT(brightness + 1) and GBRT() - 1 with max_brightness 7, i.e. 1..8).
  */
 #include "snc.h"
+#include "acpi.h"
 #include "io.h"
 #include "paging.h"
 #include "pci.h"
 #include "serial.h"
 
+/* Fallback for a DSDT we cannot read; the real values are the AML
+ * OperationRegions SMI0 (SystemMemory, the mailbox) and SMI1 (SystemIO, the
+ * SMI ring port).  The mailbox sits at the top of installed RAM, so it moves
+ * with the memory size (0x7FEFAB38 on the 1 GB-era VGN-FS, 0x7FE9AB38 on this
+ * 2 GB VGN-FE): hardcoding one machine's value does not work on the other. */
 #define SNC_MB_PHYS  0x7FEFAB38u
 #define SNC_MB_LEN   0x415u
 #define SNC_SMI_PORT 0xFE00
 
+static unsigned int snc_mb_phys = SNC_MB_PHYS;
+static unsigned int snc_mb_len = SNC_MB_LEN;
+static unsigned int snc_smi_port = SNC_SMI_PORT;
+
+#define SNC_CMD_PBR  0xC2
 #define SNC_CMD_GET  0xC3
 #define SNC_CMD_GET2 0xCF
 #define SNC_CMD_SET  0xCD
@@ -68,7 +79,7 @@ static int snc_cmd(unsigned char cmd)
 	 * BCMD behind (0x30 was observed), so do not wait for an idle byte:
 	 * the DSDT's PHS0 simply overwrites it. */
 	snc_mb[0] = cmd;
-	port_outb(SNC_SMI_PORT, 0);
+	port_outb((unsigned short)snc_smi_port, 0);
 	for (i = 0; i < 200000; i++) {
 		if (snc_mb[0] != cmd)
 			return 0;
@@ -117,12 +128,30 @@ static int snc_get_internal(void)
 	return (int)v;
 }
 
+/* Read the mailbox and SMI port out of the DSDT's SMI0/SMI1 regions. */
+static void snc_locate(void)
+{
+	unsigned int base = 0, len = 0;
+	int space = -1;
+
+	if (acpi_dsdt_region("SMI0", &space, &base, &len) == 0 && space == 0 &&
+	    base && len >= 0x40 && len <= 0x1000) {
+		snc_mb_phys = base;
+		snc_mb_len = len;
+	}
+	if (acpi_dsdt_region("SMI1", &space, &base, &len) == 0 && space == 1 &&
+	    base && base <= 0xFFFFu)
+		snc_smi_port = base;
+}
+
 int snc_present(void)
 {
 	if (snc_state < 0) {
-		unsigned char *mb =
-			(unsigned char *)ioremap(SNC_MB_PHYS, SNC_MB_LEN,
-						 IOREMAP_MMIO);
+		unsigned char *mb;
+
+		snc_locate();
+		mb = (unsigned char *)ioremap(snc_mb_phys, snc_mb_len,
+					      IOREMAP_MMIO);
 
 		snc_state = 0;
 		if (mb) {
@@ -133,8 +162,11 @@ int snc_present(void)
 			if (!(snc_mb[0] == 0xFF && snc_mb[1] == 0xFF) &&
 			    snc_get_internal() > 0) {
 				snc_state = 1;
-				serial_puts(SERIAL_COM1,
-					    "snc: SMI mailbox, brightness ");
+				serial_puts(SERIAL_COM1, "snc: mb ");
+				serial_puthex(SERIAL_COM1, snc_mb_phys);
+				serial_puts(SERIAL_COM1, " port ");
+				serial_puthex(SERIAL_COM1, snc_smi_port);
+				serial_puts(SERIAL_COM1, ", brightness ");
 				serial_putdec(SERIAL_COM1,
 					      (unsigned int)snc_get_internal());
 				serial_puts(SERIAL_COM1, "/8\n");
@@ -161,10 +193,31 @@ int snc_brightness_set(int level)
 		level = SNC_LEVEL_MIN;
 	if (level > SNC_LEVEL_MAX)
 		level = SNC_LEVEL_MAX;
+	/* SBRT(level) in the DSDT: SPBR first, then the two-step set. */
+	if (snc_phsb(SNC_CMD_PBR, (unsigned int)level, &v) != 0)
+		return -1;
 	if (snc_phsb(SNC_CMD_SET, (unsigned int)level, &v) != 0)
 		return -1;
 	if (snc_phsb(SNC_CMD_SET2, v, &v) != 0)
 		return -1;
+	return 0;
+}
+
+int snc_raw(unsigned int cmd, int has_val, unsigned int val, unsigned int *out)
+{
+	unsigned int v = 0;
+
+	if (cmd > 0xFFu || !snc_present())
+		return -1;
+	if (has_val) {
+		if (snc_phsb((unsigned char)cmd, val, &v) != 0)
+			return -1;
+	} else {
+		if (snc_phs((unsigned char)cmd, &v) != 0)
+			return -1;
+	}
+	if (out)
+		*out = v;
 	return 0;
 }
 
@@ -175,9 +228,17 @@ void snc_debug(void)
 	unsigned int a, b = 0, rc = 0;
 
 	if (!snc_mb) {
-		io_putstr("  snc: mailbox 0x7FEFAB38 not mapped\n");
+		snc_locate();
+		io_putstr("  snc: mailbox 0x");
+		io_puthex(snc_mb_phys);
+		io_putstr(" not mapped\n");
 		return;
 	}
+	io_putstr("  snc: mailbox 0x");
+	io_puthex(snc_mb_phys);
+	io_putstr(" port 0x");
+	io_puthex(snc_smi_port);
+	io_putstr("\n");
 	io_putstr("  snc: mb bcmd=");
 	io_puthex(snc_mb[0]);
 	io_putstr(" did=");
