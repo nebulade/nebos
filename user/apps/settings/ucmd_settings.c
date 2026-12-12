@@ -81,12 +81,17 @@
 #define ID_PICK_ROW_BASE 600
 #define ID_WIN_SNAP     751
 #define ID_WIN_RESIST   752
+#define ID_PTR_SPEED    760
+#define ID_PTR_ACCEL    761
+#define ID_PTR_SCROLL_BASE 770
+#define ID_PTR_NATURAL  773
 
 enum {
 	SEC_NETWORK,
 	SEC_POWER,
 	SEC_DATETIME,
 	SEC_APPEARANCE,
+	SEC_POINTER,
 	SEC_WINDOWS,
 	SEC_ABOUT,
 	SEC_COUNT
@@ -124,7 +129,9 @@ enum {
 	A_PICK_CANCEL,
 	A_PICK_ROW,
 	A_WIN_SNAP,
-	A_WIN_RESIST
+	A_WIN_RESIST,
+	A_PTR_SCROLL,
+	A_PTR_NATURAL
 };
 
 struct section_info {
@@ -138,6 +145,7 @@ static const struct section_info sections[SEC_COUNT] = {
 	{ "Power",       "Mode and brightness",    "power" },
 	{ "Date & Time", "Clock and time sync",    "time" },
 	{ "Appearance",  "Desktop background",     "appearance" },
+	{ "Mouse & Touchpad", "Speed and scrolling", "pointer" },
 	{ "Windows",     "Snapping and dragging",  "windows" },
 	{ "About",       "System information",     "about" }
 };
@@ -168,6 +176,9 @@ static int pending_action;
 static int pending_arg;
 static struct ngui_scroll content_scroll;
 static struct ngui_slider brightness_slider;
+static struct ngui_slider ptr_speed_slider;
+static struct ngui_slider ptr_accel_slider;
+static int ptr_dirty;
 static char status[160];
 static int status_error;
 static unsigned int status_until;
@@ -355,6 +366,23 @@ static void prefs_defaults(void)
 	prefs.snap = 1;
 	prefs.resist = 1;
 	prefs.bg_rgb = WM_DEFAULT_BG_RGB;
+	prefs.ptr_speed = PTR_SPEED_DEF;
+	prefs.ptr_accel = 0;
+	prefs.ptr_scroll = PTR_SCROLL_OFF;
+}
+
+/* Clamp the pointer fields of a prefs structure (also applied to a file
+ * written before these fields existed, where they read as zero). */
+static void prefs_pointer_fixup(void)
+{
+	prefs.ptr_speed = prefs.ptr_speed ? prefs.ptr_speed : PTR_SPEED_DEF;
+	if (prefs.ptr_speed < PTR_SPEED_MIN)
+		prefs.ptr_speed = PTR_SPEED_MIN;
+	else if (prefs.ptr_speed > PTR_SPEED_MAX)
+		prefs.ptr_speed = PTR_SPEED_MAX;
+	if (prefs.ptr_accel > PTR_ACCEL_MAX)
+		prefs.ptr_accel = PTR_ACCEL_MAX;
+	prefs.ptr_scroll &= PTR_SCROLL_TWOFINGER | PTR_SCROLL_NATURAL;
 }
 
 static int prefs_file_magic_ok(const struct wm_prefs_file *f)
@@ -387,7 +415,7 @@ static int prefs_file_load(void)
 		prefs.snap = prefs.snap ? 1u : 0u;
 		prefs.resist = prefs.resist ? 1u : 0u;
 		prefs.bg_rgb &= 0x00FFFFFFu;
-		memset(prefs.reserved, 0, sizeof(prefs.reserved));
+		prefs_pointer_fixup();
 		return 0;
 	}
 	return -1;
@@ -2385,6 +2413,99 @@ static void draw_windows(struct ngui_rect area, int *yy)
 	*yy = y;
 }
 
+static void apply_pointer(void)
+{
+	/* Apply while the slider moves; the file is written on release. */
+	ptr_dirty = 1;
+	u_wm_set_prefs(&prefs);
+}
+
+static void draw_pointer(struct ngui_rect area, int *yy)
+{
+	struct ngui_rect r;
+	int y = *yy;
+	int v, mode, natural, speed;
+	char buf[56], *p;
+
+	r = (struct ngui_rect){ area.x, y, area.w, SECTION_H };
+	ngui_section(&ui, r, "Pointer speed", 0, 0);
+	y += SECTION_H;
+	speed = (int)prefs.ptr_speed;
+	p = s_put(buf, "Speed ");
+	p = s_put_dec(p, (unsigned int)speed / 16u);
+	*p++ = '.';
+	p = s_put_dec(p, ((unsigned int)speed % 16u) * 10u / 16u);
+	*p = '\0';
+	ngui_text_utf8(&ui, area.x + 10, y, buf, ui.theme.text);
+	y += 20;
+	v = speed;
+	r = (struct ngui_rect){ area.x + 10, y, area.w - 20, 16 };
+	if (ngui_slider(&ui, ID_PTR_SPEED, &ptr_speed_slider, r, &v,
+			(int)PTR_SPEED_MIN, (int)PTR_SPEED_MAX)) {
+		prefs.ptr_speed = (unsigned int)v;
+		apply_pointer();
+	}
+	y += 26 + GAP;
+
+	r = (struct ngui_rect){ area.x, y, area.w, SECTION_H };
+	ngui_section(&ui, r, "Acceleration", 0, 0);
+	y += SECTION_H;
+	p = s_put(buf, "Curve ");
+	p = s_put_dec(p, prefs.ptr_accel);
+	*p = '\0';
+	ngui_text_utf8(&ui, area.x + 10, y, buf, ui.theme.text);
+	y += 20;
+	v = (int)prefs.ptr_accel;
+	r = (struct ngui_rect){ area.x + 10, y, area.w - 20, 16 };
+	if (ngui_slider(&ui, ID_PTR_ACCEL, &ptr_accel_slider, r, &v, 0,
+			(int)PTR_ACCEL_MAX)) {
+		prefs.ptr_accel = (unsigned int)v;
+		apply_pointer();
+	}
+	y += 26;
+	ngui_text_utf8(&ui, area.x + 10, y,
+		       "0 keeps the pointer linear; higher values speed up "
+		       "large movements.", ui.theme.text_dim);
+	y += 24 + GAP;
+
+	mode = (int)(prefs.ptr_scroll & 3u);
+	natural = (prefs.ptr_scroll & PTR_SCROLL_NATURAL) != 0;
+
+	r = (struct ngui_rect){ area.x, y, area.w, SECTION_H };
+	ngui_section(&ui, r, "Scrolling", 0, 0);
+	y += SECTION_H;
+	ngui_text_utf8(&ui, area.x + 10, y,
+		       "Two-finger scrolling needs a contact touchpad (the "
+		       "I2C pads); a plain PS/2 pad reports no contacts.",
+		       ui.theme.text_dim);
+	y += 26;
+
+	r = (struct ngui_rect){ area.x, y, area.w, 44 };
+	if (settings_row(ID_PTR_SCROLL_BASE, r, "Off",
+			 "No two-finger scrolling",
+			 mode == 0 ? "On" : "", mode == 0, -1))
+		request_action(A_PTR_SCROLL, 0);
+	y += 46;
+	r = (struct ngui_rect){ area.x, y, area.w, 44 };
+	if (settings_row(ID_PTR_SCROLL_BASE + 2, r, "Two-finger scrolling",
+			 "Contact touchpads (Elan, Synaptics I2C)",
+			 mode == 2 ? "On" : "", mode == 2, -1))
+		request_action(A_PTR_SCROLL, 2);
+	y += 46;
+	r = (struct ngui_rect){ area.x, y, area.w, 44 };
+	if (settings_row(ID_PTR_NATURAL, r, "Natural direction",
+			 "Content follows the fingers",
+			 natural ? "On" : "Off", natural, -1))
+		request_action(A_PTR_NATURAL, 0);
+	y += 46;
+
+	ngui_text_utf8(&ui, area.x + 10, y,
+		       "Settings apply immediately and are saved for the next "
+		       "boot.", ui.theme.text_dim);
+	y += 22;
+	*yy = y;
+}
+
 static void draw_about(struct ngui_rect area, int *yy)
 {
 	struct ngui_rect r;
@@ -2560,6 +2681,9 @@ static void settings_draw_frame(void)
 			break;
 		case SEC_APPEARANCE:
 			draw_appearance(content, &y);
+			break;
+		case SEC_POINTER:
+			draw_pointer(content, &y);
 			break;
 		case SEC_WINDOWS:
 			draw_windows(content, &y);
@@ -2782,6 +2906,18 @@ static void handle_action(void)
 		commit_prefs(prefs.resist ? "Edge resistance enabled" :
 					    "Edge resistance disabled");
 		break;
+	case A_PTR_SCROLL:
+		prefs.ptr_scroll = (prefs.ptr_scroll & ~3u) |
+				   ((unsigned int)arg & 3u);
+		commit_prefs(arg == 0 ? "Scrolling disabled" :
+					"Two-finger scrolling enabled");
+		break;
+	case A_PTR_NATURAL:
+		prefs.ptr_scroll ^= PTR_SCROLL_NATURAL;
+		commit_prefs(prefs.ptr_scroll & PTR_SCROLL_NATURAL ?
+			     "Natural scrolling enabled" :
+			     "Traditional scrolling enabled");
+		break;
 	default:
 		break;
 	}
@@ -2900,6 +3036,10 @@ void _start(const char *arg)
 
 		if (ngui_begin(&ui)) {
 			settings_draw_frame();
+			if (ptr_dirty && ui.released) {
+				ptr_dirty = 0;
+				(void)prefs_file_save();
+			}
 			ngui_end(&ui);
 			if (first_frame) {
 				first_frame = 0;

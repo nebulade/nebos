@@ -73,7 +73,7 @@ static unsigned int wm_wallpaper_seq;
  * WM exchange them through SYS_WM_PREFS.  Defaults match the old hardcoded
  * ring-3 WM behaviour. */
 static struct wm_prefs wm_prefs = {
-	1, 1, WM_DEFAULT_BG_RGB, { 0, 0, 0, 0 }
+	1, 1, WM_DEFAULT_BG_RGB, PTR_SPEED_DEF, 0, PTR_SCROLL_OFF
 };
 static unsigned int wm_prefs_seq;
 static unsigned int wm_settings_req_seq;
@@ -1585,13 +1585,19 @@ void wm_server_wallpaper_changed(void)
 
 static void wm_prefs_sanitize(struct wm_prefs *p)
 {
-	unsigned int i;
-
 	p->snap = p->snap ? 1u : 0u;
 	p->resist = p->resist ? 1u : 0u;
 	p->bg_rgb &= 0x00FFFFFFu;
-	for (i = 0; i < sizeof(p->reserved) / sizeof(p->reserved[0]); i++)
-		p->reserved[i] = 0;
+	p->ptr_speed = p->ptr_speed ? p->ptr_speed : PTR_SPEED_DEF;
+	if (p->ptr_speed < PTR_SPEED_MIN)
+		p->ptr_speed = PTR_SPEED_MIN;
+	else if (p->ptr_speed > PTR_SPEED_MAX)
+		p->ptr_speed = PTR_SPEED_MAX;
+	if (p->ptr_accel > PTR_ACCEL_MAX)
+		p->ptr_accel = PTR_ACCEL_MAX;
+	/* Edge scrolling is gone; a file that still has mode 1 keeps the
+	 * natural flag and otherwise falls back to off. */
+	p->ptr_scroll &= PTR_SCROLL_TWOFINGER | PTR_SCROLL_NATURAL;
 }
 
 int wm_server_prefs_get(struct wm_prefs *out)

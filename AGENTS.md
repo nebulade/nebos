@@ -875,8 +875,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   authoritative copy, `SYS_WM_PREFS` (128) gets/sets it, the WM reads it from
   `wm_status` at every poll and replays the saved file at boot after
   `boot_ready` (with the same retry window as the wallpaper) from
-  `/data/SETTINGS.CFG`, else `/share/settings.cfg`.  The Settings app saves
-  the same `struct wm_prefs_file` after every change.
+  `/data/SETTINGS.CFG`, else `/share/settings.cfg`.  Besides the window
+  behaviour (`snap`, `resist`, `bg_rgb`) the struct carries the pointer
+  settings (`ptr_speed` 4..48 with 16 = 1:1, `ptr_accel` 0..10, `ptr_scroll`
+  mode plus `PTR_SCROLL_NATURAL`) that `mouse.c` applies; a zero
+  field means "default", so a file written before they existed still loads.
+  The Settings app saves the same `struct wm_prefs_file` after every change.
   The start menu entries spawn the same pack binaries (`Chat` ->
   `/ramfs/bin/chat`, `Tasks` -> `/ramfs/bin/process`, `Services` ->
   `/ramfs/bin/service --gui`, `Disks` -> `/ramfs/bin/disks`, ...).  When the full date/time would cross
@@ -1622,7 +1626,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `ngui_section` and `ngui_list_row`), three power-mode rows plus brightness
   and AC/battery state, an inline date/time editor (fields, Set, Now, Sync
   NTP), an appearance page with desktop colours and an image file picker, the
-  WM snapping/resistance toggles, and an About page.
+  WM snapping/resistance toggles, a Mouse & Touchpad page (speed and
+  acceleration sliders, Off/Two-finger scrolling and natural direction), and
+  an About page.
   Hidden SSIDs are omitted, and
   BSSIDs that share an SSID/security collapse to the strongest entry (the
   active BSSID wins while connected).  `wifi.c` (the Intel
@@ -2059,6 +2065,20 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   output buffer would otherwise hold the mouse byte and block the keyboard
   behind it.  IRQ1 leaves the port to the init while `mouse_probe_active` is
   set, and is a no-op then.
+  `pointer [speed N|accel N|scroll off|two|natural]` prints and
+  changes the same settings for bring-up (`mouseinfo` shows them too).
+  Pointer settings (speed, acceleration, scroll) live in `struct wm_prefs`
+  and are edited by the Settings app; `mouse_poll_update()` refreshes the
+  kernel copy once per pass.  `ptr_curve()` scales every relative delta in
+  fixed point (16 = 1:1) and adds a quadratic term (`ptr_accel` 0..10), so
+  small corrections stay precise while fast flicks cross the screen; it is
+  applied to PS/2, USB HID and I2C touchpad motion.  Scrolling is the
+  two-finger gesture of the I2C touchpads, driven through
+  `touchpad_set_scroll()`; a relative PS/2 device reports no contact or
+  position, so nothing can be synthesised from its motion (the edge-scroll
+  experiment was removed).  The PCG-7H1M's pad is a plain relative PS/2
+  device (the Synaptics identify knock returns no 0x47; it answers like an ALPS
+  GlidePoint), so two-finger detection is impossible there.
   `usbhid.c/h` — USB HID devices: find
   + configure a mouse and/or keyboard, arm their interrupt endpoints, decode
   mouse reports and inject keyboard scancodes, watch for plug/unplug.
@@ -5178,7 +5198,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     do not appear in `keytest` and `hotkey.c` has nothing to dispatch.  The
     firmware `_INI` SMI handshake (SMIF 0x3D on port 0x808) is deliberately
     skipped: it starts an SMI service that nearly wedges the machine (see
-    the ACPI bullet).  The
+    the ACPI bullet).  Its touchpad is a relative PS/2 device (the Synaptics
+    identify knock returns `00 00 <rate>`, not the `0x47` id; it answers
+    like an ALPS GlidePoint), so two-finger gestures cannot be detected;
+    Settings > Mouse & Touchpad gives it pointer speed and acceleration.
+    The
     32-bit T2300 and the i945PM chipset need no new CPU/ACPI work; the boot
     console is the only log (no legacy COM1), so `bootlog save` and the
     `bootscan` Serial tab are the bring-up trail.  USB boot: the firmware

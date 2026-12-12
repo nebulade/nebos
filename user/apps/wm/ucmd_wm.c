@@ -86,7 +86,8 @@ static unsigned int wall_rgb32[65536];
 /* Settings pushed by the Settings app through SYS_WM_PREFS.  The kernel
  * keeps them across a WM restart; the app loads the file at boot and pushes
  * it here. */
-static struct wm_prefs prefs = { 1, 1, WM_DEFAULT_BG_RGB, { 0, 0, 0, 0 } };
+static struct wm_prefs prefs = { 1, 1, WM_DEFAULT_BG_RGB,
+				 PTR_SPEED_DEF, 0, PTR_SCROLL_OFF };
 static unsigned int prefs_seq_seen;
 static int prefs_seen_valid;
 static unsigned int desktop_rgb = WM_DEFAULT_BG_RGB;
@@ -3475,6 +3476,7 @@ static const char *settings_section_name(unsigned int section)
 	case WM_SETTINGS_POWER:      return "power";
 	case WM_SETTINGS_DATETIME:   return "time";
 	case WM_SETTINGS_APPEARANCE: return "appearance";
+	case WM_SETTINGS_POINTER:    return "pointer";
 	case WM_SETTINGS_WINDOWS:    return "windows";
 	case WM_SETTINGS_ABOUT:      return "about";
 	default:                     return "network";

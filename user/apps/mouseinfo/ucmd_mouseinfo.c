@@ -75,5 +75,28 @@ void _start(const char *arg)
 	u_puts("mouse cursor backend ");
 	u_puts(m.backend);
 	u_putc('\n');
+
+	{
+		struct wm_prefs p;
+
+		if (u_wm_get_prefs(&p) == 0) {
+			unsigned int speed = p.ptr_speed ? p.ptr_speed :
+							PTR_SPEED_DEF;
+			unsigned int mode = p.ptr_scroll & 3u;
+
+			u_puts("pointer speed ");
+			u_putdec(speed / 16);
+			u_putc('.');
+			u_putdec((speed % 16) * 10 / 16);
+			u_puts("x accel ");
+			u_putdec(p.ptr_accel);
+			u_puts(" scroll ");
+			u_puts(mode == PTR_SCROLL_TWOFINGER ? "two-finger" :
+							    "off");
+			u_puts(p.ptr_scroll & PTR_SCROLL_NATURAL ?
+			       " (natural)" : " (traditional)");
+			u_putc('\n');
+		}
+	}
 	u_exit(0);
 }

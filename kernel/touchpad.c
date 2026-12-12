@@ -998,3 +998,21 @@ void program_touchpad_main(const char *arg)
 		}
 	}
 }
+
+/* Apply the pointer preferences from Settings: two-finger scrolling on the
+ * I2C touchpads is the same gesture-engine option the `touchpad scroll`
+ * command toggles, so both stay in step. */
+void touchpad_set_scroll(int on, int natural)
+{
+	unsigned int opts = tpg_options(&tp_gesture);
+
+	if (on)
+		opts |= TPG_SCROLL;
+	else
+		opts &= ~TPG_SCROLL;
+	if (natural)
+		opts &= ~TPG_SCROLL_INVERT;
+	else
+		opts |= TPG_SCROLL_INVERT;
+	tpg_set_options(&tp_gesture, opts);
+}

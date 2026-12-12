@@ -10,6 +10,7 @@
 #include "touchpad.h"
 #include "usbhid.h"
 #include "vga.h"
+#include "wm.h"
 
 #define PS2_DATA   0x60
 #define PS2_STATUS 0x64
@@ -38,6 +39,8 @@ static int mouse_hw_cursor;         /* 1 = Cirrus, 2 = Radeon, 3 = Intel */
 static int mouse_irq_mode;          /* PS/2 AUX IRQ12 owns packet input */
 static int mouse_aux_irq_ok;        /* controller config accepted AUX IRQ */
 static int mouse_probe_active;      /* the probe owns the AUX byte stream */
+/* Pointer preferences refreshed from SYS_WM_PREFS by the poll loop. */
+static struct wm_prefs ptr_prefs;
 
 static unsigned int fbw, fbh;
 static unsigned int cur_x, cur_y;
@@ -843,6 +846,77 @@ static void mouse_scroll_add(int dy)
 		mouse_scroll_y = -MOUSE_SCROLL_MAX;
 }
 
+/* ---- pointer speed, acceleration and edge scrolling ----
+ *
+ * The pointer settings live with the window preferences (struct wm_prefs)
+ * because the Settings app already persists and replays that one file; the
+ * kworker refreshes the copy here once per poll.  Acceleration is a
+ * fixed-point curve with no FPU: a per-axis speed multiply (16 = 1:1) plus
+ * an optional quadratic term that grows with the distance travelled in one
+ * report, which is what makes small corrections precise and fast flicks
+ * cover the screen.
+ *
+ * Scrolling is the two-finger gesture of the I2C touchpads; a relative
+ * PS/2 device reports no contacts, so there is nothing to synthesise scroll
+ * from here.
+ */
+static int ptr_tp_state = -1;
+
+static void ptr_refresh(void)
+{
+	struct wm_prefs p;
+
+	if (wm_server_prefs_get(&p) == 0)
+		ptr_prefs = p;
+}
+
+static unsigned int ptr_speed(void)
+{
+	return ptr_prefs.ptr_speed ? ptr_prefs.ptr_speed : PTR_SPEED_DEF;
+}
+
+static int ptr_curve(int d)
+{
+	unsigned int speed = ptr_speed();
+	int ad, mag;
+
+	if (!d)
+		return 0;
+	ad = d < 0 ? -d : d;
+	if (ad > 4096)
+		ad = 4096;
+	mag = ad * (int)speed / 16;
+	if (mag > 512)
+		mag = 512;
+	if (ptr_prefs.ptr_accel && mag > 1)
+		mag += (int)((ptr_prefs.ptr_accel * (unsigned int)mag *
+			      (unsigned int)mag + 2048u) / 4096u);
+	if (mag > 255)
+		mag = 255;
+	return d < 0 ? -mag : mag;
+}
+
+static void ptr_apply(int *dx, int *dy)
+{
+	*dx = ptr_curve(*dx);
+	*dy = ptr_curve(*dy);
+}
+
+/* Keep the I2C gesture engine in step with the two-finger setting. */
+static void ptr_sync(void)
+{
+	int mode, natural, key;
+
+	ptr_refresh();
+	mode = (int)(ptr_prefs.ptr_scroll & 3u);
+	natural = (ptr_prefs.ptr_scroll & PTR_SCROLL_NATURAL) != 0;
+	key = mode | (natural << 4);
+	if (key == ptr_tp_state)
+		return;
+	ptr_tp_state = key;
+	touchpad_set_scroll(mode == PTR_SCROLL_TWOFINGER ? 1 : 0, natural);
+}
+
 /* Decode one complete PS/2 packet from pkt[] (3 or 4 bytes). */
 static void mouse_handle_packet(void)
 {
@@ -857,6 +931,7 @@ static void mouse_handle_packet(void)
 		dy |= ~0xFF;
 	if ((b0 & 0xC0) != 0)
 		return;
+	ptr_apply(&dx, &dy);
 	mouse_move(dx, dy);
 	if (mouse_pkt_size >= 4) {
 		/* IntelliMouse wheel: +1 is toward the user (later content),
@@ -911,19 +986,23 @@ void mouse_poll_update(void)
 	     touchpad_present()) && !mouse_cursor_flag)
 		mouse_cursor_setup();
 	mouse_cursor_tick();
+	ptr_sync();
 
 	/* USB HID mouse: reports arrive through the armed interrupt
 	   endpoint; the backend also handles hotplug/detach. */
 	if (usbhid_poll(&usb_buttons, &usb_dx, &usb_dy, &usb_scroll)) {
 		mouse_buttons = usb_buttons;
+		ptr_apply(&usb_dx, &usb_dy);
 		mouse_move(usb_dx, usb_dy);
 		if (usb_scroll)
 			mouse_scroll_add(usb_scroll);
 	}
 
-	/* Built-in touchpad: absolute positions converted to deltas. */
+	/* Built-in touchpad: absolute positions converted to deltas.  Its own
+	   two-finger gesture supplies scroll, so no edge emulation here. */
 	if (touchpad_poll(&tp_buttons, &tp_dx, &tp_dy, &tp_scroll)) {
 		mouse_buttons = tp_buttons;
+		ptr_apply(&tp_dx, &tp_dy);
 		mouse_move(tp_dx, tp_dy);
 		if (tp_scroll)
 			mouse_scroll_add(tp_scroll);

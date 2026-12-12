@@ -7,6 +7,7 @@
 #include "backlight.h"
 #include "ec.h"
 #include "snc.h"
+#include "mouse.h"
 #include "power.h"
 #include "bootcon.h"
 #include "dbg.h"
@@ -18,6 +19,7 @@
 #include "sys_fs.h"
 #include "terminal.h"
 #include "timer.h"
+#include "wm.h"
 
 extern void program_reboot_main(void);
 extern void program_poweroff_main(const char *arg);
@@ -80,6 +82,7 @@ static int cmd_keytest(struct term *t, const char *args);
 static int cmd_kill(struct term *t, const char *args);
 static int cmd_backlight(struct term *t, const char *args);
 static int cmd_parse_hex(const char **pp, unsigned int *out);
+static int cmd_pointer(struct term *t, const char *args);
 static int cmd_ps(struct term *t, const char *args);
 static int cmd_renice(struct term *t, const char *args);
 static int cmd_sched(struct term *t, const char *args);
@@ -99,6 +102,7 @@ static const struct kcmd cmds[] = {
 	{ "display",    "display",                       CK_SPAWN, 0, program_display_main, 0, 0, 0 },
 	{ "gfxbench",   "gfxbench",                      CK_SPAWN, 0, program_gfxbench_main, 0, 0, 0 },
 	{ "backlight",  "backlight [0-100|up|down]",     CK_CUSTOM, 0, 0, 0, 0, cmd_backlight },
+	{ "pointer",    "pointer [speed|accel|edge|scroll]", CK_CUSTOM, 0, 0, 0, 0, cmd_pointer },
 	{ "keytest",    "keytest",                       CK_CUSTOM, 0, 0, 0, 0, cmd_keytest },
 	{ "lsusb",      "lsusb",                         CK_SPAWN, 0, program_lsusb_main, 0, 0, 0 },
 	{ "touchpad",   "touchpad [rightclick|tapclick|scroll]", CK_SPAWN_ARG, 0, 0, program_touchpad_main, 0, 0 },
@@ -491,6 +495,21 @@ static int arg_is(const char *args, const char *word)
 	return word[i] == '\0' && args[i] == '\0';
 }
 
+/* Match a leading word and hand back the rest (used by commands that take
+ * an argument after the keyword). */
+static int arg_word(const char *args, const char *word, const char **rest)
+{
+	unsigned int i = 0;
+
+	while (word[i] && args[i] == word[i])
+		i++;
+	if (word[i] || (args[i] && args[i] != ' '))
+		return 0;
+	if (rest)
+		*rest = args + i;
+	return 1;
+}
+
 static int cmd_idle(struct term *t, const char *args)
 {
 	(void)t;
@@ -874,6 +893,101 @@ static int cmd_backlight(struct term *t, const char *args)
 		return 0;
 	}
 	io_putstr("backlight: usage backlight [0-100|up|down|probe|snc get|set|ec]\n");
+	return 0;
+}
+
+/* Pointer speed/acceleration/scroll settings: the same struct the Settings
+ * app edits, so a serial-less board can be driven from telnetd while the
+ * input path is being brought up.  Changes are not persisted. */
+static unsigned int pointer_dec(const char **pp)
+{
+	const char *p = *pp;
+	unsigned int v = 0;
+
+	while (*p >= '0' && *p <= '9')
+		v = v * 10 + (unsigned int)(*p++ - '0');
+	*pp = p;
+	return v;
+}
+
+static void pointer_print(void)
+{
+	struct wm_prefs p;
+	unsigned int speed, mode;
+
+	if (wm_server_prefs_get(&p) != 0) {
+		io_putstr("pointer: no preferences\n");
+		return;
+	}
+	speed = p.ptr_speed ? p.ptr_speed : PTR_SPEED_DEF;
+	mode = p.ptr_scroll & 3u;
+	io_putstr("pointer: ");
+	cmd_put_dec(speed / 16u);
+	io_putchar('.');
+	cmd_put_dec((speed % 16u) * 10u / 16u);
+	io_putstr("x accel ");
+	cmd_put_dec(p.ptr_accel);
+	io_putstr(" scroll ");
+	io_putstr(mode == PTR_SCROLL_TWOFINGER ? "two-finger" : "off");
+	io_putstr(p.ptr_scroll & PTR_SCROLL_NATURAL ? " natural" :
+						     " traditional");
+	io_putchar('\n');
+}
+
+static int cmd_pointer(struct term *t, const char *args)
+{
+	const char *p = args;
+	struct wm_prefs prefs;
+	unsigned int v;
+
+	(void)t;
+	while (*p == ' ')
+		p++;
+	if (!*p) {
+		pointer_print();
+		return 0;
+	}
+	if (wm_server_prefs_get(&prefs) != 0) {
+		pointer_print();
+		return 0;
+	}
+	if (arg_word(p, "speed", &p)) {
+		while (*p == ' ')
+			p++;
+		v = pointer_dec(&p);
+		if (v < PTR_SPEED_MIN)
+			v = PTR_SPEED_MIN;
+		if (v > PTR_SPEED_MAX)
+			v = PTR_SPEED_MAX;
+		prefs.ptr_speed = v;
+	} else if (arg_word(p, "accel", &p)) {
+		while (*p == ' ')
+			p++;
+		v = pointer_dec(&p);
+		if (v > PTR_ACCEL_MAX)
+			v = PTR_ACCEL_MAX;
+		prefs.ptr_accel = v;
+	} else if (arg_word(p, "scroll", &p)) {
+		while (*p == ' ')
+			p++;
+		if (arg_is(p, "off"))
+			prefs.ptr_scroll &= PTR_SCROLL_NATURAL;
+		else if (arg_is(p, "two"))
+			prefs.ptr_scroll = (prefs.ptr_scroll &
+					    PTR_SCROLL_NATURAL) | PTR_SCROLL_TWOFINGER;
+		else if (arg_is(p, "natural"))
+			prefs.ptr_scroll ^= PTR_SCROLL_NATURAL;
+		else {
+			io_putstr("pointer: scroll off|two|natural\n");
+			return 0;
+		}
+	} else {
+		io_putstr("pointer: [speed <4-48>|accel <0-10>|"
+			  "scroll off|two|natural]\n");
+		return 0;
+	}
+	wm_server_prefs_set(&prefs);
+	pointer_print();
 	return 0;
 }
 

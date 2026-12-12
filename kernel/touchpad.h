@@ -28,4 +28,8 @@ void program_touchpad_main(const char *arg);
  * scroll is in pixels (+ = later content). */
 int touchpad_poll(int *buttons, int *dx, int *dy, int *scroll);
 
+/* Enable/disable two-finger scrolling and pick its direction (the pointer
+ * preferences from Settings). */
+void touchpad_set_scroll(int on, int natural);
+
 #endif

@@ -57,19 +57,33 @@
 #define WM_SETTINGS_APPEARANCE 3
 #define WM_SETTINGS_WINDOWS    4
 #define WM_SETTINGS_ABOUT      5
-#define WM_SETTINGS_COUNT      6
+#define WM_SETTINGS_POINTER    6
+#define WM_SETTINGS_COUNT      7
 
-/* Persistent window-manager preferences.  The Settings app writes this
- * structure to a small file on /data (or /share before the data volume is
- * mounted) and pushes it through SYS_WM_PREFS, so a running WM applies the
- * change immediately and a restarted WM can restore it. */
+/* Persistent window-manager and pointer preferences.  The Settings app
+ * writes this structure to a small file on /data (or /share before the data
+ * volume is mounted) and pushes it through SYS_WM_PREFS, so a running WM and
+ * the input layer apply the change immediately and a restarted WM can
+ * restore it. */
 #define WM_DEFAULT_BG_RGB 0x202030u
+
+/* Pointer settings.  A zero pointer field means "use the default", so a
+ * prefs file written before these existed still loads. */
+#define PTR_SPEED_DEF		16u	/* 16 = 1:1 */
+#define PTR_SPEED_MIN		4u
+#define PTR_SPEED_MAX		48u
+#define PTR_ACCEL_MAX		10u
+#define PTR_SCROLL_OFF		0u
+#define PTR_SCROLL_TWOFINGER	2u
+#define PTR_SCROLL_NATURAL	4u	/* ORed into ptr_scroll */
 
 struct wm_prefs {
 	unsigned int snap;         /* 1 = snap to screen edges on drop */
 	unsigned int resist;       /* 1 = edge resistance while dragging */
 	unsigned int bg_rgb;       /* desktop colour without a wallpaper */
-	unsigned int reserved[4];
+	unsigned int ptr_speed;    /* 4..48, 16 = 1:1 */
+	unsigned int ptr_accel;    /* 0..10, 0 = off */
+	unsigned int ptr_scroll;   /* PTR_SCROLL_* */
 };
 
 #define WM_PREFS_MAGIC   "NBSET1\0\0"
