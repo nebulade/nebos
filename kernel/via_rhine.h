@@ -10,6 +10,8 @@ void via_rhine_set_mac(const unsigned char mac[6]);
 int  via_rhine_rx(unsigned char *buf, unsigned int maxlen);
 int  via_rhine_tx(const unsigned char *buf, unsigned int len);
 int  via_rhine_link_up(void);
+int  via_rhine_set_speed(unsigned int mbps);
+int  via_rhine_set_loopback(int on);
 
 void via_rhine_print_info(void);
 void via_rhine_dump_regs(void);

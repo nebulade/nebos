@@ -80,6 +80,9 @@
 #define BMCR_ISOLATE   0x0400
 #define BMCR_AUTONEG   0x1000
 #define BMCR_RESTART   0x0200
+#define BMCR_LOOPBACK  0x4000
+#define BMCR_100       0x2000
+#define BMCR_FULL      0x0100
 #define BMSR_LINK      0x0004
 
 /* Rings: 16 RX slots of 1536 bytes (one max frame plus FCS) and 4 TX slots.
@@ -625,6 +628,49 @@ int via_rhine_link_up(void)
 	return s;
 }
 
+/* `net100`: force 100BASE-TX/full or restore auto-negotiation.  The PHY
+ * link is renegotiated; return -3 when it does not come back within 3 s. */
+int via_rhine_set_speed(unsigned int mbps)
+{
+	int bmcr;
+
+	if (!present)
+		return -1;
+	if (mbps != 0 && mbps != 100)
+		return -1;
+	bmcr = mdio_read(MII_BMCR);
+	if (bmcr < 0)
+		return -1;
+	bmcr &= ~(BMCR_ISOLATE | BMCR_LOOPBACK | BMCR_100 | BMCR_FULL |
+		  BMCR_AUTONEG | BMCR_RESTART);
+	if (mbps == 0) {
+		mdio_write(MII_ANAR, 0x01E1);
+		mdio_write(MII_BMCR, (unsigned short)(bmcr | BMCR_AUTONEG |
+						     BMCR_RESTART));
+	} else {
+		mdio_write(MII_BMCR, (unsigned short)(bmcr | BMCR_100 | BMCR_FULL));
+	}
+	return wait_link(3000) ? 0 : -3;
+}
+
+/* `netloop`: PHY loopback self-test. */
+int via_rhine_set_loopback(int on)
+{
+	int bmcr;
+
+	if (!present)
+		return -1;
+	bmcr = mdio_read(MII_BMCR);
+	if (bmcr < 0)
+		return -1;
+	if (on)
+		bmcr = (bmcr & ~(BMCR_AUTONEG | BMCR_RESTART)) | BMCR_LOOPBACK;
+	else
+		bmcr &= ~BMCR_LOOPBACK;
+	mdio_write(MII_BMCR, (unsigned short)bmcr);
+	return 0;
+}
+
 int via_rhine_rx(unsigned char *buf, unsigned int maxlen)
 {
 	unsigned int guard;
@@ -846,7 +892,8 @@ static const unsigned char rhine_default_mask[4] = { 0, 0, 0, 0 };
 const struct netdev via_rhine_netdev = {
 	"via_rhine", "VIA Rhine",
 	via_rhine_init, via_rhine_get_mac, via_rhine_rx, via_rhine_tx,
-	via_rhine_print_info, via_rhine_dump_regs, 0, via_rhine_reset, 0,
+	via_rhine_print_info, via_rhine_dump_regs, via_rhine_set_loopback,
+	via_rhine_reset, via_rhine_set_speed,
 	via_rhine_set_mac,
 	rhine_default_ip, rhine_default_mask, 0,
 	via_rhine_stop,
