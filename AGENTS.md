@@ -139,6 +139,8 @@ make test-tz    # host tests for the POSIX TZ engine (parser, DST, inverse)
 make test-js    # host tests: QuickJS through the js_mu stack API (ASan/UBSan)
 make test-font  # host TrueType parser/rasterizer specimen test
 make test-font-asan  # ASan/UBSan variant
+make test-ngui  # host ngui drawing regression (CRC) and primitive cycle test
+make test-ngui-asan  # ASan/UBSan variant
 make test-svg   # host tests for the inline-SVG rasterizer (ASan/UBSan)
 make test-touchpad  # host tests for the contact gesture engine
 make test-ext       # host tests for the ext2/3/4 driver and ext4 formatter
@@ -156,6 +158,10 @@ make clean
   -fno-stack-protector -mno-sse -mno-sse2 -mno-mmx -O2`.  The ring-3 WM and
   viewer are per-object `-Os` with function sections, like the other size-
   sensitive GUIs, to keep the gzip rootfs pack small (its cap is 4 MB).
+  `uwm_blit.o` (the dock blend/sprite loops) is the one drawing object built
+  `-O2`; the `ngui_blit.o` span/damage/sprite paths and `ufont_draw.o` glyph
+  blits stay `-Os` because the lite floppy pack is at its ceiling, and their
+  hot parts are explicit `rep stos`/`cmps` or a clipped inner loop.
 - `make browser-linux` is a development-only harness, not part of the images: it
   builds `browser.c`, ngui, the image/TLS stack and QuickJS as a 32-bit Linux
   program against the same `SYS_*` ABI (`linux/syscall.c`, an SDL3 window,
@@ -1033,11 +1039,40 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   the pointer (`ngui_hot_rect()`; buttons, menu/list rows, tabs, sidebar
   rows, the slider, text fields/areas, dropdown popup rows, file-dialog rows
   and the apps' inert content panes - bootscan's log body, the Files list and
-  grid, the browser page, the chat timeline, the gallery body), and a motion
-  that stays inside the recorded region is skipped.  Anything not recorded
+  grid, the browser page, the chat timeline, the gallery body) and motion
+  that stays inside the recorded region uses a longer repaint interval, not
+  a skipped frame: a container can hold interactive children, so the hover
+  still appears (within `NGUI_MOTION_REDRAW_MAX_MS`).  Anything not recorded
   keeps the throttled repaint.  The interval is raised by twice the measured
   frame cost (`NGUI_MOTION_REDRAW_MS` up to `NGUI_MOTION_REDRAW_MAX_MS` =
-  200 ms), so crossing widgets on a slow CPU stays affordable.  The browser
+  200 ms), so crossing widgets on a slow CPU stays affordable.  The hot
+  drawing paths are split for speed: `ngui_blit.c` (a separate `-Os`
+  object, so the explicit `rep stos`/`cmps` fast paths stay out of the
+  toolkit) has the
+  aligned `rep stosl/stosw` span fill behind `ngui_fill_rect()` and the
+  rounded-row/side spans, the frame damage compare, and the cached
+  premultiplied app-icon sprites (a 44 px Files grid icon is resampled once,
+  then blended from a 320 KB LRU; the direct path is the low-memory
+  fallback).  `ngui_end_ex()` keeps a shadow of the last presented canvas
+  (lazy `malloc`, released by `ngui_release()` on resize/ack,
+  `ngui_font_detach()` before the browser's `heap_reset()`, and dialog close)
+  and presents only the bounding rectangle of changed pixels, or nothing when
+  the frame is identical; allocation failure falls back to a full present.
+  `ufont` caches the per-face 26.6 advance table for one pixel size (the
+  measurement path used to divide by `upem` per character) and the metrics,
+  and `ufont_draw.c` (the clipped per-glyph loop, built `-Os` with the pack)
+  clips each glyph box once before its pixel
+  loop.  `ngui_text_area()` caches its visual-line segment table keyed by
+  text pointer/len/width/font size plus a 32-bit content hash, so a frame only
+  walks the visible rows; the uncached `ta_measure()` remains the fallback.
+  The text-area and input caret/ellipsis measurement loops accumulate advances
+  once instead of remeasuring every prefix.  The scrollbar slide and progress
+  shimmer stretch their step by the measured `frame_ms`, and the shimmer
+  tints row spans instead of rescanning the corner geometry per column.
+  `make test-ngui` renders a fixed host scene to a CRC (damage-diff and
+  text-area checks included) and reports primitive cycles; it compiles with
+  `UCMD_HOST_CLOCK`, which makes `u_ticks_ms()` return 0.
+  The browser
   keeps the page's hover cursor and DOM `mouseover`/`mouseout` live from
   `page_idle_hover()`, because no page frame is drawn for that motion.
   Rounded rectangles (`ngui_fill_round_rect` and
@@ -1103,7 +1138,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   right across the filled part at a fixed speed -- a full bar takes ~1.3 s,
   a shorter fill less -- and
   repeats every ~3.4 s.  The widget arms `struct ngui.anim_at` so an idle
-  window redraws at 25 fps only during a sweep and stays quiet in the
+  window redraws at up to 25 fps (stretched by the measured frame cost) only
+  during a sweep and stays quiet in the
   pause.  The Disks job dialog drives it from the `format: N%` lines (an
   install has no numeric progress, so its bar appears once a successful job
   finishes) and the browser's download button and panel rows use it for the
@@ -2621,7 +2657,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   dialog and leaves it open instead of losing the chosen path.  Files are
   read and written through the VFS, so an installed board can edit `/data`
   files and `/share` always works.  CRLF/CR are
-  normalized to LF on load; files are capped at 256 KB.  The status bar shows
+  normalized to LF on load; files are capped at 256 KB.  The text area caches
+  its visual-line segment table (see the ngui drawing paragraph), so typing
+  and scrolling only redraw the visible rows; an edit, resize or font change
+  rebuilds the cache.  The status bar shows
   the 1-based line/column, byte count and the file name with `(modified)`.
   Ctrl+N/O/S work anywhere in the window, Ctrl+Q/W or Esc quit, and a modified
   buffer asks in a modal message dialog before it is discarded by
@@ -5323,9 +5362,14 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     Latin-1 and saves always write LF line endings.  The title-bar X kills
     the process without the discard prompt, and paths are limited to 255
     characters (`VFS_PATH_MAX` 256); longer input gets a "Path is too long"
-    error.  The text area scans the buffer to wrap and find the caret each
-    frame, so a 256 KB document is noticeably more CPU-hungry than a small
-    one.
+    error.  The text area caches its visual-line segment table (keyed by the
+    text pointer/length, width and font size plus a 32-bit content hash), so a
+    frame walks only the visible rows; a changed document, a resize or a
+    different font size rebuilds it, and a layout above 32768 visual rows
+    (or a failed heap allocation) falls back to the old full-buffer scan.
+    Hashing a 256 KB document once per draw is cheap compared with the old
+    per-character divisions but is still linear, and there is no per-line
+    dirty tracking yet.
 
 45. Dialog-window limits: one top-level window plus at most three dialogs
     per process (`WM_PROC_WINDOWS`, one 4 MB back-buffer slot each) and 12

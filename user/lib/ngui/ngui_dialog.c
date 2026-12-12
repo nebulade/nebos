@@ -86,6 +86,7 @@ void ngui_dialog_close(struct ngui_dialog *d)
 	if (u_win_select(d->win) == 0)
 		u_win_close();
 	u_win_select(-1);
+	ngui_release(&d->ui);
 	d->open = 0;
 	d->drawing = 0;
 	d->close_requested = 0;

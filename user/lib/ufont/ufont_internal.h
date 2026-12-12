@@ -35,6 +35,13 @@ struct ufont_face {
 	 * use; 0xFFFF = not looked up yet.  Text measurement asks for these
 	 * millions of times per page, and each lookup was a cmap search. */
 	unsigned short adv_units[256];
+	/* Scaled 26.6 advances for one pixel size (adv_px_size); -1 means
+	 * not computed for this entry.  scale_advance() divides by upem and
+	 * -Os emits a hardware DIV, so a measured string used to pay one
+	 * divide per character.  256 ints per face (~1 KB) buys the UI's
+	 * usual 14 px case a table load instead. */
+	int adv_px[256];
+	int adv_px_size;
 };
 
 /* Parse the sfnt directory and fill the face; 0 on success. */

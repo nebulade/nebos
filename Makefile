@@ -71,7 +71,7 @@ EFI_LDFLAGS = -nostdlib -Wl,--subsystem,10 -Wl,-e,efi_main \
               -Wl,--image-base,0x0 -Wl,--dynamicbase \
               -Wl,--enable-reloc-section -Wl,--no-insert-timestamp
 
-.PHONY: size all clean run run-smp run-floppy run-cd run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-net-link test-listeners test-install test-net-install run-serial floppy iso usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors test-devids test-tz fonts appicons kernel-dev kernel-net-dev rootfs nowm
+.PHONY: size all clean run run-smp run-floppy run-cd run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-net-link test-listeners test-install test-net-install run-serial floppy iso usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-ngui test-ngui-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors test-devids test-tz fonts appicons kernel-dev kernel-net-dev rootfs nowm
 
 all: floppy.img usb.img final.bin nebos.iso root.img image.bin
 
@@ -449,17 +449,23 @@ $(UFONT_WOFF): OPT = -Os
 $(UFONT_WOFF): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
 
 # ngui: the userland immediate-mode GUI toolkit.  -Os: every GUI app links
-# the whole toolkit, and the rootfs pack has a cap.
+# the whole toolkit, and the rootfs pack has a cap.  The hot span fill,
+# damage compare and app-icon sprite blit live in ngui_blit.o, a separate
+# object so its explicit rep stos/cmps fast paths stay out of the toolkit;
+# it builds -Os with the rest of the pack (uwm_blit.o is the -O2 exception).
 NGUI = $(UL)/ngui/ngui.o
 $(NGUI): OPT = -Os
 $(NGUI): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
+NGUI_BLIT = $(UL)/ngui/ngui_blit.o
+$(NGUI_BLIT): OPT = -Os
+$(NGUI_BLIT): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
 NGUI_FILE = $(UL)/ngui/ngui_file.o
 $(NGUI_FILE): OPT = -Os
 $(NGUI_FILE): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
 NGUI_DIALOG = $(UL)/ngui/ngui_dialog.o
 $(NGUI_DIALOG): OPT = -Os
 $(NGUI_DIALOG): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
-NGUI_APP = $(NGUI) $(NGUI_FILE) $(NGUI_DIALOG) $(FONT16) $(UFONT_OBJS)
+NGUI_APP = $(NGUI) $(NGUI_BLIT) $(NGUI_FILE) $(NGUI_DIALOG) $(FONT16) $(UFONT_OBJS)
 
 # Window-manager/terminal drawing helpers (wm and term).
 UWM = $(UL)/uwm/uwm_lib.o
@@ -710,6 +716,7 @@ LINUX_UHTTP_SRCS = user/lib/uhttp/uhttp.c user/lib/uhttp/uhttp_cookie.c
 LINUX_BROWSER_APP_SRCS = $(addprefix user/apps/browser/,browser.c \
                          browser_html.c svg_raster.c js_browser.c) \
                          $(LINUX_UHTTP_SRCS) user/lib/ngui/ngui.c \
+                         user/lib/ngui/ngui_blit.c \
                          common/font_8x16.c \
                          $(addprefix user/lib/ufont/,ufont.c ufont_ttf.c \
                          ufont_draw.c ufont_file.c ufont_woff.c) \
@@ -765,6 +772,29 @@ test-font: ufont_test
 test-font-asan: $(UFONT_TEST_SRCS) user/lib/ufont/ufont.h user/lib/ufont/ufont_internal.h fonts/emoji.ttf testdata/fonts/sans.woff
 	gcc -O1 -g -fsanitize=address,undefined -Iinclude -Icommon -o ufont_test_asan $(UFONT_TEST_SRCS)
 	./ufont_test_asan
+
+# Host regression/speed test for the ngui drawing primitives.  Built -m32 so
+# the drawing paths (and their inline-assembly fast paths) match the ring-3
+# target; it uses the host libc, not the in-tree one.
+NGUI_TEST_SRCS = user/lib/ngui/ngui_test.c user/lib/ngui/ngui.c \
+                 user/lib/ngui/ngui_blit.c \
+                 $(addprefix user/lib/ufont/,ufont.c ufont_ttf.c ufont_draw.c \
+                               ufont_file.c) \
+                 common/font_8x16.c
+ngui_test: $(NGUI_TEST_SRCS) user/lib/ngui/ngui.h user/lib/ufont/ufont.h \
+           user/lib/ufont/ufont_internal.h fonts/sans.ttf
+	gcc -m32 -O2 -Wall -Wextra -DUCMD_HOST_CLOCK -Iinclude -Icommon -Iuser \
+		-Iuser/lib/ngui -Iuser/lib/ufont -o $@ $(NGUI_TEST_SRCS)
+
+test-ngui: ngui_test
+	./ngui_test
+
+test-ngui-asan: $(NGUI_TEST_SRCS) user/lib/ngui/ngui.h user/lib/ufont/ufont.h \
+                user/lib/ufont/ufont_internal.h fonts/sans.ttf
+	gcc -O1 -g -fsanitize=address,undefined -DUCMD_HOST_CLOCK \
+		-Wno-pointer-to-int-cast -Iinclude -Icommon -Iuser \
+		-Iuser/lib/ngui -Iuser/lib/ufont -o ngui_test_asan $(NGUI_TEST_SRCS)
+	ASAN_OPTIONS=detect_leaks=0 ./ngui_test_asan
 
 fonts:
 	tools/subset_fonts.sh
@@ -1595,7 +1625,7 @@ clean:
 	      mkpack mkrootfs mkrtwtbl mkcursors mkicons mkappicons jsstrip cursor_test kexec_send netkexec_send netmonitor \
 	      mkdevids devids_test \
 	      browser-linux curl-linux \
-	      ufont_test ufont_test_asan svg_test touchpad_gesture_test hid_report_test \
+	      ufont_test ufont_test_asan ngui_test ngui_test_asan svg_test touchpad_gesture_test hid_report_test \
 	      ujson_test uhttp_cookie_test chat_login_test tls_test wpa_test \
 	      wifi_store_test ccmp_test img_test img_test_asan malloc_test \
 	      format_test math_test div64_test setjmp_test js_test tz_test

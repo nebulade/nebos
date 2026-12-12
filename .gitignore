@@ -19,6 +19,8 @@ img_test
 img_test_asan
 ufont_test
 ufont_test_asan
+ngui_test
+ngui_test_asan
 touchpad_gesture_test
 svg_test
 malloc_test

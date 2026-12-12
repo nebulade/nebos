@@ -22,6 +22,17 @@ static struct ufont_face *faces[UFONT_MAX_FACES];
 static int nfaces;
 static struct ufont_cache_ent cache[UFONT_CACHE_SLOTS];
 
+/* Metrics for the face/px combinations in use (the UI has one or two sizes;
+ * the value is three 32-bit divisions).  Keyed by the face pointer, which is
+ * stable until ufont_reset(); reset clears the table. */
+struct metrics_cache_ent {
+	const struct ufont_face *face;
+	int px;
+	struct ufont_metrics m;
+};
+static struct metrics_cache_ent metrics_cache[8];
+static unsigned int metrics_next;
+
 void *ufont_arena_alloc(unsigned int bytes, unsigned int align)
 {
 	unsigned int p;
@@ -74,6 +85,8 @@ int ufont_arena_init(void)
 	nfaces = 0;
 	memset(faces, 0, sizeof(faces));
 	memset(cache, 0, sizeof(cache));
+	memset(metrics_cache, 0, sizeof(metrics_cache));
+	metrics_next = 0;
 	return 0;
 }
 
@@ -88,6 +101,8 @@ void ufont_reset(void)
 	nfaces = 0;
 	memset(faces, 0, sizeof(faces));
 	memset(cache, 0, sizeof(cache));
+	memset(metrics_cache, 0, sizeof(metrics_cache));
+	metrics_next = 0;
 }
 
 struct ufont_face *ufont_face_open_mem(const void *data, unsigned int len)
@@ -130,12 +145,19 @@ struct ufont_face *ufont_face_open_mem(const void *data, unsigned int len)
 void ufont_metrics(const struct ufont_face *f, int px, struct ufont_metrics *m)
 {
 	int asc, desc, gap;
+	unsigned int i;
 
 	if (!m)
 		return;
 	memset(m, 0, sizeof(*m));
 	if (!f || px < 4)
 		return;
+	for (i = 0; i < 8; i++) {
+		if (metrics_cache[i].face == f && metrics_cache[i].px == px) {
+			*m = metrics_cache[i].m;
+			return;
+		}
+	}
 	asc = (int)(((long)f->ascent * px + f->upem / 2) / f->upem);
 	desc = (int)(((long)-f->descent * px + f->upem / 2) / f->upem);
 	gap = (int)(((long)f->line_gap * px + f->upem / 2) / f->upem);
@@ -149,6 +171,13 @@ void ufont_metrics(const struct ufont_face *f, int px, struct ufont_metrics *m)
 	m->descent = desc;
 	m->line_gap = gap;
 	m->line_height = asc + desc + gap;
+	{
+		unsigned int slot = metrics_next++ & 7u;
+
+		metrics_cache[slot].face = f;
+		metrics_cache[slot].px = px;
+		metrics_cache[slot].m = *m;
+	}
 }
 
 static unsigned int next_cp(const char *s, int *i, int n, int utf8)

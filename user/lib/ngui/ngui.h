@@ -1,8 +1,11 @@
 /* ngui: tiny immediate-mode GUI toolkit for ring-3 canvas windows.
  *
- * The toolkit owns no memory: the app passes its framebuffer and keeps the
- * state structs for text fields and scroll panes.  Everything is RGB565 and
- * ASCII, using the kernel's 8x16 font.  See ucmd_files.c for a user. */
+ * There is no retained widget tree: the app passes its framebuffer and keeps
+ * the state structs for text fields and scroll panes, and redraws from state.
+ * The toolkit allocates a per-window damage shadow and a small app-icon
+ * sprite cache lazily (ngui_release() and ngui_font_detach() free them);
+ * everything is RGB565 and Latin-1/UTF-8, using the bundled TrueType faces
+ * (or the kernel's 8x16 font as a fallback).  See ucmd_files.c for a user. */
 #ifndef NGUI_H
 #define NGUI_H
 
@@ -307,10 +310,11 @@ struct ngui {
 	unsigned int motion_ms;
 	int motion_pending;
 	/* The topmost region painted as hovered under the pointer in the last
-	 * drawn frame.  Motion that stays inside it cannot change any hover
-	 * feedback, so ngui_begin() skips the repaint instead of redrawing the
-	 * whole window for every mouse report.  Widgets record themselves with
-	 * ngui_hot_rect(); whatever is not recorded falls back to the throttled
+	 * drawn frame.  Motion that stays inside it uses a longer repaint
+	 * interval (up to NGUI_MOTION_REDRAW_MAX_MS), but is never skipped:
+	 * a container region can hold interactive widgets whose hover must
+	 * still appear.  Widgets record themselves with ngui_hot_rect();
+	 * whatever is not recorded falls back to the ordinary throttled
 	 * repaint. */
 	struct ngui_rect hot_region;
 	int hot_region_valid;
@@ -320,6 +324,12 @@ struct ngui {
 	 * repaint interval so crossing widgets stays affordable. */
 	unsigned int frame_ms;
 	unsigned int frame_t0;
+	/* Last presented canvas, for the damage diff in ngui_end_ex().
+	 * Allocated lazily; NULL or prev_valid == 0 means the next present
+	 * has to copy the whole canvas.  ngui_release() frees it. */
+	unsigned short *prev;
+	unsigned int prev_w, prev_h;
+	int prev_valid;
 	/* A press this window received (the pointer capture) is still held:
 	 * motion keeps redrawing outside the window, so a scrollbar or
 	 * selection drag follows the pointer past the window edge. */
@@ -452,10 +462,15 @@ struct ngui_file_dialog {
 void ngui_init(struct ngui *ui, unsigned short *fb, int w, int h);
 void ngui_font_attach(struct ngui *ui);  /* opens /ramfs/fonts; no-op if absent */
 void ngui_font_detach(struct ngui *ui);  /* frees the ufont arena */
+/* Release the per-window damage shadow (allocation failure is handled by
+ * falling back to a full present).  Call before heap_reset(), like
+ * ngui_font_detach(); dialog windows do this in ngui_dialog_close(). */
+void ngui_release(struct ngui *ui);
 int  ngui_begin(struct ngui *ui);       /* 1 = app should redraw */
 void ngui_end(struct ngui *ui);
 /* Same bookkeeping, but only publish the canvas when `present` is nonzero.
- * Lets an app poll input without copying an unchanged frame every loop. */
+ * Lets an app poll input without copying an unchanged frame every loop; a
+ * presented frame itself publishes only the rectangle that changed. */
 void ngui_end_ex(struct ngui *ui, int present);
 void ngui_invalidate(struct ngui *ui);
 void ngui_set_focus(struct ngui *ui, unsigned int id);

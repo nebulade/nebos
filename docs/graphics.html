@@ -544,11 +544,13 @@
 			bootscan log body, the Files list and icon grid, the browser page,
 			the chat timeline and the gallery body). Later calls win, so the
 			innermost widget under the pointer is the record, and
-			<code>ngui_begin()</code> skips the whole-window repaint while the
-			pointer stays inside it. Anything an app does not record keeps the
-			old throttled repaint, so a widget that was forgotten simply costs
-			what it cost before. The hover interval is also raised by twice the
-			measured frame cost (<code>NGUI_MOTION_REDRAW_MS</code>, capped at
+			<code>ngui_begin()</code> uses a longer repaint interval while the
+			pointer stays inside it. It never skips the repaint entirely: a
+			container region (for example the gallery body) can hold
+			interactive widgets whose hover must still appear. Anything an app
+			does not record keeps the ordinary throttled repaint, so a widget
+			that was forgotten simply costs what it cost before. The interval is
+			raised by twice the measured frame cost (<code>NGUI_MOTION_REDRAW_MS</code>, capped at
 			<code>NGUI_MOTION_REDRAW_MAX_MS</code> = 200 ms), so crossing
 			widgets on a slow CPU cannot saturate it. The browser records one
 			region for the whole page and keeps the link/form cursor and the
@@ -696,13 +698,13 @@
 		</p>
 		<ul>
 			<li><strong>Text fields</strong> support drag-selection, double-click select-all, Ctrl+Left/Right word jumps, Ctrl+Delete/Backspace word deletion and Ctrl+A. They use the proportional face with measured caret, selection and horizontal scrolling; a field marked <code>disabled</code> ignores pointer and keyboard input, drops the focus and paints its value dimmed in the same proportional face. A field marked <code>secret</code> is measured and painted from a <code>*</code> mask (caret, selection and click positions follow the mask, Ctrl+Left/Right jump to the ends), and Tab returns <code>NGUI_INPUT_NEXT</code> together with <code>NGUI_INPUT_CANCEL</code> so forms can move the focus. Fields hold up to 511 characters (<code>NGUI_INPUT_MAX</code> 512). The terminal and the old <code>edit</code> command keep the 8×16 cell grid; the multi-line text area uses the mono face.</li>
-			<li><strong>Multi-line text area</strong> (<code>ngui_text_area</code>) is the Notepad-like editor used by <code>textedit</code> and shown in the gallery. It edits a caller-owned byte buffer in place with soft wrapping at word boundaries, a blinking caret, mouse drag and double-click word selection, Ctrl+A, arrow/Home/End/PageUp/PageDown and word-jump movement, Backspace/Delete and Ctrl+Backspace/Delete word deletion, Tab insertion and the same overlay vertical scrollbar. It maintains the caret's 1-based line/column, keeps only visible text drawn, and leaves app-level Ctrl shortcuts in the key queue so the window can handle Ctrl+S/O/N/Q. Esc clears the focus and returns <code>NGUI_TEXTAREA_CANCEL</code>.</li>
+			<li><strong>Multi-line text area</strong> (<code>ngui_text_area</code>) is the Notepad-like editor used by <code>textedit</code> and shown in the gallery. It edits a caller-owned byte buffer in place with soft wrapping at word boundaries, a blinking caret, mouse drag and double-click word selection, Ctrl+A, arrow/Home/End/PageUp/PageDown and word-jump movement, Backspace/Delete and Ctrl+Backspace/Delete word deletion, Tab insertion and the same overlay vertical scrollbar. It maintains the caret's 1-based line/column, keeps only visible text drawn, and leaves app-level Ctrl shortcuts in the key queue so the window can handle Ctrl+S/O/N/Q. Its visual-line segment table is cached by text pointer/length, width and font size plus a 32-bit content hash, so a frame walks only the visible rows; an edit, resize or font change rebuilds it, and a failed allocation or more than 32768 rows falls back to the old full scan. Esc clears the focus and returns <code>NGUI_TEXTAREA_CANCEL</code>.</li>
 			<li><strong>Dialogs</strong> (<code>ngui_dialog</code>) are separate modal or non-modal windows with their own <code>struct ngui</code>, a body/button-row layout and a message-box helper; see <a href="#dialogs">Dialog windows</a>.</li>
 			<li><strong>File dialog</strong> (<code>ngui_file_dialog</code>) is a modal Open/Save browser in its own dialog window (the app calls it on every loop pass): Up/Home/Refresh, the current folder with the VFS mount table at <code>/</code>, a scrollable list of folders/files with sizes, a file-name field that also accepts a path, and Cancel plus Open/Save. Clicking a folder enters it, clicking a file selects it, double-click or Enter accepts, and Esc or the title-bar close button cancels. On accept it returns an absolute path but keeps the dialog active so the caller can close it or display an I/O error and stay open. <code>textedit</code> uses it for Open and Save As; the gallery's Inputs section has a live example.</li>
 			<li><strong>Popover components</strong> give a menu panel its surface: <code>ngui_popover_begin()</code> fills the canvas and returns the body and footer rectangles (no title bar or close button); <code>ngui_section()</code> draws a captioned section header with an optional right-aligned action button; <code>ngui_list_row()</code> is a two-line hover/selected row with optional signal bars and trailing text, and <code>ngui_list_row_dot()</code> the same row with a leading 8&nbsp;px status dot (the caller picks the colour); <code>ngui_tile()</code> is a rounded quick-settings tile and <code>ngui_slider()</code> a draggable horizontal slider. The WM draws no outer chrome, so the app paints the whole window.</li>
 			<li><strong>Navigation sidebar</strong> (<code>ngui_sidebar</code>) is the vertical counterpart of the tab strip: a panel surface with one two-line row per item, an optional 16 px icon, optional dim section captions (<code>header</code> rows that are not selectable) and fresh-output dots. Rows keep even vertical padding around the title and subtitle, with a rounded selection and hover fill; the component keeps its own overlay scrollbar and wheel handling. The caller owns the active index (an item-array index); the component handles press/release selection, scrolls a changed active row into view and returns 1 when the user picks a row. The gallery uses it for its grouped section list.</li>
 			<li><strong>Dropdown</strong> (<code>ngui_dropdown</code>) is a select box: the closed control is a square button (the same fill and raised bevel as <code>ngui_button</code>, at the conventional <code>NGUI_BUTTON_H</code> height) showing the selected item and a dropdown arrow, clicking it opens a popup list of the caller's string array, and clicking a row selects it. The popup is painted by <code>ngui_end_ex()</code> after every other widget, so nothing can cover it, and a click on an open list is consumed before later widgets see it; it opens above the box when the window bottom would clip it, and an outside click dismisses it (that first click is swallowed). The caller owns the selected index and may leave the state struct zeroed. The Disks format dialog uses it for FAT versus ext4; the gallery has a live section.</li>
-			<li><strong>Progress bar</strong> (<code>ngui_progress_bar</code>) is a plain capsule track and opaque accent fill driven by <code>value</code>/<code>max</code>. While the bar is incomplete a soft highlight sweeps left to right across the filled part, rounded caps included, at a fixed speed (a full bar takes about 1.3 s), repeated every 3.4 s at 25 fps; a complete bar is static. The widget arms <code>struct ngui.anim_at</code>, the toolkit's animation deadline, so an otherwise idle window still redraws for each sweep and stays quiet during the pause. The Disks job dialog drives it from the <code>format: N%</code> lines, and the browser's download button and download panel rows show the live download percentage with it.</li>
+			<li><strong>Progress bar</strong> (<code>ngui_progress_bar</code>) is a plain capsule track and opaque accent fill driven by <code>value</code>/<code>max</code>. While the bar is incomplete a soft highlight sweeps left to right across the filled part, rounded caps included, at a fixed speed (a full bar takes about 1.3 s), repeated every 3.4 s; it redraws at up to 25 fps, stretched by the measured frame cost on a slow CPU. A complete bar is static. The widget arms <code>struct ngui.anim_at</code>, the toolkit's animation deadline, so an otherwise idle window still redraws for each sweep and stays quiet during the pause. The Disks job dialog drives it from the <code>format: N%</code> lines, and the browser's download button and download panel rows show the live download percentage with it.</li>
 			<li><strong>Slider</strong> (<code>ngui_slider</code>) is a horizontal value control on a 4 px track with an accent fill and a 14 px round knob. A press anywhere in its rectangle jumps the knob there and starts a drag that follows the pointer (even outside the window) until the button is released. The caller owns the value and its <code>min</code>/<code>max</code> range; the widget clamps the value and returns 1 on the frame it changed. Settings and netmenu use it for brightness, and the gallery has a live section.</li>
 			<li><strong>Rounded rectangles</strong> (<code>ngui_fill_round_rect</code>, <code>ngui_frame_round</code>) are antialiased: each corner row is sampled with four sub-scanlines, partial edge pixels blend over the canvas, and the progress shimmer only tints pixels fully inside the fill. Scrollbar pills, slider knobs, progress-bar caps, sidebar/list-row hovers, dialog frames and the browser's CSS <code>border-radius</code> boxes therefore have smooth corners.</li>
 			<li><strong>Scroll panes</strong> keep the wheel and page keys, and draw a Firefox-style overlay pill instead of a permanent track. It is hidden by default, animates in from the pane's right edge while the pointer is over the pane, brightens over the hit strip and turns accent-coloured while dragged. Presses in the strip start a drag (or jump the thumb) and do not reach the rows or buttons beneath it; content uses the full pane width in every app.</li>
@@ -710,6 +712,39 @@
 			<li><strong>Layout cuts</strong> split a rectangle into rows, columns and fixed margins without a constraint solver.</li>
 			<li><strong>No retained widget tree.</strong> Apps redraw from state every frame, which keeps the toolkit small and predictable.</li>
 		</ul>
+		<p>
+			Drawing cost is tuned for the slow boards. The hot loops live in
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui_blit.c" target="_blank" rel="noopener">ngui_blit.c</a>
+			(a separate object; the fill/damage fast paths are explicit
+			<code>rep stos</code>/<code>cmps</code> loops, and the rest stays
+			<code>-Os</code> with <code>ngui.c</code> to protect the floppy pack):
+			the horizontal fill is an aligned <code>rep stosl</code>/<code>stosw</code>
+			span (a short span still uses a word loop), the frame compare is
+			<code>repz cmpsw</code> per row, and app icons are resampled once into
+			premultiplied RGBA sprites cached by <code>(icon,size)</code> (a 320 KB
+			LRU; the direct resampler is the low-memory fallback). The
+			<code>ngui_end_ex()</code> path keeps a shadow of the last presented
+			canvas and publishes only the bounding rectangle of the pixels that
+			changed (or nothing when the frame is identical), so a hover, caret
+			blink or scrollbar step no longer copies and composites the whole
+			window; the shadow is freed on resize/ack, dialog close and
+			<code>ngui_font_detach()</code>, and a failed allocation falls back to
+			a full present. In
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont.c" target="_blank" rel="noopener">ufont.c</a>
+			the 26.6 advance of codepoints below 256 is cached per face and pixel
+			size (the measurement path previously divided by <code>upem</code> for
+			every character) together with the face metrics, and
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont_draw.c" target="_blank" rel="noopener">ufont_draw.c</a>
+			(the clipped per-glyph loop, built <code>-Os</code> with the pack)
+			clips a glyph box once instead of testing every
+			pixel. The ellipsis and text-input caret/scroll measurers accumulate
+			advances once rather than remeasuring every prefix, and the scrollbar
+			slide and progress shimmer stretch their step with the measured frame
+			cost.
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui_test.c" target="_blank" rel="noopener">ngui_test.c</a>
+			(<code>make test-ngui</code>) renders a fixed host scene to a CRC and
+			reports primitive cycles, including damage-diff and text-area checks.
+		</p>
 		<p>
 			Proportional text comes from <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont.c" target="_blank" rel="noopener">ufont.c</a>: a
 			fixed-point, integer-only TrueType parser and antialiased rasterizer.
@@ -753,7 +788,7 @@
 			</div>
 			<div class="card">
 				<h3>textedit</h3>
-				<p>Notepad-like plain-text editor (start menu and dock <em>Textedit</em>): a soft-wrapping <code>ngui_text_area</code> with caret, mouse/double-click selection, word and page keys and a vertical scrollbar; New/Open/Save/Save As toolbar with the modal <code>ngui_file_dialog</code> (folders, mounts, sizes and a file-name field) for Open/Save As; Ln/Col/bytes status and a modified marker. A failed load/save leaves the dialog open with the error. Ctrl+N/O/S work anywhere, Ctrl+Q/W or Esc quit, and New/Open/quit ask before discarding a modified buffer. Files are capped at 256 KB and CRLF is normalized to LF.</p>
+				<p>Notepad-like plain-text editor (start menu and dock <em>Textedit</em>): a soft-wrapping <code>ngui_text_area</code> with caret, mouse/double-click selection, word and page keys and a vertical scrollbar; New/Open/Save/Save As toolbar with the modal <code>ngui_file_dialog</code> (folders, mounts, sizes and a file-name field) for Open/Save As; Ln/Col/bytes status and a modified marker. The visual-line layout is cached, so typing and scrolling a large file only redraw the visible rows; an edit or resize rebuilds it. A failed load/save leaves the dialog open with the error. Ctrl+N/O/S work anywhere, Ctrl+Q/W or Esc quit, and New/Open/quit ask before discarding a modified buffer. Files are capped at 256 KB and CRLF is normalized to LF.</p>
 			</div>
 			<div class="card">
 				<h3>process</h3>
@@ -949,7 +984,7 @@
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/gfx.c" target="_blank" rel="noopener">kernel/gfx.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/gfx.h" target="_blank" rel="noopener">kernel/gfx.h</a></code> — RGB565 window canvases</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sys_wm.c" target="_blank" rel="noopener">kernel/sys_wm.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sys_wm.h" target="_blank" rel="noopener">kernel/sys_wm.h</a></code> — WM/window ABI</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/browser/browser.c" target="_blank" rel="noopener">user/apps/browser/browser.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/browser/browser_html.c" target="_blank" rel="noopener">user/apps/browser/browser_html.c</a></code> — HTML/CSS renderer and inline SVG</li>
-			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui.c" target="_blank" rel="noopener">user/lib/ngui/ngui.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui_file.c" target="_blank" rel="noopener">user/lib/ngui/ngui_file.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui_dialog.c" target="_blank" rel="noopener">user/lib/ngui/ngui_dialog.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui.h" target="_blank" rel="noopener">user/lib/ngui/ngui.h</a></code> — toolkit, file dialog and dialog windows</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui.c" target="_blank" rel="noopener">user/lib/ngui/ngui.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui_blit.c" target="_blank" rel="noopener">user/lib/ngui/ngui_blit.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui_file.c" target="_blank" rel="noopener">user/lib/ngui/ngui_file.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui_dialog.c" target="_blank" rel="noopener">user/lib/ngui/ngui_dialog.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui.h" target="_blank" rel="noopener">user/lib/ngui/ngui.h</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui_test.c" target="_blank" rel="noopener">user/lib/ngui/ngui_test.c</a></code> — toolkit, hot drawing loops, file dialog, dialog windows and the host regression test</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont.c" target="_blank" rel="noopener">user/lib/ufont/ufont.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont_ttf.c" target="_blank" rel="noopener">user/lib/ufont/ufont_ttf.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont_draw.c" target="_blank" rel="noopener">user/lib/ufont/ufont_draw.c</a></code> — fixed-point TrueType text</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont_woff.c" target="_blank" rel="noopener">user/lib/ufont/ufont_woff.c</a></code> — WOFF 1.0 to sfnt (browser only)</li>
 			<li><code>fonts/*.ttf</code> — Arimo / Liberation Mono / Noto Emoji subsets in the pack</li>

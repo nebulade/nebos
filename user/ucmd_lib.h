@@ -163,10 +163,21 @@ static inline int u_getcwd(char *buf, unsigned int max)
 	return u_syscall2(SYS_GETCWD, (int)buf, (int)max);
 }
 
+#ifdef UCMD_HOST_CLOCK
+/* Host regression tests compile the drawing code without a kernel; the few
+ * widgets that read the clock (scrollbar animation, caret blink, progress
+ * shimmer) can drive it explicitly. */
+extern unsigned int ucmd_host_clock;
+static inline unsigned int u_ticks_ms(void)
+{
+	return ucmd_host_clock;
+}
+#else
 static inline unsigned int u_ticks_ms(void)
 {
 	return (unsigned int)u_syscall0(SYS_GET_TICKS_MS);
 }
+#endif
 
 /* Kernel boot logs (the `bootscan` window's tabs).  STAT fills the source's
  * counters; READ copies one SYS_BOOTLOG_CHUNK chunk at an absolute offset. */

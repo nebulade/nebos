@@ -5,6 +5,9 @@
 #include "ucmd_lib.h"
 #include "font_8x16.h"
 #include "ufont.h"
+#include "ngui_blit.h"
+#include <stdlib.h>
+#include <string.h>
 
 const struct ngui_theme ngui_theme_dark = {
 	.bg          = NGUI_RGB(24, 28, 40),
@@ -126,10 +129,22 @@ void ngui_font_attach(struct ngui *ui)
 		ui->font_bold_italic = ui->font_bold;
 }
 
+void ngui_release(struct ngui *ui)
+{
+	if (!ui)
+		return;
+	free(ui->prev);
+	ui->prev = 0;
+	ui->prev_w = ui->prev_h = 0;
+	ui->prev_valid = 0;
+}
+
 void ngui_font_detach(struct ngui *ui)
 {
 	if (!ui)
 		return;
+	ngui_release(ui);
+	ngui_sprite_reset();
 	ui->font = 0;
 	ui->font_bold = 0;
 	ui->font_italic = 0;
@@ -221,7 +236,7 @@ int ngui_begin(struct ngui *ui)
 	struct win_scroll ws;
 	struct win_event ev;
 	unsigned int now;
-	unsigned int motion_interval;
+	unsigned int motion_interval, hot_interval;
 	int want = ui->dirty;
 	int i, k;
 
@@ -243,13 +258,19 @@ int ngui_begin(struct ngui *ui)
 		if (wi.width != (unsigned int)ui->w ||
 		    wi.height != (unsigned int)ui->h) {
 			if (u_win_ack_resize() == 0) {
+				/* The kernel hands us a new (zeroed) back
+				 * buffer after an ack; the damage shadow no
+				 * longer describes it. */
+				ngui_release(ui);
 				ui->px = (unsigned short *)wi.fb;
 				ui->w = (int)wi.width;
 				ui->h = (int)wi.height;
 			}
 			want = 1;
 		} else if (wi.fb && wi.fb != (void *)ui->px) {
+			ngui_release(ui);
 			ui->px = (unsigned short *)wi.fb;
+			want = 1;
 		}
 	}
 
@@ -331,6 +352,9 @@ int ngui_begin(struct ngui *ui)
 	motion_interval = NGUI_MOTION_REDRAW_MS + ui->frame_ms * 2;
 	if (motion_interval > NGUI_MOTION_REDRAW_MAX_MS)
 		motion_interval = NGUI_MOTION_REDRAW_MAX_MS;
+	hot_interval = motion_interval * 2;
+	if (hot_interval > NGUI_MOTION_REDRAW_MAX_MS)
+		hot_interval = NGUI_MOTION_REDRAW_MAX_MS;
 	if (ui->anim_at && (int)(now - ui->anim_at) >= 0) {
 		ui->anim_at = 0;
 		want = 1;
@@ -360,10 +384,13 @@ int ngui_begin(struct ngui *ui)
 		   (ui->mouse_x != ui->last_mouse_x ||
 		    ui->mouse_y != ui->last_mouse_y)) {
 		/* Hover feedback needs a repaint, but not one per mouse
-		 * report, and not at all while the pointer stays inside the
-		 * region painted as hovered last frame (its highlight and
-		 * cursor cannot change).  A held button is a drag, which
-		 * stays at full rate. */
+		 * report.  While the pointer stays inside the region painted
+		 * as hovered last frame the highlight usually cannot change
+		 * (it is often a large inert page/list body), so use a longer
+		 * interval there -- but never skip it entirely: a container
+		 * can hold interactive widgets, and moving onto one must still
+		 * draw its hover.  A held button is a drag, which stays at
+		 * full rate. */
 		if (ui->buttons || ui->held) {
 			ui->motion_ms = now;
 			ui->motion_pending = 0;
@@ -371,7 +398,13 @@ int ngui_begin(struct ngui *ui)
 		} else if (ui->inside && ui->hot_painted_valid &&
 			   ngui_rect_contains(&ui->hot_painted,
 					      ui->mouse_x, ui->mouse_y)) {
-			ui->motion_pending = 0;
+			ui->motion_pending = 1;
+			if ((unsigned int)(now - ui->motion_ms) >=
+			    hot_interval) {
+				ui->motion_ms = now;
+				ui->motion_pending = 0;
+				want = 1;
+			}
 		} else {
 			ui->motion_pending = 1;
 			if ((unsigned int)(now - ui->motion_ms) >=
@@ -442,6 +475,72 @@ int ngui_cursor_rect(struct ngui *ui, struct ngui_rect r, int shape)
 	return 1;
 }
 
+/* Allocate (or grow) the damage shadow to the current canvas size. */
+static int ngui_shadow_alloc(struct ngui *ui)
+{
+	size_t bytes;
+
+	if (ui->prev && ui->prev_w == (unsigned int)ui->w &&
+	    ui->prev_h == (unsigned int)ui->h)
+		return 1;
+	free(ui->prev);
+	ui->prev = 0;
+	ui->prev_w = ui->prev_h = 0;
+	ui->prev_valid = 0;
+	if (ui->w <= 0 || ui->h <= 0)
+		return 0;
+	bytes = (size_t)ui->w * (size_t)ui->h * 2u;
+	ui->prev = (unsigned short *)malloc(bytes);
+	if (!ui->prev)
+		return 0;
+	ui->prev_w = (unsigned int)ui->w;
+	ui->prev_h = (unsigned int)ui->h;
+	return 1;
+}
+
+static void ngui_shadow_copy(struct ngui *ui, int x, int y, int w, int h)
+{
+	int row;
+
+	for (row = y; row < y + h; row++)
+		memcpy(ui->prev + (unsigned long)row * ui->w + x,
+		       ui->px + (unsigned long)row * ui->w + x,
+		       (size_t)w * 2u);
+}
+
+/* Publish the frame.  With a shadow we present only the bounding rectangle
+ * of the pixels that actually changed: a hover, a caret blink or a
+ * scrollbar step then costs a small copy and composite instead of the whole
+ * window.  Without memory for the shadow, fall back to the full canvas. */
+static void ngui_present_frame(struct ngui *ui)
+{
+	struct ngui_rect d;
+
+	if (!ngui_shadow_alloc(ui)) {
+		if (u_win_present() != 0)
+			ui->dirty = 1;
+		return;
+	}
+	if (!ui->prev_valid) {
+		if (u_win_present() != 0) {
+			ui->dirty = 1;
+			return;
+		}
+		ngui_shadow_copy(ui, 0, 0, ui->w, ui->h);
+		ui->prev_valid = 1;
+		return;
+	}
+	if (!ngui_diff_rect(ui->px, ui->prev, ui->w, ui->h, &d))
+		return;
+	if (u_win_present_rect(d.x, d.y, (unsigned int)d.w,
+			       (unsigned int)d.h) != 0) {
+		ui->dirty = 1;
+		ui->prev_valid = 0;
+		return;
+	}
+	ngui_shadow_copy(ui, d.x, d.y, d.w, d.h);
+}
+
 void ngui_end_ex(struct ngui *ui, int present)
 {
 	int drawn;
@@ -457,8 +556,8 @@ void ngui_end_ex(struct ngui *ui, int present)
 	if (ui->dropdown && ui->dropdown->open)
 		dropdown_paint(ui, ui->dropdown);
 	ui->dropdown = 0;
-	if (present && u_win_present() != 0)
-		ui->dirty = 1;
+	if (present)
+		ngui_present_frame(ui);
 	/* Only a redrawn frame has evaluated every widget's hover state. */
 	if (ui->cursor_frame && ui->cursor != ui->cursor_sent &&
 	    u_win_set_cursor(ui->cursor) == 0)
@@ -609,22 +708,26 @@ static int pixel_visible(struct ngui *ui, int x, int y)
 void ngui_fill_rect(struct ngui *ui, struct ngui_rect r, unsigned short color)
 {
 	struct ngui_rect canvas;
-	int x, y;
+	int y;
 
 	if (rect_empty(&r))
 		return;
+	/* Fast path: a rectangle already inside the canvas and with no clip
+	 * needs no intersection work at all. */
+	if (r.x >= 0 && r.y >= 0 && r.x + r.w <= ui->w && r.y + r.h <= ui->h &&
+	    ui->nclip <= 0) {
+		for (y = r.y; y < r.y + r.h; y++)
+			ngui_fill_span(ui->px + y * ui->w + r.x, r.w, color);
+		return;
+	}
 	canvas = rect_make(0, 0, ui->w, ui->h);
 	if (!rect_intersect(&r, &canvas, &r))
 		return;
 	if (ui->nclip > 0 &&
 	    !rect_intersect(&r, &ui->clip[ui->nclip - 1], &r))
 		return;
-	for (y = r.y; y < r.y + r.h; y++) {
-		unsigned short *p = ui->px + y * ui->w + r.x;
-
-		for (x = 0; x < r.w; x++)
-			p[x] = color;
-	}
+	for (y = r.y; y < r.y + r.h; y++)
+		ngui_fill_span(ui->px + y * ui->w + r.x, r.w, color);
 }
 
 void ngui_frame(struct ngui *ui, struct ngui_rect r, unsigned short color)
@@ -815,9 +918,8 @@ static void round_row_fill(struct ngui *ui, const struct ngui_rect *r,
 
 	if (lr <= 0 && rr <= 0) {
 		if (vx1 > vx0)
-			ngui_fill_rect(ui,
-				rect_make(r->x + vx0, r->y + yy,
-					  vx1 - vx0, 1), color);
+			ngui_fill_span(ui->px + (r->y + yy) * ui->w +
+				       r->x + vx0, vx1 - vx0, color);
 		return;
 	}
 	for (s = 0; s < AA_SUBS; s++) {
@@ -843,8 +945,8 @@ static void round_row_fill(struct ngui *ui, const struct ngui_rect *r,
 		int b = solid1 < vx1 ? solid1 : vx1;
 
 		if (b > a)
-			ngui_fill_rect(ui, rect_make(r->x + a, r->y + yy,
-						     b - a, 1), color);
+			ngui_fill_span(ui->px + (r->y + yy) * ui->w +
+				       r->x + a, b - a, color);
 	}
 	for (x = lmin >> 3; x < solid0; x++) {
 		int cov = 0;
@@ -919,9 +1021,8 @@ static void round_side_fill(struct ngui *ui, const struct ngui_rect *r,
 		int x1 = solid1 < vx1 ? solid1 : vx1;
 
 		if (x1 > x0)
-			ngui_fill_rect(ui,
-				       rect_make(r->x + x0, r->y + yy,
-						 x1 - x0, 1), color);
+			ngui_fill_span(ui->px + (r->y + yy) * ui->w +
+				       r->x + x0, x1 - x0, color);
 	}
 	if (a < vx0) a = vx0;
 	if (b > vx1) b = vx1;
@@ -1391,37 +1492,67 @@ void ngui_text_ellipsis_utf8(struct ngui *ui, struct ngui_rect r,
 			     unsigned short color)
 {
 	unsigned int n = s ? slen(s) : 0;
-	unsigned int end = 0, i = 0;
+	unsigned int best = 0;
+	int i = 0;
+	struct ufont_face *f;
 	int avail = r.x + r.w - x;
-	int dots, width;
+	int dots, px;
 
 	if (!ui || !s)
 		return;
 	if (avail <= 0)
 		return;
-	width = (int)ngui_text_width_utf8(ui, s);
-	if (width <= avail) {
-		ngui_text_utf8(ui, x, y, s, color);
+	f = ngui_face(ui, 0, 0, 0);
+	if (!f) {
+		/* No scalable face: the UTF-8 path degenerates to one
+		 * bitmap cell per byte, which is what ngui_text_ellipsis()
+		 * does without a face. */
+		ngui_text_ellipsis(ui, r, x, y, s, color);
 		return;
 	}
+	px = ui->font_px;
 	dots = (int)ngui_text_width_utf8(ui, "...");
-	if (dots >= avail)
-		return;
-	while (i < n) {
-		int next = i;
+	{
+		int total = 0;
 
-		(void)ufont_utf8_next(s, &next, (int)n);
-		if ((int)ngui_text_width_face_utf8(ui, 0, s, (unsigned int)next,
-						   ui->font_px, 0, 0, 0) +
-		    dots > avail)
-			break;
-		i = (unsigned int)next;
-		end = i;
+		while ((unsigned int)i < n) {
+			int start = (int)i;
+			unsigned int cp = ufont_utf8_next(s, &i, (int)n);
+			int w = ngui_utf8_advance(ui, f, px, cp);
+
+			total += w;
+			if (((total + 32) >> 6) > avail) {
+				total -= w;
+				i = (unsigned int)start;
+				break;
+			}
+			best = i;
+		}
+		if (best == n) {
+			ngui_text_utf8(ui, x, y, s, color);
+			return;
+		}
+		if (dots >= avail)
+			return;
+		while (best > 0 &&
+		       ((total + 32) >> 6) + dots > avail) {
+			unsigned int st = best;
+			int j;
+
+			while (st > 0 && ((unsigned char)s[st - 1] &
+					  0xC0) == 0x80)
+				st--;
+			if (st == 0)
+				break;
+			st--;
+			j = (int)st;
+			total -= ngui_utf8_advance(ui, f, px,
+					ufont_utf8_next(s, &j, (int)n));
+			best = st;
+		}
+		ngui_text_n_utf8(ui, x, y, s, best, color);
+		ngui_text_utf8(ui, x + ((total + 32) >> 6), y, "...", color);
 	}
-	ngui_text_n_utf8(ui, x, y, s, end, color);
-	ngui_text_utf8(ui, x + (int)ngui_text_width_face_utf8(
-			       ui, 0, s, end, ui->font_px, 0, 0, 0),
-		       y, "...", color);
 }
 
 void ngui_text_px_face(struct ngui *ui, struct ufont_face *face, int x,
@@ -1508,28 +1639,35 @@ void ngui_text_ellipsis(struct ngui *ui, struct ngui_rect r, int x, int y,
 	if (avail <= 0)
 		return;
 	if (ui && ui->font) {
-		dots = (int)ngui_text_width_px(ui, "...", 3, ui->font_px,
-					      0, 0, 0);
-		for (i = 0; i <= n; i++) {
-			int w = (int)ngui_text_width_px(ui, s, i, ui->font_px,
-							0, 0, 0);
+		struct ufont_face *f = ngui_face(ui, 0, 0, 0);
+		int px = ui->font_px;
+		int total = 0;
 
-			if (w > avail)
+		dots = (int)ufont_text_width(f, px, "...", 3, 0);
+		for (i = 0; i < n && s[i]; i++) {
+			int w = ufont_advance_cp(f, px, (unsigned char)s[i]);
+
+			total += w;
+			if (((total + 32) >> 6) > avail) {
+				total -= w;
 				break;
-			best = i;
+			}
+			best = i + 1;
 		}
 		if (best == n) {
 			ngui_text_n(ui, x, y, s, n, color);
 			return;
 		}
+		if (dots >= avail)
+			return;
 		while (best > 0 &&
-		       (int)ngui_text_width_px(ui, s, best, ui->font_px,
-					       0, 0, 0) + dots > avail)
+		       ((total + 32) >> 6) + dots > avail) {
+			total -= ufont_advance_cp(f, px,
+						  (unsigned char)s[best - 1]);
 			best--;
+		}
 		ngui_text_n(ui, x, y, s, best, color);
-		ngui_text_n(ui, x + (int)ngui_text_width_px(ui, s, best,
-							   ui->font_px, 0, 0, 0),
-			    y, "...", 3, color);
+		ngui_text_n(ui, x + ((total + 32) >> 6), y, "...", 3, color);
 		return;
 	}
 	{
@@ -1619,36 +1757,49 @@ static const unsigned char *icon_mask(enum ngui_icon icon)
 static void icon_blit(struct ngui *ui, int x, int y,
 		      const unsigned char *m, unsigned short color)
 {
-	int cx, cy, cw, ch, i, j;
+	int cx, cy, cw, ch, x0, y0, x1, y1, j;
 	int sr = color >> 11, sg = (color >> 5) & 63, sb = color & 31;
 
 	ngui_clip_bounds(ui, &cx, &cy, &cw, &ch);
-	for (j = 0; j < NGUI_ICON_PX; j++) {
-		int py = y + j;
-		unsigned short *row;
+	x0 = x;
+	y0 = y;
+	x1 = x + NGUI_ICON_PX;
+	y1 = y + NGUI_ICON_PX;
+	if (x0 < cx)
+		x0 = cx;
+	if (y0 < cy)
+		y0 = cy;
+	if (x1 > cx + cw)
+		x1 = cx + cw;
+	if (y1 > cy + ch)
+		y1 = cy + ch;
+	if (x1 <= x0 || y1 <= y0)
+		return;
+	for (j = y0; j < y1; j++) {
+		const unsigned char *mrow = m +
+			(j - y) * NGUI_ICON_PX + (x0 - x);
+		unsigned short *row = ui->px + j * ui->w + x0;
+		int i, n = x1 - x0;
 
-		if (py < cy || py >= cy + ch)
-			continue;
-		row = ui->px + py * ui->w;
-		for (i = 0; i < NGUI_ICON_PX; i++) {
-			int px = x + i, a = m[j * NGUI_ICON_PX + i];
+		for (i = 0; i < n; i++) {
+			int a = mrow[i];
 			unsigned short d;
 			int dr, dg, db;
 
-			if (!a || px < cx || px >= cx + cw)
+			if (!a)
 				continue;
 			if (a == 255) {
-				row[px] = color;
+				row[i] = color;
 				continue;
 			}
-			d = row[px];
+			d = row[i];
 			dr = d >> 11;
 			dg = (d >> 5) & 63;
 			db = d & 31;
 			dr += div255((sr - dr) * a + 127);
 			dg += div255((sg - dg) * a + 127);
 			db += div255((sb - db) * a + 127);
-			row[px] = (unsigned short)((dr << 11) | (dg << 5) | db);
+			row[i] = (unsigned short)((dr << 11) | (dg << 5) | db);
 		}
 	}
 }
@@ -1747,6 +1898,19 @@ void ngui_app_icon(struct ngui *ui, struct ngui_rect r, enum app_icon icon)
 	ox = r.x + (r.w - size) / 2;
 	oy = r.y + (r.h - size) / 2;
 	ngui_clip_bounds(ui, &cx, &cy, &cw, &ch);
+
+	/* The repeated grid/placeholder draws come from the cached sprite;
+	 * the direct resampler below is the low-memory fallback (and handles
+	 * a request larger than the 96 px source). */
+	if (size > 0 && size <= APP_ICON_PX) {
+		const unsigned char *sp = ngui_sprite_get(icon, size, src);
+
+		if (sp) {
+			ngui_blit_sprite(ui->px, ui->w, ui->h, ox, oy, sp,
+					 size, cx, cy, cw, ch);
+			return;
+		}
+	}
 
 	for (dy = 0; dy < size; dy++) {
 		int py = oy + dy;
@@ -2775,7 +2939,8 @@ int ngui_slider(struct ngui *ui, unsigned int id, struct ngui_slider *s,
 /* The shimmer moves at a fixed speed, the one a full bar uses: a complete
  * sweep of the whole track takes ~1.3 s, so a short fill is crossed in less
  * time instead of slowing the band down.  Passes repeat every ~3.4 s and
- * repaint at 25 fps; the deadline from ngui_anim_at() makes the idle window
+ * repaint at up to 25 fps (stretched by the measured frame cost); the
+ * deadline from ngui_anim_at() makes the idle window
  * wake up for the next sweep. */
 #define PROGRESS_SWEEP_MS 1300u
 #define PROGRESS_PAUSE_MS 2100u
@@ -2783,46 +2948,73 @@ int ngui_slider(struct ngui *ui, unsigned int id, struct ngui_slider *s,
 #define PROGRESS_FRAME_MS 40u
 #define PROGRESS_PEAK     112
 
-/* One pixel column of the shimmer inside the rounded fill.  Only pixels
- * fully inside the fill are tinted; the antialiased cap pixels keep the
- * accent blend the fill painted, so the highlight never hardens an edge. */
-static void progress_shimmer_column(struct ngui *ui, struct ngui_rect fill,
-				    int rad, int x, unsigned short color)
+/* The band inside the rounded fill.  Only pixels fully inside the shape are
+ * tinted; the antialiased cap pixels keep the accent blend the fill painted,
+ * so the highlight never hardens an edge.  The old code walked the band one
+ * column at a time and recomputed the corner geometry for every row and
+ * sub-scanline; scanning the rows once shares that work. */
+static void progress_shimmer(struct ngui *ui, struct ngui_rect fill, int rad,
+			     int center, int half, unsigned short fill_color)
 {
-	int px = x - fill.x;
-	int y, top = -1, bottom = -1;
-	int h8 = fill.h * 8;
+	int y, x, cx, cy, cw, ch, h8 = fill.h * 8;
 
-	if (px < 0 || px >= fill.w)
-		return;
+	ngui_clip_bounds(ui, &cx, &cy, &cw, &ch);
 	for (y = 0; y < fill.h; y++) {
-		int s, inside = 1;
+		int py = fill.y + y;
+		int s, lmin, lmax, rmin, rmax, a, b, x0, x1;
+		int xl[AA_SUBS], xr[AA_SUBS];
+		unsigned short *row;
 
+		if (py < cy || py >= cy + ch)
+			continue;
 		for (s = 0; s < AA_SUBS; s++) {
 			int d = round_dx8(rad, y * 8 + 2 * s + 1, h8);
-			int xl = d < 0 ? 0 : rad * 8 - d;
-			int xr = d < 0 ? fill.w * 8 :
-					 (fill.w - rad) * 8 + d;
 
-			if (px * 8 < xl || (px + 1) * 8 > xr) {
-				inside = 0;
-				break;
-			}
+			xl[s] = d < 0 ? 0 : rad * 8 - d;
+			xr[s] = d < 0 ? fill.w * 8 :
+					 (fill.w - rad) * 8 + d;
 		}
-		if (!inside)
+		lmin = lmax = xl[0];
+		rmin = rmax = xr[0];
+		for (s = 1; s < AA_SUBS; s++) {
+			if (xl[s] < lmin) lmin = xl[s];
+			if (xl[s] > lmax) lmax = xl[s];
+			if (xr[s] < rmin) rmin = xr[s];
+			if (xr[s] > rmax) rmax = xr[s];
+		}
+		a = (lmax + 7) >> 3;
+		b = rmin >> 3;
+		if (b <= a)
 			continue;
-		if (top < 0)
-			top = y;
-		bottom = y;
+		x0 = center - fill.x - half;
+		x1 = center - fill.x + half + 1;
+		if (x0 < a)
+			x0 = a;
+		if (x1 > b)
+			x1 = b;
+		if (x0 < cx - fill.x)
+			x0 = cx - fill.x;
+		if (x1 > cx + cw - fill.x)
+			x1 = cx + cw - fill.x;
+		if (x1 <= x0)
+			continue;
+		row = ui->px + py * ui->w;
+		for (x = x0; x < x1; x++) {
+			int d = x - (center - fill.x);
+			int t;
+
+			if (d < 0)
+				d = -d;
+			t = (half - d) * PROGRESS_PEAK / half;
+			if (t > 0)
+				row[fill.x + x] = lighten565(fill_color, t);
+		}
 	}
-	if (top >= 0)
-		ngui_fill_rect(ui, rect_make(x, fill.y + top, 1,
-					     bottom - top + 1), color);
 }
 
 void ngui_progress_bar(struct ngui *ui, struct ngui_rect r, int value, int max)
 {
-	int rad, frad, fill_w, band, half, center, x;
+	int rad, frad, fill_w, band, half, center;
 	unsigned int now, phase, sweep_ms;
 	struct ngui_rect fr;
 	unsigned short fill;
@@ -2883,18 +3075,14 @@ void ngui_progress_bar(struct ngui *ui, struct ngui_rect r, int value, int max)
 	frad = rad;
 	if (frad > fill_w / 2)
 		frad = fill_w / 2;
-	for (x = center - half; x <= center + half; x++) {
-		int d = x - center;
-		int t;
+	progress_shimmer(ui, fr, frad, center, half, fill);
+	{
+		unsigned int frame_ms = PROGRESS_FRAME_MS + ui->frame_ms;
 
-		if (d < 0)
-			d = -d;
-		t = (half - d) * PROGRESS_PEAK / half;
-		if (t <= 0)
-			continue;
-		progress_shimmer_column(ui, fr, frad, x, lighten565(fill, t));
+		if (frame_ms > 200)
+			frame_ms = 200;
+		ngui_anim_at(ui, now + frame_ms);
 	}
-	ngui_anim_at(ui, now + PROGRESS_FRAME_MS);
 }
 
 int ngui_icon_button(struct ngui *ui, unsigned int id, struct ngui_rect r,
@@ -3100,6 +3288,18 @@ static int input_text_w(struct ngui *ui, const char *s, unsigned int n)
 	return (int)ngui_text_width_px(ui, s, n, ui->font_px, 0, 0, 0);
 }
 
+/* Advance of one byte in 26.6 pixels, matching input_text_w().  Measure a
+ * string once from its running sum instead of remeasuring every prefix
+ * (which was O(n^2) for a click or a caret move). */
+static int input_advance(struct ngui *ui, unsigned char c)
+{
+	struct ufont_face *f = ngui_face(ui, 0, 0, 0);
+
+	if (!f)
+		return 8 << 6;
+	return ufont_advance_cp(f, ui ? ui->font_px : 14, c);
+}
+
 /* Character position under a content-relative x, clamped to the visible
  * part of the field.  Proportional text means the prefix must be measured. */
 static unsigned int input_pos_at(struct ngui *ui, const struct ngui_input *in,
@@ -3107,12 +3307,15 @@ static unsigned int input_pos_at(struct ngui *ui, const struct ngui_input *in,
 {
 	unsigned int i, n, best = 0;
 	int rel = x - inner_x;
+	int total = 0;
 
 	if (rel <= 0 || in->scroll >= in->len)
 		return in->scroll;
 	n = in->len - in->scroll;
 	for (i = 1; i <= n; i++) {
-		if (input_text_w(ui, in->text + in->scroll, i) > rel)
+		total += input_advance(ui,
+				(unsigned char)in->text[in->scroll + i - 1]);
+		if (((total + 32) >> 6) > rel)
 			break;
 		best = i;
 	}
@@ -3147,6 +3350,9 @@ static void input_draw_selection(struct ngui *ui, const struct ngui_input *in,
 static void input_scroll_to_cursor(struct ngui *ui, struct ngui_input *in,
 				   int inner_w)
 {
+	int total = 0;
+	unsigned int p;
+
 	if (in->scroll > in->len)
 		in->scroll = in->len;
 	if (in->cursor < in->scroll)
@@ -3155,10 +3361,14 @@ static void input_scroll_to_cursor(struct ngui *ui, struct ngui_input *in,
 		in->scroll = in->len;
 		return;
 	}
+	for (p = in->scroll; p < in->cursor; p++)
+		total += input_advance(ui, (unsigned char)in->text[p]);
 	while (in->scroll < in->cursor &&
-	       input_text_w(ui, in->text + in->scroll,
-			    in->cursor - in->scroll) > inner_w)
+	       ((total + 32) >> 6) > inner_w) {
+		total -= input_advance(ui,
+				(unsigned char)in->text[in->scroll]);
 		in->scroll++;
+	}
 	if (in->scroll > in->len)
 		in->scroll = in->len;
 }
@@ -3547,18 +3757,28 @@ static void scroll_bar_update(struct ngui *ui, const struct ngui_rect *r,
 		return;
 
 	due = now - s->bar_ms;
-	steps = (int)(due / SCROLLBAR_STEP_MS);
-	if (steps > 0) {
-		if (target > s->bar_vis) {
-			s->bar_vis += steps;
-			if (s->bar_vis > target)
-				s->bar_vis = target;
-		} else {
-			s->bar_vis -= steps;
-			if (s->bar_vis < target)
-				s->bar_vis = target;
+	{
+		/* A full-window frame costs several of the nominal 14 ms
+		 * steps on a slow CPU; stretching the slide by the measured
+		 * frame cost keeps the hover animation from saturating the
+		 * machine (the bar still reaches its target quickly). */
+		unsigned int step_ms = SCROLLBAR_STEP_MS + ui->frame_ms;
+
+		if (step_ms > 100)
+			step_ms = 100;
+		steps = (int)(due / step_ms);
+		if (steps > 0) {
+			if (target > s->bar_vis) {
+				s->bar_vis += steps;
+				if (s->bar_vis > target)
+					s->bar_vis = target;
+			} else {
+				s->bar_vis -= steps;
+				if (s->bar_vis < target)
+					s->bar_vis = target;
+			}
+			s->bar_ms += (unsigned int)steps * step_ms;
 		}
-		s->bar_ms += (unsigned int)steps * SCROLLBAR_STEP_MS;
 	}
 	if (s->bar_vis != target)
 		ui->dirty = 1;
@@ -3920,6 +4140,239 @@ static unsigned int ta_word_delete_end(const struct ngui_text_area *ta,
 	return pos;
 }
 
+/* ---- visual-line layout cache ------------------------------------------
+ *
+ * The editor used to walk the whole buffer two or three times per frame to
+ * find the visual lines (and each character advance was a division before
+ * the per-face advance cache).  The layout only changes when the text, the
+ * width or the font size does, so keep the segment table of the last used
+ * layouts and rebuild it only when a cheap 32-bit hash of the text differs.
+ * Memory comes from the app heap; if it cannot be allocated the old path
+ * runs unchanged. */
+#define TA_CACHE_SLOTS 2
+#define TA_SEG_MAX     32768u
+
+struct ta_seg {
+	unsigned int start, end;
+	unsigned int line_start;   /* first byte of the logical line */
+	unsigned int line_no;      /* 1-based */
+	int row;
+};
+
+struct ta_cache {
+	struct ngui_text_area *ta;
+	const char *text;
+	unsigned int len;
+	int avail;
+	int px;
+	unsigned int hash;
+	int rows;
+	struct ta_seg *seg;
+	unsigned int cap;
+	unsigned int stamp;
+};
+
+static struct ta_cache ta_caches[TA_CACHE_SLOTS];
+static unsigned int ta_cache_stamp;
+
+static unsigned int ta_hash(const char *s, unsigned int len)
+{
+	unsigned int h = 2166136261u;
+	unsigned int i = 0;
+
+	while (i + 4 <= len) {
+		unsigned int v;
+
+		memcpy(&v, s + i, 4);
+		h = (h ^ v) * 16777619u;
+		i += 4;
+	}
+	while (i < len) {
+		h = (h ^ (unsigned char)s[i]) * 16777619u;
+		i++;
+	}
+	return h;
+}
+
+static int ta_seg_grow(struct ta_cache *c, unsigned int need)
+{
+	struct ta_seg *n;
+	unsigned int cap;
+
+	if (need <= c->cap)
+		return 1;
+	cap = c->cap ? c->cap : 256u;
+	while (cap < need) {
+		if (cap >= TA_SEG_MAX)
+			return 0;
+		cap <<= 1;
+	}
+	if (cap > TA_SEG_MAX)
+		cap = TA_SEG_MAX;
+	if (need > cap)
+		return 0;
+	n = (struct ta_seg *)realloc(c->seg, cap * sizeof(*n));
+	if (!n)
+		return 0;
+	c->seg = n;
+	c->cap = cap;
+	return 1;
+}
+
+static int ta_build(struct ngui *ui, const struct ngui_text_area *ta,
+		    int avail, struct ta_cache *c)
+{
+	unsigned int pos = 0, line_start = 0, line_no = 1, row = 0;
+
+	for (;;) {
+		unsigned int le = ta_line_end(ta, pos);
+		unsigned int s = pos;
+
+		for (;;) {
+			unsigned int e;
+			int used = 0;
+
+			if (!ta_seg_grow(c, row + 1))
+				return 0;
+			if (s >= le)
+				e = le;
+			else
+				e = ta_seg_end(ui, ta, s, le, avail, &used);
+			c->seg[row].start = s;
+			c->seg[row].end = e;
+			c->seg[row].line_start = line_start;
+			c->seg[row].line_no = line_no;
+			c->seg[row].row = (int)row;
+			row++;
+			if (e >= le)
+				break;
+			s = e;
+		}
+		if (le >= ta->len)
+			break;
+		pos = le + 1;
+		line_start = pos;
+		line_no++;
+	}
+	c->rows = (int)row;
+	return 1;
+}
+
+/* Return the cached layout for this text/width/size, building it on a miss,
+ * and fill the caret metrics.  NULL means the caller should use ta_measure()
+ * and the uncached draw loop. */
+static struct ta_cache *ta_layout(struct ngui *ui, struct ngui_text_area *ta,
+				  int avail, struct ta_metrics *m,
+				  unsigned int *line_out,
+				  unsigned int *column_out)
+{
+	struct ta_cache *c = 0;
+	unsigned int hash, i, lo, hi, found;
+
+	if (!ui || !ta || !ta->text)
+		return 0;
+	hash = ta_hash(ta->text, ta->len);
+	for (i = 0; i < TA_CACHE_SLOTS; i++) {
+		if (ta_caches[i].seg && ta_caches[i].ta == ta &&
+		    ta_caches[i].text == ta->text &&
+		    ta_caches[i].len == ta->len &&
+		    ta_caches[i].avail == avail &&
+		    ta_caches[i].px == ui->font_px &&
+		    ta_caches[i].hash == hash) {
+			c = &ta_caches[i];
+			break;
+		}
+	}
+	if (!c) {
+		for (i = 0; i < TA_CACHE_SLOTS; i++) {
+			if (!ta_caches[i].ta) {
+				c = &ta_caches[i];
+				break;
+			}
+		}
+		if (!c) {
+			c = &ta_caches[0];
+			if (ta_caches[1].stamp < c->stamp)
+				c = &ta_caches[1];
+		}
+		if (!ta_build(ui, ta, avail, c)) {
+			c->ta = 0;
+			c->text = 0;
+			c->len = 0;
+			c->hash = 0;
+			return 0;
+		}
+		c->ta = ta;
+		c->text = ta->text;
+		c->len = ta->len;
+		c->avail = avail;
+		c->px = ui->font_px;
+		c->hash = hash;
+	}
+	c->stamp = ++ta_cache_stamp;
+	if (c->rows <= 0)
+		return 0;
+
+	m->rows = c->rows;
+	lo = 0;
+	hi = (unsigned int)c->rows - 1;
+	found = hi;
+	while (lo <= hi) {
+		unsigned int mid = (lo + hi) / 2;
+
+		if (c->seg[mid].end >= ta->cursor) {
+			found = mid;
+			if (mid == 0)
+				break;
+			hi = mid - 1;
+		} else {
+			lo = mid + 1;
+		}
+	}
+	m->caret_row = c->seg[found].row;
+	m->caret_pen = ta_pen_at(ui, ta, c->seg[found].start, ta->cursor);
+	m->seg_start = c->seg[found].start;
+	m->seg_end = c->seg[found].end;
+	*line_out = c->seg[found].line_no;
+	*column_out = ta->cursor - c->seg[found].line_start + 1;
+	return c;
+}
+
+static void ta_draw_segment(struct ngui *ui,
+			    const struct ngui_text_area *ta,
+			    unsigned int s, unsigned int e, int x0, int y,
+			    unsigned int sel_a, unsigned int sel_b);
+
+static void ta_draw_cached(struct ngui *ui, const struct ngui_text_area *ta,
+			   const struct ngui_rect *view, int line_h,
+			   const struct ta_cache *c, unsigned int sel_a,
+			   unsigned int sel_b)
+{
+	int first = 0, row, last;
+
+	if (ta->scroll.offset > TA_PAD_Y)
+		first = (ta->scroll.offset - TA_PAD_Y) / line_h;
+	if (first < 0)
+		first = 0;
+	if (first >= c->rows)
+		return;
+	last = first + view->h / line_h + 2;
+	if (last > c->rows)
+		last = c->rows;
+	for (row = first; row < last; row++) {
+		const struct ta_seg *sg = &c->seg[row];
+		int y = view->y + TA_PAD_Y + row * line_h -
+			ta->scroll.offset;
+
+		if (y + line_h <= view->y)
+			continue;
+		if (y >= view->y + view->h)
+			break;
+		ta_draw_segment(ui, ta, sg->start, sg->end,
+				view->x + TA_PAD_X, y, sel_a, sel_b);
+	}
+}
+
 static void ta_measure(struct ngui *ui, const struct ngui_text_area *ta,
 		       int avail, struct ta_metrics *m,
 		       unsigned int *line_out, unsigned int *column_out)
@@ -3972,6 +4425,20 @@ static void ta_measure(struct ngui *ui, const struct ngui_text_area *ta,
 		line_no++;
 	}
 	m->rows = row;
+}
+
+static struct ta_cache *ta_update_layout(struct ngui *ui,
+					 struct ngui_text_area *ta, int avail,
+					 struct ta_metrics *m,
+					 unsigned int *line_out,
+					 unsigned int *column_out)
+{
+	struct ta_cache *c = ta_layout(ui, ta, avail, m, line_out,
+				       column_out);
+
+	if (!c)
+		ta_measure(ui, ta, avail, m, line_out, column_out);
+	return c;
 }
 
 /* Position at a 26.6 x offset inside [s, e), rounded to the nearest character
@@ -4133,6 +4600,7 @@ int ngui_text_area(struct ngui *ui, unsigned int id, struct ngui_rect r,
 {
 	struct ngui_rect view;
 	struct ta_metrics m;
+	struct ta_cache *tc = 0;
 	unsigned int line, column, sel_a, sel_b;
 	int focused, avail, line_h, result = 0, k, caret_moved = 0;
 
@@ -4169,7 +4637,7 @@ int ngui_text_area(struct ngui *ui, unsigned int id, struct ngui_rect r,
 	ngui_fill_rect(ui, view, ui->theme.bg);
 	ngui_cursor_rect(ui, view, CURSOR_TEXT);
 
-	ta_measure(ui, ta, avail, &m, &line, &column);
+	tc = ta_update_layout(ui, ta, avail, &m, &line, &column);
 	ta->scroll.view_h = view.h;
 	ta->scroll.content_h = m.rows * line_h + 2 * TA_PAD_Y;
 	ngui_scroll_begin(ui, view, &ta->scroll);
@@ -4338,13 +4806,14 @@ int ngui_text_area(struct ngui *ui, unsigned int id, struct ngui_rect r,
 				result |= NGUI_TEXTAREA_CHANGED;
 			if (k != NGUI_KEY_ESC) {
 				caret_moved = 1;
-				ta_measure(ui, ta, avail, &m, &line, &column);
+				tc = ta_update_layout(ui, ta, avail, &m,
+						      &line, &column);
 			}
 		}
 	}
 
 	/* The edit keys can change both the wrap and the caret row. */
-	ta_measure(ui, ta, avail, &m, &line, &column);
+	tc = ta_update_layout(ui, ta, avail, &m, &line, &column);
 	ta->line = line;
 	ta->column = column;
 	ta->scroll.view_h = view.h;
@@ -4355,7 +4824,27 @@ int ngui_text_area(struct ngui *ui, unsigned int id, struct ngui_rect r,
 					   line_h);
 
 	ta_sel_bounds(ta, &sel_a, &sel_b);
-	{
+	if (tc) {
+		ta_draw_cached(ui, ta, &view, line_h, tc, sel_a, sel_b);
+		if (ui->focus == id && ui->caret_on) {
+			int y = view.y + TA_PAD_Y + m.caret_row * line_h -
+				ta->scroll.offset;
+
+			if (y + line_h > view.y &&
+			    y < view.y + view.h) {
+				int cx = view.x + TA_PAD_X +
+					 (m.caret_pen >> 6);
+
+				if (cx < view.x)
+					cx = view.x;
+				if (cx >= view.x + view.w)
+					cx = view.x + view.w - 1;
+				ngui_fill_rect(ui,
+					rect_make(cx, y, 1, line_h),
+					ui->theme.accent);
+			}
+		}
+	} else {
 		unsigned int pos = 0;
 		int row = 0;
 
