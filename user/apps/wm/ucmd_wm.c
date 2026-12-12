@@ -19,7 +19,6 @@
 #define COL_CLOSE_ICON 0xD3DAE6u
 #define COL_CLOSE_HOT  0xFFFFFFu
 #define COL_WHITE     0xFFFFFFu
-#define COL_BANNER    0x55FF55u
 
 /* Title-bar text inset from the window's left edge, and the close icon's
  * inset from its right edge.  The Adwaita symbolic icon mask is 16x16. */
@@ -136,11 +135,11 @@ static int bar_temp_c = -1;
 static int bar_batt_pct = -1;
 static int bar_batt_charging;
 static int bar_ac_online = -1;
-/* Both top-bar buttons share this geometry: one rounded pill that stops one
- * pixel above the rainbow separator (which starts at WM_BAR_H - 5). */
-#define BAR_BTN_Y 2
-#define BAR_BTN_H 22
-#define BAR_BTN_RADIUS 6
+/* Both top-bar buttons share this geometry: the whole bar height and flush
+ * with the screen edges, so a click on the very top row or the outermost
+ * pixel is still inside the button. */
+#define BAR_BTN_Y 0
+#define BAR_BTN_H WM_BAR_H
 
 /* Battery/AC status icon: the Adwaita AC adapter on AC, the battery outline
  * with our own level fill otherwise.  The rightmost bar item. */
@@ -440,31 +439,6 @@ static int window_index_pid(int pid, struct wm_window_info *out)
 	return -1;
 }
 
-static unsigned int rgb16(unsigned int r, unsigned int g, unsigned int b)
-{
-	return (r << 16) | (g << 8) | b;
-}
-
-/* Rainbow gradient: hue 0..1535 (6*256) maps to R→Y→G→C→B→M→R, the same
- * integer interpolation the kernel bar uses. */
-static unsigned int rainbow_rgb(unsigned int hue)
-{
-	unsigned int seg = hue / 256, f = hue % 256;
-	unsigned int r1, g1, b1, r2, g2, b2;
-
-	switch (seg) {
-	case 0: r1=255; g1=0;   b1=0;   r2=255; g2=255; b2=0;   break;
-	case 1: r1=255; g1=255; b1=0;   r2=0;   g2=255; b2=0;   break;
-	case 2: r1=0;   g1=255; b1=0;   r2=0;   g2=255; b2=255; break;
-	case 3: r1=0;   g1=255; b1=255; r2=0;   g2=0;   b2=255; break;
-	case 4: r1=0;   g1=0;   b1=255; r2=255; g2=0;   b2=255; break;
-	default:r1=255; g1=0;   b1=255; r2=255; g2=0;   b2=0;   break;
-	}
-	return rgb16((r1 * (256 - f) + r2 * f) / 256,
-		     (g1 * (256 - f) + g2 * f) / 256,
-		     (b1 * (256 - f) + b2 * f) / 256);
-}
-
 static void fill_clip(int x, int y, unsigned int w, unsigned int h,
 		      unsigned int rgb, int cx, int cy,
 		      unsigned int cw, unsigned int ch)
@@ -524,16 +498,17 @@ static void sm_fill_round(int x, int y, int w, int h, int r,
 	usurf_fill_round_alpha(&screen, x, y, w, h, r, rgb, 255);
 }
 
-/* One shared renderer for the start and status buttons: the same height,
- * corner radius and hover/active colours. */
+/* One shared renderer for the start and status buttons: the full bar height
+ * and hover/active colours, flush with the screen edges so the highlight
+ * reaches them too. */
 static void bar_button_bg(int x, int w, int active, int hot)
 {
 	if (active)
-		sm_fill_round(x, BAR_BTN_Y, w, BAR_BTN_H, BAR_BTN_RADIUS,
-			      SM_SEL);
+		usurf_fill(&screen, x, BAR_BTN_Y, (unsigned int)w, BAR_BTN_H,
+			   SM_SEL);
 	else if (hot)
-		sm_fill_round(x, BAR_BTN_Y, w, BAR_BTN_H, BAR_BTN_RADIUS,
-			      SM_PANEL_ALT);
+		usurf_fill(&screen, x, BAR_BTN_Y, (unsigned int)w, BAR_BTN_H,
+			   SM_PANEL_ALT);
 }
 
 /* The NebOS banner doubles as the start button: the docs-site mark (the
@@ -545,7 +520,7 @@ static void bar_button_bg(int x, int w, int active, int hot)
 
 static void bar_start_geom(int *x, int *y, int *w, int *h)
 {
-	*x = 2;
+	*x = 0;
 	*y = BAR_BTN_Y;
 	*h = BAR_BTN_H;
 	*w = (int)usurf_text_width(&screen, OS_NAME " v" OS_VERSION) +
@@ -575,7 +550,7 @@ static void bar_start_button(void)
 		sm_tile(ix, iy, BAR_START_ICON, 0x8B5CF6u, 'N');
 	usurf_text(&screen, ix + BAR_START_ICON + BAR_START_GAP,
 		   y + (h - 16) / 2, OS_NAME " v" OS_VERSION,
-		   sm_open ? COL_WHITE : COL_BANNER, 0, 0, fbw, WM_BAR_H);
+		   sm_open ? COL_WHITE : SM_TEXT, 0, 0, fbw, WM_BAR_H);
 }
 
 static int name_is(const char *a, const char *b)
@@ -738,22 +713,14 @@ static void bar_icon_ac(int x, int y, unsigned int c)
 static void draw_bar(void)
 {
 	char dt[48];
-	unsigned int n, i, x, y;
+	unsigned int n, i;
 
 	usurf_fill(&screen, 0, 0, fbw, WM_BAR_H, COL_BG);
 	bar_start_button();
 	if (bar_msg_until &&
 	    (int)(u_ticks_ms() - bar_msg_until) < 0)
 		usurf_text(&screen, (int)(WM_BAR_LEFT_END + 8),
-			   5, bar_msg, 0xFFD250u, 0, 0, fbw, WM_BAR_H);
-
-	/* Rainbow separator (same y as the kernel's old bar). */
-	for (x = 0; x < fbw; x++) {
-		unsigned int c = rainbow_rgb((x * (6 * 256)) / (fbw ? fbw : 1));
-
-		for (y = WM_BAR_H - 5; y < WM_BAR_H - 3; y++)
-			usurf_fill(&screen, (int)x, (int)y, 1, 1, c);
-	}
+			   7, bar_msg, 0xFFD250u, 0, 0, fbw, WM_BAR_H);
 
 	if (bar_kexec_busy) {
 		static const char msg[] = "loading new kernel over serial";
@@ -771,7 +738,7 @@ static void draw_bar(void)
 		dt[n] = '\0';
 		usurf_text(&screen,
 			   (int)fbw - (int)usurf_text_width(&screen, dt) - 4,
-			   5, dt, 0xFFC864u, 0, 0, fbw, WM_BAR_H);
+			   7, dt, 0xFFC864u, 0, 0, fbw, WM_BAR_H);
 	} else {
 		int right = (int)fbw - 4;
 		int min_x = (int)WM_BAR_LEFT_END + 4;
@@ -825,7 +792,8 @@ static void draw_bar(void)
 		}
 
 		/* The status labels form one click target: record the whole
-		 * cluster and paint one rounded hover pill behind it. */
+		 * cluster, which runs flush to the right screen edge, and
+		 * paint one hover fill behind it. */
 		left = pwr_px;
 		if (net_nx >= 0)
 			left = net_nx;
@@ -837,7 +805,7 @@ static void draw_bar(void)
 			bar_status_x = left - 4;
 			if (bar_status_x < 0)
 				bar_status_x = 0;
-			bar_status_w = (unsigned int)((int)fbw - 2 -
+			bar_status_w = (unsigned int)((int)fbw -
 						      bar_status_x);
 			bar_button_bg(bar_status_x, (int)bar_status_w,
 				      control_pid > 0, bar_status_hot);
@@ -857,10 +825,10 @@ static void draw_bar(void)
 		if (net_nx >= 0)
 			bar_draw_net_icon(net_nx, BAR_NET_Y);
 		if (clock_tx >= 0)
-			usurf_text(&screen, clock_tx, 5, clock_txt, COL_BANNER,
+			usurf_text(&screen, clock_tx, 7, clock_txt, SM_TEXT,
 				   0, 0, fbw, WM_BAR_H);
 		if (temp_tx >= 0)
-			usurf_text(&screen, temp_tx, 5, tb,
+			usurf_text(&screen, temp_tx, 7, tb,
 				   temp_color(bar_temp_c), 0, 0, fbw,
 				   WM_BAR_H);
 	}

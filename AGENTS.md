@@ -842,14 +842,16 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   until the window is moved up.
   The right status cluster is a single button, not one per label.
   `draw_bar()` records the rectangle from the leftmost temperature/clock item
-  through the rightmost AC/battery icon, paints one rounded hover pill behind
+  through the rightmost AC/battery icon, paints one flat hover fill behind
   the whole cluster, and only that rectangle is clickable; the empty bar
   between the start button and the cluster does nothing.  Both bar buttons
-  share the same `BAR_BTN_Y`/`BAR_BTN_H` geometry and rounded style, so their
-  pills stop one pixel above the rainbow separator; both turn selection-blue
-  while their panel is open.  A click anywhere in the cluster opens the
-  control-center popover (the start menu's Clock entry opens the analog
-  clock).
+  span the full bar height (`BAR_BTN_Y` 0, `BAR_BTN_H` `WM_BAR_H`) and run
+  flush to the left/right screen edges, so a click on the outermost or
+  topmost pixel is part of the button and highlights it; both turn
+  selection-blue while their panel is open.  The bar labels (the NebOS
+  version mark and the clock) use the normal theme text colour.  A click
+  anywhere in the cluster opens the control-center popover (the start
+  menu's Clock entry opens the analog clock).
   The rightmost bar item is the AC/battery status icon: the Adwaita
   `ac-adapter` symbol while the adapter is online and the `battery` outline
   with our own level fill inside on battery.  To its left is the network
