@@ -230,39 +230,29 @@ static unsigned int stat_dock_px;
  * The NebOS banner in the top-left corner is the start button.  It opens a
  * Windows-like panel drawn by the WM itself (not a window, so it never
  * consumes a WM_MAX_WINDOWS slot and floats above every canvas).  The panel
- * lists every GUI app in the pack and ends with a Power row whose submenu
- * reboots or powers off the machine through the privileged kernel command
- * registry (SYS_SPAWN_KCMD). */
+ * lists every GUI app in the pack; reboot and shut down live in the
+ * quick-settings popover. */
 /* The panel mirrors ngui_theme_dark and the netmenu popover: a flat
- * theme.bg surface without a rim, rounded theme.panel summary cards,
- * theme.panel_alt hover rows and the selection colour for an active item. */
+ * theme.bg surface without a rim and theme.panel_alt hover rows. */
 #define SM_BG       0x181C28u
-#define SM_PANEL    0x262B3Au
 #define SM_PANEL_ALT 0x32384Au
 #define SM_TEXT     0xE4E6F0u
 #define SM_TEXT_DIM 0x9197AAu
 #define SM_SEL      0x365CA6u
-#define SM_BTN_HOT  0x46516Cu
-#define SM_ERROR    0xEE7474u
 
 #define SM_W        252
 #define SM_PAD      12
 #define SM_TOP      10
-#define SM_GAP      6
 #define SM_SECT_H   22
 #define SM_ROW_H    26
 #define SM_MIN_ROW  20
 #define SM_BOTTOM   10
 #define SM_RADIUS   6
-#define SM_SUB_W    160
 #define SM_TILE     18
 
 #define SM_HIT_NONE     (-1)
 #define SM_HIT_START    (-2)
-#define SM_HIT_POWER    (-3)
-#define SM_HIT_REBOOT   (-4)
-#define SM_HIT_POWEROFF (-5)
-#define SM_HIT_MENU     (-6)   /* inside the panel but not on an entry */
+#define SM_HIT_MENU     (-3)   /* inside the panel but not on an entry */
 
 #define SM_ACT_SPAWN    0
 #define SM_ACT_TERM     1
@@ -307,17 +297,11 @@ struct sm_layout {
 	int sect_y;
 	int row_x, row_w;
 	int list_y;
-	int power_y;
-	int sub_x, sub_y, sub_w, sub_h;
 };
 
 static int sm_open;
-static int sm_power_open;
 static int sm_start_hot;
 static int sm_hot;              /* hovered app index, -1 = none */
-static int sm_power_hot;        /* 0 none, 1 Power, 2 Reboot, 3 Power off */
-static int poweroff_pid;        /* the kcmd spawned by Power off */
-static unsigned int poweroff_deadline;
 
 static void sm_layout_get(struct sm_layout *l);
 static void sm_draw(void);
@@ -1928,15 +1912,13 @@ static void sm_layout_get(struct sm_layout *l)
 {
 	int avail = (int)fbh - WM_BAR_H - 8;
 	int row = SM_ROW_H;
-	int total = SM_TOP + SM_SECT_H + SM_NAPP * row + SM_GAP + row +
-		    SM_BOTTOM;
+	int total = SM_TOP + SM_SECT_H + SM_NAPP * row + SM_BOTTOM;
 
 	/* Shrink the rows to the work area, so a 540-600 px panel still fits
 	 * the whole list.  The low bound is the smallest legible row. */
 	while (row > SM_MIN_ROW && total > avail) {
 		row--;
-		total = SM_TOP + SM_SECT_H + SM_NAPP * row + SM_GAP + row +
-			SM_BOTTOM;
+		total = SM_TOP + SM_SECT_H + SM_NAPP * row + SM_BOTTOM;
 	}
 	l->x = 4;
 	l->y = WM_BAR_H + 2;
@@ -1947,26 +1929,6 @@ static void sm_layout_get(struct sm_layout *l)
 	l->row_x = l->x + SM_PAD;
 	l->row_w = l->w - 2 * SM_PAD;
 	l->list_y = l->sect_y + SM_SECT_H;
-	l->power_y = l->list_y + SM_NAPP * row + SM_GAP;
-
-	l->sub_w = SM_SUB_W;
-	l->sub_h = 2 * row + 8;
-	l->sub_x = l->x + l->w + 4;
-	if (l->sub_x + l->sub_w > (int)fbw - 2) {
-		if (l->x - l->sub_w - 4 >= 0)
-			l->sub_x = l->x - l->sub_w - 4;
-		else
-			l->sub_x = (int)fbw - 2 - l->sub_w;
-	}
-	/* The power row is the last menu row: open the submenu upwards and
-	 * align its bottom with that row. */
-	l->sub_y = l->power_y + row - l->sub_h;
-	if (l->sub_y < WM_BAR_H + 2)
-		l->sub_y = WM_BAR_H + 2;
-	if (l->sub_y + l->sub_h > (int)fbh - 2)
-		l->sub_y = (int)fbh - 2 - l->sub_h;
-	if (l->sub_y < 0)
-		l->sub_y = 0;
 }
 
 static void sm_tile(int x, int y, int size, unsigned int rgb, char letter)
@@ -2790,7 +2752,7 @@ static void sm_draw_app(int i, const struct sm_layout *l)
 static void sm_draw(void)
 {
 	struct sm_layout l;
-	int i, ty;
+	int i;
 
 	if (!sm_open)
 		return;
@@ -2807,46 +2769,6 @@ static void sm_draw(void)
 
 	for (i = 0; i < SM_NAPP; i++)
 		sm_draw_app(i, &l);
-
-	/* The Power row is a quick-settings tile rather than a plain list
-	 * row, so the submenu entry reads as the panel's last action. */
-	sm_fill_round(l.row_x, l.power_y, l.row_w, l.row_h, SM_RADIUS,
-		      sm_power_open ? SM_SEL :
-		      (sm_power_hot == 1 ? SM_BTN_HOT : SM_PANEL_ALT));
-	ty = l.power_y + (l.row_h - 16) / 2;
-	usurf_text(&screen, l.row_x + 12, ty, "Power",
-		   sm_power_open || sm_power_hot == 1 ? COL_WHITE : SM_TEXT,
-		   l.x, l.y, (unsigned int)l.w, (unsigned int)l.h);
-	{
-		const char *arrow = sm_power_open ? "v" : ">";
-		int aw = (int)usurf_text_width(&screen, arrow);
-
-		usurf_text(&screen, l.row_x + l.row_w - 12 - aw, ty, arrow,
-			   sm_power_open || sm_power_hot == 1 ? COL_WHITE :
-						      SM_TEXT_DIM,
-			   l.x, l.y, (unsigned int)l.w, (unsigned int)l.h);
-	}
-
-	if (!sm_power_open)
-		return;
-
-	/* Submenu: a rounded panel card with two rounded selection rows. */
-	sm_fill_round(l.sub_x, l.sub_y, l.sub_w, l.sub_h, SM_RADIUS,
-		      SM_PANEL);
-	for (i = 0; i < 2; i++) {
-		int sy = l.sub_y + 4 + i * l.row_h;
-		int sty = sy + (l.row_h - 16) / 2;
-
-		if (sm_power_hot == i + 2)
-			sm_fill_round(l.sub_x + 4, sy + 1, l.sub_w - 8,
-				      l.row_h - 2, 4, SM_SEL);
-		usurf_text(&screen, l.sub_x + 12, sty,
-			   i == 0 ? "Reboot" : "Power off",
-			   i == 1 ? (sm_power_hot == 3 ? COL_WHITE : SM_ERROR)
-				  : (sm_power_hot == 2 ? COL_WHITE : SM_TEXT),
-			   l.sub_x, l.sub_y, (unsigned int)l.sub_w,
-			   (unsigned int)l.sub_h);
-	}
 }
 
 static int sm_hit(unsigned int mx, unsigned int my)
@@ -2859,42 +2781,25 @@ static int sm_hit(unsigned int mx, unsigned int my)
 	if (!sm_open)
 		return SM_HIT_NONE;
 	sm_layout_get(&l);
-	if (sm_power_open &&
-	    x >= l.sub_x && x < l.sub_x + l.sub_w &&
-	    y >= l.sub_y && y < l.sub_y + l.sub_h) {
-		if (y >= l.sub_y + 4 && y < l.sub_y + 4 + 2 * l.row_h)
-			return (y - (l.sub_y + 4)) / l.row_h == 0 ?
-			       SM_HIT_REBOOT : SM_HIT_POWEROFF;
-		return SM_HIT_MENU;
-	}
 	if (x < l.x || x >= l.x + l.w || y < l.y || y >= l.y + l.h)
 		return SM_HIT_NONE;
 	if (y >= l.list_y && y < l.list_y + SM_NAPP * l.row_h)
 		return (y - l.list_y) / l.row_h;
-	if (y >= l.power_y && y < l.power_y + l.row_h)
-		return SM_HIT_POWER;
 	return SM_HIT_MENU;
 }
 
 static int sm_update_hover(unsigned int mx, unsigned int my)
 {
-	int hot = -1, pwr = 0, hit;
+	int hot = -1, hit;
 
 	if (sm_open) {
 		hit = sm_hit(mx, my);
 		if (hit >= 0)
 			hot = hit;
-		else if (hit == SM_HIT_POWER)
-			pwr = 1;
-		else if (hit == SM_HIT_REBOOT)
-			pwr = 2;
-		else if (hit == SM_HIT_POWEROFF)
-			pwr = 3;
 	}
-	if (hot == sm_hot && pwr == sm_power_hot)
+	if (hot == sm_hot)
 		return 0;
 	sm_hot = hot;
-	sm_power_hot = pwr;
 	return 1;
 }
 
@@ -2906,19 +2811,14 @@ static void sm_add_present(struct wm_present_info *p)
 		return;
 	sm_layout_get(&l);
 	add_rect(p, l.x, l.y, (unsigned int)l.w, (unsigned int)l.h);
-	if (sm_power_open)
-		add_rect(p, l.sub_x, l.sub_y, (unsigned int)l.sub_w,
-			 (unsigned int)l.sub_h);
 }
 
 static void sm_close(void)
 {
-	if (!sm_open && !sm_power_open)
+	if (!sm_open)
 		return;
 	sm_open = 0;
-	sm_power_open = 0;
 	sm_hot = -1;
-	sm_power_hot = 0;
 	full_redraw = 1;
 }
 
@@ -4226,32 +4126,14 @@ static void handle_mouse(struct wm_status *st)
 		unsigned int now = u_ticks_ms();
 		int hit;
 
-		/* The start menu is modal: a press on an entry launches it,
-		 * a press on Power opens its submenu, and any other press
-		 * dismisses the menu without reaching the window below. */
+		/* The start menu is modal: a press on an entry launches it and
+		 * any other press dismisses the menu without reaching the
+		 * window below. */
 		if (sm_open) {
 			hit = sm_hit(mx, my);
 			last_title_id = -1;
 			if (hit == SM_HIT_START) {
 				sm_close();
-			} else if (hit == SM_HIT_POWER) {
-				sm_power_open = !sm_power_open;
-				full_redraw = 1;
-			} else if (hit == SM_HIT_REBOOT) {
-				sm_close();
-				if (u_spawn_kcmd("reboot", "", 0) < 0)
-					bar_notice("reboot failed");
-			} else if (hit == SM_HIT_POWEROFF) {
-				int pid;
-
-				sm_close();
-				pid = u_spawn_kcmd("poweroff", "", 0);
-				if (pid < 0) {
-					bar_notice("poweroff failed");
-				} else {
-					poweroff_pid = pid;
-					poweroff_deadline = u_ticks_ms() + 6000;
-				}
 			} else if (hit >= 0) {
 				sm_launch(hit);
 			} else if (hit != SM_HIT_MENU) {
@@ -4265,9 +4147,7 @@ static void handle_mouse(struct wm_status *st)
 			dismiss_popover_outside(mx, my);
 			last_title_id = -1;
 			sm_open = 1;
-			sm_power_open = 0;
 			sm_hot = -1;
-			sm_power_hot = 0;
 			full_redraw = 1;
 			goto mouse_done;
 		}
@@ -4533,13 +4413,6 @@ void _start(const char *arg)
 		} else if (st.settings_req_seq != settings_req_seen) {
 			settings_req_seen = st.settings_req_seq;
 			open_settings(st.settings_req_section);
-		}
-		/* A poweroff that could not cut the power returns instead of
-		 * halting; tell the user rather than leaving a dead menu. */
-		if (poweroff_pid > 0 &&
-		    (int)(u_ticks_ms() - poweroff_deadline) >= 0) {
-			bar_notice("poweroff failed");
-			poweroff_pid = 0;
 		}
 		if (st.wallpaper_seq != wall_seq_seen) {
 			wall_seq_seen = st.wallpaper_seq;

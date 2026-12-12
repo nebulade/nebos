@@ -558,7 +558,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `_PTS(5)`.  So `poweroff` performs a real ACPI S5 shutdown on BIOS and
   UEFI boots alike (both hand the kernel the same ACPI tables); the
   Bochs/QEMU ports are only the emulator fallback.  If no path works the
-  command returns instead of halting: the WM shows `poweroff failed` and
+  command returns instead of halting: the quick-settings popover shows
+  `Shut down failed` and
   the FADT/S5/`SCI_EN` state
   is in the netlog.  `acpi_reset()` caches and writes the ACPI 2.0
   `RESET_REG`/`RESET_VALUE` pair (`RESET_REG_SUP`), and is what `reboot`
@@ -799,15 +800,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   opens the WM's Windows-like start menu, a flat overlay panel drawn by the
   WM (not a window, so it does not consume a `WM_MAX_WINDOWS` slot).  It is
   styled like the netmenu popover: a borderless `theme.bg` surface whose
-  first row is the dim `Applications` caption, `theme.panel_alt` hover rows
-  and a rounded Power tile.  It lists every self-contained GUI app in the
+  first row is the dim `Applications` caption and `theme.panel_alt` hover
+  rows.  It lists every self-contained GUI app in the
   pack -- Terminal, Files, Web, Gallery, Chat, Clock, Textedit, Colors,
   Mines, Cards, Disks, Tasks, Services, Settings and Date & Time -- with its
   full-colour GNOME app icon and a hover highlight (the coloured letter tile
   is only the fallback when the icon bundle is absent), shrinks its row
-  height to fit short panels, and closes on an outside press.  The last row,
-  Power, opens a submenu with Reboot and Power off; both spawn the privileged
-  kernel command through `SYS_SPAWN_KCMD` with no tty.  The menu floats above
+  height to fit short panels, and closes on an outside press.  The menu
+  floats above
   every window and is redrawn with the brightness OSD overlay.  The bar
   notice and the right-aligned status never draw left of `WM_BAR_LEFT_END`
   (`wm_abi.h`).
@@ -876,12 +876,20 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   status cluster toggles one `/ramfs/bin/netmenu` quick-settings popover,
   anchored flush against the bottom of the top bar and the right screen edge
   (`u_wm_set_geom`).  It shows the battery/clock summary, a brightness slider
-  when a panel PWM exists, and six pills: Network, Power, Date & Time,
-  Appearance, Windows and About.  A pill is a launcher, not an inline editor:
+  when a panel PWM exists, and six Settings tiles: Network, Power, Date &
+  Time, Appearance, Windows and About.  A Settings tile is a launcher, not an
+  inline editor:
   it calls `SYS_WM_OPEN_SETTINGS` (129), the WM opens or focuses
   `/ramfs/bin/settings` at that section and writes the request to
   `/share/settings.req`, and the popover closes.  A running Settings window
-  consumes that file and switches panes.  A popover is a chromeless
+  consumes that file and switches panes.  A right-aligned row below the tiles
+  holds text-only Reboot and Shut down actions: each hit area is just the
+  label plus padding, with no background until it is hovered or pressed.
+  They spawn the
+  privileged `reboot`/`poweroff` kernel command through `SYS_SPAWN_KCMD`
+  with no tty and leave the popover open while it runs (the popover process
+  is the command's parent), showing a failure status if it returns without
+  rebooting or powering off.  A popover is a chromeless
   `WIN_F_POPOVER`
   canvas window (`u_win_create_popover`): the WM skips the title bar/close/
   resize chrome and treats it as always topmost in painting and hit-testing.
@@ -5080,7 +5088,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
 
 36. Settings and control-center limits (`ucmd_settings.c`, `ucmd_netmenu.c`):
     the Settings window is the only editor; the top-bar popover holds a
-    summary, brightness and six launcher pills.  The WM opens or focuses one
+    summary, brightness, six Settings tiles and a right-aligned Reboot /
+    Shut down action row.  The WM opens or focuses one
     window titled `Settings`, and section requests are a small
     `/share/settings.req` file the app polls (250 ms) and consumes; spawning
     `settings` manually from a terminal can still create a second window, so

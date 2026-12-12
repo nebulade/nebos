@@ -12,8 +12,18 @@
 #define MENU_GAP 10
 #define TILE_H   56
 #define TILE_COLS 2
+#define TILE_ROWS 3
+#define TILE_COUNT (TILE_ROWS * TILE_COLS)
+#define ACTION_H 26
+#define ACTION_PAD 10
+#define ACTION_GAP 8
 #define SECTION_H 28
 #define STATUS_MS 5000
+
+/* The right-aligned row below the tiles holds two actions, not Settings
+ * launchers. */
+#define TILE_ACTION_REBOOT   1
+#define TILE_ACTION_POWEROFF 2
 
 static struct ngui ui;
 static struct ngui_popover pop;
@@ -33,6 +43,9 @@ static char status[160];
 static int status_error;
 static unsigned int status_until;
 static unsigned int last_status;
+static int action_pid;
+static unsigned int action_deadline;
+static const char *action_fail = "Action failed";
 
 static unsigned int s_len(const char *s)
 {
@@ -102,6 +115,36 @@ static void set_status(const char *msg, int err)
 	status_error = err;
 	status_until = msg && msg[0] ? u_ticks_ms() + STATUS_MS : 0;
 	ngui_invalidate(&ui);
+}
+
+/* Reboot and shut down are privileged kernel commands.  Keep the popover
+ * alive while the command runs: it is the parent, and closing the window
+ * would kill the command before it can cut the power. */
+static void run_power_action(int act)
+{
+	const char *cmd, *err, *msg;
+	int pid;
+
+	if (action_pid > 0 && u_alive((unsigned int)action_pid))
+		return;
+	if (act == TILE_ACTION_REBOOT) {
+		cmd = "reboot";
+		err = "Reboot failed";
+		msg = "Rebooting...";
+	} else {
+		cmd = "poweroff";
+		err = "Shut down failed";
+		msg = "Shutting down...";
+	}
+	pid = u_spawn_kcmd(cmd, "", 0);
+	if (pid < 0) {
+		set_status(err, 1);
+		return;
+	}
+	action_pid = pid;
+	action_fail = err;
+	action_deadline = u_ticks_ms() + 8000;
+	set_status(msg, 0);
 }
 
 static const char *power_mode_name(int mode)
@@ -240,16 +283,16 @@ static void draw_brightness(struct ngui_rect r)
 
 static int tile_grid_height(void)
 {
-	return (TILE_H * 3) + MENU_GAP * 2;
+	return (TILE_H * TILE_ROWS) + MENU_GAP * (TILE_ROWS - 1);
 }
 
 static void draw_tiles(struct ngui_rect area, int *yy)
 {
-	static const int secs[6] = {
+	static const int secs[TILE_COUNT] = {
 		WM_SETTINGS_NETWORK, WM_SETTINGS_POWER, WM_SETTINGS_DATETIME,
 		WM_SETTINGS_APPEARANCE, WM_SETTINGS_WINDOWS, WM_SETTINGS_ABOUT
 	};
-	char titles[6][18], subs[6][48];
+	char titles[TILE_COUNT][18], subs[TILE_COUNT][48];
 	int i, row = 0, colw = (area.w - MENU_GAP) / 2;
 	int y = *yy;
 
@@ -277,9 +320,9 @@ static void draw_tiles(struct ngui_rect area, int *yy)
 	s_put(titles[5], "About");
 	s_put(subs[5], "System information");
 
-	for (i = 0; i < 6; i++) {
+	for (i = 0; i < TILE_COUNT; i++) {
 		int col = i & 1;
-		int w = (i + 1 < 6) ? colw : (col == 0 ? area.w : colw);
+		int w = col == 0 ? colw : (area.w - colw - MENU_GAP);
 		struct ngui_rect r = {
 			area.x + col * (colw + MENU_GAP),
 			y,
@@ -296,20 +339,81 @@ static void draw_tiles(struct ngui_rect area, int *yy)
 				u_exit(0);
 			}
 		}
-		if (col == 1 || i + 1 >= 6) {
+		if (col == 1 || i + 1 >= TILE_COUNT) {
 			y += TILE_H;
 			row++;
-			if (row < 3)
+			if (row < TILE_ROWS)
 				y += MENU_GAP;
 		}
 	}
 	*yy = y;
 }
 
+/* A text-only action: the hit area is just the label plus padding, there is
+ * no background until the pointer or a press makes it hot. */
+static int action_button(unsigned int id, struct ngui_rect r, const char *label)
+{
+	int hot = ui.inside && ngui_rect_contains(&r, ui.mouse_x, ui.mouse_y);
+	int press_hot = ui.pressed &&
+		ngui_rect_contains(&r, ui.press_x, ui.press_y);
+	int release_hot = ui.released &&
+		ngui_rect_contains(&r, ui.release_x, ui.release_y);
+	int fired = 0;
+	int tw, tx, ty;
+
+	if (press_hot)
+		ui.active = id;
+	if (ui.pressed && ui.released && press_hot && release_hot)
+		fired = 1;
+	if (ui.released && ui.active == id) {
+		if (release_hot)
+			fired = 1;
+		ui.active = 0;
+	}
+	if (hot || ui.active == id)
+		ngui_fill_round_rect(&ui, r, NGUI_RADIUS, NGUI_RADIUS,
+				     NGUI_RADIUS, NGUI_RADIUS,
+				     ui.active == id ? ui.theme.button_down :
+						       ui.theme.button_hot);
+	tw = (int)ngui_text_width_ui(&ui, label);
+	tx = r.x + (r.w - tw) / 2;
+	ty = r.y + (r.h - 16) / 2;
+	if (ty < r.y)
+		ty = r.y;
+	ngui_text_px(&ui, tx, ty, label, s_len(label), ui.theme.text,
+		     14, 0, 0, 0);
+	if (hot) {
+		ui.hot = id;
+		ngui_hot_rect(&ui, r);
+	}
+	return fired;
+}
+
+static void draw_actions(struct ngui_rect r)
+{
+	static const char *const labels[2] = { "Reboot", "Shut down" };
+	static const int ids[2] = { 200, 201 };
+	static const int acts[2] = {
+		TILE_ACTION_REBOOT, TILE_ACTION_POWEROFF
+	};
+	int i, x = r.x + r.w;
+
+	if (r.h <= 0)
+		return;
+	for (i = 1; i >= 0; i--) {
+		int w = (int)ngui_text_width_ui(&ui, labels[i]) + 2 * ACTION_PAD;
+		struct ngui_rect b = { x - w, r.y, w, r.h };
+
+		if (action_button((unsigned int)ids[i], b, labels[i]))
+			run_power_action(acts[i]);
+		x -= w + ACTION_GAP;
+	}
+}
+
 static void draw(void)
 {
 	struct ngui_rect body;
-	struct ngui_rect card, bright, area;
+	struct ngui_rect card, bright, actions, area;
 	int content_h, y;
 
 	ngui_popover_begin(&ui, &pop);
@@ -327,6 +431,14 @@ static void draw(void)
 		body.h -= MENU_GAP;
 	}
 
+	/* The action row stays pinned above the status footer; the tiles
+	 * scroll in the space that is left. */
+	actions = ngui_cut_bottom(&body, ACTION_H + MENU_GAP);
+	if (actions.h > MENU_GAP) {
+		actions.y += MENU_GAP;
+		actions.h -= MENU_GAP;
+	}
+
 	content_h = SECTION_H + tile_grid_height();
 	main_scroll.content_h = content_h;
 	area = body;
@@ -340,6 +452,7 @@ static void draw(void)
 	y += SECTION_H;
 	draw_tiles(area, &y);
 	ngui_scroll_end(&ui, area, &main_scroll);
+	draw_actions(actions);
 
 	if (status[0] && status_until &&
 	    (int)(u_ticks_ms() - status_until) < 0)
@@ -355,7 +468,7 @@ static int desired_height(void)
 	h = 12 + 56 + MENU_GAP;
 	if (brightness >= 0)
 		h += 52 + MENU_GAP;
-	h += SECTION_H + tile_grid_height() + 10 + 34;
+	h += SECTION_H + tile_grid_height() + MENU_GAP + ACTION_H + 10 + 34;
 	if (h > (int)screen_h - 38)
 		h = (int)screen_h - 38;
 	if (h < 220)
@@ -408,6 +521,12 @@ void _start(const char *arg)
 			status[0] = '\0';
 			status_until = 0;
 			ngui_invalidate(&ui);
+		}
+		if (action_pid > 0 &&
+		    (!u_alive((unsigned int)action_pid) ||
+		     (int)(now_ms - action_deadline) >= 0)) {
+			action_pid = 0;
+			set_status(action_fail, 1);
 		}
 		if (ngui_begin(&ui)) {
 			draw();

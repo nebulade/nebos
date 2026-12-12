@@ -215,13 +215,18 @@
 			colour. It opens the anchored <code>bin/netmenu</code>
 			quick-settings popover (a second click closes it).
 			The popover holds the battery/clock summary, a brightness slider
-			and six pills: Network, Power, Date &amp; Time, Appearance,
-			Windows and About. Clicking a pill never expands the popover;
+			and six Settings tiles: Network, Power, Date &amp; Time,
+			Appearance, Windows and About. Clicking a Settings
+			tile never expands the popover;
 			it calls <code>SYS_WM_OPEN_SETTINGS(section)</code>, the WM
 			opens or focuses the real <code>bin/settings</code> window and
 			writes the requested section to <code>/share/settings.req</code>,
 			and the popover closes. A running Settings window consumes that
-			request and switches panes without restarting.
+			request and switches panes without restarting. A right-aligned
+			text-only Reboot / Shut down row below the tiles runs the
+			privileged kernel command through
+			<code>SYS_SPAWN_KCMD</code>; its background appears only while
+			the pointer or a press is on it.
 		</p>
 		<p>
 			The NebOS banner in the top-left is the start button: the
@@ -233,17 +238,15 @@
 			not a window, so it floats above every canvas without consuming a
 			window slot. The panel uses the quick-settings popover's theme: a flat
 			<code>theme.bg</code> surface with no rim, a dim
-			<code>Applications</code> caption as its first row, rounded hover
-			rows and a rounded Power tile. Every self-contained GUI
+			<code>Applications</code> caption as its first row and rounded
+			hover rows. Every self-contained GUI
 			application in the pack gets a row with its full-colour GNOME app
 			icon (the coloured letter tile remains only as a fallback) —
 			Terminal, Files, Web, Gallery, Chat, Clock, Textedit, Colors,
 			Mines, Cards, Disks, Tasks, Services, Settings and Date &amp; Time — the
 			pointer highlights the hovered row, and an outside press dismisses
 			the panel. Row height shrinks to keep the whole list inside the
-			work area on short panels. The last row, Power, opens a submenu
-			with Reboot and Power off; both run the privileged kernel command
-			through <code>SYS_SPAWN_KCMD</code>. The bar notice and the
+			work area on short panels. The bar notice and the
 			right-aligned status never draw left of
 			<code>WM_BAR_LEFT_END</code>.
 		</p>
@@ -333,11 +336,17 @@
 			ngui components: a battery/AC and clock summary, a brightness
 			slider when the panel PWM is present, and a 2-column grid of
 			quick-settings tiles for Network, Power, Date &amp; Time,
-			Appearance, Windows and About.  A tile is a launcher, not an
+			Appearance, Windows and About.  A Settings tile is a launcher,
+			not an
 			inline editor: it asks the WM for that Settings section (see
 			above), so network selection, Wi-Fi join, the clock editor,
 			wallpaper selection and the WM preference toggles all live in
-			the titled <code>bin/settings</code> window.  The popover has no
+			the titled <code>bin/settings</code> window.  A right-aligned
+			row below the tiles holds text-only Reboot and Shut down
+			actions sized to their labels; they have no background until
+			hovered or pressed, and spawn the privileged kernel command
+			through <code>SYS_SPAWN_KCMD</code>, keeping the popover open
+			while it runs.  The popover has no
 			resizing path left; its content is static and the window height
 			is computed once from the presence of the brightness slider.
 		</p>
@@ -777,7 +786,7 @@
 			</div>
 			<div class="card">
 				<h3>netmenu</h3>
-				<p>The top-bar quick-settings popover: battery/AC and clock summary, a brightness slider and six launcher pills that open the matching Settings section.</p>
+				<p>The top-bar quick-settings popover: battery/AC and clock summary, a brightness slider, six Settings tiles, and a right-aligned text-only Reboot / Shut down row.</p>
 			</div>
 			<div class="card">
 				<h3>clock / colors / settime</h3>
