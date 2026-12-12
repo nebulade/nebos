@@ -202,6 +202,12 @@ static const unsigned char *app_icon_src(unsigned int icon)
 		icon * UWM_APP_BYTES;
 }
 
+/* Same lookup for the sprite builder in uwm_blit.c. */
+const unsigned char *usurf_app_icon_source(unsigned int icon)
+{
+	return app_icon_src(icon);
+}
+
 /* Premultiplied source-over: dst = src + dst * (255 - a) / 255. */
 static void blend_premul_px(struct usurf *s, int x, int y,
 			    unsigned int r, unsigned int g, unsigned int b,
@@ -496,22 +502,11 @@ static void blend_cov_px(struct usurf *s, int x, int y,
 	blend_premul_px(s, x, y, r, g, b, a);
 }
 
-/* Blend a horizontal run at one alpha (premultiplied colour). */
-static void blend_run(struct usurf *s, int x, int y, int w,
-		      unsigned int r, unsigned int g, unsigned int b,
-		      unsigned int a)
-{
-	int i;
-
-	for (i = 0; i < w; i++)
-		blend_premul_px(s, x + i, y, r, g, b, a);
-}
-
 void usurf_fill_round_alpha(struct usurf *s, int x, int y, int w, int h,
 			    int radius, unsigned int rgb,
 			    unsigned int alpha)
 {
-	unsigned int sr, sg, sb, pr, pg, pb;
+	unsigned int sr, sg, sb;
 	int x0 = x, y0 = y, x1 = x + w, y1 = y + h;
 	int vx0, vx1, j;
 
@@ -532,9 +527,6 @@ void usurf_fill_round_alpha(struct usurf *s, int x, int y, int w, int h,
 	sr = (rgb >> 16) & 0xFF;
 	sg = (rgb >> 8) & 0xFF;
 	sb = rgb & 0xFF;
-	pr = div255(sr * alpha + 127);
-	pg = div255(sg * alpha + 127);
-	pb = div255(sb * alpha + 127);
 	vx0 = x0 - x;
 	vx1 = x1 - x;
 
@@ -550,8 +542,9 @@ void usurf_fill_round_alpha(struct usurf *s, int x, int y, int w, int h,
 					   (unsigned int)(vx1 - vx0), 1,
 					   rgb);
 			else
-				blend_run(s, x + vx0, j, vx1 - vx0,
-					  pr, pg, pb, alpha);
+				uwm_blend_run_const(s, x + vx0, j,
+						    vx1 - vx0, sr, sg, sb,
+						    alpha);
 			continue;
 		}
 		for (si = 0; si < UWM_AA_SUBS; si++) {
@@ -582,8 +575,9 @@ void usurf_fill_round_alpha(struct usurf *s, int x, int y, int w, int h,
 						   (unsigned int)(b - a), 1,
 						   rgb);
 				else
-					blend_run(s, x + a, j, b - a,
-						  pr, pg, pb, alpha);
+					uwm_blend_run_const(s, x + a, j,
+							    b - a, sr, sg, sb,
+							    alpha);
 			}
 		}
 		for (xx = lmin >> 3; xx < solid0; xx++) {

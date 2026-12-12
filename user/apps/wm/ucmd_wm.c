@@ -224,6 +224,7 @@ static char bar_msg[24];
 static unsigned int bar_msg_until;
 static int bar_msg_dirty;
 static unsigned int stat_frames, stat_ms, stat_px, stat_max, stat_last;
+static unsigned int stat_dock_px;
 
 /* ---- Start menu --------------------------------------------------------
  * The NebOS banner in the top-left corner is the start button.  It opens a
@@ -390,6 +391,11 @@ struct dock_layout {
 
 static struct dock_layout dock;
 static unsigned short dock_scale[DOCK_N];
+/* Cached premultiplied sprites: rebuilt only when an icon's magnified size
+ * changes, so the icons outside the pointer's wave are blitted, not resampled
+ * on every animation frame. */
+static struct uwm_sprite dock_sprite[DOCK_N];
+static unsigned int dock_px;      /* pixels the last dock_draw() painted */
 static int dock_scale_ready;
 static int dock_active;
 static int dock_hover;
@@ -3888,10 +3894,13 @@ static void dock_update(unsigned int mx, unsigned int my)
 
 static void dock_draw(void)
 {
+	unsigned int px0 = usurf_pixels;
 	int i;
 
-	if (!dock.panel_w)
+	if (!dock.panel_w) {
+		dock_px = 0;
 		return;
+	}
 	/* A 1 px rim and a translucent interior; the WM shadow below already
 	 * contains the wallpaper and windows, so this is a real overlay. */
 	usurf_fill_round_alpha(&screen, dock.panel_x, dock.panel_y,
@@ -3915,8 +3924,12 @@ static void dock_draw(void)
 	for (i = 0; i < DOCK_N; i++) {
 		const struct sm_app *a = &sm_apps[dock_apps[i]];
 
-		if (!usurf_app_icon(&screen, dock.x[i], dock.y[i],
-				    dock.size[i], (enum app_icon)a->icon))
+		if (uwm_sprite_build(&dock_sprite[i],
+				     (enum app_icon)a->icon, dock.size[i]))
+			uwm_sprite_blit(&screen, &dock_sprite[i],
+					dock.x[i], dock.y[i]);
+		else if (!usurf_app_icon(&screen, dock.x[i], dock.y[i],
+					 dock.size[i], (enum app_icon)a->icon))
 			sm_tile(dock.x[i], dock.y[i], dock.size[i],
 				a->tile, a->letter);
 		if (app_window_index(a) >= 0)
@@ -3936,6 +3949,7 @@ static void dock_draw(void)
 			   (unsigned int)dock.label_w,
 			   (unsigned int)dock.label_h);
 	}
+	dock_px = usurf_pixels - px0;
 }
 
 static void dock_mark_drawn(void)
@@ -4456,7 +4470,7 @@ static char *put_dec(char *p, unsigned int v)
  * a serial console. */
 static void write_stats(void)
 {
-	char b[80], *p = b;
+	char b[128], *p = b;
 	unsigned int now = u_ticks_ms();
 
 	p = put_str(p, "t=");
@@ -4469,6 +4483,8 @@ static void write_stats(void)
 	p = put_dec(p, stat_max);
 	p = put_str(p, " px=");
 	p = put_dec(p, stat_px);
+	p = put_str(p, " dock=");
+	p = put_dec(p, stat_dock_px);
 	p = put_str(p, "\n");
 	u_syscall3(SYS_WRITE_FILE, (int)"/share/wmstats", (int)b,
 		   (int)(p - b));
@@ -4575,6 +4591,8 @@ void _start(const char *arg)
 		handle_mouse(&st);
 		do_update(&st);
 		t1 = u_ticks_ms();
+		stat_dock_px += dock_px;
+		dock_px = 0;
 		if (usurf_pixels) {
 			unsigned int dt = t1 - t0;
 
@@ -4589,6 +4607,7 @@ void _start(const char *arg)
 			if (stat_frames) {
 				write_stats();
 				stat_frames = stat_ms = stat_px = stat_max = 0;
+				stat_dock_px = 0;
 			}
 		}
 		u_sleep_ms(10);

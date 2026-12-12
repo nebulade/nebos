@@ -72,6 +72,39 @@ int usurf_icon_clip(struct usurf *s, int x, int y, enum uwm_icon icon,
 int usurf_app_icon(struct usurf *s, int x, int y, int size,
 		   enum app_icon icon);
 
+/* One 96x96 premultiplied RGB565+alpha entry of the bundle (APP_ICON_PX),
+ * or NULL when the bundle is missing.  The sprite builder below expands it. */
+const unsigned char *usurf_app_icon_source(unsigned int icon);
+
+/* ---- Fast dock paths (uwm_blit.c, built -O2) ---------------------------- */
+
+/* Blend one horizontal run of a constant colour at a constant alpha.  The
+ * dock panel, the hover label and the popovers repaint the same colour over
+ * long rows, so the run becomes a per-channel output table (16 bpp adds two
+ * small exact lookup tables) instead of an unpack/blend/pack per pixel.
+ * Coordinates are clipped to the surface. */
+void uwm_blend_run_const(struct usurf *s, int x, int y, int w,
+			 unsigned int r, unsigned int g, unsigned int b,
+			 unsigned int alpha);
+
+/* A cached full-colour app icon, rendered at one size as premultiplied
+ * RGBA.  The dock rebuilds a sprite only when the magnification changed
+ * that icon's size, so the icons outside the pointer's wave keep their
+ * pixels and are just blitted. */
+struct uwm_sprite {
+	unsigned char *px;      /* premultiplied R,G,B,A, w*h pixels */
+	unsigned int cap;       /* allocated pixels */
+	unsigned short w, h;
+	int icon;               /* cached icon id, -1 = empty */
+};
+
+/* (Re)build `sp` for `icon` at size x size.  Returns 1 on success and 0 when
+ * the bundle is unavailable or the allocation failed, so the caller can
+ * fall back to usurf_app_icon(). */
+int uwm_sprite_build(struct uwm_sprite *sp, enum app_icon icon, int size);
+void uwm_sprite_blit(struct usurf *s, const struct uwm_sprite *sp,
+		     int x, int y);
+
 /* A rounded rectangle blended over the surface at `alpha` (0..255), with
  * antialiased corners.  The dock uses it for its translucent panel and the
  * hover label. */

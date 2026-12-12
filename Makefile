@@ -462,6 +462,12 @@ NGUI_APP = $(NGUI) $(NGUI_FILE) $(NGUI_DIALOG) $(FONT16) $(UFONT_OBJS)
 UWM = $(UL)/uwm/uwm_lib.o
 $(UWM): OPT = -Os
 $(UWM): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
+# The dock's hot inner loops (constant-alpha run blend, cached app-icon
+# sprites).  uwm_lib.c stays -Os for the pack, but these are the only drawing
+# loops that run on every magnification frame, so they build -O2.
+UWM_BLIT = $(UL)/uwm/uwm_blit.o
+$(UWM_BLIT): OPT = -O2
+$(UWM_BLIT): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
 
 # Image library: pure freestanding decoders + RGB565 compositing.
 IMGLIB_OBJS = $(addprefix $(UL)/img/,img.o img_mem.o img_blit.o img_png.o \
@@ -557,10 +563,10 @@ $(call app,edit).elf: $(call app,edit).o $(FONT16) $(UCMD_LD)
 # reads the kernel's key codes (io.h) and VFS_PATH_MAX (vfs.h).
 $(call app,term).o: XFLAGS = $(LIBC_INC) -Ikernel
 
-$(call app,wm).elf: $(call app,wm).o $(UWM) $(FONT16) $(UFONT_OBJS) $(UCMD_LD) $(LIBC_A)
+$(call app,wm).elf: $(call app,wm).o $(UWM) $(UWM_BLIT) $(FONT16) $(UFONT_OBJS) $(UCMD_LD) $(LIBC_A)
 	$(ULINK)
 
-$(call app,term).elf: $(call app,term).o $(UWM) $(FONT16) $(UFONT_OBJS) $(UCMD_LD) $(LIBC_A)
+$(call app,term).elf: $(call app,term).o $(UWM) $(UWM_BLIT) $(FONT16) $(UFONT_OBJS) $(UCMD_LD) $(LIBC_A)
 	$(ULINK)
 
 # ngui canvas apps.

@@ -271,6 +271,27 @@
 			A name pill appears above the hovered icon.
 		</p>
 		<p>
+			The magnification is the dock's only per-frame animation, so its
+			drawing is built around never resampling an icon that did not
+			change.  Each icon's sprite is rendered once at its current size
+			and cached (<code>uwm_sprite_build()</code> in
+			<code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/uwm/uwm_blit.c" target="_blank" rel="noopener">uwm_blit.c</a></code>),
+			rebuilt only when the wave changed that icon's size, so the icons
+			outside the pointer's reach are just blitted; the scale itself is
+			separable (a horizontal pass into a row cache, then the vertical
+			one: a box average for the downscales, a two-tap lerp for the
+			magnified sizes) instead of sampling four source pixels per
+			destination pixel.  The translucent panel re-blends over long rows
+			every frame, so a run of one colour at one alpha goes through an
+			output table (16&nbsp;bpp adds two small exact tables, 8&nbsp;KB
+			+ 32&nbsp;B, that stay in L1 where a 128&nbsp;KB full lookup would
+			lose on the C3's 64&nbsp;KB L2) instead of an unpack/div255/pack
+			per pixel.  Together that is roughly 4&times; less drawing time
+			per animation frame (about 4&times; for the panel blend and
+			3.8&times; for the icon strip), which is what keeps the wave
+			smooth on the Atom and Pentium M boards.
+		</p>
+		<p>
 			Running apps get a small dot under their icon: the WM matches the
 			canvas title (<code>term</code>, <code>Files</code>,
 			<code>Browser</code>, ...), since the canvas ABI carries no
@@ -448,7 +469,8 @@
 			<code>w == 0</code> or <code>h == 0</code> still means the whole
 			canvas. The WM overwrites <code>/share/wmstats</code> every two
 			seconds with the interval's frame count, compositing time, worst
-			frame and pixels drawn (<code>usurf_pixels</code>), which is the
+			frame and pixels drawn (<code>usurf_pixels</code>), including the
+			dock overlay's own count, which is the
 			on-target compositor measurement.
 		</p>
 	</section>
@@ -836,7 +858,7 @@
 		</p>
 		<ul>
 			<li><strong>Bundle.</strong> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/mkappicons.c" target="_blank" rel="noopener">tools/mkappicons.c</a> decodes the PNGs with the in-tree image library, premultiplies them and writes one <code>NBAPP1</code> bundle, <code>/ramfs/icons/apps96.icn</code> (layout in <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/app_icon_abi.h" target="_blank" rel="noopener">include/app_icon_abi.h</a>): a 16-byte header then 18 images of 96&times;96 premultiplied RGB565+alpha, ~486&nbsp;KB raw and ~30&nbsp;KB in the gzip pack.  Both the USB and the floppy lite pack carry it.  <code>APP_ICON_LIST</code> is the append-only id and bundle order; its names are the upstream file basenames, except <code>nebos</code>, the in-tree start-button mark from <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/docs/style.css" target="_blank" rel="noopener">docs/style.css</a></code> (<code>.brand-mark</code>).</li>
-			<li><strong>Loading and scaling.</strong> <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/uwm/uwm_lib.c" target="_blank" rel="noopener">uwm_lib.c</a></code> reads the bundle once into BSS (the WM has no image decoder).  <code>usurf_app_icon()</code> blits one image at any size: exact copy at 96&nbsp;px, 2&times;2/4&times;4 box sampling for the 48&nbsp;px dock, 18&nbsp;px menu and 20&nbsp;px start-button icons, bilinear for the magnified in-between sizes.  The source spans and the bilinear step are precomputed per size: the old sampling divided by the variable size twice per destination pixel, which is a hardware <code>DIV</code> in this <code>-Os</code> build and made a dock redraw spend more time dividing than sampling.  <code>ngui_app_icon()</code> reads the same bundle for the <code>files</code> grid (2&times;2 sampling at 44&nbsp;px, bilinear for the larger empty-folder placeholder).  Premultiplied source-over avoids dark fringes on the transparent edges.  The same function serves the start button, the start-menu rows and the dock; without the bundle all three fall back to coloured letter tiles.</li>
+			<li><strong>Loading and scaling.</strong> <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/uwm/uwm_lib.c" target="_blank" rel="noopener">uwm_lib.c</a></code> reads the bundle once into BSS (the WM has no image decoder).  <code>usurf_app_icon()</code> blits one image at any size: exact copy at 96&nbsp;px, 2&times;2/4&times;4 box sampling for the 18&nbsp;px menu and 20&nbsp;px start-button icons, bilinear for the magnified in-between sizes.  The dock does not use it for the magnified strip: <code>uwm_sprite_build()</code> renders each icon once at its current size into a cached premultiplied sprite (rebuilding only when the magnification changed that icon's size) and <code>uwm_sprite_blit()</code> draws it with an opaque fast path.  The source spans and the bilinear step are precomputed per size: the old sampling divided by the variable size twice per destination pixel, which is a hardware <code>DIV</code> in this <code>-Os</code> build and made a dock redraw spend more time dividing than sampling.  <code>ngui_app_icon()</code> reads the same bundle for the <code>files</code> grid (2&times;2 sampling at 44&nbsp;px, bilinear for the larger empty-folder placeholder).  Premultiplied source-over avoids dark fringes on the transparent edges.  The same bundle serves the start button, the start-menu rows, the Alt+Tab strip and the dock; without it all of them fall back to coloured letter tiles.</li>
 			<li><strong>Sources and licences.</strong> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/assets/icons/apps/README" target="_blank" rel="noopener">assets/icons/apps/README</a> records the upstream project, path, pinned commit and licence per icon; the GPL, LGPL and CC-BY-SA texts are next to it.  The artwork is unchanged apart from the documented raster/format conversion.</li>
 		</ul>
 	</section>
@@ -908,7 +930,7 @@
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/cpu.c" target="_blank" rel="noopener">kernel/cpu.c</a></code> — SSE2 probing</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wm.c" target="_blank" rel="noopener">kernel/wm.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wm.h" target="_blank" rel="noopener">kernel/wm.h</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/wm_abi.h" target="_blank" rel="noopener">include/wm_abi.h</a></code> — kernel window server and shared ABI</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/init.c" target="_blank" rel="noopener">kernel/init.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/init.h" target="_blank" rel="noopener">kernel/init.h</a></code> — starts PID 1; init is the only WM creator</li>
-			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/wm/ucmd_wm.c" target="_blank" rel="noopener">user/apps/wm/ucmd_wm.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/uwm/uwm_lib.c" target="_blank" rel="noopener">user/lib/uwm/uwm_lib.c</a></code> — ring-3 WM</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/wm/ucmd_wm.c" target="_blank" rel="noopener">user/apps/wm/ucmd_wm.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/uwm/uwm_lib.c" target="_blank" rel="noopener">user/lib/uwm/uwm_lib.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/uwm/uwm_blit.c" target="_blank" rel="noopener">user/lib/uwm/uwm_blit.c</a></code> — ring-3 WM</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/netmenu/ucmd_netmenu.c" target="_blank" rel="noopener">user/apps/netmenu/ucmd_netmenu.c</a></code> — top-bar quick-settings popover (summary, brightness and the Settings section pills)</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/settings/ucmd_settings.c" target="_blank" rel="noopener">user/apps/settings/ucmd_settings.c</a></code> — titled Settings window: Network, Power, Date &amp; Time, Appearance (wallpaper picker), Windows preferences and About</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/settime/ucmd_settime.c" target="_blank" rel="noopener">user/apps/settime/ucmd_settime.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rtc.c" target="_blank" rel="noopener">kernel/rtc.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ntp.c" target="_blank" rel="noopener">kernel/ntp.c</a></code> — Date &amp; Time editor, RTC access and SNTP sync</li>
