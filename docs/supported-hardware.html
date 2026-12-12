@@ -183,7 +183,7 @@
 					<tr>
 						<td>ACPI mode and power</td>
 						<td><span class="tag green">full</span></td>
-						<td><code>ACPI_ENABLE</code> through the SMI command, S5 poweroff, 2.0 reset register, Intel PCH / keyboard-controller / triple-fault reboot fallbacks. NVIDIA nForce S5 is handled through the firmware SMM path.</td>
+						<td><code>ACPI_ENABLE</code> through the SMI command, S5 poweroff, the fixed power button (<code>PM1_STS.PWRBTN_STS</code>, polled), 2.0 reset register, Intel PCH / keyboard-controller / triple-fault reboot fallbacks. NVIDIA nForce S5 is handled through the firmware SMM path.</td>
 					</tr>
 					<tr>
 						<td>Interrupt controllers</td>

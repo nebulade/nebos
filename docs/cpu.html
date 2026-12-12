@@ -193,7 +193,21 @@
 			Emulators whose tables do not decode <code>\_S5</code> fall back to
 			the Bochs/QEMU shutdown ports. A failed poweroff returns to the
 			desktop instead of halting, and the boot/poweroff log carries the
-			PM1, <code>\_S5</code> and <code>SCI_EN</code> state. The same FADT
+			PM1, <code>\_S5</code> and <code>SCI_EN</code> state.
+		</p>
+		<p>
+			The fixed ACPI power button is handled without an SCI handler:
+			<code>acpi_powerbtn_init()</code> clears a stale
+			<code>PM1_STS.PWRBTN_STS</code> and sets
+			<code>PM1_EN.PWRBTN_EN</code> on PM1a/PM1b after
+			<code>acpi_enable()</code>, and the kworker polls the status word
+			(<code>acpi_powerbtn_poll()</code>; the SCI line stays masked at the
+			PIC like the EC's GPE). A press runs <code>poweroff_do()</code> — the
+			same S5 path plus the emulator fallbacks as the
+			<code>poweroff</code> command — so the button turns the machine off
+			on BIOS and UEFI boots. Firmware that reports the button only
+			through a GPE (<code>PWRB._PRW</code>) still has the command and the
+			WM menu. The same FADT
 			walk caches the ACPI 2.0 <code>RESET_REG</code>/<code>RESET_VALUE</code>
 			(when <code>RESET_REG_SUP</code> is set); <code>reboot</code> writes
 			it first, then tries the Intel PCH <code>0xCF9</code>, the keyboard

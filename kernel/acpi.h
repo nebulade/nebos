@@ -36,6 +36,12 @@ int acpi_reset(void);
  * when SCI_EN reads set afterwards. */
 int acpi_enable(void);
 
+/* ACPI fixed power-button event (PM1_STS.PWRBTN_STS): enable it once, then
+ * poll from the kworker (the SCI stays masked at the PIC).  poll returns 1
+ * and clears the status when the button was pressed. */
+void acpi_powerbtn_init(void);
+int acpi_powerbtn_poll(void);
+
 /* Write the DSDT, FADT and every SSDT into dir (default /share), for
  * offline analysis with a host AML disassembler.  Returns the number of
  * tables written, 0 when none could be saved. */

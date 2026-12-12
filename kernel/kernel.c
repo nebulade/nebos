@@ -8,6 +8,7 @@
 #include "cros_ec.h"
 #include "idle.h"
 #include "hotkey.h"
+#include "poweroff.h"
 #include "init.h"
 #include "ideapad.h"
 #include "io.h"
@@ -275,6 +276,12 @@ static void system_housekeeping(void)
 {
 	process_reap_dead();
 	hotkey_poll();          /* VAIO Fn row: the EC's GPE, see hotkey.c */
+	/* The ACPI power button is a latched PM1 status bit (the SCI line is
+	 * masked at the PIC); a press runs the same S5 path as `poweroff`. */
+	if (acpi_powerbtn_poll()) {
+		serial_puts(SERIAL_COM1, "powerbtn: pressed, powering off\n");
+		poweroff_do();
+	}
 	thermal_housekeeping();
 	mouse_poll_update();
 	netmgr_poll();
@@ -531,6 +538,7 @@ void kernel_main(void)
 	 * PIC mask and the timer are up, so an SCI cannot fault the kernel. */
 	if (!acpi_enable())
 		bootcon_puts("acpi: SCI_EN not set\n");
+	acpi_powerbtn_init();
 	boot_val("timer ticks", get_ticks_ms());
 	/* The PIT (and its sti) is live, so the AP bring-up can use it as a
 	 * timeout clock.  APs idle until smp_enable_sched() after boot. */

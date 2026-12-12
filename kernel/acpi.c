@@ -63,6 +63,8 @@ static int fadt_ok;
 static unsigned int fadt_pm1a_cnt;
 static unsigned int fadt_pm1b_cnt;
 static unsigned int fadt_pm1a_evt;
+static unsigned int fadt_pm1b_evt;
+static unsigned int fadt_pm1_evt_len;
 static unsigned int fadt_pm1_cnt_len;
 static unsigned int fadt_smi_cmd;
 static unsigned int fadt_acpi_enable;
@@ -326,6 +328,8 @@ static void parse_fadt(const unsigned char *t, unsigned int len)
 	fadt_pm1a_cnt = *(const unsigned int *)(t + 64);
 	fadt_pm1b_cnt = *(const unsigned int *)(t + 68);
 	fadt_pm1a_evt = *(const unsigned int *)(t + 56);
+	fadt_pm1b_evt = *(const unsigned int *)(t + 60);
+	fadt_pm1_evt_len = t[88];
 	fadt_pm1_cnt_len = t[89];
 	fadt_smi_cmd = *(const unsigned int *)(t + 48);
 	fadt_acpi_enable = t[52];
@@ -684,6 +688,57 @@ int acpi_reset(void)
 		return 0;
 	}
 	return -1;
+}
+
+/* ACPI fixed power-button event (PM1_STS.PWRBTN_STS).  The SCI line is
+ * masked at the PIC like the EC's GPE, so the status is polled from the
+ * kworker: enable PWRBTN_EN once, then read/clear the status word.  The
+ * firmware may instead report the button through a GPE (the DSDT's PWRB
+ * _PRW); PM1 covers the standard path, and a board that only does the GPE
+ * still has the `poweroff` command. */
+#define PM1_PWRBTN_STS 0x0100u
+
+void acpi_powerbtn_init(void)
+{
+	unsigned int evt;
+
+	if (!fadt_ok || !fadt_pm1a_evt || fadt_pm1a_evt > 0xFFFEu ||
+	    (fadt_flags & (1u << 4)))
+		return;
+	/* Drop a stale press, then let the button raise the status bit. */
+	port_outw((unsigned short)fadt_pm1a_evt, PM1_PWRBTN_STS);
+	evt = port_inw((unsigned short)(fadt_pm1a_evt + 2));
+	port_outw((unsigned short)(fadt_pm1a_evt + 2),
+		  (unsigned short)(evt | PM1_PWRBTN_STS));
+	if (fadt_pm1b_evt && fadt_pm1b_evt <= 0xFFFEu) {
+		port_outw((unsigned short)fadt_pm1b_evt, PM1_PWRBTN_STS);
+		evt = port_inw((unsigned short)(fadt_pm1b_evt + 2));
+		port_outw((unsigned short)(fadt_pm1b_evt + 2),
+			  (unsigned short)(evt | PM1_PWRBTN_STS));
+	}
+	serial_puts(SERIAL_COM1, "powerbtn: pm1a ");
+	serial_puthex(SERIAL_COM1, fadt_pm1a_evt);
+	if (fadt_pm1b_evt) {
+		serial_puts(SERIAL_COM1, " pm1b ");
+		serial_puthex(SERIAL_COM1, fadt_pm1b_evt);
+	}
+	serial_puts(SERIAL_COM1, "\n");
+}
+
+int acpi_powerbtn_poll(void)
+{
+	if (!fadt_ok || !fadt_pm1a_evt || fadt_pm1a_evt > 0xFFFEu)
+		return 0;
+	if (port_inw((unsigned short)fadt_pm1a_evt) & PM1_PWRBTN_STS) {
+		port_outw((unsigned short)fadt_pm1a_evt, PM1_PWRBTN_STS);
+		return 1;
+	}
+	if (fadt_pm1b_evt && fadt_pm1b_evt <= 0xFFFEu &&
+	    (port_inw((unsigned short)fadt_pm1b_evt) & PM1_PWRBTN_STS)) {
+		port_outw((unsigned short)fadt_pm1b_evt, PM1_PWRBTN_STS);
+		return 1;
+	}
+	return 0;
 }
 
 int acpi_poweroff(void)

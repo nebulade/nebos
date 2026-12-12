@@ -521,7 +521,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   so the chipset is in ACPI mode like on any other ACPI OS.  Firmware SMI
   services only exist there - on the VAIO the Sony brightness mailbox
   ignores commands in legacy mode, and the machine boots with `SCI_EN`
-  clear.  The PCG-7H1M's `_INI` SMI handshake (`SMIF` = 0x3D, then a write
+  clear.  `acpi_powerbtn_init()` enables the fixed ACPI power-button event
+  (clear `PM1_STS.PWRBTN_STS`, set `PM1_EN.PWRBTN_EN` on PM1a/PM1b) and the
+  kworker polls the status (`acpi_powerbtn_poll()`; the SCI stays masked at
+  the PIC like the EC's GPE).  A press calls `poweroff_do()` in
+  `poweroff.c`, the same S5 path plus the emulator fallbacks that the
+  `poweroff` command uses.
+  The PCG-7H1M's `_INI` SMI handshake (`SMIF` = 0x3D, then a write
   to the TRP0 trap at port `0x808`) is deliberately **not** done: it starts
   a firmware SMI service that steals CPU time continuously (the sampled TSC
   clock reads ~10 GHz against the 1.66 GHz core, the mouse stutters and
