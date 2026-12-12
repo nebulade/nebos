@@ -2520,10 +2520,12 @@ int ngui_sidebar(struct ngui *ui, struct ngui_sidebar *s, struct ngui_rect r,
 }
 
 /* Shared by the byte and UTF-8 variants: one hover/selection row with an
- * optional signal icon and right-aligned text. */
+ * optional leading status dot, an optional signal icon and right-aligned
+ * text. */
 static int ngui_list_row_common(struct ngui *ui, unsigned int id,
 				struct ngui_rect r,
-				const struct ngui_row *row, int utf8)
+				const struct ngui_row *row, int utf8,
+				unsigned short dot)
 {
 	int hot = ui->inside && ngui_rect_contains(&r, ui->mouse_x, ui->mouse_y);
 	int press_hot = ui->pressed &&
@@ -2591,6 +2593,19 @@ static int ngui_list_row_common(struct ngui *ui, unsigned int id,
 	if (ty < r.y)
 		ty = r.y;
 
+	if (dot) {
+		struct ngui_rect dr;
+
+		/* Centred on the two-line text block, so a row with and a row
+		 * without a subtitle still line their dots up. */
+		dr.x = r.x + 12;
+		dr.y = ty + (block_h - 8) / 2;
+		dr.w = 8;
+		dr.h = 8;
+		ngui_fill_round_rect(ui, dr, 4, 4, 4, 4, dot);
+		left += 18;
+	}
+
 	ngui_push_clip(ui, rect_make(left, r.y, right - left, r.h));
 	if (utf8)
 		ngui_text_utf8(ui, left, ty, row->title, fg);
@@ -2616,13 +2631,19 @@ static int ngui_list_row_common(struct ngui *ui, unsigned int id,
 int ngui_list_row(struct ngui *ui, unsigned int id, struct ngui_rect r,
 		  const struct ngui_row *row)
 {
-	return ngui_list_row_common(ui, id, r, row, 0);
+	return ngui_list_row_common(ui, id, r, row, 0, 0);
 }
 
 int ngui_list_row_utf8(struct ngui *ui, unsigned int id, struct ngui_rect r,
 		       const struct ngui_row *row)
 {
-	return ngui_list_row_common(ui, id, r, row, 1);
+	return ngui_list_row_common(ui, id, r, row, 1, 0);
+}
+
+int ngui_list_row_dot(struct ngui *ui, unsigned int id, struct ngui_rect r,
+		      const struct ngui_row *row, unsigned short dot)
+{
+	return ngui_list_row_common(ui, id, r, row, 0, dot);
 }
 
 void ngui_signal_bars(struct ngui *ui, struct ngui_rect r, int bars,

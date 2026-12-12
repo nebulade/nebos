@@ -558,6 +558,11 @@ int  ngui_list_row(struct ngui *ui, unsigned int id, struct ngui_rect r,
 		   const struct ngui_row *row);
 int  ngui_list_row_utf8(struct ngui *ui, unsigned int id, struct ngui_rect r,
 			const struct ngui_row *row);
+/* The same row with a leading 8 px status dot in `dot` (0 = no dot), which
+ * indents the title and subtitle past it.  Only the colour is a parameter:
+ * the caller owns the state-to-colour mapping. */
+int  ngui_list_row_dot(struct ngui *ui, unsigned int id, struct ngui_rect r,
+		       const struct ngui_row *row, unsigned short dot);
 void ngui_signal_bars(struct ngui *ui, struct ngui_rect r, int bars,
 		      unsigned short color);
 /* A two-line quick-settings tile (rounded, active when `on`). */

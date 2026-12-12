@@ -1069,8 +1069,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   surface with a body and footer, no title bar or close button) is the shell
   of `netmenu`; `ngui_section` draws captioned section headers with an
   optional action button, `ngui_list_row` is a two-line hover/selected row
-  with optional signal bars and trailing text, and `ngui_signal_bars` draws
-  the four-bar strength icon.  `ngui_tabs` draws a horizontal tab strip with
+  with optional signal bars and trailing text (`ngui_list_row_dot` adds a
+  leading 8 px status dot and indents the text past it; the caller owns the
+  state-to-colour mapping), and `ngui_signal_bars` draws the four-bar
+  strength icon.  `ngui_tabs` draws a horizontal tab strip with
   the active accent underline and fresh-output dots, handles press/release
   selection and returns 1 when `t->active` changed; the caller paints the
   strip background and owns the tab content.  `ngui_sidebar` is the vertical

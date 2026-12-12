@@ -396,10 +396,10 @@ enum {
 
 struct view {
 	char name[16];
-	char state[16];
 	char desc[80];
 	unsigned int pid;
 	int running;
+	int phase;                 /* enum svc_phase, for the status dot */
 	int is_init;
 	int is_wm;
 };
@@ -429,22 +429,20 @@ static void gui_refresh(void)
 	nviews = 0;
 	memset(&views[nviews], 0, sizeof(views[nviews]));
 	snprintf(views[nviews].name, sizeof(views[nviews].name), "init");
-	snprintf(views[nviews].state, sizeof(views[nviews].state),
-		 init_is_running(&is) ? "running" : "down");
 	snprintf(views[nviews].desc, sizeof(views[nviews].desc),
 		 "service manager (pid 1)");
 	views[nviews].pid = init_is_running(&is) ? is.pid : 0;
 	views[nviews].running = init_is_running(&is);
+	views[nviews].phase = views[nviews].running ? SVC_RUNNING : SVC_STOPPED;
 	views[nviews].is_init = 1;
 	nviews++;
 	memset(&views[nviews], 0, sizeof(views[nviews]));
 	snprintf(views[nviews].name, sizeof(views[nviews].name), "wm");
-	snprintf(views[nviews].state, sizeof(views[nviews].state),
-		 wm_is_running(&is) ? "running" : "stopped");
 	snprintf(views[nviews].desc, sizeof(views[nviews].desc),
 		 "window manager (system service)");
 	views[nviews].pid = wm_is_running(&is) ? is.wm : 0;
 	views[nviews].running = wm_is_running(&is);
+	views[nviews].phase = views[nviews].running ? SVC_RUNNING : SVC_STOPPED;
 	views[nviews].is_wm = 1;
 	nviews++;
 	for (i = 0; i < svc_def_count && i < SVC_MAX; i++) {
@@ -453,16 +451,16 @@ static void gui_refresh(void)
 		memset(v, 0, sizeof(*v));
 		snprintf(v->name, sizeof(v->name), "%s", svc_defs[i].name);
 		snprintf(v->desc, sizeof(v->desc), "%s", svc_defs[i].desc);
-		snprintf(v->state, sizeof(v->state), "stopped");
 		if (read_state_file(svc_defs[i].name, &st) == 0) {
 			v->pid = st.pid;
 			if (v->pid && !u_alive(v->pid))
 				v->pid = 0;
 			if (v->pid)
-				snprintf(v->state, sizeof(v->state), "%s",
-					 svc_state_name(st.state));
+				v->phase = (int)st.state;
 		}
 		v->running = v->pid != 0;
+		if (!v->running)
+			v->phase = SVC_STOPPED;
 		nviews++;
 	}
 	if (selected >= nviews)
@@ -519,6 +517,23 @@ static void gui_action(const char *op)
 	ngui_invalidate(&ui);
 }
 
+/* Status dot colours: the theme's success green while the process is up,
+ * its warning amber while init is moving the service between states and a
+ * dim grey when it is down. */
+static unsigned short view_dot(const struct view *v)
+{
+	switch (v->phase) {
+	case SVC_STARTING:
+	case SVC_STOPPING:
+	case SVC_RESTARTING:
+		return ui.theme.warning;
+	case SVC_RUNNING:
+		return v->running ? ui.theme.success : ui.theme.border;
+	default:
+		return ui.theme.border;
+	}
+}
+
 static int draw_button(unsigned int id, struct ngui_rect r,
 		       const char *label, int enabled)
 {
@@ -532,27 +547,16 @@ static int draw_button(unsigned int id, struct ngui_rect r,
 
 static void gui_draw(void)
 {
-	struct ngui_rect list = { 10, 52, 300, ui.h - 62 };
-	struct ngui_rect right = { 320, 52, ui.w - 330, ui.h - 62 };
+	struct ngui_rect list = { 10, 12, 330, ui.h - 22 };
+	struct ngui_rect right = { 350, 12, ui.w - 360, ui.h - 22 };
 	struct ngui_rect btn;
 	struct view *v = &views[selected];
 	int i, enabled;
 	unsigned int now = u_ticks_ms();
 	int line_h = ngui_text_line_height(&ui, 12, 1);
-	char sub[64], tr[16];
 
 	ngui_fill_rect(&ui, (struct ngui_rect){ 0, 0, ui.w, ui.h },
 		       ui.theme.bg);
-	{
-		char head[96];
-
-		if (views[0].running)
-			snprintf(head, sizeof(head), "Init: running (pid %u)",
-				 views[0].pid);
-		else
-			snprintf(head, sizeof(head), "Init: not running");
-		ngui_text(&ui, 12, 16, head, ui.theme.text);
-	}
 
 	for (i = 0; i < nviews; i++) {
 		struct view *r = &views[i];
@@ -562,15 +566,13 @@ static void gui_draw(void)
 
 		if (rr.y + rr.h > list.y + list.h)
 			break;
-		snprintf(tr, sizeof(tr), "%u", r->pid);
-		snprintf(sub, sizeof(sub), "%s%s%s", r->state,
-			 r->pid ? "  pid " : "", r->pid ? tr : "");
 		row.title = r->name;
-		row.subtitle = sub;
-		row.trailing = r->desc;
+		row.subtitle = r->desc;
+		row.trailing = 0;
 		row.bars = -1;
 		row.selected = (i == selected);
-		if (ngui_list_row(&ui, ID_ROW_BASE + (unsigned int)i, rr, &row)) {
+		if (ngui_list_row_dot(&ui, ID_ROW_BASE + (unsigned int)i, rr,
+				      &row, view_dot(r))) {
 			selected = i;
 			kill_arm = 0;
 			log_scroll.offset = 0;
@@ -606,12 +608,20 @@ static void gui_draw(void)
 				    right.y + 38, gui_status,
 				    ui.theme.text_dim);
 	} else {
+		char info[64];
+
+		/* The description is the row subtitle and the dot carries the
+		 * state, so this line adds what the list leaves out. */
+		if (v->is_wm)
+			snprintf(info, sizeof(info),
+				 "System service: restart/kill only");
+		else if (v->pid)
+			snprintf(info, sizeof(info), "pid %u", v->pid);
+		else
+			info[0] = '\0';
 		ngui_text_ellipsis(&ui, (struct ngui_rect){ right.x,
 				    right.y + 38, right.w, 20 }, right.x,
-				    right.y + 38,
-				    v->is_wm ? "System service: restart/kill only"
-					     : v->desc,
-				    ui.theme.text_dim);
+				    right.y + 38, info, ui.theme.text_dim);
 	}
 
 	{
