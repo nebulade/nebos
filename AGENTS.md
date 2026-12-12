@@ -131,6 +131,7 @@ make net-install # persist kernel + full rootfs to P1/P2 (KXI2, keeps /data)
 make kernel-net-dev
 make flash      # write the dual-boot image (legacy BIOS + UEFI) to a USB stick
 make test-usb   # headless USB mouse/keyboard regression tests (QEMU + python3)
+make test-listeners # headless websrv + telnetd concurrent-listener check (QEMU)
 make test-net-link # headless link policy: QMP set_link toggles the cable (e1000)
 make test-images  # host image-decoder + blit tests (ASan variant: test-images-asan)
 make test-libc  # host tests for ring-3 malloc, stdio, math, div64 and setjmp
@@ -489,11 +490,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `SYS_TTY_ALLOC` (tty owned by the caller, no stdout rebind),
   `SYS_TTY_WRITE` (non-blocking, no partial writes), `SYS_TTY_CLOSE` (owner)
   and `SYS_IS_INIT`; `TTY_MAX` is 16.  The first service is `websrv`
-  (`/ramfs/bin/websrv 8080`, autostart off: it owns the raw NIC receiver, so
-  stop it before browsing/`curl`/`net-dev`).  The second unit is `telnetd`
+  (`/ramfs/bin/websrv 8080`, autostart on: it is an ordinary shared TCP
+  listener, so the browser/`curl`, telnetd and other servers work alongside
+  it).  The second unit is `telnetd`
   (`/ramfs/bin/telnetd 23`, autostart on: the no-auth remote shell, see the
-  network bullet; starting websrv or a packet-level net command closes its
-  session and it re-listens when that raw owner exits).  `service logs
+  network bullet; a packet-level net command still closes both listeners and
+  they re-listen when that raw owner exits).  `service logs
   init|websrv|telnetd`, `service logtail`, `service --gui` and
   `service status` are the user tools; `bootscan` is a kernel thread/log
   viewer, not a service.
@@ -3641,26 +3643,37 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   timeouts (the syscall stub enters with them off).  A raw acquire fails while
   any TCP socket is open, and `SYS_TCP_CONNECT` fails while a raw owner exists;
   DNS/ARP keep their direct-poll path when the caller is the raw owner.
-  `SYS_NET_ACQUIRE` is still the gate for `ping`/`netrecv`/`websrv`; DHCP and
-  NTP return busy while TCP clients are active.  The background netkexec
-  watcher and the netlog flush pause while a TCP socket or a stack DNS/ARP
-  operation is active (`net_stack_busy`), so they cannot steal the replies or
-  flood the small RX ring.
+  `SYS_NET_ACQUIRE` is still the gate for `ping`/`netrecv`; DHCP and
+  NTP return busy while TCP clients or a server connection are active.  The
+  background netkexec watcher drains the active NIC through `net_pump()`
+  (so listeners and clients see the frames it does not consume), pauses only
+  for a raw owner or an active stack DNS/ARP operation (`net_stack_busy`),
+  and the netlog flush pauses the same way so neither floods the small RX
+  ring.
 
-  The server side is the WebDAV command: `tcp.c` has a small listener (one
-  active connection + 3 backlog/closing slots, SYN-ACK/RST, and a fast FIN that keeps
-  the tuple briefly so a late FIN/ACK is absorbed).  The SYN-ACK advertises a
-  zero window; a queued connection may hold 1 KB of early request (usually
-  the HTTP headers), `tcp_srv_accept()` opens the window, and the update is
-  repeated when the final ACK arrives, so parallel gvfs clients queue
-  without RTO stalls.  New SYNs/data are also handed to `tcp_srv_input()`
-  from the active connection's `tcp_recv`/`tcp_srv_send` poll loops, not just
-  between requests.  `SYS_TCP_LISTEN/ACCEPT/
-  SRV_RECV/SRV_SEND/SRV_CLOSE` are called by `/ramfs/bin/websrv`, which serves
-  HTTP/1.1 + WebDAV from the VFS (`/` lists mounts, `/ramfs` is read-only,
-  FAT mounts accept only names that round-trip to 8.3, `/share` is the
-  writable target).  While listening, `SYS_TCP_ACCEPT` also answers ARP/ICMP
-  and captures a KXN2/KXNP header through `netkexec_capture_frame()`, so
+  The server side is a table of up to `TCP_LISTEN_MAX` (8) listening ports,
+  each owned by one ring-3 process, plus `TCP_SCONN_MAX` (16) connections
+  shared by them.  The tables and the per-connection receive queues (4 KB
+  each) are one page-allocated block (`tcp_srv_tables()`), not BSS.  Every
+  accepted connection has a handle (`slot + generation`), so websrv on 8080,
+  telnetd on 23 and user servers/connections run side by side.  A listener's
+  backlog holds four handshake-complete connections with a zero window and
+  1 KB of early request (usually the HTTP headers); `tcp_srv_accept(port,
+  pid)` promotes the oldest and opens the window, and the update is repeated
+  when the final ACK arrives, so parallel gvfs clients queue without RTO
+  stalls.  The closing tuple is kept briefly so a late FIN/ACK is absorbed.
+  `SYS_TCP_LISTEN(port)` returns 0/-1 (a port belongs to one process);
+  `SYS_TCP_LISTEN_CLOSE` (132) frees it; `SYS_TCP_ACCEPT(port)` returns a
+  connection handle (> 0), 0 for none, -2 when the caller does not own the
+  port, and -4 after a raw takeover.  The handle is stored in the caller's
+  PCB (`tcp_conn`), so `SYS_TCP_SRV_RECV/SEND/CLOSE/PEER` stay
+  three-argument and act on the selected connection; `SYS_TCP_SELECT` (133)
+  switches to another connection the process accepted.  `SYS_TCP_LISTEN/
+  ACCEPT/SRV_RECV/SRV_SEND/SRV_CLOSE` are called by `/ramfs/bin/websrv`,
+  which serves HTTP/1.1 + WebDAV from the VFS (`/` lists mounts, `/ramfs` is
+  read-only, FAT mounts accept only names that round-trip to 8.3, `/share`
+  is the writable target).  While listening, `SYS_TCP_ACCEPT` also answers
+  ARP/ICMP and captures a KXN2/KXNP header through `net_pump()`, so
   `make net-dev`/`make net-cmds` interrupts the server cleanly instead of
   waiting for header retries.  The body is buffered whole (4 MB, or 1 MB when
   the heap alloc fails) from the per-process arena; the TCP receive path sends
@@ -3670,29 +3683,32 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   Responses go out in up to four-segment bursts with a cumulative ACK
   (`TCP_RETRY_MS` 500 ms) rather than one segment per ACK, and PROPFIND XML
   is batched into 8 KB chunks instead of one chunk per entry.  Keep-alive is
-  deliberately not used: with one active connection an idle persistent
-  connection would block the parallel connections Nautilus opens.
+  deliberately not used: a server handles one accepted connection to
+  completion, and an idle persistent connection would block the parallel
+  connections Nautilus opens (a process may hold several accepted
+  connections and switch with `SYS_TCP_SELECT`).
 
-  The listener has two modes.  A caller that owns the raw NIC lease (websrv)
-  gets the exclusive listener above, polling the device itself.  A caller
-  that does not (telnetd) gets a *shared* listener: `SYS_TCP_LISTEN` only
-  needs a probed NIC with no raw owner, `SYS_TCP_ACCEPT` runs `net_pump()`
-  and `tcp_srv_accept()` instead of reading the device, and
-  `SYS_TCP_SRV_RECV` drains the connection's receive queue (pumping and
-  `process_sleep_ms()` in between, so the waiter sleeps instead of spinning).
-  `SYS_TCP_SRV_RECV/SEND` return -4 when the listener was taken over.  A
-  packet-level command's `SYS_NET_ACQUIRE` (and websrv's, which calls
-  listen next) drops a shared listener via `srv_kick()`: FIN the live
-  session, reset the port, remember the owner, and the owner's next accept
-  returns -4; telnetd then sleeps and calls `SYS_TCP_LISTEN` again until the
-  raw owner releases the NIC.  `sys_net_reap()` FINs a dead listener's
-  session and resets the port, and `SYS_TCP_LISTEN` only replaces a listener
-  it owned or one that is gone.  `tcp_srv_accept()` no longer promotes a
-  closing slot, `srv_new()` ignores a SYN that matches a closing connection
-  (a late duplicate used to resurrect the session and send a second banner),
-  and a SYN with the same 4-tuple but a different sequence number is treated
-  as a new connection (QEMU's slirp reuses the client port), clearing the
-  stale entry instead of answering with an unusable SYN-ACK.  `/ramfs/bin/telnetd` (service `telnetd`, autostart,
+  Listeners are always shared.  `SYS_TCP_LISTEN` only needs a probed NIC with
+  no raw owner; `SYS_TCP_ACCEPT` runs `net_pump()` and `tcp_srv_accept()`
+  instead of reading the device, and `SYS_TCP_SRV_RECV` drains the
+  connection's receive queue (pumping and `process_sleep_ms()` in between, so
+  the waiter sleeps instead of spinning).  `SYS_TCP_SRV_RECV/SEND` return -4
+  when the listeners were taken over.  A packet-level command's
+  `SYS_NET_ACQUIRE` calls `tcp_srv_kick_all()`: FIN every accepted
+  connection, drop every listener, remember each owner, whose next accept
+  returns -4; telnetd/websrv then sleep and call `SYS_TCP_LISTEN` again until
+  the raw owner releases the NIC.  `sys_net_reap()` closes a dead process's
+  listeners and connections.  `tcp_srv_accept()` does not promote a closing
+  slot, `srv_new()` ignores a SYN that matches a closing connection (a late
+  duplicate used to resurrect the session and send a second banner), and a
+  SYN with the same 4-tuple but a different sequence number is treated as a
+  new connection (QEMU's slirp reuses the client port), clearing the stale
+  entry instead of answering with an unusable SYN-ACK.  The housekeeping
+  netkexec watcher (`netkexec_pending()`, called from `wm_handle_kexec()`)
+  now drains the active NIC through `net_pump(8)` instead of raw-reading it,
+  so an idle listener cannot lose SYNs/segments to the watcher; a distinct
+  management link still keeps its direct poll.
+  `/ramfs/bin/telnetd` (service `telnetd`, autostart,
   port 23) is the remote shell: builtins `cd`/`pwd`/`clear`/`help`/`exit`,
   otherwise `/ramfs/bin`, `/share/bin`, then the kernel command registry,
   run on a private tty whose ring is streamed to the socket (LF->CRLF), ^C
@@ -3716,7 +3732,7 @@ disassembler), `ecdump [path]` (hex-dumps EC RAM 0x00..0xFF through the
 ACPI EC protocol and optionally writes the text to a file), `reboot`,
 `poweroff`,
 `display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb` (vendor/product/class names from `devids/devids.bin`), `touchpad [probe] [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional] [invert on|off]`, `lspci [filter]` (BARs and vendor/device/class names; the filter matches hex ids and names), `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `bootscan` (the live boot-log window with Boot/Serial/Scan tabs), `bootlog [save <path>]` (the boot console text), `seriallog save <path>|show` (the newest COM1 capture), `sched`, `format [-y] <device> [size] [ext4]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `ext4` writes the ext4-lite formatter instead of FAT; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; a target without the NebOS layout gets one created, BIOS-only; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
-`ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c2|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `spin [ms]`, `membench` (ring-3 speed check: TSC, ALU, heap/BSS memcpy, syscall rates), `backlight [0-100|up|down]` (also `probe`), `keytest` (raw scancode tap), `help`, `clear`, `serial test`, `kexec`, `dbg`, `service [list|status <name>|start|stop|restart|kill <name>|logs <name>|logtail <name>|--gui]` (init's client; `websrv` is the first service and holds the raw NIC receiver while running), `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), `textedit [file]` (Notepad-like plain-text editor; start menu/dock *Textedit*), `browser [url|file]` (disk app launcher; waits for the app so a terminal launch is foreground), and `chat [config-path]` (Cloudron Chat client).
+`ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c2|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `spin [ms]`, `membench` (ring-3 speed check: TSC, ALU, heap/BSS memcpy, syscall rates), `backlight [0-100|up|down]` (also `probe`), `keytest` (raw scancode tap), `help`, `clear`, `serial test`, `kexec`, `dbg`, `service [list|status <name>|start|stop|restart|kill <name>|logs <name>|logtail <name>|--gui]` (init's client; `websrv` is the first service and a shared TCP listener), `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), `textedit [file]` (Notepad-like plain-text editor; start menu/dock *Textedit*), `browser [url|file]` (disk app launcher; waits for the app so a terminal launch is foreground), and `chat [config-path]` (Cloudron Chat client).
 
 Network: `netinfo`, `netrecv`, `netsend`, `netip [a.b.c.d]`, `dhcp` (re-run the
 DHCP client), `netdev [name]` (kernel command: show the active NIC driver or
@@ -3882,8 +3898,10 @@ bullet), so a 100 Mbit link runs at several MB/s: the 455 KB kernel takes
 ~0.1 s and kernel + the 3.3 MB gzip pack ~0.5-1 s (QEMU's e1000 measured
 ~8 MB/s; a lost datagram then costs the host's 100 ms ack timeout).  While a
 raw command owns the receiver
-(`netrecv`/`ping`/`netloop`), a TCP client or stack DNS/ARP wait is active,
-or a kexec is in progress, the auto-detect pauses.
+(`netrecv`/`ping`/`netloop`), a stack DNS/ARP wait is active, or a kexec is
+in progress, the auto-detect pauses; shared TCP listeners and clients do not
+pause it (the watcher pumps through `net_pump()`).  The receiver itself still
+refuses while a TCP client socket is open (`tcp_client_count()`).
 
 The persistent variant uses a `"KXI2"` header:
 `magic, entry, kernel_size, pack_size, checksum, target[16]`, with the kernel
@@ -4596,8 +4614,10 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     also open extensionless files in the viewer.  Automatic decode-at-scale
     for oversized images is still missing.
 
-17. WebDAV limits: one request at a time (one active connection plus 3
-    backlog/closing slots; the queue holds each connection's first 1 KB with a zero window),
+17. WebDAV limits: one request per accepted connection (the server handles
+    it to completion before accepting the next; up to 8 listeners / 16
+    connections system-wide, four-slot backlog per listener, each queued
+    connection holding its first 1 KB with a zero window),
     files are buffered whole (4 MB cap; a larger PUT gets 413), directory
     `MOVE` is 501, `PROPPATCH` is answered 200 without persisting, and there
     is no authentication.  Sends use a four-segment window, and keep-alive is
@@ -4606,17 +4626,21 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `fat_name_to_8_3()` can represent exactly; anything longer is refused
     with 409 instead of silently truncating (two long names could otherwise
     collide and overwrite each other).  Use `/share` for long names.
-19. The WebDAV server and the packet-level net commands are mutually
-    exclusive: both need the raw NIC receiver (`netdev_acquire`).  Starting
-    `websrv` while `ping`/`netrecv`/`host` owns the NIC fails; TCP clients
-    (`curl`, browser workers) also fail while `websrv` owns the raw lease, and
-    `websrv` cannot start while any TCP socket is open.  Kill the other
-    command first.
+19. The shared TCP stack (client sockets and listeners) and the packet-level
+    net commands are mutually exclusive: a raw acquire
+    (`netdev_acquire`) fails while any TCP socket is open, and
+    `SYS_TCP_CONNECT`/listeners fail while a raw owner exists.  A raw acquire
+    drops every listener (with its connections) and the servers re-listen
+    when it releases the NIC.  With no raw owner, up to 8 listeners and 12
+    client sockets run together.
 20. `/share` is RAM only: a reboot/kexec starts empty, and the 16 MB cap is
     charged against the 1 GB lowmem zone.
 
-21. The TCP backlog's early-request buffers cost 8 KB of kernel BSS
-    (8 slots x 1 KB); the FAT listing cache moved to a page-allocated block.
+21. The TCP listener/connection tables and their 4 KB receive queues are
+    page-allocated (one block, ~86 KB in the lowmem zone), not BSS; the
+    old 8 KB of early-request buffers and the shared 4 KB queue moved out
+    of the image.  The FAT listing cache also lives in a page-allocated
+    block.
     The command pack is out of the kernel now; after the WiFi/install code
     and the per-connection TCP queues moved to the frame allocator, `_end` is
     ~0x8ef20 before (with the 6200/6300 DVM layer, the RTL8821AU driver, the
@@ -4656,7 +4680,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     prints the distance.  The device-name lookup (`devids.c`, `idsdb.c`)
     adds ~8 KB of code and crossed that boundary again: `.data` ends around
     0x7b360, BSS starts at 0x7c000 and `_end` is around 0x95f20 (~24.8 KB of
-    headroom).  `make size` always reports the live numbers.
+    headroom).  `make size` always reports the live numbers.  The shared
+    listener/connection tables moving out of BSS brought `_end` to 0x948a0
+    (~30.5 KB below the `0x9C000` wall).
     The WM and `sys_wm.o` build with `-Os` because their extra settings code
     otherwise pushed the `.data` end across a page boundary and moved the
     4 KB-aligned BSS by a whole page; the visible-frame geometry puts
@@ -5206,9 +5232,10 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     threads survive.  Detached spawns outlive their launcher but not init.
     The control protocol is a trusted single-user tty channel with no
     authentication.  `TTY_MAX` is 16, so a browser with four helpers plus
-    several services can exhaust tty slots.  `websrv` holds the raw NIC
-    receiver while running: stop it before browser `curl`/`net-dev`, and a
-    second network owner fails with "network busy".  `disks` format/install
+    several services can exhaust tty slots.  `websrv` is a shared TCP
+    listener (port 8080) and coexists with the browser/`curl`, telnetd and
+    other servers; a packet-level command still takes the raw receiver and
+    closes every listener until it exits.  `disks` format/install
     kernel commands are parented: closing the Disks window aborts them, and
     a mid-write install can leave P1/P2 intermediate (the MBR is written
     last).  There is no old `SYS_SPAWN` ABI compatibility: kernel, pack,
@@ -5457,12 +5484,12 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     with a closed window, and each running command holds one tty.  A session
     left idle for 15 minutes is closed; a client that vanishes without a FIN
     (or a stalled link that never delivers one) therefore holds the only
-    session until that timeout.  Starting `websrv` (or `ping`,
-    `host`, `netrecv`, `dhcp`) needs the raw receiver and therefore closes
-    the shell; telnetd re-listens only after that raw owner exits, so on a
-    board reached only over telnetd, `websrv` is a one-way switch unless
-    `make net-dev` interrupts it (its accept loop exits on the KXN2 header)
-    or the local terminal stops it.  DHCP refuses while a session is active
+    session until that timeout.  A packet-level command (`ping`, `host`,
+    `netrecv`, `dhcp`, `netreset`) takes the raw receiver and therefore
+    closes the shell; telnetd re-listens only after that raw owner exits.
+    `websrv` is no longer such a command (it is an autostarted shared
+    listener), but telnetd still refuses to start a second one because the
+    port is already bound.  DHCP refuses while a session is active
     (`sys_dhcp_run`), so `wifi connect` (which runs DHCP after the WPA2
     handshake) does not complete from a telnetd session.  Every tty byte is
     also mirrored to the netlog/netmon UDP stream, so a `cat` of a large file

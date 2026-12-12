@@ -233,6 +233,7 @@
 					<tr><td><code>make monitor</code> / <code>netmon</code></td><td>Open the serial console, or listen to the UDP console mirror.</td></tr>
 					<tr><td><code>make flash</code></td><td>Write the dual-boot image to a USB stick (needs mingw and prompts for the device).  UEFI targets need Secure Boot disabled: the loader is unsigned and firmware may hide the stick from the boot menu entirely.  The script warns and refuses 4K-native sticks.</td></tr>
 					<tr><td><code>make test-usb</code></td><td>Headless QEMU mouse/keyboard regression tests using QMP and screen dumps.</td></tr>
+					<tr><td><code>make test-listeners</code></td><td>Headless QEMU check that the autostarted websrv (8080) and telnetd (23) serve concurrently while a telnet session stays open across HTTP requests.</td></tr>
 					<tr><td><code>make test-install</code></td><td>Boots the dual image with a USB mass-storage source and a blank target, types <code>install ide1</code>, verifies the clone and boots the target in BIOS and UEFI.  A second blank disk is then installed with <code>install ide1 self</code>, which exercises the fresh-layout writer.</td></tr>
 					<tr><td><code>make test-net-install</code></td><td>Boots the lite floppy image (no <code>install/kernel.bin</code>) with a blank disk and an e1000 on slirp, runs <code>netkexec_send --install</code>, verifies the created MBR/P1/P2/P4 layout and boots the target.</td></tr>
 					<tr><td><code>make test-images</code> / <code>test-images-asan</code></td><td>Host image-decoder and blit tests, including reduced-IDCT JPEG decode against a box-filtered reference; AddressSanitizer variant included.</td></tr>
@@ -303,9 +304,14 @@
 			19288 with the <code>KXN2</code> magic. The host tool sends the
 			kernel and rootfs as one stop-and-wait stream; the board acknowledges
 			every datagram with the next expected offset and verifies a 32-bit
-			checksum before jumping. The watcher pauses while a TCP client
-			(<code>telnetd</code> session, <code>websrv</code>, browser/curl) or a
-			raw NIC owner is active, so close those first.
+			checksum before jumping.  The watcher no longer reads the NIC
+			behind the stack's back: it drains the active link through
+			<code>net_pump()</code>, so an idle <code>websrv</code>/<code>telnetd</code>
+			listener does not lose frames and <code>make net-dev</code> can
+			start while they listen.  The receiver itself still refuses while
+			a TCP client socket (browser/curl worker) is open; listeners stay
+			registered but see no frames during the transfer and resume when
+			it ends.
 		</p>
 		<p>
 			<code>make net-install</code> uses <code>KXI2</code> instead. It

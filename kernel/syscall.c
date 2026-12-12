@@ -174,8 +174,12 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 		return 0;
 	case SYS_TCP_LISTEN:
 		return sys_tcp_listen((unsigned int)a1);
+	case SYS_TCP_LISTEN_CLOSE:
+		return sys_tcp_listen_close((unsigned int)a1);
 	case SYS_TCP_ACCEPT:
-		return sys_tcp_accept();
+		return sys_tcp_accept((unsigned int)a1);
+	case SYS_TCP_SELECT:
+		return sys_tcp_select((unsigned int)a1);
 	case SYS_TCP_SRV_RECV:
 		return sys_tcp_srv_recv((void *)a1, (unsigned int)a2,
 					(unsigned int)a3);

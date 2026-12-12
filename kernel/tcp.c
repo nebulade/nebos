@@ -43,10 +43,6 @@
 #define TCP_RX_FLOOR    (4u * TCP_MSS_OURS)
 static unsigned int tcp_rx_share(void);
 
-/* Listening port for the server side (0 = not listening).  Declared here
- * because the shared receive loop feeds non-matching frames to the listener. */
-static unsigned int srv_port;
-
 /* Frame buffers are file scope: a 4 KB process stack cannot hold them.  The
  * receive side uses the shared frame scratch (netdev_rx_scratch()). */
 static unsigned char tx_frame[14 + 20 + 20 + TCP_MSS_OURS];
@@ -383,7 +379,10 @@ static unsigned int alloc_sport(const unsigned char *dst_ip,
 
 		if (next_sport < 0xC000 || next_sport > 0xFFFE)
 			next_sport = 0xC000;
-		for (i = 0; i < TCP_CLIENT_MAX; i++) {
+		/* Never pick a port one of our own listeners is bound to. */
+		if (tcp_srv_port_used(sport))
+			used = 1;
+		for (i = 0; i < TCP_CLIENT_MAX && !used; i++) {
 			if (!clients[i].used)
 				continue;
 			if (clients[i].c.sport == sport &&
@@ -732,70 +731,21 @@ void tcp_client_reap(unsigned int pid)
 	}
 }
 
-/* Generic receive used by the WebDAV server, which owns the raw NIC lease
- * and therefore polls the device directly instead of net_pump(). */
-int tcp_recv(struct tcp_conn *c, unsigned char *out, unsigned int maxlen,
-	     unsigned int deadline_ms)
-{
-	const struct netdev *nd = netdev_active();
-	unsigned char *rxbuf = netdev_rx_scratch();
-
-	if (!nd || !c || !c->rxq)
-		return -2;
-
-	for (;;) {
-		struct tcp_seg s;
-
-		if (rxq_len(c)) {
-			unsigned int n = rxq_len(c);
-
-			if (n > maxlen)
-				n = maxlen;
-			rxq_get(c, out, n);
-			tcp_send_segment(c, TCP_ACK, c->snd_nxt, c->rcv_nxt,
-					 0, 0, 0);
-			return (int)n;
-		}
-		if (c->peer_fin)
-			return 0;
-		if ((int)(get_ticks_ms() - deadline_ms) >= 0)
-			return -1;
-
-		{
-			int len = netdev_rx_frame(nd, rxbuf, NETDEV_FRAME_MAX);
-
-			if (len < 0)
-				continue;
-			if (!tcp_parse(rxbuf, (unsigned int)len, c->dst_ip,
-				       c->dport, c->sport, &s)) {
-				if (srv_port)
-					tcp_srv_input(rxbuf, (unsigned int)len);
-				continue;
-			}
-		}
-
-		if ((unsigned)(s.ack - c->snd_una) <=
-		    (unsigned)(c->snd_nxt - c->snd_una))
-			c->snd_una = s.ack;
-		if (c->need_wnd && (s.flags & TCP_ACK)) {
-			tcp_send_segment(c, TCP_ACK, c->snd_nxt, c->rcv_nxt,
-					 0, 0, 0);
-			c->need_wnd = 0;
-		}
-		if (tcp_rx_data(c, &s) == -2)
-			return -2;
-	}
-}
-
 /* ---- Server side ----
  *
- * One listening port, one active connection, two slots that hold a
- * handshake-complete connection until the command gets around to accepting
- * it.  A closed connection lingers for a few seconds so the peer's FIN/ACK
- * is absorbed instead of answered with RST (libsoup treats a reset after a
- * complete response as an error). */
+ * A listener is a (port, owner pid) pair.  A connection belongs to the
+ * listener whose SYN created it and carries a handle (slot + generation)
+ * the ring-3 caller uses.  Every accepted connection owns a 4 KB receive
+ * queue, so several connections can transfer at the same time; a
+ * handshake-complete connection waits in its listener's backlog with a zero
+ * window and up to SRV_PRE_MAX bytes of the first request held until the
+ * command accepts it.
+ */
 
-#define TCP_SRV_SLOTS      4          /* 1 active + 3 backlog/closing */
+#define TCP_LISTEN_MAX     8
+#define TCP_SCONN_MAX      16
+#define TCP_SRV_BACKLOG    4
+#define TCP_SRV_RXQ_SIZE   4096
 #define TCP_SRV_CLOSE_MS   2000
 #define TCP_SRV_BACKLOG_MS 30000
 
@@ -808,23 +758,33 @@ enum {
 
 #define SRV_PRE_MAX 1024
 
-struct tcp_srv {
+struct tcp_listener {
+	unsigned int port;
+	unsigned int pid;
+	int used;
+};
+
+struct tcp_sconn {
 	struct tcp_conn c;
 	int used;
 	int state;
+	int listener;             /* index, -1 once its listener closed */
+	unsigned int pid;         /* owner, copied from the listener */
+	unsigned int gen;         /* handle generation */
 	unsigned int last_ms;
 	unsigned char pre[SRV_PRE_MAX];   /* first request, held until accept */
 	unsigned int pre_len;
 };
 
-static struct tcp_srv srv[TCP_SRV_SLOTS];
-static int srv_active = -1;
-/* Shared listeners do not own the NIC: their frames arrive through
- * net_pump(), and send/recv must use the pump instead of the device. */
-static int srv_shared;
-/* Only one server connection is active at a time, so the listener shares one
- * receive queue instead of embedding a 4 KB buffer in every slot. */
-static unsigned char srv_rxq[TCP_SRV_RXQ_SIZE];
+static struct tcp_listener srv_listeners[TCP_LISTEN_MAX];
+static struct tcp_sconn *srv_conns;      /* page-allocated table */
+static unsigned char *srv_rxq_pool;      /* TCP_SCONN_MAX * 4 KB */
+static int srv_tables_ok;
+/* Pids whose listeners a raw packet-level command dropped; their next
+ * SYS_TCP_ACCEPT returns -4 and they re-listen afterwards. */
+static unsigned int srv_kicked[TCP_LISTEN_MAX];
+
+static void srv_clear(int i);
 
 struct tcp_rx {
 	unsigned int seq, ack;
@@ -900,11 +860,166 @@ static int srv_match(const struct tcp_conn *c, const struct tcp_rx *s)
 	return 1;
 }
 
+/* ---- listener/connection table ---- */
+
+static int srv_tables_init(void)
+{
+	unsigned int bytes, pages, i;
+	unsigned char *p;
+
+	if (srv_tables_ok)
+		return 1;
+	bytes = (unsigned int)sizeof(struct tcp_sconn) * TCP_SCONN_MAX;
+	bytes = (bytes + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+	pages = bytes / PAGE_SIZE + TCP_SCONN_MAX;
+	p = (unsigned char *)mm_alloc_pages(pages);
+	if (!p)
+		return 0;
+	/* mm_alloc_pages() hands out raw RAM: zero it before use. */
+	for (i = 0; i < pages * PAGE_SIZE; i++)
+		p[i] = 0;
+	srv_conns = (struct tcp_sconn *)p;
+	srv_rxq_pool = p + bytes;
+	srv_tables_ok = 1;
+	return 1;
+}
+
+static int listener_find(unsigned int pid, unsigned int port)
+{
+	int i;
+
+	for (i = 0; i < TCP_LISTEN_MAX; i++)
+		if (srv_listeners[i].used &&
+		    srv_listeners[i].pid == pid &&
+		    srv_listeners[i].port == port)
+			return i;
+	return -1;
+}
+
+static int listener_by_port(unsigned int port)
+{
+	int i;
+
+	for (i = 0; i < TCP_LISTEN_MAX; i++)
+		if (srv_listeners[i].used && srv_listeners[i].port == port)
+			return i;
+	return -1;
+}
+
+static void srv_unkick(unsigned int pid)
+{
+	int i;
+
+	for (i = 0; i < TCP_LISTEN_MAX; i++)
+		if (srv_kicked[i] == pid)
+			srv_kicked[i] = 0;
+}
+
+static void srv_mark_kicked(unsigned int pid)
+{
+	int i;
+
+	for (i = 0; i < TCP_LISTEN_MAX; i++)
+		if (srv_kicked[i] == pid)
+			return;
+	for (i = 0; i < TCP_LISTEN_MAX; i++)
+		if (!srv_kicked[i]) {
+			srv_kicked[i] = pid;
+			return;
+		}
+}
+
+int tcp_srv_is_listener(unsigned int pid, unsigned int port)
+{
+	return listener_find(pid, port) >= 0;
+}
+
+int tcp_srv_port_used(unsigned int port)
+{
+	return listener_by_port(port) >= 0;
+}
+
+int tcp_srv_listening(void)
+{
+	int i;
+
+	for (i = 0; i < TCP_LISTEN_MAX; i++)
+		if (srv_listeners[i].used)
+			return 1;
+	return 0;
+}
+
+int tcp_srv_sessions(void)
+{
+	int i, n = 0;
+
+	if (!srv_tables_ok)
+		return 0;
+	for (i = 0; i < TCP_SCONN_MAX; i++)
+		if (srv_conns[i].used)
+			n++;
+	return n;
+}
+
+int tcp_srv_listen(unsigned int pid, unsigned int port)
+{
+	int i;
+
+	if (port == 0 || port > 65535)
+		return -1;
+	if (!srv_tables_init())
+		return -1;
+	if (listener_find(pid, port) >= 0) {
+		srv_unkick(pid);
+		return 0;
+	}
+	if (listener_by_port(port) >= 0)
+		return -1;
+	for (i = 0; i < TCP_LISTEN_MAX; i++) {
+		if (srv_listeners[i].used)
+			continue;
+		srv_listeners[i].pid = pid;
+		srv_listeners[i].port = port;
+		srv_listeners[i].used = 1;
+		srv_unkick(pid);
+		return 0;
+	}
+	return -1;
+}
+
+int tcp_srv_unlisten(unsigned int pid, unsigned int port)
+{
+	int i, j;
+
+	i = listener_find(pid, port);
+	if (i < 0)
+		return -1;
+	srv_listeners[i].used = 0;
+	if (srv_tables_ok) {
+		for (j = 0; j < TCP_SCONN_MAX; j++) {
+			if (!srv_conns[j].used || srv_conns[j].listener != i)
+				continue;
+			if (srv_conns[j].state == SRV_BACKLOG)
+				srv_clear(j);
+			else
+				srv_conns[j].listener = -1;
+		}
+	}
+	return 0;
+}
+
 static void srv_clear(int i)
 {
-	srv[i].used = 0;
-	srv[i].state = SRV_FREE;
-	srv[i].pre_len = 0;
+	struct tcp_sconn *e = &srv_conns[i];
+
+	e->used = 0;
+	e->state = SRV_FREE;
+	e->pre_len = 0;
+	e->listener = -1;
+	e->pid = 0;
+	e->c.rxq = 0;
+	e->c.rxq_mask = 0;
+	e->c.state = TCP_STATE_CLOSED;
 }
 
 static void srv_expire(void)
@@ -912,19 +1027,58 @@ static void srv_expire(void)
 	unsigned int now = get_ticks_ms();
 	int i;
 
-	for (i = 0; i < TCP_SRV_SLOTS; i++) {
-		if (!srv[i].used)
+	if (!srv_tables_ok)
+		return;
+	for (i = 0; i < TCP_SCONN_MAX; i++) {
+		if (!srv_conns[i].used)
 			continue;
-		if (srv[i].state == SRV_CLOSING &&
-		    now - srv[i].last_ms >= TCP_SRV_CLOSE_MS) {
+		if (srv_conns[i].state == SRV_CLOSING &&
+		    now - srv_conns[i].last_ms >= TCP_SRV_CLOSE_MS) {
 			srv_clear(i);
-			if (srv_active == i)
-				srv_active = -1;
-		} else if (srv[i].state == SRV_BACKLOG &&
-			   now - srv[i].last_ms >= TCP_SRV_BACKLOG_MS) {
+		} else if (srv_conns[i].state == SRV_BACKLOG &&
+			   now - srv_conns[i].last_ms >= TCP_SRV_BACKLOG_MS) {
 			srv_clear(i);
 		}
 	}
+}
+
+static int srv_backlog_count(int li)
+{
+	int i, n = 0;
+
+	for (i = 0; i < TCP_SCONN_MAX; i++)
+		if (srv_conns[i].used &&
+		    srv_conns[i].state == SRV_BACKLOG &&
+		    srv_conns[i].listener == li)
+			n++;
+	return n;
+}
+
+static struct tcp_sconn *srv_alloc(unsigned int pid, int li)
+{
+	int i;
+
+	for (i = 0; i < TCP_SCONN_MAX; i++) {
+		struct tcp_sconn *e = &srv_conns[i];
+
+		if (e->used && e->state != SRV_CLOSING)
+			continue;
+		if (e->used)
+			srv_clear(i);          /* reuse the linger slot */
+		e->used = 1;
+		e->gen = (e->gen + 1) & 0xFF;
+		if (!e->gen)
+			e->gen = 1;
+		e->pid = pid;
+		e->listener = li;
+		e->state = SRV_BACKLOG;
+		e->last_ms = get_ticks_ms();
+		e->pre_len = 0;
+		e->c.rxq = 0;
+		e->c.rxq_mask = 0;
+		return e;
+	}
+	return 0;
 }
 
 static unsigned int srv_isn(void)
@@ -932,27 +1086,26 @@ static unsigned int srv_isn(void)
 	return (get_ticks_ms() * 1103515245u) ^ 0x5EED0000u;
 }
 
-static void srv_resend_synack(struct tcp_srv *e)
+static void srv_resend_synack(struct tcp_sconn *e)
 {
 	tcp_send_segment_wnd(&e->c, TCP_SYN | TCP_ACK, e->c.snd_una - 1,
 			     e->c.rcv_nxt, 0, 0, 1, 0);
 }
 
 /* Build a connection from a SYN and answer SYN-ACK. */
-static int srv_new(const struct tcp_rx *s)
+static int srv_new(const struct tcp_rx *s, int li)
 {
-	struct tcp_srv *e;
+	struct tcp_sconn *e;
 	unsigned int mss = 536, i;
-	int slot = -1;
 
 	/* A SYN that matches a connection which just closed is a late
 	 * duplicate of the one that already ended (the client's retransmitted
 	 * SYN, or a delayed one from a slow link).  Resurrecting it would run
 	 * a second session on the same 4-tuple and send the banner twice;
 	 * ignore it and let the client reconnect after the linger. */
-	for (i = 0; i < TCP_SRV_SLOTS; i++) {
-		if (srv[i].used && srv[i].state == SRV_CLOSING &&
-		    srv_match(&srv[i].c, s))
+	for (i = 0; i < TCP_SCONN_MAX; i++) {
+		if (srv_conns[i].used && srv_conns[i].state == SRV_CLOSING &&
+		    srv_match(&srv_conns[i].c, s))
 			return 1;
 	}
 
@@ -961,39 +1114,32 @@ static int srv_new(const struct tcp_rx *s)
 	 * reuses an old client port (QEMU's slirp does this): the stale entry
 	 * must be dropped, or the client would get a SYN-ACK for a sequence
 	 * it never sent and the connection would hang. */
-	for (i = 0; i < TCP_SRV_SLOTS; i++) {
-		if (!srv[i].used || srv[i].state == SRV_CLOSING)
+	for (i = 0; i < TCP_SCONN_MAX; i++) {
+		if (!srv_conns[i].used ||
+		    srv_conns[i].state == SRV_CLOSING)
 			continue;
-		if (!srv_match(&srv[i].c, s))
+		if (!srv_match(&srv_conns[i].c, s))
 			continue;
-		if (s->seq + 1 == srv[i].c.rcv_nxt) {
-			srv_resend_synack(&srv[i]);
+		if (s->seq + 1 == srv_conns[i].c.rcv_nxt) {
+			srv_resend_synack(&srv_conns[i]);
 			return 1;
 		}
-		if (srv_active == (int)i)
-			srv_active = -1;
 		srv_clear(i);
 	}
 
 	srv_expire();
-	for (i = 0; i < TCP_SRV_SLOTS; i++) {
-		/* A connection that already sent its response is finished
-		 * as far as new clients are concerned: reuse the slot rather
-		 * than make the next SYN wait for the linger to expire. */
-		if (!srv[i].used || srv[i].state == SRV_CLOSING) {
-			slot = (int)i;
-			break;
-		}
-	}
-	if (slot < 0)
+	if (srv_backlog_count(li) >= TCP_SRV_BACKLOG)
+		return 1;                 /* backlog full: drop, the client retries */
+
+	e = srv_alloc(srv_listeners[li].pid, li);
+	if (!e)
 		return 1;                 /* no room: drop, the client retries */
 
-	e = &srv[slot];
 	for (i = 0; i < 6; i++)
 		e->c.dst_mac[i] = s->src_mac[i];
 	for (i = 0; i < 4; i++)
 		e->c.dst_ip[i] = s->src_ip[i];
-	e->c.sport = srv_port;
+	e->c.sport = srv_listeners[li].port;
 	e->c.dport = s->sport;
 	e->c.snd_una = e->c.snd_nxt = srv_isn();
 	e->c.rcv_nxt = s->seq + 1;
@@ -1006,10 +1152,6 @@ static int srv_new(const struct tcp_rx *s)
 	if (tcp_parse_mss(s->tcp, s->doff, &mss) &&
 	    mss >= 64 && mss <= TCP_MSS_OURS)
 		e->c.peer_mss = mss;
-	e->used = 1;
-	e->state = SRV_BACKLOG;
-	e->last_ms = get_ticks_ms();
-	e->pre_len = 0;
 
 	tcp_send_segment_wnd(&e->c, TCP_SYN | TCP_ACK, e->c.snd_nxt,
 			     e->c.rcv_nxt, 0, 0, 1, 0);
@@ -1040,6 +1182,8 @@ static void srv_send_rst(const struct tcp_rx *s)
 	c.rcv_nxt = ack;
 	c.peer_mss = 536;
 	c.peer_fin = 0;
+	c.rxq = 0;
+	c.rxq_mask = 0;
 	tcp_send_segment_wnd(&c, TCP_RST | TCP_ACK, s->ack, ack, 0, 0, 0, 0);
 }
 
@@ -1057,87 +1201,26 @@ static void srv_rx_data(struct tcp_conn *c, const struct tcp_rx *r)
 	tcp_rx_data(c, &s);
 }
 
-void tcp_srv_init(unsigned int port, int shared)
-{
-	int i;
-
-	for (i = 0; i < TCP_SRV_SLOTS; i++) {
-		srv[i].used = 0;
-		srv[i].state = SRV_FREE;
-		tcp_conn_init(&srv[i].c, srv_rxq, sizeof(srv_rxq));
-	}
-	srv_active = -1;
-	srv_port = port;
-	srv_shared = shared ? 1 : 0;
-}
-
-void tcp_srv_reset(void)
-{
-	tcp_srv_init(0, 0);
-}
-
-int tcp_srv_port(void)
-{
-	return (int)srv_port;
-}
-
-int tcp_srv_is_shared(void)
-{
-	return srv_shared;
-}
-
-int tcp_srv_conn_alive(struct tcp_conn *c)
-{
-	int i;
-
-	if (!c)
-		return 0;
-	for (i = 0; i < TCP_SRV_SLOTS; i++)
-		if (srv[i].used && &srv[i].c == c)
-			return 1;
-	return 0;
-}
-
 int tcp_srv_input(const unsigned char *f, unsigned int len)
 {
 	struct tcp_rx s;
-	int i;
+	int i, li;
 
-	if (!srv_port || !tcp_parse_any(f, len, &s))
+	if (!srv_tables_ok || !tcp_parse_any(f, len, &s))
 		return 0;
 
-	/* The accepted connection. */
-	if (srv_active >= 0 && srv_match(&srv[srv_active].c, &s)) {
-		struct tcp_conn *c = &srv[srv_active].c;
+	/* An established, pending or closing connection. */
+	for (i = 0; i < TCP_SCONN_MAX; i++) {
+		struct tcp_sconn *e = &srv_conns[i];
 
-		if (c->need_wnd && (s.flags & TCP_ACK)) {
-			tcp_send_segment(c, TCP_ACK, c->snd_nxt, c->rcv_nxt,
-					 0, 0, 0);
-			c->need_wnd = 0;
-		}
-		if (s.flags & TCP_RST) {
-			srv_clear(srv_active);
-			srv_active = -1;
-			return 1;
-		}
-		if ((unsigned)(s.ack - c->snd_una) <=
-		    (unsigned)(c->snd_nxt - c->snd_una))
-			c->snd_una = s.ack;
-		srv_rx_data(c, &s);
-		srv[srv_active].last_ms = get_ticks_ms();
-		return 1;
-	}
-
-	/* A pending, closing or duplicate connection. */
-	for (i = 0; i < TCP_SRV_SLOTS; i++) {
-		if (!srv[i].used || !srv_match(&srv[i].c, &s))
+		if (!e->used || !srv_match(&e->c, &s))
 			continue;
-		if (srv[i].state == SRV_CLOSING) {
+		if (e->state == SRV_CLOSING) {
 			if (s.flags & TCP_FIN) {
-				srv[i].c.rcv_nxt++;
-				tcp_send_segment(&srv[i].c, TCP_ACK,
-						 srv[i].c.snd_nxt,
-						 srv[i].c.rcv_nxt, 0, 0, 0);
+				e->c.rcv_nxt++;
+				tcp_send_segment(&e->c, TCP_ACK,
+						 e->c.snd_nxt, e->c.rcv_nxt,
+						 0, 0, 0);
 			}
 			if (s.flags & TCP_RST)
 				srv_clear(i);
@@ -1148,83 +1231,127 @@ int tcp_srv_input(const unsigned char *f, unsigned int len)
 			return 1;
 		}
 		if ((s.flags & (TCP_SYN | TCP_ACK | TCP_RST)) == TCP_SYN) {
-			srv_resend_synack(&srv[i]);
+			srv_resend_synack(e);
 			return 1;
 		}
-		if ((unsigned)(s.ack - srv[i].c.snd_una) <=
-		    (unsigned)(srv[i].c.snd_nxt - srv[i].c.snd_una))
-			srv[i].c.snd_una = s.ack;
+		if ((unsigned)(s.ack - e->c.snd_una) <=
+		    (unsigned)(e->c.snd_nxt - e->c.snd_una))
+			e->c.snd_una = s.ack;
 
-		/* Hold the first request (small HTTP headers) until the
-		 * command accepts this connection.  ACK it so the client does
-		 * not have to wait for an RTO; if it does not fit, leave it
-		 * unacknowledged and the client retransmits after accept. */
-		if (s.len && s.seq == srv[i].c.rcv_nxt &&
-		    s.len <= SRV_PRE_MAX - srv[i].pre_len) {
+		if (e->state == SRV_ACTIVE) {
+			if (e->c.need_wnd && (s.flags & TCP_ACK)) {
+				tcp_send_segment(&e->c, TCP_ACK,
+						 e->c.snd_nxt, e->c.rcv_nxt,
+						 0, 0, 0);
+				e->c.need_wnd = 0;
+			}
+			srv_rx_data(&e->c, &s);
+			e->last_ms = get_ticks_ms();
+			return 1;
+		}
+
+		/* Backlog: hold the first request (small HTTP headers) until
+		 * the command accepts this connection.  ACK it so the client
+		 * does not have to wait for an RTO; if it does not fit, leave
+		 * it unacknowledged and the client retransmits after accept. */
+		if (s.len && s.seq == e->c.rcv_nxt &&
+		    s.len <= SRV_PRE_MAX - e->pre_len) {
 			unsigned int k;
 
 			for (k = 0; k < s.len; k++)
-				srv[i].pre[srv[i].pre_len + k] = s.data[k];
-			srv[i].pre_len += s.len;
-			srv[i].c.rcv_nxt += s.len;
+				e->pre[e->pre_len + k] = s.data[k];
+			e->pre_len += s.len;
+			e->c.rcv_nxt += s.len;
 			if ((s.flags & TCP_FIN) &&
-			    s.seq + s.len == srv[i].c.rcv_nxt) {
-				srv[i].c.peer_fin = 1;
-				srv[i].c.rcv_nxt++;
+			    s.seq + s.len == e->c.rcv_nxt) {
+				e->c.peer_fin = 1;
+				e->c.rcv_nxt++;
 			}
 			/* Keep the queued connection's window closed so it
 			 * does not send a body we have nowhere to put. */
-			tcp_send_segment_wnd(&srv[i].c, TCP_ACK,
-					     srv[i].c.snd_nxt, srv[i].c.rcv_nxt,
+			tcp_send_segment_wnd(&e->c, TCP_ACK,
+					     e->c.snd_nxt, e->c.rcv_nxt,
 					     0, 0, 0, 0);
 		}
-		srv[i].last_ms = get_ticks_ms();
+		e->last_ms = get_ticks_ms();
 		return 1;
 	}
 
-	/* A new connection. */
-	if ((s.flags & (TCP_SYN | TCP_ACK | TCP_RST)) == TCP_SYN &&
-	    s.dport == srv_port)
-		return srv_new(&s);
+	/* A new connection for one of the listening ports. */
+	li = listener_by_port(s.dport);
+	if ((s.flags & (TCP_SYN | TCP_ACK | TCP_RST)) == TCP_SYN && li >= 0)
+		return srv_new(&s, li);
 
-	/* TCP for us on a port we do not serve: refuse it. */
-	srv_send_rst(&s);
+	/* TCP for us on a port we do not serve: refuse it while we are
+	 * listening at all (otherwise the frame is simply dropped, as when
+	 * no server has ever run). */
+	if (tcp_srv_listening())
+		srv_send_rst(&s);
 	return 1;
 }
 
-struct tcp_conn *tcp_srv_accept(void)
+unsigned int tcp_srv_accept(unsigned int pid, unsigned int port)
 {
-	int i, best = -1;
+	int li, i, best = -1;
+	struct tcp_sconn *e;
 
-	if (srv_active >= 0)
-		return &srv[srv_active].c;
-
+	if (!srv_tables_ok)
+		return 0;
+	li = listener_find(pid, port);
+	if (li < 0)
+		return 0;
 	srv_expire();
-	for (i = 0; i < TCP_SRV_SLOTS; i++) {
-		if (!srv[i].used || srv[i].state != SRV_BACKLOG)
+	for (i = 0; i < TCP_SCONN_MAX; i++) {
+		e = &srv_conns[i];
+		if (!e->used || e->state != SRV_BACKLOG || e->listener != li)
 			continue;
 		if (best < 0 ||
-		    (int)(srv[i].last_ms - srv[best].last_ms) < 0)
+		    (int)(e->last_ms - srv_conns[best].last_ms) < 0)
 			best = i;
 	}
 	if (best < 0)
 		return 0;
 
-	srv[best].state = SRV_ACTIVE;
-	srv_active = best;
-	srv[best].c.rxq_head = srv[best].c.rxq_tail = 0;
-	if (srv[best].pre_len) {
-		rxq_put(&srv[best].c, srv[best].pre, srv[best].pre_len);
-		srv[best].pre_len = 0;
+	e = &srv_conns[best];
+	e->c.rxq = srv_rxq_pool + (unsigned int)best * TCP_SRV_RXQ_SIZE;
+	tcp_conn_init(&e->c, e->c.rxq, TCP_SRV_RXQ_SIZE);
+	e->state = SRV_ACTIVE;
+	e->last_ms = get_ticks_ms();
+	if (e->pre_len) {
+		rxq_put(&e->c, e->pre, e->pre_len);
+		e->pre_len = 0;
 	}
 	/* The SYN-ACK advertised a zero window while this connection waited
 	 * for the command; open it now with the real queue space. */
-	tcp_send_segment(&srv[best].c, TCP_ACK, srv[best].c.snd_nxt,
-			 srv[best].c.rcv_nxt, 0, 0, 0);
+	tcp_send_segment(&e->c, TCP_ACK, e->c.snd_nxt, e->c.rcv_nxt, 0, 0, 0);
 	/* If this update raced ahead of the client's final ACK it may have
 	 * been discarded; repeat it when that ACK reaches us. */
-	srv[best].c.need_wnd = 1;
-	return &srv[best].c;
+	e->c.need_wnd = 1;
+	return (e->gen << 8) | (unsigned int)(best + 1);
+}
+
+static struct tcp_sconn *sconn_find(unsigned int pid, unsigned int handle)
+{
+	unsigned int idx = handle & 0xFF;
+	unsigned int gen = handle >> 8;
+	struct tcp_sconn *e;
+
+	if (!srv_tables_ok || !idx || idx > TCP_SCONN_MAX)
+		return 0;
+	e = &srv_conns[idx - 1];
+	if (!e->used || e->pid != pid || e->gen != gen)
+		return 0;
+	return e;
+}
+
+static int sconn_live(const struct tcp_sconn *e)
+{
+	return e && e->used && e->state != SRV_CLOSING;
+}
+
+int tcp_srv_alive(unsigned int pid, unsigned int handle)
+{
+	return sconn_live(sconn_find(pid, handle));
 }
 
 /* Send up to four segments before waiting for the cumulative ACK.  Linux
@@ -1232,17 +1359,20 @@ struct tcp_conn *tcp_srv_accept(void)
  * peer acknowledge every second segment immediately, which is the difference
  * between ~35 KB/s and a few MB/s on a LAN.  The peer's advertised window
  * caps the burst. */
-int tcp_srv_send(struct tcp_conn *c, const void *data, unsigned int len)
+int tcp_srv_send(unsigned int pid, unsigned int handle,
+		 const void *data, unsigned int len)
 {
 	const struct netdev *nd = netdev_active();
-	unsigned char *rxbuf = netdev_rx_scratch();
+	struct tcp_sconn *e = sconn_find(pid, handle);
+	struct tcp_conn *c;
 	const unsigned char *p = data;
 	unsigned int mss;
 
-	if (!c || !nd)
-		return -3;
-	if (srv_shared && !tcp_srv_conn_alive(c))
+	if (!sconn_live(e))
 		return -2;
+	if (!nd)
+		return -3;
+	c = &e->c;
 	mss = c->peer_mss;
 	if (mss < 64)
 		mss = 64;
@@ -1255,6 +1385,13 @@ int tcp_srv_send(struct tcp_conn *c, const void *data, unsigned int len)
 		} seg[4];
 		unsigned int nseg = 0, off = 0, total = 0, cap, wnd;
 		unsigned int tries, i;
+
+		/* A sleep below drops the BKL, so the slot could have been
+		 * cleared or reused; always resolve the handle again. */
+		e = sconn_find(pid, handle);
+		if (!sconn_live(e))
+			return -2;
+		c = &e->c;
 
 		wnd = c->peer_wnd ? c->peer_wnd : 4096;
 		cap = mss * 4;
@@ -1287,47 +1424,24 @@ int tcp_srv_send(struct tcp_conn *c, const void *data, unsigned int len)
 		for (tries = 0; ; tries++) {
 			unsigned int deadline = get_ticks_ms() + TCP_RETRY_MS;
 
-			if (srv_shared) {
-				/* A shared listener does not own the NIC: pump
-				 * the stack (the peer's ACK reaches
-				 * tcp_srv_input through net_pump) and sleep
-				 * between passes, which drops the BKL so the
-				 * rest of the system keeps running. */
-				while ((int)(get_ticks_ms() - deadline) < 0) {
-					net_pump(16);
-					if (!tcp_srv_conn_alive(c))
-						return -2;
-					if ((int)(c->snd_una - c->snd_nxt) >= 0)
-						goto burst_done;
-					process_sleep_ms(1);
-				}
-			} else {
-				while ((int)(get_ticks_ms() - deadline) < 0) {
-					struct tcp_seg s;
-					int rlen = netdev_rx_frame(nd, rxbuf,
-								   NETDEV_FRAME_MAX);
-
-					if (rlen < 0)
-						continue;
-					if (!tcp_parse(rxbuf, (unsigned int)rlen,
-						       c->dst_ip, c->dport,
-						       c->sport, &s)) {
-						if (srv_port)
-							tcp_srv_input(rxbuf,
-							      (unsigned int)rlen);
-						continue;
-					}
-					if (s.flags & TCP_RST)
-						return -2;
-					if ((unsigned)(s.ack - c->snd_una) <=
-					    (unsigned)(c->snd_nxt - c->snd_una))
-						c->snd_una = s.ack;
-					c->peer_wnd = rd16(s.tcp + 14);
-					if ((int)(s.ack - c->snd_nxt) >= 0)
-						goto burst_done;
-					tcp_rx_data(c, &s);
-				}
+			/* A shared listener does not own the NIC: pump the
+			 * stack (the peer's ACK reaches tcp_srv_input through
+			 * net_pump) and sleep between passes, which drops the
+			 * BKL so the rest of the system keeps running. */
+			while ((int)(get_ticks_ms() - deadline) < 0) {
+				net_pump(16);
+				e = sconn_find(pid, handle);
+				if (!sconn_live(e))
+					return -2;
+				c = &e->c;
+				if ((int)(c->snd_una - c->snd_nxt) >= 0)
+					goto burst_done;
+				process_sleep_ms(1);
 			}
+			e = sconn_find(pid, handle);
+			if (!sconn_live(e))
+				return -2;
+			c = &e->c;
 			if (tries >= TCP_RETRIES)
 				return -1;
 			/* Retransmit the still-unacknowledged part of this
@@ -1348,61 +1462,163 @@ burst_done:
 	return 0;
 }
 
-void tcp_srv_close(struct tcp_conn *c)
+/* Read from an accepted connection.  The caller does not own the NIC, so
+ * this pumps the stack instead of polling the device, and sleeps between
+ * passes (sched_sleep_ms drops the BKL) to keep the CPU available.  A zero
+ * timeout still makes one pump pass, which is what an interactive session
+ * uses to check for typed-ahead input and Ctrl-C while a command runs. */
+int tcp_srv_recv(unsigned int pid, unsigned int handle, unsigned char *out,
+		 unsigned int maxlen, unsigned int deadline_ms)
 {
-	int i;
+	struct tcp_sconn *e = sconn_find(pid, handle);
 
-	if (!c)
-		return;
-	for (i = 0; i < TCP_SRV_SLOTS; i++) {
-		if (!srv[i].used || &srv[i].c != c)
-			continue;
-		tcp_send_segment(c, TCP_FIN | TCP_ACK, c->snd_nxt, c->rcv_nxt,
-				 0, 0, 0);
-		c->snd_nxt++;
-		srv[i].state = SRV_CLOSING;
-		srv[i].last_ms = get_ticks_ms();
-		if (srv_active == i)
-			srv_active = -1;
-		return;
-	}
-}
+	if (!sconn_live(e))
+		return -2;
 
-/* Shared-listener receive: the caller (a syscall) holds the BKL, so this
- * pumps the stack instead of polling the device and sleeps between passes
- * (sched_sleep_ms drops the BKL) to keep the CPU available.  A zero timeout
- * still makes one pump pass, which is what an interactive session uses to
- * check for typed-ahead input and Ctrl-C while a command runs. */
-int tcp_srv_recv_shared(struct tcp_conn *c, unsigned char *out,
-			unsigned int maxlen, unsigned int deadline_ms)
-{
 	for (;;) {
 		unsigned int n;
 
-		if (!tcp_srv_conn_alive(c))
+		/* process_sleep_ms() drops the BKL, so re-resolve the handle
+		 * every pass (a reset slot may have been reused meanwhile). */
+		e = sconn_find(pid, handle);
+		if (!sconn_live(e))
 			return -2;
-		n = rxq_len(c);
+		n = rxq_len(&e->c);
 		if (n) {
 			if (n > maxlen)
 				n = maxlen;
-			rxq_get(c, out, n);
-			tcp_send_segment(c, TCP_ACK, c->snd_nxt, c->rcv_nxt,
-					 0, 0, 0);
+			rxq_get(&e->c, out, n);
+			tcp_send_segment(&e->c, TCP_ACK, e->c.snd_nxt,
+					 e->c.rcv_nxt, 0, 0, 0);
 			return (int)n;
 		}
-		if (c->peer_fin)
+		if (e->c.peer_fin)
 			return 0;
 
 		net_pump(16);
 
-		if (!tcp_srv_conn_alive(c))
+		e = sconn_find(pid, handle);
+		if (!sconn_live(e))
 			return -2;
-		if (rxq_len(c))
+		if (rxq_len(&e->c))
 			continue;
-		if (c->peer_fin)
+		if (e->c.peer_fin)
 			return 0;
 		if ((int)(get_ticks_ms() - deadline_ms) >= 0)
 			return -1;
 		process_sleep_ms(1);
+	}
+}
+
+void tcp_srv_close(unsigned int pid, unsigned int handle)
+{
+	struct tcp_sconn *e = sconn_find(pid, handle);
+
+	if (!e || e->state == SRV_CLOSING)
+		return;
+	tcp_send_segment(&e->c, TCP_FIN | TCP_ACK, e->c.snd_nxt,
+			 e->c.rcv_nxt, 0, 0, 0);
+	e->c.snd_nxt++;
+	e->state = SRV_CLOSING;
+	e->last_ms = get_ticks_ms();
+	/* The queued data is irrelevant now; the linger only absorbs the
+	 * peer's FIN/ACK. */
+	e->c.rxq = 0;
+	e->c.rxq_mask = 0;
+}
+
+int tcp_srv_peer(unsigned int pid, unsigned int handle,
+		 unsigned char ip[4], unsigned int *port)
+{
+	struct tcp_sconn *e = sconn_find(pid, handle);
+	unsigned int i;
+
+	if (!e)
+		return -1;
+	if (ip)
+		for (i = 0; i < 4; i++)
+			ip[i] = e->c.dst_ip[i];
+	if (port)
+		*port = e->c.dport;
+	return 0;
+}
+
+void tcp_srv_kick_all(void)
+{
+	int i;
+
+	if (srv_tables_ok) {
+		for (i = 0; i < TCP_SCONN_MAX; i++) {
+			struct tcp_sconn *e = &srv_conns[i];
+
+			if (!e->used)
+				continue;
+			if (e->state == SRV_ACTIVE) {
+				tcp_send_segment(&e->c, TCP_FIN | TCP_ACK,
+						 e->c.snd_nxt, e->c.rcv_nxt,
+						 0, 0, 0);
+			}
+			srv_clear(i);
+		}
+	}
+	for (i = 0; i < TCP_LISTEN_MAX; i++) {
+		if (!srv_listeners[i].used)
+			continue;
+		srv_mark_kicked(srv_listeners[i].pid);
+		srv_listeners[i].used = 0;
+	}
+}
+
+int tcp_srv_was_kicked(unsigned int pid)
+{
+	int i;
+
+	for (i = 0; i < TCP_LISTEN_MAX; i++) {
+		if (srv_kicked[i] != pid)
+			continue;
+		srv_kicked[i] = 0;
+		return 1;
+	}
+	return 0;
+}
+
+void tcp_srv_reap(unsigned int pid)
+{
+	int i;
+
+	for (i = 0; i < TCP_LISTEN_MAX; i++)
+		if (srv_listeners[i].used && srv_listeners[i].pid == pid)
+			srv_listeners[i].used = 0;
+	if (srv_tables_ok) {
+		for (i = 0; i < TCP_SCONN_MAX; i++) {
+			struct tcp_sconn *e = &srv_conns[i];
+
+			if (!e->used || e->pid != pid)
+				continue;
+			if (e->state == SRV_ACTIVE) {
+				unsigned int flags = net_irq_enter();
+
+				tcp_send_segment(&e->c, TCP_FIN | TCP_ACK,
+						 e->c.snd_nxt, e->c.rcv_nxt,
+						 0, 0, 0);
+				net_irq_exit(flags);
+			}
+			srv_clear(i);
+		}
+	}
+	srv_unkick(pid);
+}
+
+void tcp_srv_reset(void)
+{
+	int i;
+
+	for (i = 0; i < TCP_LISTEN_MAX; i++) {
+		srv_listeners[i].used = 0;
+		srv_kicked[i] = 0;
+	}
+	if (srv_tables_ok) {
+		for (i = 0; i < TCP_SCONN_MAX; i++)
+			srv_clear(i);
 	}
 }

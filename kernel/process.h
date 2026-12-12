@@ -56,6 +56,9 @@ struct process {
 	struct surface *target;
 	/* TTY output id inherited by children (0 = none, use the old screen). */
 	int tty;
+	/* Selected accepted TCP connection (SYS_TCP_ACCEPT/SYS_TCP_SELECT),
+	 * 0 = none.  The kernel resolves the handle in tcp.c. */
+	unsigned int tcp_conn;
 	/* Per-CPU scaffolding: these are maintained even with one CPU so the
 	 * scheduler can be extended without reshaping the PCB. */
 	unsigned int on_cpu;         /* PROC_NO_CPU when not running */

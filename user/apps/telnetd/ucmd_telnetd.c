@@ -3,9 +3,11 @@
  * The TCP stack stays in the kernel (tcp.c/sys_net.c).  This command listens
  * on port 23 as a *shared* listener: it does not take the raw NIC lease, so
  * the browser, curl, DHCP and the netkexec watcher keep working while it is
- * up.  A packet-level command that needs the receiver (or websrv) closes the
- * listener -- the session too -- and this loop re-listens after that raw
- * owner released the NIC.
+ * up.  A packet-level command that needs the receiver closes every listener
+ * -- the session too -- and this loop re-listens after that raw owner
+ * released the NIC.  websrv is no longer such a command (it is a shared
+ * listener too), but starting a second one here would just wait for port
+ * 8080, so it stays refused.
  *
  * The protocol is raw lines with minimal telnet IAC handling: telnetd offers
  * IAC WILL ECHO at connect and echoes the accepted input itself, so a stock
@@ -68,8 +70,9 @@ static const char *const denied_ui[] = {
 
 /* Packet-level commands take the raw NIC receiver, which would close this
  * session (and eat its frames) mid-command.  Run them from the local
- * terminal; `service start websrv` is the supported remote way to start the
- * WebDAV server (init spawns it after this shell is gone). */
+ * terminal.  websrv is a shared listener now, but a second instance would
+ * just wait for port 8080 (the autostarted service owns it), so it stays
+ * refused here. */
 static const char *const denied_net[] = {
 	"ping", "host", "netrecv", "netsend", "pong", "netloop",
 	"websrv", "netreset", "dhcp",
@@ -430,7 +433,7 @@ static void usage(void)
 	send_str("command registry (format and install need -y: their prompt\r\n");
 	send_str("reads the local keyboard).  Ctrl-C stops a running command.\r\n");
 	send_str("Windows (files, textedit, browser, ...) are not available here.\r\n");
-	send_str("Packet-level net commands (ping, host, websrv, dhcp) need the\r\n");
+	send_str("Packet-level net commands (ping, host, dhcp) need the\r\n");
 	send_str("NIC exclusively: run them from the local terminal.\r\n");
 }
 
@@ -681,9 +684,9 @@ void _start(const char *arg)
 	listen_until_ready(port);
 
 	for (;;) {
-		int r = u_tcp_accept();
+		int r = u_tcp_accept(port);
 
-		if (r == 1) {
+		if (r > 0) {
 			session();
 			u_tcp_srv_close();
 			/* The closed connection lingers briefly so a late

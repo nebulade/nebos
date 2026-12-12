@@ -166,14 +166,15 @@
 			started by the WM.</li>
 		</ul>
 		<div class="note">
-			<p><strong>NIC caveat.</strong> A running <code>websrv</code>
-			owns the raw NIC receiver. Browser/curl TCP connections and
-			<code>make net-dev</code> fail until <code>service stop
-			websrv</code>. <code>telnetd</code> listens without the lease, so
-			it coexists with TCP clients, but starting <code>websrv</code>
-			(or any packet-level net command) closes the telnet session and
-			telnetd re-listens when the raw owner exits. Logs, state and the
-			service table's enabled state
+			<p><strong>NIC caveat.</strong> <code>websrv</code> and
+			<code>telnetd</code> are shared listeners, so they coexist with
+			TCP client connections (<code>curl</code>, the browser workers) and
+			with each other; <code>make net-dev</code> still works because the
+			watcher shares the receive pump.  A packet-level net command
+			(<code>ping</code>, <code>host</code>, <code>dhcp</code>,
+			<code>netreset</code>) takes the raw receiver: it closes every
+			listener, and the servers re-listen when it releases the NIC.
+			Logs, state and the service table's enabled state
 			are RAM-only in this version; there is no persisted autostart.
 			The kernel and command pack have no old-ABI compatibility after
 			the spawn/tty changes.</p>

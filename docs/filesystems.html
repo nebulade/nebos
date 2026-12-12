@@ -487,11 +487,12 @@
 			<li><strong>No auth.</strong> This is a trusted-LAN service; <code>/share</code> is writable by anyone who can reach it.</li>
 		</ul>
 		<p>
-			The WebDAV server still takes the raw NIC lease, so it is mutually
-			exclusive with packet-level commands and with TCP client connections
-			(<code>curl</code> and the browser workers).  Starting
-			<code>websrv</code> while another raw owner exists fails; TCP clients
-			fail to connect while it owns the receiver.
+			The WebDAV server is an ordinary shared TCP listener (port 8080,
+			autostarted): it runs off the kernel receive pump, so it coexists
+			with telnetd, other user listeners, <code>curl</code>, the browser
+			workers and DHCP.  A packet-level command that takes the raw NIC
+			lease still closes every listener for the duration; websrv
+			re-listens when the raw owner releases the receiver.
 		</p>
 	</section>
 

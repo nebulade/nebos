@@ -8,8 +8,12 @@
  * Packet-level commands take an exclusive raw lease (netdev_acquire); the
  * background kexec watcher pauses while one owns the receiver, and the reaper
  * releases it if that process dies.  TCP clients do NOT take that lease: each
- * process may hold one connection in tcp.c, and every stack syscall drives
- * the shared net_pump() so several apps can transfer concurrently. */
+ * process may hold one client connection in tcp.c, and every stack syscall
+ * drives the shared net_pump() so several apps can transfer concurrently.
+ * Server listeners are shared too (tcp.c keeps one per port, up to
+ * TCP_LISTEN_MAX), so telnetd, websrv and user servers run side by side; a
+ * packet-level command kicks them and they re-listen when it releases the
+ * NIC. */
 
 #include "syscall.h"
 #include "dhcp.h"
@@ -27,18 +31,9 @@
 #include "timer.h"
 #include "wm.h"
 
-/* Accepted server connection (NULL until SYS_TCP_ACCEPT returns one). */
-static struct tcp_conn *srv_conn;
-
-/* The listening process (SYS_TCP_LISTEN) and the pid whose shared listener a
- * packet-level command dropped to take the raw NIC (its next accept returns
- * -4 so it can re-listen after the raw owner releases the receiver). */
-static unsigned int srv_owner;
-static unsigned int srv_kicked;
-
-/* Reply buffer for ARP/ICMP answered while listening (the rx scratch is
- * occupied by the received frame). */
-static unsigned char srv_reply[NETDEV_FRAME_MAX];
+/* We do not keep any accepted connection here: tcp.c owns the listener and
+ * connection tables, and each process's selected connection handle lives in
+ * its PCB (struct process.tcp_conn). */
 
 /* Long waits inside the stack (ARP/DNS/DHCP/TCP) spin on get_ticks_ms(), so
  * they need interrupts: the syscall stub entered with them off, and a frozen
@@ -72,36 +67,20 @@ static void net_shared_exit(void)
 	__asm__ volatile ("cli");
 }
 
-/* A packet-level command takes the raw receiver: drop the shared listener
- * (FIN and reset, no lingering state) and remember its owner so its next
- * accept returns -4 and it re-listens after the raw command released the
+/* A packet-level command takes the raw receiver: FIN every accepted
+ * connection and drop every listener, remembering the owners so their next
+ * accept returns -4 and they re-listen after the raw command released the
  * NIC.  A live session is closed too -- a raw command cannot share the
- * receiver with it, and refusing would make `service start websrv` (or any
- * packet-level command) impossible to run from the remote shell.
- * Returns 1 kicked, 0 no listener, -1 another listener owns the port. */
-static int srv_kick(void)
+ * receiver with it, and refusing would make every packet-level command
+ * impossible to run from the remote shell. */
+static void srv_kick(void)
 {
-	if (!srv_owner || !tcp_srv_port())
-		return 0;
-	if (!tcp_srv_is_shared())
-		return -1;
-	if (srv_conn)
-		tcp_srv_close(srv_conn);
-	tcp_srv_reset();
-	srv_conn = 0;
-	srv_kicked = srv_owner;
-	return 1;
+	tcp_srv_kick_all();
 }
 
 static unsigned int caller_pid(void)
 {
 	return current_proc()->pid;
-}
-
-/* Must stay below caller_pid(). */
-static int srv_is_owner(void)
-{
-	return srv_owner && srv_owner == caller_pid();
 }
 
 static int nd_name_eq(const char *a, const char *b)
@@ -136,21 +115,10 @@ static unsigned int nd_kind(const struct netdev *nd)
 /* Called from the scheduler's reap loop for every dead process. */
 void sys_net_reap(unsigned int pid)
 {
-	if (srv_owner == pid) {
-		/* Close the session (FIN) before the port is reset, so the
-		 * peer sees an orderly end instead of a hang. */
-		if (srv_conn)
-			tcp_srv_close(srv_conn);
-		tcp_srv_reset();
-		srv_conn = 0;
-		srv_owner = 0;
-	}
-	if (srv_kicked == pid)
-		srv_kicked = 0;
+	tcp_srv_reap(pid);
 	if (netdev_owner() == pid) {
 		netdev_release_all();
 		tcp_srv_reset();
-		srv_conn = 0;
 	}
 	tcp_client_reap(pid);
 	dns_reap(pid);
@@ -291,19 +259,14 @@ int sys_net_acquire(void)
 	 * shared TCP client (whose data the pump must dispatch). */
 	if (netdev_in_use() || tcp_client_count() != 0)
 		return -1;
-	/* telnetd listens from boot; its listener (with any live session) is
-	 * dropped and told to re-listen rather than making every raw command
-	 * fail for the whole uptime.  The FIN needs interrupts for its TX
-	 * timeout, so kick under net_enter() like the other stack users. */
-	{
-		int k;
-
-		net_enter();
-		k = srv_kick();
-		net_exit();
-		if (k < 0)
-			return -1;
-	}
+	/* telnetd and any user server listen from boot; their listeners (with
+	 * live sessions) are dropped and told to re-listen rather than making
+	 * every raw command fail for the whole uptime.  The FIN needs
+	 * interrupts for its TX timeout, but the tables must stay protected by
+	 * the BKL, so enable IRQs without dropping it. */
+	net_shared_enter();
+	srv_kick();
+	net_shared_exit();
 	netdev_acquire();
 	return 0;
 }
@@ -443,9 +406,9 @@ int sys_dhcp_run(unsigned int timeout_ms)
 
 	if (netdev_in_use() || tcp_client_count() != 0)
 		return -1;
-	/* DHCP takes the raw receiver for its run; a telnetd session would
-	 * lose frames while it does, so refuse instead. */
-	if (srv_conn)
+	/* DHCP takes the raw receiver for its run; a live listener/session on
+	 * this machine would lose frames while it does, so refuse instead. */
+	if (tcp_srv_sessions())
 		return -1;
 	net_enter();
 	r = dhcp_run(timeout_ms);
@@ -539,181 +502,110 @@ void sys_tcp_close(void)
 int sys_tcp_listen(unsigned int port)
 {
 	unsigned int pid = caller_pid();
-	int shared;
 
 	if (port == 0 || port > 65535)
 		return -1;
-	if (owns_nic()) {
-		/* websrv and the packet-level commands own the receiver and
-		 * poll the device themselves. */
-		shared = 0;
-	} else {
-		/* A shared listener (telnetd) runs off net_pump() and must
-		 * not probe the NIC itself: telnetd retries until the boot
-		 * probe has finished. */
-		if (!netdev_probed() || netdev_in_use() || !netdev_active())
-			return -1;
-		if (srv_owner && srv_owner != pid)
-			return -1;
-		shared = 1;
-	}
-	net_enter();
-	tcp_srv_init(port, shared);
-	net_exit();
-	srv_conn = 0;
-	srv_owner = pid;
-	if (srv_kicked == pid)
-		srv_kicked = 0;
-	return 0;
+	/* Listeners are shared: they run off net_pump() like a TCP client.
+	 * They must not probe the NIC themselves, so telnetd retries until
+	 * the boot probe finished and no raw command owns the receiver. */
+	if (!netdev_probed() || netdev_in_use() || !netdev_active())
+		return -1;
+	return tcp_srv_listen(pid, port);
 }
 
-/* Poll the receiver for new connections.  Also answers ARP/ICMP and hands a
- * netkexec header back to the kworker (the server exits, the watcher picks
- * the transfer up without waiting for the host's retry). */
-int sys_tcp_accept(void)
+int sys_tcp_listen_close(unsigned int port)
 {
-	const struct netdev *nd = netdev_active();
-	unsigned char *rx;
-	struct tcp_conn *c;
-	int i, len;
+	return tcp_srv_unlisten(caller_pid(), port);
+}
 
-	/* A packet-level command took the receiver; drop the listener.  Do not
-	 * clear a listener that another process has registered since the
-	 * kick (websrv calls listen right after taking the NIC). */
-	if (srv_kicked && srv_kicked == caller_pid()) {
-		srv_kicked = 0;
-		if (srv_owner == caller_pid()) {
-			srv_owner = 0;
-			srv_conn = 0;
-		}
+/* Pump the stack and accept one pending connection on a listener.  net_pump()
+ * also answers ARP/ICMP and captures a netkexec header, so a listening
+ * command never loses frames to the housekeeping watcher. */
+int sys_tcp_accept(unsigned int port)
+{
+	unsigned int pid = caller_pid();
+	unsigned int h;
+
+	if (tcp_srv_was_kicked(pid))
 		return -4;
-	}
-	if (!srv_is_owner())
+	if (!tcp_srv_is_listener(pid, port))
 		return -2;
 
-	if (tcp_srv_is_shared()) {
-		if (srv_conn)
-			return 1;
-		/* net_pump() dispatches client, listener, DNS, ARP and
-		 * netkexec traffic; the listener takes its share there. */
+	h = tcp_srv_accept(pid, port);
+	if (!h) {
+		/* Dispatch client, listener, DNS, ARP and netkexec traffic;
+		 * the listener takes its share there. */
 		net_pump(32);
-		c = tcp_srv_accept();
-		if (!c)
-			return 0;
-		srv_conn = c;
-		return 1;
+		h = tcp_srv_accept(pid, port);
 	}
-
-	if (!nd || !owns_nic())
-		return -2;
-	rx = netdev_rx_scratch();
-
-	net_enter();
-	for (i = 0; i < 16; i++) {
-		len = netdev_rx_frame(nd, rx, NETDEV_FRAME_MAX);
-		if (len < 0)
-			break;
-		if (tcp_srv_input(rx, (unsigned int)len))
-			continue;
-		if (netkexec_capture_frame(rx, (unsigned int)len)) {
-			net_exit();
-			return -3;
-		}
-		{
-			int rlen = net_build_reply(rx, (unsigned int)len,
-						   srv_reply,
-						   sizeof(srv_reply));
-			if (rlen > 0)
-				netdev_tx_frame(nd, srv_reply, (unsigned int)rlen);
-		}
-	}
-	c = tcp_srv_accept();
-	net_exit();
-	if (!c)
+	if (!h)
 		return 0;
-	srv_conn = c;
-	return 1;
+	current_proc()->tcp_conn = h;
+	return (int)h;
+}
+
+int sys_tcp_select(unsigned int handle)
+{
+	unsigned int pid = caller_pid();
+
+	if (!tcp_srv_alive(pid, handle))
+		return -1;
+	current_proc()->tcp_conn = handle;
+	return 0;
 }
 
 int sys_tcp_srv_recv(void *buf, unsigned int max, unsigned int timeout_ms)
 {
+	unsigned int pid = caller_pid();
+	unsigned int h = current_proc()->tcp_conn;
 	int r;
 
 	/* The session was closed because a raw command took the receiver:
 	 * tell the shell so it can end the session without treating the
 	 * command it was running as dead. */
-	if (srv_kicked && srv_kicked == caller_pid())
+	if (tcp_srv_was_kicked(pid))
 		return -4;
-	if (!srv_conn || !srv_is_owner())
+	if (!h || !tcp_srv_alive(pid, h))
 		return -2;
-	if (tcp_srv_is_shared()) {
-		net_shared_enter();
-		r = tcp_srv_recv_shared(srv_conn, buf, max,
-					get_ticks_ms() + timeout_ms);
-		net_shared_exit();
-		return r;
-	}
-	if (!owns_nic())
-		return -2;
-	net_enter();
-	r = tcp_recv(srv_conn, buf, max, get_ticks_ms() + timeout_ms);
-	net_exit();
+	net_shared_enter();
+	r = tcp_srv_recv(pid, h, buf, max, get_ticks_ms() + timeout_ms);
+	net_shared_exit();
 	return r;
 }
 
 int sys_tcp_srv_send(const void *buf, unsigned int len)
 {
+	unsigned int pid = caller_pid();
+	unsigned int h = current_proc()->tcp_conn;
 	int r;
 
-	if (srv_kicked && srv_kicked == caller_pid())
+	if (tcp_srv_was_kicked(pid))
 		return -4;
-	if (!srv_conn || !srv_is_owner())
+	if (!h || !tcp_srv_alive(pid, h))
 		return -3;
-	if (tcp_srv_is_shared()) {
-		net_shared_enter();
-		r = tcp_srv_send(srv_conn, buf, len);
-		net_shared_exit();
-		return r;
-	}
-	if (!owns_nic())
-		return -3;
-	net_enter();
-	r = tcp_srv_send(srv_conn, buf, len);
-	net_exit();
+	net_shared_enter();
+	r = tcp_srv_send(pid, h, buf, len);
+	net_shared_exit();
 	return r;
 }
 
 void sys_tcp_srv_close(void)
 {
-	if (!srv_conn)
+	unsigned int pid = caller_pid();
+	unsigned int h = current_proc()->tcp_conn;
+
+	if (!h)
 		return;
-	if (srv_owner && !srv_is_owner())
-		return;
-	if (tcp_srv_is_shared()) {
-		net_shared_enter();
-		tcp_srv_close(srv_conn);
-		net_shared_exit();
-	} else if (owns_nic()) {
-		net_enter();
-		tcp_srv_close(srv_conn);
-		net_exit();
-	}
-	srv_conn = 0;
+	net_shared_enter();
+	tcp_srv_close(pid, h);
+	net_shared_exit();
+	current_proc()->tcp_conn = 0;
 }
 
-/* Peer of the accepted connection (for the server's connection log). */
+/* Peer of the selected accepted connection (for the server's log). */
 int sys_tcp_peer(unsigned char ip[4], unsigned int *port)
 {
-	unsigned int i;
-
-	if (!srv_conn)
-		return -1;
-	if (ip)
-		for (i = 0; i < 4; i++)
-			ip[i] = srv_conn->dst_ip[i];
-	if (port)
-		*port = srv_conn->dport;
-	return 0;
+	return tcp_srv_peer(caller_pid(), current_proc()->tcp_conn, ip, port);
 }
 
 int sys_net_next_hop(const unsigned char dst[4], unsigned char hop[4])

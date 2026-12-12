@@ -664,15 +664,29 @@ static inline int u_list_dir(const char *path, unsigned int index,
 	return u_syscall3(SYS_LIST_DIR, (int)path, (int)index, (int)out);
 }
 
-/* TCP server (the caller owns the NIC). */
+/* TCP server: shared listeners (run off the kernel receive pump; several
+ * processes may listen on different ports at the same time). */
 static inline int u_tcp_listen(unsigned int port)
 {
 	return u_syscall1(SYS_TCP_LISTEN, (int)port);
 }
 
-static inline int u_tcp_accept(void)
+static inline int u_tcp_listen_close(unsigned int port)
 {
-	return u_syscall0(SYS_TCP_ACCEPT);
+	return u_syscall1(SYS_TCP_LISTEN_CLOSE, (int)port);
+}
+
+/* One pending connection on `port`: a handle (> 0) or 0 when none is
+ * waiting.  The accepted connection also becomes the target of the implicit
+ * send/recv/close/peer calls. */
+static inline int u_tcp_accept(unsigned int port)
+{
+	return u_syscall1(SYS_TCP_ACCEPT, (int)port);
+}
+
+static inline int u_tcp_select(int conn)
+{
+	return u_syscall1(SYS_TCP_SELECT, conn);
 }
 
 static inline int u_tcp_srv_recv(void *buf, unsigned int max,

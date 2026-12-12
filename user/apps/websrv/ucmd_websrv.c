@@ -1653,12 +1653,6 @@ void _start(const char *arg)
 	if (!port)
 		port = 8080;
 
-	if (u_syscall0(SYS_NET_ACQUIRE) != 0) {
-		u_puts("websrv: network busy (another command owns the NIC)\n");
-		u_exit(1);
-	}
-	u_syscall1(SYS_NET_GET_IP, (int)ip);
-
 	body = (unsigned char *)malloc(BODY_MAX);
 	body_max = BODY_MAX;
 	if (!body) {
@@ -1667,17 +1661,19 @@ void _start(const char *arg)
 	}
 	if (!body) {
 		u_puts("websrv: no memory for the transfer buffer\n");
-		u_syscall0(SYS_NET_RELEASE);
 		u_exit(1);
 	}
 
 	load_mounts();
-	if (u_tcp_listen(port) != 0) {
-		u_puts("websrv: cannot listen\n");
-		u_syscall0(SYS_NET_RELEASE);
-		u_exit(1);
-	}
 
+	/* Shared listener: it runs off the kernel receive pump, so the
+	 * browser, curl, telnetd and other servers keep working.  The boot
+	 * probe may not have finished (or a raw command may own the NIC), so
+	 * wait for it like telnetd does. */
+	while (u_tcp_listen(port) != 0)
+		u_sleep_ms(500);
+
+	u_syscall1(SYS_NET_GET_IP, (int)ip);
 	u_puts("websrv: transfer buffer ");
 	u_putdec(body_max / 1024u);
 	u_puts(" KB\n");
@@ -1693,9 +1689,9 @@ void _start(const char *arg)
 	u_puts("/)\n");
 
 	for (;;) {
-		int r = u_tcp_accept();
+		int r = u_tcp_accept(port);
 
-		if (r == 1) {
+		if (r > 0) {
 			unsigned char peer[4];
 			unsigned int pport = 0;
 
@@ -1711,17 +1707,14 @@ void _start(const char *arg)
 			u_tcp_srv_close();
 			continue;
 		}
-		if (r == -3) {
-			u_puts("websrv: netkexec requested, stopping\n");
-			break;
+		if (r == -4 || r == -2) {
+			/* A raw command took the receiver (or the listener was
+			 * lost): wait until it is done and listen again. */
+			u_puts("websrv: listener dropped, waiting for the NIC\n");
+			while (u_tcp_listen(port) != 0)
+				u_sleep_ms(500);
+			continue;
 		}
-		if (r == -2)
-			break;
-		u_sleep_ms(2);
+		u_sleep_ms(5);
 	}
-
-	u_tcp_srv_close();
-	u_syscall0(SYS_NET_RELEASE);
-	u_puts("websrv: stopped\n");
-	u_exit(0);
 }

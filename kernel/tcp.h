@@ -1,5 +1,5 @@
-/* Minimal TCP (RFC 793 subset) for outgoing client connections and the
- * single WebDAV listener.
+/* Minimal TCP (RFC 793 subset) for outgoing client connections and shared
+ * server listeners.
  *
  * Client side: a small table of per-process connections.  Each connection has
  * its own in-order receive queue (64 KB preferred, 32/16 KB when the frame
@@ -7,8 +7,10 @@
  * net_pump(), so several processes can download at the same time.  There is no
  * out-of-order reassembly, window scaling or congestion control.
  *
- * Server side: one listening port, one active connection and a small SYN
- * backlog (see the WebDAV command); the caller owns the raw NIC lease.
+ * Server side: up to TCP_LISTEN_MAX ports owned by ring-3 processes, a
+ * connection table with per-connection receive queues and a per-listener SYN
+ * backlog.  Listeners are always shared (they never take the raw NIC lease);
+ * a packet-level command still kicks them while it owns the receiver.
  */
 #ifndef TCP_H
 #define TCP_H
@@ -63,42 +65,59 @@ int  tcp_client_input(const unsigned char *frame, unsigned int len);
 void tcp_client_reap(unsigned int pid);
 int  tcp_client_count(void);
 
-/* ---- Server side (WebDAV/telnetd listener) ----
+/* ---- Server side (shared listeners) ----
  *
- * One listening port, one active connection and a small SYN backlog.
+ * Up to TCP_LISTEN_MAX listening ports, each owned by one process.  A
+ * listener never takes the raw NIC lease: it runs off net_pump() like a TCP
+ * client, so several servers and clients can transfer at the same time.
  *
- * Two modes: an exclusive listener owns the raw NIC lease (websrv polls the
- * device itself, see tcp_recv), while a *shared* listener does not take the
- * lease and runs off net_pump() like a TCP client, so it coexists with the
- * browser, DHCP and the netkexec watcher.  Incoming frames are fed to
- * tcp_srv_input() (which also answers SYNs and RSTs unknown ports);
- * tcp_srv_accept() promotes a backlog connection for send/recv with the
- * normal tcp_srv_send/recv path. */
-void tcp_srv_init(unsigned int port, int shared);
-void tcp_srv_reset(void);
-/* Listener state for the syscall layer. */
-int  tcp_srv_port(void);
-int  tcp_srv_is_shared(void);
-/* 1 while a slot still holds this connection (a peer RST frees it). */
-int  tcp_srv_conn_alive(struct tcp_conn *c);
+ * Every accepted connection is identified by a handle (slot + generation)
+ * and owns its own receive queue.  The syscall layer keeps one selected
+ * handle per process (struct process.tcp_conn), so the existing send/recv
+ * calls need no extra argument while a process may still hold several
+ * connections (SYS_TCP_SELECT).
+ *
+ * Incoming frames are fed to tcp_srv_input() by net_pump(); it answers SYNs
+ * for a listening port, RSTs other ports and dispatches to established
+ * connections.  tcp_srv_accept() promotes a backlog connection for the
+ * given port, tcp_srv_send/recv then use the handle. */
+int  tcp_srv_listen(unsigned int pid, unsigned int port);
+int  tcp_srv_unlisten(unsigned int pid, unsigned int port);
+/* 1 when pid has a listener on port. */
+int  tcp_srv_is_listener(unsigned int pid, unsigned int port);
+/* 1 when any listener is registered, 1 when that port is taken. */
+int  tcp_srv_listening(void);
+int  tcp_srv_port_used(unsigned int port);
+/* Number of connections the server side is currently serving. */
+int  tcp_srv_sessions(void);
+/* Promote the oldest pending connection on the caller's listener.  Returns
+ * the connection handle, or 0 when nothing is waiting. */
+unsigned int tcp_srv_accept(unsigned int pid, unsigned int port);
+/* 1 while the handle names a live connection owned by pid. */
+int  tcp_srv_alive(unsigned int pid, unsigned int handle);
+/* Send len bytes, split to the peer's MSS: 0 / -1 / -2 / -3. */
+int  tcp_srv_send(unsigned int pid, unsigned int handle,
+		  const void *data, unsigned int len);
+/* Read the next in-order payload bytes.  >0 = count, 0 = peer closed (EOF),
+ * -1 = deadline passed, -2 = reset/closed conn. */
+int  tcp_srv_recv(unsigned int pid, unsigned int handle, unsigned char *out,
+		  unsigned int maxlen, unsigned int deadline_ms);
+/* FIN the connection and remember the tuple briefly. */
+void tcp_srv_close(unsigned int pid, unsigned int handle);
+int  tcp_srv_peer(unsigned int pid, unsigned int handle,
+		  unsigned char ip[4], unsigned int *port);
 /* Handle one frame.  Returns 1 when it was a TCP frame for us (consumed),
- * 0 when it is not TCP / not addressed to us (the caller may answer ARP). */
+ * 0 when it is not TCP / not addressed to us. */
 int  tcp_srv_input(const unsigned char *frame, unsigned int len);
-/* Promote the oldest pending connection (NULL when none is ready). */
-struct tcp_conn *tcp_srv_accept(void);
-/* Send len bytes, split to the peer's MSS.  0 / -1 / -2 / -3. */
-int  tcp_srv_send(struct tcp_conn *c, const void *data, unsigned int len);
-/* Read the next in-order payload bytes from a connection's receive queue
- * (used by the server side).  Returns >0 = byte count, 0 = peer closed (EOF),
- * -1 = deadline passed, -2 = reset. */
-int  tcp_recv(struct tcp_conn *c, unsigned char *out, unsigned int maxlen,
-	      unsigned int deadline_ms);
-/* Same, for a shared listener: drains the NIC through net_pump() instead of
- * polling the device, and sleeps (dropping the BKL) while it waits. */
-int  tcp_srv_recv_shared(struct tcp_conn *c, unsigned char *out,
-			 unsigned int maxlen, unsigned int deadline_ms);
-/* FIN once, then remember the tuple briefly so a late FIN/ACK is absorbed
- * instead of answered with RST. */
-void tcp_srv_close(struct tcp_conn *c);
+/* A packet-level command takes the raw receiver: FIN every accepted
+ * connection, drop every listener and remember the owners, whose next
+ * SYS_TCP_ACCEPT returns -4 (they re-listen once the lease is released). */
+void tcp_srv_kick_all(void);
+/* 1 once for a pid whose listeners were kicked. */
+int  tcp_srv_was_kicked(unsigned int pid);
+/* Drop every listener and connection owned by a dead process. */
+void tcp_srv_reap(unsigned int pid);
+/* Drop all listeners and connections (kexec / NIC reset). */
+void tcp_srv_reset(void);
 
 #endif

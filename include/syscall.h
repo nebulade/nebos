@@ -194,31 +194,32 @@ struct sys_bootlog {
 /* IT87xx Super I/O hardware monitor (see it87.c); read-only. */
 #define SYS_SENSORS        92  /* (struct sys_sensors *out) -> 0/-1 */
 
-/* TCP server (WebDAV listener, telnetd).  Two modes:
+/* TCP server (WebDAV, telnetd and user servers).
  *
- *  - If the caller owns the NIC (SYS_NET_ACQUIRE), it is an exclusive
- *    listener: SYS_TCP_ACCEPT polls the device itself and returns 1 once a
- *    connection is ready, 0 when nothing arrived, or -3 when a netkexec
- *    header was captured (the command should exit and let the kworker take
- *    over).
- *  - Otherwise the caller gets a shared listener that runs off the kernel
- *    receive pump (like a TCP client), so it coexists with the browser,
- *    DHCP and the netkexec watcher.  SYS_TCP_ACCEPT then pumps and returns
- *    0 when nothing arrived, and -4 when a packet-level command took the
- *    raw receiver: the listener (with any live session) was closed, and the
- *    command sleeps and calls SYS_TCP_LISTEN again after that raw command
- *    finished.
+ * Listeners are always shared: they run off the kernel receive pump (like a
+ * TCP client), so several processes can listen on different ports while the
+ * browser, DHCP and the netkexec watcher keep running.  Up to TCP_LISTEN_MAX
+ * (8) ports are registered; a port belongs to one process.  A packet-level
+ * command still takes the raw receiver, which closes every listener and
+ * accepted connection: SYS_TCP_ACCEPT then returns -4 and the command sleeps
+ * and calls SYS_TCP_LISTEN again after the raw command finished.
  *
- * Both modes: one listening port and one active connection at a time.  A new
- * SYS_TCP_LISTEN call moves the port and drops any pending connection. */
+ * SYS_TCP_ACCEPT promotes a handshake-complete connection and returns its
+ * handle (> 0); it also selects that connection for the implicit
+ * SEND/RECV/CLOSE/PEER calls.  A process may hold several connections
+ * (accept more, then SYS_TCP_SELECT the one to work on). */
 #define SYS_TCP_LISTEN     93  /* (port) -> 0/-1 */
-#define SYS_TCP_ACCEPT     94  /* () -> 1/0/-2/-3/-4 */
+#define SYS_TCP_ACCEPT     94  /* (port) -> conn > 0 / 0 none / -2 no
+				  listener / -4 kicked by a raw command */
 #define SYS_TCP_SRV_RECV   95  /* (buf, max, timeout_ms) -> >0/0/-1/-2/-4 */
 #define SYS_TCP_SRV_SEND   96  /* (buf, len) -> 0/-1/-2/-3/-4 */
 #define SYS_TCP_SRV_CLOSE  97
 #define SYS_TCP_PEER       99  /* (ip[4], unsigned *port) -> 0/-1 (debug log) */
 #define SYS_NET_SPEED     100  /* (mbps) -> 0; 0 = auto, 100 = force 100M */
 #define SYS_NET_MAC_SET   101  /* (const mac[6]) -> 0/-1/-2 */
+#define SYS_TCP_LISTEN_CLOSE 132 /* (port) -> 0/-1 */
+#define SYS_TCP_SELECT    133  /* (conn handle) -> 0/-1; the implicit
+				  server SEND/RECV/CLOSE/PEER target */
 
 /* ThinkPad embedded-controller sensors (see tpec.c); read-only. */
 #define SYS_TPEC_SENSORS  102  /* (struct sys_tpec_sensors *out) -> 0/-1 */

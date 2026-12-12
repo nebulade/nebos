@@ -71,7 +71,7 @@ EFI_LDFLAGS = -nostdlib -Wl,--subsystem,10 -Wl,-e,efi_main \
               -Wl,--image-base,0x0 -Wl,--dynamicbase \
               -Wl,--enable-reloc-section -Wl,--no-insert-timestamp
 
-.PHONY: size all clean run run-smp run-floppy run-cd run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-net-link test-install test-net-install run-serial floppy iso usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors test-devids fonts appicons kernel-dev kernel-net-dev rootfs nowm
+.PHONY: size all clean run run-smp run-floppy run-cd run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-net-link test-listeners test-install test-net-install run-serial floppy iso usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors test-devids fonts appicons kernel-dev kernel-net-dev rootfs nowm
 
 all: floppy.img usb.img final.bin nebos.iso root.img image.bin
 
@@ -1441,6 +1441,10 @@ test-net-link: floppy.img root.img
 	python3 tools/qmp_link_test.py
 	python3 tools/qmp_link_test.py --nolink
 
+# Shared listeners: websrv (8080) and telnetd (23) must serve concurrently.
+test-listeners: floppy.img root.img
+	python3 tools/qmp_listener_test.py
+
 # End-to-end installer test: boot the dual-boot USB image as an IDE disk,
 # attach the same image as a USB mass-storage source, type `install ide1`
 # on the terminal and verify + boot the cloned target.
@@ -1502,8 +1506,8 @@ net-cmds: cmds.pack netkexec_send
 
 # Development override: upload the real browser to the board's writable
 # /share; the bin/browser launcher prefers it over the pack copy.  The board
-# must be running `websrv`; stop it before browsing HTTP, since the WebDAV
-# server owns the NIC.
+# must be running `websrv` (it autostarts now); the WebDAV listener is shared,
+# so browsing HTTP continues while the upload runs.
 browser-dev: browser.elf
 	@echo "Uploading browser.elf to http://$(BOARD_IP):8080/share/BROWSER..."
 	curl -f -T browser.elf http://$(BOARD_IP):8080/share/BROWSER

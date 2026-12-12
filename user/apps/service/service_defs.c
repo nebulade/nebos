@@ -5,7 +5,7 @@
 
 const struct svc_def svc_defs[] = {
 	{ "websrv", "/ramfs/bin/websrv", "8080",
-	  "HTTP + WebDAV server", 0 },
+	  "HTTP + WebDAV server", SVC_AUTOSTART },
 	{ "telnetd", "/ramfs/bin/telnetd", "23",
 	  "Plain TCP command shell (no authentication)", SVC_AUTOSTART },
 };

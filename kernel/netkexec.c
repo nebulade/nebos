@@ -205,8 +205,7 @@ int netkexec_pending(void)
 {
 	const struct netdev *mgmt, *act;
 
-	if (kexec_busy || netdev_in_use() || tcp_client_count() != 0 ||
-	    net_stack_busy())
+	if (kexec_busy || netdev_in_use() || net_stack_busy())
 		return 0;
 	if (have_header)
 		return 1;
@@ -215,15 +214,20 @@ int netkexec_pending(void)
 	if (!mgmt && !act)
 		return 0;
 
-	/* KXN2/KXNP headers and the netmon console use the management
-	 * link (ASIX when present), so switching the active driver to
-	 * e1000e for testing does not cut the upload/debug path.  The
-	 * active NIC still gets its ARP/ICMP responder polled. */
-	if (mgmt && netkexec_poll_nd(mgmt, 1))
+	/* Drain the active NIC through the shared stack.  tcp_client_input,
+	 * tcp_srv_input, DNS, the KXN2/KXNP capture and ARP/ICMP all see the
+	 * frame; a raw read here would discard the SYNs and segments of every
+	 * shared listener (websrv, telnetd, user servers). */
+	if (act)
+		net_pump(8);
+	if (have_header)
 		return 1;
-	if (act && act != mgmt)
-		netkexec_poll_nd(act, 0);
-	return 0;
+
+	/* A distinct management link is not used by listeners, so it keeps
+	 * the direct poll (KXN2 headers and the netmon console prefer it). */
+	if (mgmt && mgmt != act && netkexec_poll_nd(mgmt, 1))
+		return 1;
+	return have_header;
 }
 
 /* Validate one received frame as a KXN2/KXNP header and stash the transfer.
