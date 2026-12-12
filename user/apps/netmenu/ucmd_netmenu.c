@@ -85,6 +85,18 @@ static char *put_2(char *p, unsigned int v)
 	return p;
 }
 
+static char *put_ip(char *p, const unsigned char ip[4])
+{
+	p = put_dec(p, ip[0]);
+	*p++ = '.';
+	p = put_dec(p, ip[1]);
+	*p++ = '.';
+	p = put_dec(p, ip[2]);
+	*p++ = '.';
+	p = put_dec(p, ip[3]);
+	return p;
+}
+
 static void format_time(char *b, const struct sys_datetime *dt)
 {
 	char *p = put_2(b, dt->hour);
@@ -297,10 +309,15 @@ static void draw_tiles(struct ngui_rect area, int *yy)
 	int y = *yy;
 
 	s_put(titles[0], "Network");
-	if (net_present)
-		s_put(subs[0], net.name);
-	else
+	if (net_present && (net.ip[0] || net.ip[1] || net.ip[2] || net.ip[3])) {
+		char *p = put_ip(subs[0], net.ip);
+
+		*p = '\0';
+	} else if (net_present) {
+		s_put(subs[0], "No IP");
+	} else {
 		s_put(subs[0], "Offline");
+	}
 
 	s_put(titles[1], "Power");
 	s_put(subs[1], power_mode_name(cpufreq_mode));

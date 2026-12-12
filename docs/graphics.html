@@ -216,7 +216,8 @@
 			quick-settings popover (a second click closes it).
 			The popover holds the battery/clock summary, a brightness slider
 			and six Settings tiles: Network, Power, Date &amp; Time,
-			Appearance, Windows and About. Clicking a Settings
+			Appearance, Windows and About. The Network tile's subtitle is
+			the acquired IPv4 address. Clicking a Settings
 			tile never expands the popover;
 			it calls <code>SYS_WM_OPEN_SETTINGS(section)</code>, the WM
 			opens or focuses the real <code>bin/settings</code> window and
@@ -336,7 +337,8 @@
 			ngui components: a battery/AC and clock summary, a brightness
 			slider when the panel PWM is present, and a 2-column grid of
 			quick-settings tiles for Network, Power, Date &amp; Time,
-			Appearance, Windows and About.  A Settings tile is a launcher,
+			Appearance, Windows and About.  The Network tile's subtitle
+			is the acquired IPv4 address.  A Settings tile is a launcher,
 			not an
 			inline editor: it asks the WM for that Settings section (see
 			above), so network selection, Wi-Fi join, the clock editor,
@@ -786,7 +788,7 @@
 			</div>
 			<div class="card">
 				<h3>netmenu</h3>
-				<p>The top-bar quick-settings popover: battery/AC and clock summary, a brightness slider, six Settings tiles, and a right-aligned text-only Reboot / Shut down row.</p>
+				<p>The top-bar quick-settings popover: battery/AC and clock summary, a brightness slider, six Settings tiles (the Network tile shows the acquired IP address), and a right-aligned text-only Reboot / Shut down row.</p>
 			</div>
 			<div class="card">
 				<h3>clock / colors / settime</h3>

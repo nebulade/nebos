@@ -877,7 +877,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   anchored flush against the bottom of the top bar and the right screen edge
   (`u_wm_set_geom`).  It shows the battery/clock summary, a brightness slider
   when a panel PWM exists, and six Settings tiles: Network, Power, Date &
-  Time, Appearance, Windows and About.  A Settings tile is a launcher, not an
+  Time, Appearance, Windows and About.  The Network tile's subtitle is the
+  current IPv4 address (`No IP` when the link has none, `Offline` without a
+  NIC).  A Settings tile is a launcher, not an
   inline editor:
   it calls `SYS_WM_OPEN_SETTINGS` (129), the WM opens or focuses
   `/ramfs/bin/settings` at that section and writes the request to
@@ -1703,8 +1705,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   The settings window is a normal titled canvas window with a left sidebar and
   a scrollable right pane.  The popover itself is only a launcher: a
   battery/AC and clock summary, a brightness slider (when a panel PWM exists),
-  and a 2-column `ngui_tile` grid for Network, Power, Date & Time, Appearance,
-  Windows and About.  Clicking a tile calls `SYS_WM_OPEN_SETTINGS`, closes the
+  a 2-column `ngui_tile` grid for Network, Power, Date & Time, Appearance,
+  Windows and About, and a right-aligned text-only Reboot / Shut down row.
+  The Network tile's subtitle is the acquired IPv4 address.  Clicking a tile
+  calls `SYS_WM_OPEN_SETTINGS`, closes the
   popover, and the WM opens or focuses the Settings window at that section.
   The Settings pages are the network devices/Wi-Fi/connection area (built with
   `ngui_section` and `ngui_list_row`), three power-mode rows plus brightness
