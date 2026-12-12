@@ -26,8 +26,6 @@
 #include "serial.h"
 #include "timer.h"
 
-#define EHCI_DEBUG 0
-
 /* ---- capability / operational register offsets (bytes) ----------------- */
 #define EHCI_CAP_CAPLENGTH	0x00
 #define EHCI_CAP_HCSPARAMS	0x04
@@ -237,16 +235,6 @@ static unsigned int n_ctrls;
 static struct ehci_int *slot_int[USB_HCD_INT_SLOTS];
 
 static int ehci_start(struct ehci_ctrl *c);
-
-/* ---- debug ------------------------------------------------------------- */
-#if EHCI_DEBUG
-static void dbg(const char *s)
-{
-	serial_puts(SERIAL_COM1, s);
-}
-#else
-static void dbg(const char *s) { (void)s; }
-#endif
 
 static unsigned int rd32(unsigned int addr)
 {
@@ -1452,7 +1440,7 @@ static int ehci_start(struct ehci_ctrl *c)
 	t0 = get_ticks_ms();
 	while (rd32(op_reg(c, EHCI_OP_USBCMD)) & CMD_RESET) {
 		if (get_ticks_ms() - t0 > 250) {
-			dbg("ehci: reset timeout\n");
+			serial_puts(SERIAL_COM1, "ehci: reset timeout\n");
 			return -1;
 		}
 	}
@@ -1473,7 +1461,11 @@ static int ehci_start(struct ehci_ctrl *c)
 	t0 = get_ticks_ms();
 	while (rd32(op_reg(c, EHCI_OP_USBSTS)) & STS_HALT) {
 		if (get_ticks_ms() - t0 > 100) {
-			dbg("ehci: controller did not start\n");
+			serial_puts(SERIAL_COM1, "ehci: controller did not start, cmd ");
+			serial_puthex(SERIAL_COM1, rd32(op_reg(c, EHCI_OP_USBCMD)));
+			serial_puts(SERIAL_COM1, " sts ");
+			serial_puthex(SERIAL_COM1, rd32(op_reg(c, EHCI_OP_USBSTS)));
+			serial_putc(SERIAL_COM1, '\n');
 			return -1;
 		}
 	}
@@ -1494,14 +1486,6 @@ static int ehci_start(struct ehci_ctrl *c)
 		}
 		delay_ms(100);
 	}
-
-	t0 = get_ticks_ms();
-	while (!(rd32(op_reg(c, EHCI_OP_USBSTS)) & STS_ASS)) {
-		if (get_ticks_ms() - t0 > 100)
-			break;
-	}
-	if (!(rd32(op_reg(c, EHCI_OP_USBSTS)) & STS_ASS))
-		dbg("ehci: async schedule not active\n");
 
 	return 0;
 }
@@ -1548,25 +1532,52 @@ static int ehci_setup_one(unsigned int bus, unsigned int dev,
 	c->dev = dev;
 	c->func = func;
 
+	serial_puts(SERIAL_COM1, "ehci: found ");
+	serial_putdec(SERIAL_COM1, bus);
+	serial_puts(SERIAL_COM1, ":");
+	serial_putdec(SERIAL_COM1, dev);
+	serial_puts(SERIAL_COM1, ".");
+	serial_putdec(SERIAL_COM1, func);
+	serial_puts(SERIAL_COM1, " bar ");
+	serial_puthex(SERIAL_COM1, bar);
+	serial_putc(SERIAL_COM1, '\n');
+
 	bar = (unsigned int)ioremap(bar, 0x1000, IOREMAP_MMIO);
-	if (!bar)
+	if (!bar) {
+		serial_puts(SERIAL_COM1, "ehci: ioremap failed\n");
 		return -1;
+	}
 	c->base = bar;
 
-	if (rd32(bar) == 0xFFFFFFFFu)
+	if (rd32(bar) == 0xFFFFFFFFu) {
+		serial_puts(SERIAL_COM1, "ehci: BAR read failed\n");
 		return -1;
+	}
 	cap_len = rd32(bar + EHCI_CAP_CAPLENGTH) & 0xFFu;
-	if (cap_len < 0x20 || cap_len > 0x100)
+	/* CAPLENGTH is the offset of the operational registers.  The EHCI
+	 * capability block is 0x10 bytes (CAPLENGTH, HCIVERSION, HCSPARAMS,
+	 * HCCPARAMS), and the VIA VT8237 uses CAPLENGTH 0x10; 0x20 is common
+	 * but not a minimum.  Require a 4-byte-aligned value that still
+	 * leaves room for the capability block. */
+	if (cap_len < 0x10 || cap_len > 0x100 || (cap_len & 3u)) {
+		serial_puts(SERIAL_COM1, "ehci: bad caplength ");
+		serial_puthex(SERIAL_COM1, rd32(bar + EHCI_CAP_CAPLENGTH));
+		serial_putc(SERIAL_COM1, '\n');
 		return -1;
+	}
 	hcs = rd32(bar + EHCI_CAP_HCSPARAMS);
-	if (hcs == 0xFFFFFFFFu)
+	if (hcs == 0xFFFFFFFFu) {
+		serial_puts(SERIAL_COM1, "ehci: HCSPARAMS read failed\n");
 		return -1;
+	}
 	c->cap_len = cap_len;
 	c->n_ports = hcs & 0x0Fu;
 	c->ppc = (hcs & 0x10u) ? 1 : 0;
 	c->hcs = hcs;
 	if (!c->n_ports) {
-		dbg("ehci: no root ports\n");
+		serial_puts(SERIAL_COM1, "ehci: no root ports hcs ");
+		serial_puthex(SERIAL_COM1, hcs);
+		serial_putc(SERIAL_COM1, '\n');
 		return -1;
 	}
 	hcc = rd32(bar + EHCI_CAP_HCCPARAMS);
@@ -1579,7 +1590,7 @@ static int ehci_setup_one(unsigned int bus, unsigned int dev,
 	c->toggle_page = mm_alloc_page();
 	if (!c->frame_list || !c->desc_page || !c->data_page ||
 	    !c->toggle_page) {
-		dbg("ehci: out of pages\n");
+		serial_puts(SERIAL_COM1, "ehci: out of pages\n");
 		goto fail;
 	}
 	zero_region(c->frame_list, 4096);
@@ -1590,8 +1601,10 @@ static int ehci_setup_one(unsigned int bus, unsigned int dev,
 	c->bout_toggle = c->bin_toggle + 128;
 
 	ehci_sched_init(c);
-	if (ehci_start(c) < 0)
+	if (ehci_start(c) < 0) {
+		serial_puts(SERIAL_COM1, "ehci: start failed\n");
 		goto fail;
+	}
 
 	serial_puts(SERIAL_COM1, "ehci: controller at ");
 	serial_putdec(SERIAL_COM1, bus);

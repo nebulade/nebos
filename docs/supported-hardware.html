@@ -359,7 +359,7 @@
 					<tr>
 						<td>EHCI</td>
 						<td><span class="tag green">full</span></td>
-						<td>Up to 4 instances, asynchronous QH/qTD schedule, polling. High-speed root ports only: no transaction translator for low/full-speed devices behind a high-speed hub.</td>
+						<td>Up to 4 instances, asynchronous QH/qTD schedule, polling. High-speed root ports only: no transaction translator for low/full-speed devices behind a high-speed hub. The operational-register base comes from the controller's CAPLENGTH (the VIA VT8237 uses 0x10 rather than the usual 0x20).</td>
 					</tr>
 					<tr>
 						<td>xHCI</td>

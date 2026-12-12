@@ -3938,7 +3938,10 @@ briefly reporting disconnected.
   Handed-off ports are remembered (`cc_ports`) so a later scan does not take
   them back; the stuck-reset controller-reset retry is only for controllers
   without companions (HCSPARAMS N_CC 0).  `ehci.c` supports up to four
-  PCI instances.  The async schedule is enabled only while a control/bulk
+  PCI instances.  The operational-register base is the controller's
+  CAPLENGTH (the VIA VT8237 reports 0x10; 0x20 is common but not required, and
+  requiring 0x20 kept the EPIA's 8-port EHCI offline).  The async schedule is
+  enabled only while a control/bulk
   transfer or an armed interrupt endpoint needs it (`ehci_sched_get/put`);
   with nothing attached the controller stops fetching QHs and qTDs, which
   keeps package C-states reachable (the port watcher only reads PORTSC).
@@ -5470,18 +5473,24 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     MAC with a VT6103 PHY, driven by `via_rhine.c` (VT6102/VT6105 class,
     `1106:3065`/`3106`/`3053`; MDIO link polling is part of `link_up()`).
     Storage: the VT8237's PATA function (`00:0F.1`, `1106:0571`, prog-if 0x8A)
-    reports four *phantom* devices when no PATA disk is attached -- its empty
-    channels read back status 0x20, which is now treated as floating and an
-    IDENTIFY response with a non-printable model / zero capacity is rejected,
-    so the boot no longer spends ~45 s mounting four non-existent `ide0..3`
-    disks.  The integrated SATA controller (`00:0F.0`, `1106:3149`, class
-    `01:04`, the VT6420 in the BIOS' RAID mode) is driven through its standard
-    BAR0..3 SFF task files in PIO after enabling the channels/native mode and
-    the WD FIFO watermark (Linux `sata_via`'s setup), so a single SATA disk is
-    usable; there is no RAID metadata parser and no VT6421 third port.  The C3
-    has no supported P-state/thermal driver (VIA LongHaul is not implemented)
-    and no usable DTS: `power`, `cpufreq` and `thermal` stay on their generic
-    "not supported" paths, and the top bar shows no temperature.  The BIOS'
-    1600x1200 mode is inside the 1920x1080 WM cap and the 8 MB shadow reserve.
+    returns a constant IDENTIFY stream on its empty channels (empty model, no
+    LBA bit, bogus capacity); the model-prefix/LBA/capacity checks reject it
+    and the idle `0x20` status is treated as floating, so the four phantom
+    `ide0..3` disks and their ~90 s of mount timeouts are gone.  The
+    integrated SATA controller (`00:0F.0`, `1106:3149`, class `01:04`, the
+    VT6420 in the BIOS' RAID mode) is driven through its standard BAR0..3 SFF
+    task files in PIO after enabling the channels/native mode and the WD FIFO
+    watermark (Linux `sata_via`'s setup), so a single SATA disk is usable;
+    there is no RAID metadata parser and no VT6421 third port.  EHCI works:
+    the VT8237 reports CAPLENGTH 0x10 (0x20 is common, not required), and the
+    USB stick now enumerates as a high-speed device on the 8-port EHCI instead
+    of full-speed on UHCI.  Only one of the four UHCI functions is driven
+    (`uhci.c` is single-instance), so low/full-speed devices on the other
+    companions' ports are not seen.  The C3 has no supported P-state driver
+    (VIA LongHaul is not implemented) and no usable DTS, and the board's
+    Super I/O sensors are not recognised, so `power`/`cpufreq`/`thermal`/
+    `sensors` stay on their generic "not supported" paths and the top bar
+    shows no temperature.  The BIOS' 1600x1200 mode is inside the 1920x1080
+    WM cap and the 8 MB shadow reserve.
     `lspci`/`storage` and the new `via_rhine:`/`ata: ... sata`/`blk: ideN:
     <model>` serial lines are the bring-up trail on a serial-only board.
