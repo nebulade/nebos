@@ -66,6 +66,8 @@ static unsigned int fadt_pm1a_evt;
 static unsigned int fadt_pm1b_evt;
 static unsigned int fadt_pm1_evt_len;
 static unsigned int fadt_pm1_cnt_len;
+static unsigned int fadt_p_lvl2_lat;
+static unsigned int fadt_p_lvl3_lat;
 static unsigned int fadt_smi_cmd;
 static unsigned int fadt_acpi_enable;
 /* GPE0 block (status then enable, half the length each) and the DSDT-derived
@@ -331,6 +333,8 @@ static void parse_fadt(const unsigned char *t, unsigned int len)
 	fadt_pm1b_evt = *(const unsigned int *)(t + 60);
 	fadt_pm1_evt_len = t[88];
 	fadt_pm1_cnt_len = t[89];
+	fadt_p_lvl2_lat = *(const unsigned short *)(t + 96);
+	fadt_p_lvl3_lat = *(const unsigned short *)(t + 98);
 	fadt_smi_cmd = *(const unsigned int *)(t + 48);
 	fadt_acpi_enable = t[52];
 	gpe0_blk = *(const unsigned int *)(t + 80);
@@ -518,6 +522,8 @@ int acpi_init(void)
 	fadt_pm1b_cnt = 0;
 	fadt_pm1a_evt = 0;
 	fadt_pm1_cnt_len = 0;
+	fadt_p_lvl2_lat = 0xFFFF;
+	fadt_p_lvl3_lat = 0xFFFF;
 	fadt_smi_cmd = 0;
 	fadt_acpi_enable = 0;
 	fadt_flags = 0;
@@ -1031,6 +1037,37 @@ unsigned int acpi_gpe0_base(void)
 unsigned int acpi_gpe0_len(void)
 {
 	return fadt_ok ? gpe0_len : 0;
+}
+
+/* ---- legacy CPU C-state entry (see acpi.h) ---- */
+
+unsigned int acpi_pm1a_cnt_blk(void)
+{
+	return fadt_ok ? fadt_pm1a_cnt : 0;
+}
+
+unsigned int acpi_p_lvl2_lat(void)
+{
+	return fadt_ok ? fadt_p_lvl2_lat : 0xFFFF;
+}
+
+unsigned int acpi_p_lvl3_lat(void)
+{
+	return fadt_ok ? fadt_p_lvl3_lat : 0xFFFF;
+}
+
+int acpi_bm_sts(void)
+{
+	unsigned int evt = fadt_pm1a_evt;
+	unsigned int sts;
+
+	if (!fadt_ok || !evt || evt > 0xFFFEu)
+		return 0;
+	sts = port_inw((unsigned short)evt);
+	if (!(sts & 0x0010u))
+		return 0;
+	port_outw((unsigned short)evt, 0x0010u);
+	return 1;
 }
 
 /* Dump the DSDT, the FADT and every SSDT (up to four) into dir (default

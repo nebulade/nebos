@@ -117,7 +117,7 @@ static const struct kcmd cmds[] = {
 	{ "sched",      "sched",                         CK_CUSTOM, 0, 0, 0, 0, cmd_sched },
 	{ "power",      "power",                         CK_CUSTOM, 0, 0, 0, 0, cmd_power },
 	{ "cpufreq",    "cpufreq [auto|min|max|off|n]",  CK_CUSTOM, 0, 0, 0, 0, cmd_cpufreq },
-	{ "idle",       "idle [auto|hlt|c1e|c3|c6]",     CK_CUSTOM, 0, 0, 0, 0, cmd_idle },
+	{ "idle",       "idle [auto|hlt|c2|c1e|c3|c6]",  CK_CUSTOM, 0, 0, 0, 0, cmd_idle },
 	{ "renice",     "renice <pid> <weight>",         CK_CUSTOM, CMD_REQARG, 0, 0, 0, cmd_renice },
 	{ "kill",       "kill <pid>",                    CK_CUSTOM, 0, 0, 0, 0, cmd_kill },
 	{ "kexec",      "kexec",                         CK_CUSTOM, 0, 0, 0, 0, cmd_kexec },
@@ -516,8 +516,17 @@ static int cmd_idle(struct term *t, const char *args)
 	if (!args[0] || arg_is(args, "status")) {
 		io_putstr("idle ");
 		io_putstr(idle_mode_name(idle_mode()));
-		if (!idle_mwait_supported())
-			io_putstr(" (mwait unsupported)");
+		if (!idle_mwait_supported()) {
+			int ac = power_auto_cstate();
+
+			if (!idle_acpi_cstates())
+				io_putstr(" (mwait unsupported)");
+			else if (idle_mode() == IDLE_AUTO)
+				io_putstr(ac >= 3 ? " (acpi c3)" :
+					  ac >= 2 ? " (acpi c2)" : " (hlt)");
+			else
+				io_putstr(" (acpi c-states)");
+		}
 		io_putchar('\n');
 		return 0;
 	}
@@ -536,6 +545,8 @@ static int cmd_idle(struct term *t, const char *args)
 
 		if (arg_is(args, "c1e"))
 			mode = IDLE_C1E;
+		else if (arg_is(args, "c2"))
+			mode = IDLE_C2;
 		else if (arg_is(args, "c3"))
 			mode = IDLE_C3;
 		else if (arg_is(args, "c6"))
@@ -546,7 +557,7 @@ static int cmd_idle(struct term *t, const char *args)
 			mode = IDLE_C6_AP;
 		if (mode >= 0) {
 			if (idle_set_mode(mode) < 0) {
-				io_putstr("idle: mwait not available\n");
+				io_putstr("idle: not available on this CPU\n");
 				return 0;
 			}
 			io_putstr("idle ");
@@ -555,7 +566,7 @@ static int cmd_idle(struct term *t, const char *args)
 			return 0;
 		}
 	}
-	io_putstr("idle: usage idle [auto|hlt|c1e|c3|c6|c3ap|c6ap]\n");
+	io_putstr("idle: usage idle [auto|hlt|c2|c1e|c3|c6|c3ap|c6ap]\n");
 	return 0;
 }
 

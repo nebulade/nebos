@@ -128,6 +128,11 @@
 						<td>HWP/Speed Shift P-states, temperature.</td>
 					</tr>
 					<tr>
+						<td>Intel Pentium M (model 0D, Dothan)</td>
+						<td><span class="tag green">full</span></td>
+						<td>Enhanced SpeedStep P-states (boot ratio down to 6, boot VID kept) with the race-to-idle governor, and the ACPI <code>P_LVL2</code>/<code>P_LVL3</code> C2/C3 entry (auto uses C3, C2 when <code>BM_STS</code> is set). Temperature comes from the Sony EC.</td>
+					</tr>
+					<tr>
 						<td>AMD family 15h models below 60h (Bulldozer/Piledriver, FX-6350)</td>
 						<td><span class="tag amber">partial</span></td>
 						<td>Package temperature from <code>D18F3xA4</code>. No P-state governor; the CPU stays at the firmware's P0.</td>
@@ -664,12 +669,12 @@
 					<tr>
 						<td>P-states / frequency</td>
 						<td><span class="tag green">full</span></td>
-						<td>Nehalem/Westmere SpeedStep and C1E, Airmont Atom ratios/VIDs, Kaby Lake HWP (<code>IA32_HWP_REQUEST</code>, EPP). Race-to-idle governor with <code>cpufreq</code>/Settings overrides. No AMD P-state path.</td>
+						<td>Nehalem/Westmere SpeedStep and C1E, Airmont Atom ratios/VIDs, Kaby Lake HWP (<code>IA32_HWP_REQUEST</code>, EPP), Pentium M SpeedStep with the boot VID kept. Race-to-idle governor with <code>cpufreq</code>/Settings overrides. No AMD P-state path.</td>
 					</tr>
 					<tr>
 						<td>Idle</td>
 						<td><span class="tag green">full</span></td>
-						<td><code>MWAIT</code> C1/C1E/C3/C6, Airmont C6N, HLT fallback; 1 kHz busy / 100 Hz idle timer.</td>
+						<td><code>MWAIT</code> C1/C1E/C3/C6, Airmont C6N, HLT fallback; on the Pentium M the legacy ACPI <code>P_LVL2</code>/<code>P_LVL3</code> read enters C2/C3 (explicit <code>idle</code> modes, C3 gated by <code>BM_STS</code>). 1 kHz busy / 100 Hz idle timer.</td>
 					</tr>
 					<tr>
 						<td>CPU temperature — Intel DTS</td>

@@ -11,8 +11,18 @@
  * C3 0x10, C6 0x20.  Airmont uses the Cherry Trail C6N hint 0x58.  The
  * MWAIT ECX bit 0 (interrupts break the state) is set so a wake-up never
  * waits for the full hint duration.
+ *
+ * A CPU without MONITOR/MWAIT (the Pentium M) enters C2/C3 through the
+ * chipset's legacy ACPI port path instead: a read of PM1_CNT is P_LVL2 and a
+ * read of PM1_CNT+1 is P_LVL3 (FADT P_LVL2_LAT/P_LVL3_LAT); C3 is taken only
+ * while PM1_STS.BM_STS says no bus master ran since the last check.  That
+ * path needs interrupts enabled, which is how the idle loop always runs.
  */
 #include "idle.h"
+#include "acpi.h"
+#include "bootcon.h"
+#include "io.h"
+#include "pci.h"
 #include "power.h"
 #include "sched.h"
 
@@ -22,6 +32,8 @@
 
 static int has_mwait;
 static int has_mwait_ext;
+static int acpi_c2;
+static int acpi_c3;
 static int current_mode = IDLE_AUTO;
 
 static void cpuid_idle(unsigned int leaf, unsigned int *eax, unsigned int *ebx,
@@ -39,6 +51,8 @@ void idle_init(void)
 
 	has_mwait = 0;
 	has_mwait_ext = 0;
+	acpi_c2 = 0;
+	acpi_c3 = 0;
 	current_mode = IDLE_AUTO;
 
 	cpuid_idle(0, &max_leaf, &ebx, &ecx, &edx);
@@ -52,16 +66,47 @@ void idle_init(void)
 		cpuid_idle(5, &eax, &ebx, &ecx, &edx);
 		has_mwait_ext = (ecx & 1u) ? 1 : 0;
 	}
+
+	/* Legacy ACPI C-state entry, for a CPU without MONITOR/MWAIT.  The
+	 * latency fields gate C2 (<= 100 us) and C3 (<= 1000 us); a firmware
+	 * that publishes 0xFFFF has no such state. */
+	if (!has_mwait && power_port_cstate() > 0 && acpi_pm1a_cnt_blk()) {
+		if (acpi_p_lvl2_lat() <= 100)
+			acpi_c2 = 1;
+		if (acpi_c2 && acpi_p_lvl3_lat() <= 1000)
+			acpi_c3 = 1;
+	}
+	if (acpi_c2) {
+		bootcon_puts(acpi_c3 ? "idle: acpi c2/c3\n" :
+					 "idle: acpi c2\n");
+	}
+}
+
+int idle_acpi_cstates(void)
+{
+	return acpi_c2;
 }
 
 int idle_set_mode(int mode)
 {
-	if (mode == IDLE_AUTO) {
-		current_mode = IDLE_AUTO;
+	if (mode == IDLE_AUTO || mode == IDLE_C1) {
+		current_mode = mode;
 		return 0;
 	}
-	if (mode == IDLE_C1) {
-		current_mode = IDLE_C1;
+	if (mode == IDLE_C2) {
+		if (!acpi_c2)
+			return -1;
+		current_mode = mode;
+		return 0;
+	}
+	if (mode == IDLE_C3) {
+		if (has_mwait && has_mwait_ext) {
+			current_mode = mode;
+			return 0;
+		}
+		if (!acpi_c3)
+			return -1;
+		current_mode = mode;
 		return 0;
 	}
 	if (!has_mwait || !has_mwait_ext)
@@ -88,8 +133,10 @@ const char *idle_mode_name(int mode)
 	switch (mode) {
 	case IDLE_C1E:
 		return "mwait c1e";
+	case IDLE_C2:
+		return "acpi c2";
 	case IDLE_C3:
-		return "mwait c3";
+		return (has_mwait && has_mwait_ext) ? "mwait c3" : "acpi c3";
 	case IDLE_C6:
 		return "mwait c6";
 	case IDLE_C3_AP:
@@ -103,17 +150,54 @@ const char *idle_mode_name(int mode)
 	}
 }
 
+/* Enter C2 (n == 2) or C3 (n == 3) through the chipset's legacy ACPI port
+ * path.  The read is the entry command; the timer tick wakes the CPU.  A
+ * pending bus master has to finish first, so C3 falls back to C2 for this
+ * pass (never to a spin). */
+static void idle_acpi_cstate(int n)
+{
+	unsigned int blk = acpi_pm1a_cnt_blk();
+
+	if (!blk || blk > 0xFFFEu) {
+		__asm__ volatile ("hlt");
+		return;
+	}
+	if (n >= 3) {
+		if (!acpi_c3) {
+			n = 2;
+		} else if (acpi_bm_sts()) {
+			n = 2;
+		}
+	}
+	(void)port_inb((unsigned short)(blk + (n >= 3 ? 1u : 0u)));
+}
+
 void cpu_idle(void)
 {
 	static unsigned int wake_addr;
 	int mode = current_mode;
 	int hint = -1;
+	int port = 0;
 
 	if (mode == IDLE_AUTO) {
 		hint = power_idle_hint();
 		if (hint >= 0 && (!has_mwait || !has_mwait_ext))
 			hint = -1;
-	} else if (mode != IDLE_C1) {
+		/* A CPU without MONITOR/MWAIT (the Pentium M) gets the ACPI
+		 * port C-state from power.c instead. */
+		if (hint < 0 && acpi_c2) {
+			int auto_state = power_auto_cstate();
+
+			if (auto_state >= 2)
+				port = auto_state;
+		}
+	} else if (mode == IDLE_C1) {
+		/* HLT below. */
+	} else if (mode == IDLE_C2) {
+		port = acpi_c2 ? 2 : 0;
+	} else if (mode == IDLE_C3 && !(has_mwait && has_mwait_ext)) {
+		port = 3;
+	} else {
 		int ap_only = (mode == IDLE_C3_AP || mode == IDLE_C6_AP);
 
 		if (!has_mwait || !has_mwait_ext ||
@@ -136,6 +220,10 @@ void cpu_idle(void)
 				  : : "a"(&wake_addr), "c"(0), "d"(0));
 		__asm__ volatile ("mwait" : : "a"((unsigned int)hint),
 				  "c"(1));
+		return;
+	}
+	if (port > 0) {
+		idle_acpi_cstate(port);
 		return;
 	}
 	__asm__ volatile ("hlt");

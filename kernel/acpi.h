@@ -70,6 +70,19 @@ int acpi_ec_gpe(void);
 unsigned int acpi_gpe0_base(void);
 unsigned int acpi_gpe0_len(void);
 
+/* ---- legacy CPU C-state entry (ACPI 1.0 P_BLK) ----
+ *
+ * ACPI 2.0 dropped the P_BLK, but the chipset registers it names are still
+ * there: a read of PM1_CNT puts the CPU into C2 and a read of PM1_CNT+1 into
+ * C3 (the old P_LVL2/P_LVL3).  The IA-32 Pentium M has no MONITOR/MWAIT, so
+ * this is the only deep-idle path it has. */
+unsigned int acpi_pm1a_cnt_blk(void);   /* PM1a control block, 0 when absent */
+unsigned int acpi_p_lvl2_lat(void);     /* FADT P_LVL2_LAT in us, 0xFFFF = not published */
+unsigned int acpi_p_lvl3_lat(void);     /* FADT P_LVL3_LAT in us, 0xFFFF = not published */
+/* PM1_STS.BM_STS (a bus master ran recently); reads and clears the sticky
+ * bit, like the ACPI spec's OSPM sequence.  1 when it was set. */
+int acpi_bm_sts(void);
+
 void acpi_dump(void);
 
 #endif

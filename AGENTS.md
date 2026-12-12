@@ -2235,15 +2235,24 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   C6N (`0x58`) when CPUID.5:EDX advertises the C6 substates and the MWAIT
   interrupt-break extension is present; older Bonnell Atoms and APs without
   ARAT keep HLT because of the old USB-legacy SMM hang (the UHCI/OHCI `0xC0`
-  legacy-SMI disable addresses it).  `idle hlt|c1e|c3|c6` (and the
+  legacy-SMI disable addresses it).  `idle hlt|c2|c1e|c3|c6` (and the
   `c3ap`/`c6ap` AP-only variants) are explicit overrides for testing.
   Arrandale hints are C1 `0x00`, C1E `0x01`, C3 `0x10`, C6 `0x20`; the
-  Airmont auto path uses the Cherry Trail C6N hint.  The BSP PIT and each
+  Airmont auto path uses the Cherry Trail C6N hint.  A CPU without
+  MONITOR/MWAIT (the Pentium M) uses the chipset's legacy ACPI entry instead:
+  `idle.c` reads `PM1_CNT` for C2 and `PM1_CNT+1` for C3 (the ACPI 1.0
+  `P_LVL2`/`P_LVL3` registers; `acpi.c` exposes the FADT `P_LVL2_LAT`/
+  `P_LVL3_LAT` gate and a `BM_STS` read/clear).  The read needs interrupts
+  enabled (the PIT tick is the wake-up), C3 falls back to C2 for a pass when
+  `BM_STS` says a bus master ran, and `power_auto_cstate()` returns C3
+  (validated on the PCG-7D1M under PATA, USB and network load; it falls back
+  to C2 when `BM_STS` is set or the FADT publishes no usable C3 latency).
+  The BSP PIT and each
   AP's LAPIC timer run at 1 kHz while a process runs and drop to 100 Hz/10 ms
   while the CPU is idle (`timer_set_hz`, `lapic_timer_set_ms`); the PIT stub
   advances the global millisecond clock by `timer_tick_advance()`, and
   `smp_resched_wake()` shortens the idle period when new work arrives.
-- **P-state/frequency power**: `power.c/h` — two platform paths, gated on
+- **P-state/frequency power**: `power.c/h` — four platform paths, gated on
   the model allowlist so the MSRs are not touched elsewhere.
   Nehalem/Westmere (`0x1A/1E/1F/25/2C/2E/2F`) enable SpeedStep
   (`MISC_ENABLE` bit 16) and C1E (`POWER_CTL` bit 1), raise the package
@@ -2275,6 +2284,20 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `IA32_PM_ENABLE` bit 0 selects HWP, and legacy `IA32_PERF_CTL` is the
   fallback.  Linux reports `intel_pstate` active, 400-3500 MHz, 32 pstates,
   turbo 25% and `balance_performance`; `power`/`cpufreq`/Settings drive it.
+  Pentium M (family 6 model `0x0D`, the VAIO PCG-7D1M's Dothan) has
+  Enhanced SpeedStep but no `PLATFORM_INFO`, no APERF/MPERF and no
+  MONITOR/MWAIT.  `power_init` takes the boot ratio from
+  `IA32_PERF_STATUS` bits 15:8, the minimum ratio 6, and derives the FSB
+  from the CPUID brand string (1.73GHz / 13 = 133 MHz).  Bits 7:0 of
+  `IA32_PERF_CTL` are the **voltage ID** (`(mV-700)/16`), not reserved:
+  writing it as zero requests ~700 mV, which hangs the CPU at 13x, so the
+  governor keeps the boot (maximum-ratio) VID for every target and a lower
+  ratio is only over-volted.  It runs the same governor; `power` prints the
+  ratio, FSB, nominal MHz, boot VID and live `PERF_CTL`, and `cpufreq`
+  drives it.  `power_kexec_prepare()` puts the ratio back to the maximum
+  before a reload, because the new kernel takes the top ratio from
+  `IA32_PERF_STATUS` and would otherwise read the throttled idle state as
+  the part's maximum and disable itself.
   The per-CPU tick runs a race-to-idle governor: 100 ms windows pick
   min/max/linear target pstates (short busy streaks jump to max immediately)
   and each CPU writes its own `IA32_PERF_CTL`.  The `power` command prints
@@ -3626,7 +3649,7 @@ disassembler), `ecdump [path]` (hex-dumps EC RAM 0x00..0xFF through the
 ACPI EC protocol and optionally writes the text to a file), `reboot`,
 `poweroff`,
 `display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb` (vendor/product/class names from `devids/devids.bin`), `touchpad [probe] [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional] [invert on|off]`, `lspci [filter]` (BARs and vendor/device/class names; the filter matches hex ids and names), `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `bootscan` (the live boot-log window with Boot/Serial/Scan tabs), `bootlog [save <path>]` (the boot console text), `seriallog save <path>|show` (the newest COM1 capture), `sched`, `format [-y] <device> [size] [ext4]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `ext4` writes the ext4-lite formatter instead of FAT; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; a target without the NebOS layout gets one created, BIOS-only; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
-`ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `spin [ms]`, `membench` (ring-3 speed check: TSC, ALU, heap/BSS memcpy, syscall rates), `backlight [0-100|up|down]` (also `probe`), `keytest` (raw scancode tap), `help`, `clear`, `serial test`, `kexec`, `dbg`, `service [list|status <name>|start|stop|restart|kill <name>|logs <name>|logtail <name>|--gui]` (init's client; `websrv` is the first service and holds the raw NIC receiver while running), `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), `textedit [file]` (Notepad-like plain-text editor; start menu/dock *Textedit*), `browser [url|file]` (disk app launcher; waits for the app so a terminal launch is foreground), and `chat [config-path]` (Cloudron Chat client).
+`ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c2|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `spin [ms]`, `membench` (ring-3 speed check: TSC, ALU, heap/BSS memcpy, syscall rates), `backlight [0-100|up|down]` (also `probe`), `keytest` (raw scancode tap), `help`, `clear`, `serial test`, `kexec`, `dbg`, `service [list|status <name>|start|stop|restart|kill <name>|logs <name>|logtail <name>|--gui]` (init's client; `websrv` is the first service and holds the raw NIC receiver while running), `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), `textedit [file]` (Notepad-like plain-text editor; start menu/dock *Textedit*), `browser [url|file]` (disk app launcher; waits for the app so a terminal launch is foreground), and `chat [config-path]` (Cloudron Chat client).
 
 Network: `netinfo`, `netrecv`, `netsend`, `netip [a.b.c.d]`, `dhcp` (re-run the
 DHCP client), `netdev [name]` (kernel command: show the active NIC driver or
@@ -5294,7 +5317,18 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     predates the Intel DTS (`IA32_THERM_STATUS`).  The CardBus bridge, FireWire
     and MS/SD reader (`104C:AC8E`/`802E`/`AC8F`) have no drivers, none of
     which is needed to boot.  EIST is present (`cpuid` ext `EST`; the
-    `cpuinfo` TSC sample reads ~1587 MHz against the 1.73 GHz nameplate).
+    `cpuinfo` TSC sample reads ~1587 MHz against the 1.73 GHz nameplate) and
+    `power.c`'s Dothan path drives it: ratios 6..13 at a 133 MHz FSB, the
+    boot VID kept for every target, and the race-to-idle governor dropping
+    to 798 MHz when the CPU is idle, with `power`/`cpufreq` and the Settings
+    Power page reporting it.  The legacy ACPI `P_LVL2`/`P_LVL3` path is
+    wired as `idle c2`/`idle c3` and `idle auto` uses C3 (C3 falls back to
+    C2 when `BM_STS` is set), all validated on this board.  Per-ratio voltage
+    scaling is not implemented (it would need the DSDT `_PSS`), so a lower
+    ratio runs at the boot voltage.  A kexec puts the ratio back to the
+    maximum before jumping, because the reloaded kernel takes the top ratio
+    from `IA32_PERF_STATUS` (a reload from the throttled idle state would
+    otherwise give up with "at its minimum ratio").
 
 50. Intel 430HX Pentium 1 (Siemens/Intel Triton II board, the i586
     baseline): GenuineIntel family 5 model 2 stepping 12, ~188 MHz, CPUID

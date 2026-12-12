@@ -17,7 +17,15 @@
  *
  * The module only touches documented MSRs and is gated on the model list;
  * unknown CPUs keep the old HLT behaviour.
- */
+ *
+ * Pentium M (Banias/Dothan, family 6 model 0x0D, the Sony VAIO PCG-7D1M)
+ * has Enhanced SpeedStep but no MSR_PLATFORM_INFO, no APERF/MPERF and no
+ * MONITOR/MWAIT.  Its P-state range is the boot ratio (in IA32_PERF_STATUS)
+ * down to the part's minimum ratio 6; the target is the ratio in bits 15:8
+ * of IA32_PERF_CTL with the boot voltage ID kept in bits 7:0 (the low byte
+ * is a VID code, and zero requests ~700 mV, which hangs the CPU at speed).
+ * The same race-to-idle governor runs, and deep idle is idle.c's ACPI C2/C3
+ * port path, not MWAIT. */
 #include "power.h"
 #include "bootcon.h"
 #include "cpu.h"
@@ -55,6 +63,7 @@
 #define PLAT_NEHALEM 1
 #define PLAT_AIRMONT 2
 #define PLAT_KABYLAKE 3
+#define PLAT_DOTHAN 4
 
 /* Airmont MWAIT C6N hint from Linux's intel_idle cht_cstates table. */
 #define MWAIT_C6N 0x58
@@ -111,6 +120,8 @@ static int c6n_enabled;
 static unsigned int plat_info_lo, plat_info_hi;
 static int hwp;			/* IA32_PM_ENABLE bit 0 */
 static unsigned int hwp_epp = 128;	/* balance_performance */
+static unsigned int dothan_bclk;	/* Pentium M FSB in MHz, 0 when unknown */
+static unsigned int dothan_vid;		/* boot (max-ratio) voltage ID */
 
 static void cpuid_leaf(unsigned int leaf, unsigned int *a, unsigned int *b,
 		       unsigned int *c, unsigned int *d)
@@ -158,6 +169,8 @@ static int power_platform(unsigned int model)
 	case 0x8E:   /* Kaby Lake-U (Yoga 720) */
 	case 0x9E:   /* Coffee Lake */
 		return PLAT_KABYLAKE;
+	case 0x0D:   /* Dothan Pentium M (Sony VAIO PCG-7D1M) */
+		return PLAT_DOTHAN;
 	default:
 		return 0;
 	}
@@ -207,6 +220,17 @@ static void power_write_ratio(unsigned int ratio)
 		}
 		rdmsr(MSR_IA32_PERF_CTL, &lo, &hi);
 		lo = (lo & 0xFFFF0000u) | (ratio << 8);
+		wrmsr(MSR_IA32_PERF_CTL, lo, hi);
+		return;
+	}
+	if (platform == PLAT_DOTHAN) {
+		/* Bits 7:0 are the voltage ID, not reserved.  The governor keeps
+		 * the boot (maximum-ratio) voltage for every target, so a lower
+		 * ratio is only ever over-volted; a zero VID asks for ~700 mV,
+		 * which hangs the CPU at 13x.  Lowering the voltage per ratio
+		 * needs the part's validated VID table (the DSDT _PSS). */
+		rdmsr(MSR_IA32_PERF_CTL, &lo, &hi);
+		lo = (lo & 0xFFFF0000u) | (ratio << 8) | dothan_vid;
 		wrmsr(MSR_IA32_PERF_CTL, lo, hi);
 		return;
 	}
@@ -489,6 +513,184 @@ static void power_init_kabylake(unsigned int max_leaf)
 	serial_puts(SERIAL_COM1, "\n");
 }
 
+/* Nominal frequency from the CPUID brand string ("... M processor 1.73GHz").
+ * Returns MHz, or 0 when the brand carries no frequency (a Pentium M always
+ * does, which is what makes the FSB/ratio pair derivable without
+ * MSR_PLATFORM_INFO). */
+static unsigned int brand_mhz(void)
+{
+	unsigned int a, b, c, d, maxext, i, j, k;
+	unsigned int ip = 0, fp = 0, fdig = 0, scale, mhz, dot;
+	char s[49];
+
+	cpuid_leaf(0x80000000u, &maxext, &b, &c, &d);
+	if (maxext < 0x80000004u)
+		return 0;
+	for (i = 0; i < 3; i++) {
+		cpuid_leaf(0x80000002u + i, &a, &b, &c, &d);
+		s[i * 16 + 0] = (char)(a & 0xFF);
+		s[i * 16 + 1] = (char)((a >> 8) & 0xFF);
+		s[i * 16 + 2] = (char)((a >> 16) & 0xFF);
+		s[i * 16 + 3] = (char)((a >> 24) & 0xFF);
+		s[i * 16 + 4] = (char)(b & 0xFF);
+		s[i * 16 + 5] = (char)((b >> 8) & 0xFF);
+		s[i * 16 + 6] = (char)((b >> 16) & 0xFF);
+		s[i * 16 + 7] = (char)((b >> 24) & 0xFF);
+		s[i * 16 + 8] = (char)(c & 0xFF);
+		s[i * 16 + 9] = (char)((c >> 8) & 0xFF);
+		s[i * 16 + 10] = (char)((c >> 16) & 0xFF);
+		s[i * 16 + 11] = (char)((c >> 24) & 0xFF);
+		s[i * 16 + 12] = (char)(d & 0xFF);
+		s[i * 16 + 13] = (char)((d >> 8) & 0xFF);
+		s[i * 16 + 14] = (char)((d >> 16) & 0xFF);
+		s[i * 16 + 15] = (char)((d >> 24) & 0xFF);
+	}
+	s[48] = '\0';
+
+	/* The frequency suffix: "GHz" or "MHz". */
+	j = 0;
+	for (i = 1; i + 2 < 48; i++)
+		if (s[i] == 'H' && s[i + 1] == 'z' &&
+		    (s[i - 1] == 'G' || s[i - 1] == 'M'))
+			j = i + 1;              /* index of the 'z' */
+	if (!j)
+		return 0;
+	scale = (s[j - 2] == 'G') ? 1000u : 1u;
+
+	/* Walk back to the start of the number and parse it. */
+	k = j - 3;
+	while (k > 0 && ((s[k] >= '0' && s[k] <= '9') || s[k] == '.'))
+		k--;
+	if (s[k] != '.' && !(s[k] >= '0' && s[k] <= '9'))
+		k++;
+	dot = 0;
+	for (; k <= j - 3; k++) {
+		if (s[k] == '.') {
+			dot = 1;
+			continue;
+		}
+		if (s[k] < '0' || s[k] > '9')
+			break;
+		if (!dot)
+			ip = ip * 10 + (unsigned int)(s[k] - '0');
+		else if (fdig < 2) {
+			fp = fp * 10 + (unsigned int)(s[k] - '0');
+			fdig++;
+		}
+	}
+	mhz = ip * scale;
+	if (scale == 1000) {
+		if (fdig == 1)
+			mhz += fp * 100;
+		else if (fdig == 2)
+			mhz += fp * 10;
+	}
+	return mhz;
+}
+
+static void power_init_dothan(unsigned int max_leaf)
+{
+	unsigned int lo, hi, status, r, mhz, bclk;
+
+	(void)max_leaf;
+	bootcon_puts("power: dothan init\n");
+	rdmsr(MSR_IA32_PERF_STATUS, &status, &hi);
+	r = (status >> 8) & 0xFFu;
+	if (r < 4 || r > 30) {
+		serial_puts(SERIAL_COM1,
+			    "power: implausible Pentium M ratio, disabled\n");
+		return;
+	}
+	max_ratio = r;
+	min_ratio = 6;
+	if (min_ratio >= max_ratio) {
+		/* A kexec from a non-restoring kernel can start the new one at
+		 * the throttled minimum ratio; the maximum is then unknown. */
+		bootcon_puts("power: ratio at minimum, P-states off\n");
+		serial_puts(SERIAL_COM1,
+			    "power: Pentium M at its minimum ratio, P-states off\n");
+		return;
+	}
+	ratio_shift = 8;
+	bootcon_puts("power: ratios ok\n");
+
+	mhz = brand_mhz();
+	bclk = mhz ? (mhz + max_ratio / 2) / max_ratio : 0;
+	if (bclk >= 90 && bclk <= 140)
+		dothan_bclk = (bclk >= 120) ? 133u : 100u;
+	nominal_mhz = dothan_bclk ? max_ratio * dothan_bclk : mhz;
+
+	/* The boot voltage is the one the firmware/CPU chose at the maximum
+	 * ratio; keep it as the ceiling for every lower ratio. */
+	dothan_vid = status & 0x7Fu;
+	if (!dothan_vid) {
+		serial_puts(SERIAL_COM1,
+			    "power: no Pentium M VID reported, P-states off\n");
+		return;
+	}
+
+	rdmsr(MSR_MISC_ENABLE, &lo, &hi);
+	eist_on = (int)((lo >> 16) & 1u);
+	if (!eist_on) {
+		wrmsr(MSR_MISC_ENABLE, lo | (1u << 16), hi);
+		rdmsr(MSR_MISC_ENABLE, &lo, &hi);
+		eist_on = (int)((lo >> 16) & 1u);
+	}
+	if (!eist_on) {
+		serial_puts(SERIAL_COM1,
+			    "power: Pentium M SpeedStep disabled by firmware\n");
+		return;
+	}
+	bootcon_puts("power: eist on\n");
+
+	supported = 1;
+	pstate_writes = 1;
+	has_aperf = 0;
+	pcs[0].status = status & 0xFFFFu;
+	pcs[0].ratio = max_ratio;
+	pcs[0].req = max_ratio;
+	power_write_ratio(max_ratio);
+
+	/* A firmware that locked SpeedStep accepts the write and ignores it;
+	 * verify both registers before claiming the governor. */
+	rdmsr(MSR_IA32_PERF_CTL, &lo, &hi);
+	if (((lo >> 8) & 0xFFu) != max_ratio) {
+		serial_puts(SERIAL_COM1,
+			    "power: Pentium M PERF_CTL did not take, disabled\n");
+		supported = 0;
+		pstate_writes = 0;
+		return;
+	}
+	rdmsr(MSR_IA32_PERF_STATUS, &status, &hi);
+	if (((status >> 8) & 0xFFu) != max_ratio) {
+		serial_puts(SERIAL_COM1,
+			    "power: Pentium M ratio did not change, disabled\n");
+		supported = 0;
+		pstate_writes = 0;
+		return;
+	}
+	pcs[0].status = status & 0xFFFFu;
+	pcs[0].req = max_ratio;
+	pcs[0].have_last = 1;
+	bootcon_puts("power: pstate writes enabled\n");
+
+	serial_puts(SERIAL_COM1, "power: Pentium M (SpeedStep), ratios ");
+	serial_putdec(SERIAL_COM1, min_ratio);
+	serial_puts(SERIAL_COM1, "..");
+	serial_putdec(SERIAL_COM1, max_ratio);
+	serial_puts(SERIAL_COM1, " (");
+	serial_putdec(SERIAL_COM1, min_ratio * dothan_bclk);
+	serial_puts(SERIAL_COM1, "..");
+	serial_putdec(SERIAL_COM1, nominal_mhz);
+	serial_puts(SERIAL_COM1, " MHz), fsb ");
+	serial_putdec(SERIAL_COM1, dothan_bclk);
+	serial_puts(SERIAL_COM1, ", vid ");
+	serial_puthex(SERIAL_COM1, pcs[0].status & 0x7Fu);
+	serial_puts(SERIAL_COM1, ", perf status ");
+	serial_puthex(SERIAL_COM1, status);
+	serial_puts(SERIAL_COM1, "\n");
+}
+
 void power_init(void)
 {
 	unsigned int max_leaf, a, b, c, d;
@@ -524,6 +726,8 @@ void power_init(void)
 	pkg_have_last = 0;
 	pkg_pc3 = 0;
 	pkg_pc6 = 0;
+	dothan_bclk = 0;
+	dothan_vid = 0;
 
 	if (!cpu_has_cpuid()) {
 		serial_puts(SERIAL_COM1, "power: no CPUID, disabled\n");
@@ -558,6 +762,10 @@ void power_init(void)
 	}
 	if (platform == PLAT_KABYLAKE) {
 		power_init_kabylake(max_leaf);
+		return;
+	}
+	if (platform == PLAT_DOTHAN) {
+		power_init_dothan(max_leaf);
 		return;
 	}
 
@@ -664,6 +872,8 @@ int power_idle_hint(void)
 {
 	if (!supported)
 		return -1;
+	if (platform == PLAT_DOTHAN)
+		return -1;      /* no MONITOR/MWAIT; idle.c uses the ACPI path */
 	if (platform == PLAT_AIRMONT) {
 		/* C6N is reported by CPUID, but the hint stays disabled
 		 * until the read-only probe has booted cleanly on target. */
@@ -681,6 +891,33 @@ int power_idle_hint(void)
 	if (this_cpu()->id != 0 && !has_arat)
 		return 0x01;
 	return 0x20;   /* C6 hint: the CPU uses the deepest state it has */
+}
+
+/* Legacy ACPI C-state entry for a CPU without MONITOR/MWAIT: 1 when idle.c
+ * may use the PM1 block on this platform.  The platform check is independent
+ * of the P-state probe, so a firmware-locked SpeedStep still gets deep
+ * idle. */
+int power_port_cstate(void)
+{
+	if (platform != PLAT_DOTHAN)
+		return 0;
+	return 2;
+}
+
+int power_auto_cstate(void)
+{
+	/* Validated on the PCG-7D1M: C3 soaks clean under PATA, USB and network
+	 * DMA, and BM_STS sends a busy pass to C2 instead.  idle.c falls back
+	 * to C2 when the FADT does not publish a usable C3 latency. */
+	return 3;
+}
+
+void power_kexec_prepare(void)
+{
+	if (!supported || !pstate_writes)
+		return;
+	if (platform == PLAT_DOTHAN)
+		power_write_ratio(max_ratio);
 }
 
 void power_tick(int idle, unsigned int ms)
@@ -736,6 +973,22 @@ void power_tick(int idle, unsigned int ms)
 	if (p->stat_div < 1000)
 		return;
 	p->stat_div = 0;
+	if (platform == PLAT_DOTHAN) {
+		unsigned int lo, hi;
+
+		/* PERF_STATUS carries the current ratio in bits 15:8 (the
+		 * VID in 7:0), unlike Nehalem's bits 7:0.  There is no
+		 * APERF/MPERF, so the frequency comes from the ratio. */
+		rdmsr(MSR_IA32_PERF_STATUS, &lo, &hi);
+		p->status = lo & 0xFFFFu;
+		r = (p->status >> 8) & 0xFFu;
+		if (r >= min_ratio && r <= max_ratio)
+			p->ratio = r;
+		else
+			p->ratio = p->req;
+		p->mhz = dothan_bclk * p->ratio;
+		return;
+	}
 	if (platform == PLAT_AIRMONT) {
 		unsigned long long aperf, mperf;
 		unsigned int da, dm;
@@ -912,6 +1165,7 @@ void power_print(void)
 	io_putstr("power: ");
 	io_putstr(platform == PLAT_AIRMONT ? "airmont/braswell" :
 		  platform == PLAT_KABYLAKE ? "kaby lake/hwp" :
+		  platform == PLAT_DOTHAN ? "pentium m (eist)" :
 					      "nehalem/westmere");
 	if (!pstate_writes)
 		io_putstr(" (probe only)");
@@ -920,6 +1174,18 @@ void power_print(void)
 	if (platform == PLAT_AIRMONT)
 		io_putstr((c6n_enabled && idle_mwait_supported()) ?
 			  " (mwait c6n)" : " (hlt)");
+	else if (platform == PLAT_DOTHAN && idle_mode() == IDLE_AUTO) {
+		int ac = power_auto_cstate();
+
+		if (!idle_acpi_cstates())
+			io_putstr(" (hlt)");
+		else if (ac >= 3)
+			io_putstr(" (acpi c3)");
+		else if (ac >= 2)
+			io_putstr(" (acpi c2)");
+		else
+			io_putstr(" (hlt)");
+	}
 	io_putstr(", cpufreq ");
 	if (!pstate_writes)
 		io_putstr("probe");
@@ -935,6 +1201,46 @@ void power_print(void)
 	io_putstr("..");
 	put_dec(max_ratio);
 	io_putstr(")\n");
+
+	if (platform == PLAT_DOTHAN) {
+		io_putstr("eist ");
+		io_putstr(eist_on ? "on" : "off");
+		io_putstr(", fsb ");
+		if (dothan_bclk)
+			put_dec(dothan_bclk);
+		else
+			io_putstr("--");
+		io_putstr(" MHz, nominal ");
+		put_dec(nominal_mhz);
+		io_putstr(" MHz, status 0x");
+		io_puthex(pcs[0].status);
+		rdmsr(MSR_IA32_PERF_CTL, &lo, &hi);
+		io_putstr(", ctl 0x");
+		io_puthex(lo);
+		io_putchar('\n');
+		for (i = 0; i < cpu_count && i < MAX_CPUS; i++) {
+			struct power_cpu *p = &pcs[i];
+
+			io_putstr("cpu");
+			put_dec(i);
+			io_putchar(' ');
+			put_dec(p->mhz);
+			io_putstr(" MHz  cur r");
+			if (p->ratio >= min_ratio && p->ratio <= max_ratio) {
+				if (p->ratio < 10)
+					io_putchar('0');
+				put_dec(p->ratio);
+			} else {
+				io_putstr("--");
+			}
+			io_putstr("  req r");
+			if (p->req < 10)
+				io_putchar('0');
+			put_dec(p->req);
+			io_putchar('\n');
+		}
+		return;
+	}
 
 	if (platform == PLAT_AIRMONT) {
 		io_putstr("eist ");

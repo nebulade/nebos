@@ -23,6 +23,21 @@ void power_tick(int idle, unsigned int ms);
  * Nehalem returns C6 (0x20), or C1E on an AP whose local timer stops. */
 int power_idle_hint(void);
 
+/* Legacy ACPI C-state entry (Pentium M, no MONITOR/MWAIT): the state idle.c
+ * may enter by reading the PM1 block, 0 when this CPU has no such path. */
+int power_port_cstate(void);
+
+/* Deepest state idle.c's automatic mode should use on that path (0 = HLT).
+ * C3 is validated on the PCG-7D1M; `idle c2`/`idle c3` remain explicit test
+ * modes. */
+int power_auto_cstate(void);
+
+/* Put the CPU back at its maximum ratio before a kexec.  The new kernel
+ * reads the maximum ratio from IA32_PERF_STATUS at boot (a cold boot is at
+ * the firmware's maximum), so a reload from a throttled idle state would
+ * otherwise mistake the minimum ratio for the part's top ratio. */
+void power_kexec_prepare(void);
+
 /* `power` / `cpufreq` command support (terminal.c). */
 void power_print(void);
 int power_cpufreq_command(const char *arg);

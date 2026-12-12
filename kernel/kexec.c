@@ -29,6 +29,7 @@
 #include "mm.h"
 #include "net.h"
 #include "netdev.h"
+#include "power.h"
 #include "ramfs.h"
 #include "serial.h"
 #include "smp.h"
@@ -304,6 +305,11 @@ void kexec_jump(unsigned int entry, unsigned int kernel_size,
 	/* Stop NIC DMA before overwriting the kernel: otherwise the old
 	 * receive ring keeps writing into pages the new kernel reuses. */
 	netdev_shutdown();
+
+	/* Leave the CPU at its maximum ratio: the new kernel reads the top
+	 * ratio from IA32_PERF_STATUS at boot, and a throttled idle state
+	 * would otherwise look like the part's maximum. */
+	power_kexec_prepare();
 
 	/* Park the APs first: the new kernel image is about to overwrite the
 	 * kernel they are executing.  INIT puts them back in real mode where
