@@ -171,6 +171,14 @@
 			<code>SCI_EN</code> bit set — writing only the sleep bits clears it,
 			and some real chipsets then ignore the request. It writes
 			<code>SLP_TYP</code> first and <code>SLP_EN</code> in a second write.
+			Before that it disarms every wake source (<code>PM1_EN</code>
+			and the GPE0 enable registers are cleared and the GPE statuses
+			acknowledged): S5 is wake-capable, and an armed, asserted GPE
+			such as the VAIO's EC SCI line (enabled by
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/hotkey.c" target="_blank" rel="noopener">hotkey.c</a>)
+			used to boot the machine straight back up, which looked like a
+			reboot. A poweroff that does not take re-arms the power button
+			and the EC GPE.
 			Intel-style southbridges clear <code>SMI_EN.SLP_SMI_EN</code> (bit 4
 			at <code>PMBASE+0x30</code>): while that bit is set the chipset turns
 			the <code>SLP_EN</code> write into an SMI instead of a power

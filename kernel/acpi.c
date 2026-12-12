@@ -747,9 +747,44 @@ int acpi_powerbtn_poll(void)
 	return 0;
 }
 
+/* S5 is a wake-capable state: an armed and asserted GPE (the Sony EC's SCI
+ * line is enabled by hotkey.c and can stay asserted) or a latched PM1 event
+ * wakes the machine straight back up, which reads as a reboot.  Linux stops
+ * every GPE before S5 (acpi_power_off_prepare()); do the same, and put the
+ * power button and the EC GPE back if the machine stays up. */
+static void acpi_wake_disable(void)
+{
+	unsigned int i, n;
+
+	if (fadt_pm1a_evt && fadt_pm1a_evt <= 0xFFF0u && fadt_pm1_evt_len >= 4) {
+		n = fadt_pm1_evt_len / 2;
+		for (i = 0; i < n; i++)
+			port_outb((unsigned short)(fadt_pm1a_evt + n + i), 0);
+	}
+	if (gpe0_blk && gpe0_len >= 2 && gpe0_blk <= 0xFFF0u) {
+		n = gpe0_len / 2;
+		for (i = 0; i < n; i++)
+			port_outb((unsigned short)(gpe0_blk + i), 0xFF);
+		for (i = 0; i < n; i++)
+			port_outb((unsigned short)(gpe0_blk + n + i), 0);
+	}
+}
+
+static void acpi_wake_restore(void)
+{
+	int g = acpi_ec_gpe();
+
+	if (g >= 0 && g < 256 && gpe0_blk && gpe0_len >= 2 &&
+	    gpe0_blk <= 0xFFF0u && (unsigned int)(g >> 3) < gpe0_len / 2)
+		port_outb((unsigned short)(gpe0_blk + gpe0_len / 2 +
+					   (unsigned int)(g >> 3)),
+			  (unsigned char)(1u << (g & 7)));
+	acpi_powerbtn_init();
+}
+
 int acpi_poweroff(void)
 {
-	unsigned int sci;
+	unsigned int sci, se = 0;
 
 	if (!fadt_ok || !s5_ok)
 		return -1;
@@ -775,29 +810,34 @@ int acpi_poweroff(void)
 	serial_putdec(SERIAL_COM1, sci);
 	serial_puts(SERIAL_COM1, "\n");
 
-	/* Set SLP_TYP first, then assert SLP_EN in a separate write. */
+	/* S5 is wake-capable: an armed and asserted GPE boots the machine
+	 * right back up (see acpi_wake_disable()).  Set SLP_TYP first, then
+	 * assert SLP_EN in a separate write. */
+	acpi_wake_disable();
+
 	pm1_cnt_set(fadt_pm1a_cnt, s5a, 0);
 	if (fadt_pm1b_cnt && fadt_pm1b_cnt <= 0xFFFFu)
 		pm1_cnt_set(fadt_pm1b_cnt, s5b, 0);
-	/* Intel-style southbridges route SLP_EN through an SMI while
-	 * SMI_EN.SLP_SMI_EN (bit 4 at PMBASE+0x30) is set, so clear it.
-	 * NVIDIA nForce/MCP parts go through their firmware SMM as the
-	 * DSDT's _PTS(5) describes: nvidia_s5_prepare() records the sleep
-	 * state in the BIOS NVS and arms PS1S/PS1E before SLP_EN. */
-	if (fadt_smi_cmd < 0x4000u) {
-		if (fadt_pm1a_evt && fadt_pm1a_evt <= 0xFFC0u) {
-			unsigned int se =
-				port_inl((unsigned short)(fadt_pm1a_evt + 0x30));
 
-			port_outl((unsigned short)(fadt_pm1a_evt + 0x30),
-				  se & ~(1u << 4));
-		}
-	} else {
+	/* NVIDIA nForce/MCP parts run S5 through their firmware SMM as the
+	 * DSDT's _PTS(5) describes.  Intel-style southbridges may route the
+	 * sleep write through an SMI while SMI_EN.SLP_SMI_EN (bit 4 at
+	 * PMBASE+0x30) is set; clear it so the chipset enters S5 itself. */
+	if (fadt_smi_cmd >= 0x4000u)
 		nvidia_s5_prepare(fadt_smi_cmd - 0x2Eu);
+	else if (fadt_pm1a_evt && fadt_pm1a_evt <= 0xFFC0u) {
+		se = port_inl((unsigned short)(fadt_pm1a_evt + 0x30));
+		port_outl((unsigned short)(fadt_pm1a_evt + 0x30),
+			  se & ~(1u << 4));
 	}
+
 	pm1_cnt_set(fadt_pm1a_cnt, s5a, 1);
 	if (fadt_pm1b_cnt && fadt_pm1b_cnt <= 0xFFFFu)
 		pm1_cnt_set(fadt_pm1b_cnt, s5b, 1);
+
+	/* Still here: the sleep did not take.  Put the wake sources back so
+	 * the power button and the EC hotkeys keep working. */
+	acpi_wake_restore();
 	return 0;
 }
 

@@ -545,16 +545,22 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `acpi_poweroff()` calls the same helper, then sets
   `SLP_TYP` and `SLP_EN` in PM1a/PM1b with a read-modify-write that keeps
   `SCI_EN` set (the type first, `SLP_EN` in a second write).  The values
-  come from the FADT and the decoded `\_S5` package.  Intel-style
-  southbridges also clear `SMI_EN.SLP_SMI_EN` (bit 4 at PMBASE+0x30) so
-  the sleep write is not turned into an SMI.  NVIDIA nForce/MCP boards (the
-  ION) run S5 through the firmware SMM instead: the same path writes the
-  sleep state into the BIOS NVS (ASSB=5, AOTB/OSTP for Linux, AAXB=0) and
-  arms PS1S/PS1E in the SMI block, matching the DSDT's `_PTS(5)`.  So
-  `poweroff` performs a real ACPI S5 shutdown on BIOS and UEFI boots alike
-  (both hand the kernel the same ACPI tables); the Bochs/QEMU ports are
-  only the emulator fallback.  If no path works the command returns instead
-  of halting: the WM shows `poweroff failed` and the FADT/S5/`SCI_EN` state
+  come from the FADT and the decoded `\_S5` package.  Before the sleep write
+  it disarms every wake source: `PM1_EN` and the GPE0 enable registers are
+  cleared and the GPE statuses acknowledged.  S5 is wake-capable, and on the
+  VAIO the EC's SCI GPE (enabled by `hotkey.c`) is asserted often enough
+  that the machine woke straight back up - a poweroff that looked like a
+  reboot.  A poweroff that does not take re-arms the power button and the
+  EC GPE.  Intel-style southbridges also clear `SMI_EN.SLP_SMI_EN` (bit 4
+  at PMBASE+0x30) so the sleep write is not turned into an SMI.  NVIDIA
+  nForce/MCP boards (the ION) run S5 through the firmware SMM instead: the
+  same path writes the sleep state into the BIOS NVS (ASSB=5, AOTB/OSTP for
+  Linux, AAXB=0) and arms PS1S/PS1E in the SMI block, matching the DSDT's
+  `_PTS(5)`.  So `poweroff` performs a real ACPI S5 shutdown on BIOS and
+  UEFI boots alike (both hand the kernel the same ACPI tables); the
+  Bochs/QEMU ports are only the emulator fallback.  If no path works the
+  command returns instead of halting: the WM shows `poweroff failed` and
+  the FADT/S5/`SCI_EN` state
   is in the netlog.  `acpi_reset()` caches and writes the ACPI 2.0
   `RESET_REG`/`RESET_VALUE` pair (`RESET_REG_SUP`), and is what `reboot`
   tries before the Intel PCH, keyboard-controller and triple-fault
@@ -5333,6 +5339,15 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     maximum before jumping, because the reloaded kernel takes the top ratio
     from `IA32_PERF_STATUS` (a reload from the throttled idle state would
     otherwise give up with "at its minimum ratio").
+    `poweroff` and the fixed power button now really cut the power: the S5
+    write disarms `PM1_EN` and the GPE0 enables first, because the EC's SCI
+    GPE (enabled for hotkeys) is asserted often enough that the machine woke
+    straight back up, which looked like a reboot.  The DSDT's `_PTS` hands
+    the sleep to the Sony SMM (`SMIF` = 0x50 in the `MNVS` block, then the
+    `TRP0` trap at port 0x808); that service is **not** used: the `_INI`
+    handshake (SMIF 0x3D) storms SMIs on this board as well, and the 0x50
+    command is never acknowledged (SMIF stays 0x50), so clearing the wake
+    sources is what makes S5 stick.
 
 50. Intel 430HX Pentium 1 (Siemens/Intel Triton II board, the i586
     baseline): GenuineIntel family 5 model 2 stepping 12, ~188 MHz, CPUID
