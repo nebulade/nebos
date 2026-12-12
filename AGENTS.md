@@ -927,8 +927,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `boot_ready` (with the same retry window as the wallpaper) from
   `/data/SETTINGS.CFG`, else `/share/settings.cfg`.  Besides the window
   behaviour (`snap`, `resist`, `bg_rgb`) the struct carries the pointer
-  settings (`ptr_speed` 4..48 with 16 = 1:1, `ptr_accel` 0..10 with
-  `PTR_ACCEL_DEF` 2, `ptr_scroll`
+  settings (`ptr_speed` 4..48 with 16 = 1:1 and `PTR_SPEED_DEF` 32 = 2x,
+  `ptr_accel` 0..10 with
+  `PTR_ACCEL_DEF` 3, `ptr_scroll`
   mode plus `PTR_SCROLL_NATURAL`) that `mouse.c` applies; a zero speed
   field means "default", so a file written before they existed still loads.
   The Settings app saves the same `struct wm_prefs_file` after every change.
