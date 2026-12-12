@@ -359,7 +359,7 @@ static int control_pid;
 #define DOCK_LABEL_GAP  32
 
 static const unsigned char dock_apps[] = {
-	0, 1, 2, 4, 6, 3, 5, 7, 8, 9, 10, 11, 13
+	0, 1, 2, 4, 6, 3, 5, 7, 8, 9, 10, 11, 12, 13
 };
 #define DOCK_N ((int)(sizeof(dock_apps) / sizeof(dock_apps[0])))
 
@@ -1589,7 +1589,7 @@ static void osd_draw(void)
  * that may have overwritten them. */
 /* True when one of the presented rectangles reaches the dock.  The dock sits
  * above the windows, so it only has to be repainted when moved pixels touch
- * it; redrawing all thirteen scaled app icons on every drag step was most of
+ * it; redrawing all fourteen scaled app icons on every drag step was most of
  * the drag cost on a slow machine. */
 static int present_overlaps_dock(const struct wm_present_info *p)
 {

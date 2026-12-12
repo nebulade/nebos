@@ -713,7 +713,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   shadow has no valid pixels for the hidden part, so that step repaints the
   window rect instead of copying desktop background into it.  The dock is
   only repainted when the presented rectangles reach it (or its scale
-  animation is dirty): redrawing its thirteen scaled app icons on every drag
+  animation is dirty): redrawing its fourteen scaled app icons on every drag
   step was most of the drag cost on a slow machine.  Windows may be
   dragged past the left, right and bottom edges while at least `WM_DRAG_VISIBLE`
   (48 px) of the title bar stays on-screen; the top bar is never overlapped.
@@ -814,10 +814,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   notice and the right-aligned status never draw left of `WM_BAR_LEFT_END`
   (`wm_abi.h`).
   A macOS-like dock is always visible at the bottom centre, drawn by the WM
-  as an overlay (not a work-area reservation).  Its 13 pinned slots are
+  as an overlay (not a work-area reservation).  Its 14 pinned slots are
   Terminal, Files, Web, Chat, Textedit, Gallery, Clock, Colors, Mines,
-  Cards, Disks, Tasks and Settings, with a thin separator before Settings;
-  Services and Date & Time stay in the start menu.  Icons use a 48 px base
+  Cards, Disks, Tasks, Services and Settings, with a thin separator before
+  Settings; Date & Time stays in the start menu.  Icons use a 48 px base
   (24 px on very narrow screens) on a translucent rounded panel.  The
   pointer's distance to each fixed base slot drives a squared 1.0..1.75x
   scale (8.8 fixed point) over about 2.5 slots, but the wave only engages
@@ -5248,7 +5248,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     userland display service would need a generic framebuffer/shared-memory
     and input API and is not part of this change.
 
-42. Dock limits: the 13 slots are a fixed pinned list, with no drag-reorder,
+42. Dock limits: the 14 slots are a fixed pinned list, with no drag-reorder,
     auto-hide, badges or dynamic recent apps.  Running state and
     click-to-focus match the canvas title (`term`, `Files`, `Browser`, ...)
     rather than an executable id, so an app whose title changes would lose
