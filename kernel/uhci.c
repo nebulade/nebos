@@ -5,9 +5,9 @@
    storage and USB Ethernet).  Polling based (no IRQ); the PIC slave (and
    thus the UHCI IRQ) is masked, so we poll TD status.
 
-   Only the first controller instance is driven (the frame list lives at a
-   fixed low-memory address); among several PCI functions we pick the one
-   whose root port has a device attached. */
+   Up to four controller instances are driven (the VIA EPIA has four UHCI
+   companions).  Each instance owns a page-allocated struct uhci_ctrl and
+   frame list; the old fixed 0x3000 frame list only had room for one. */
 
 #include "mm.h"
 #include "usb.h"
@@ -78,17 +78,6 @@ struct uhci_qh {
  * at 64-byte packets (and the RNDIS 1 KB control/config buffers). */
 #define UHCI_NUM_TD 32
 
-/* Frame list lives in low memory (below the kernel at 0x7E00) to avoid
-   bloating the kernel's BSS past its link-time budget (see kernel.ld). It
-   must be 4 KB aligned; 0x3000 is free after boot (see AGENTS.md memory
-   map). */
-#define UHCI_FRAME_LIST_ADDR 0x3000u
-
-static struct uhci_td tds[UHCI_NUM_TD];
-static struct uhci_qh qh;
-
-static unsigned char setup_buf[8];
-
 /* Interrupt-IN endpoints (slot 0 = mouse, slot 1 = keyboard): one TD and
    one scheduled QH each, both serviced every frame. */
 struct uhci_int_ep {
@@ -100,7 +89,6 @@ struct uhci_int_ep {
 	int low;
 	int armed;
 };
-static struct uhci_int_ep int_eps[USB_HCD_INT_SLOTS];
 
 /* Bulk pipes.  UHCI retires one TD per packet, so a transfer is a chain of
  * max-packet-sized TDs; a chain is capped and longer transfers are sent in
@@ -112,23 +100,45 @@ static struct uhci_int_ep int_eps[USB_HCD_INT_SLOTS];
 #define UHCI_BULK_MAX	2048u		/* largest armed bulk-IN batch */
 #define UHCI_BULK_TMO_MS 5000u
 
-static struct uhci_qh bulk_in_qh;
-static struct uhci_qh bulk_out_qh;
-static struct uhci_td *bulk_in_td;
-static struct uhci_td *bulk_out_td;
-static unsigned char *bulk_rx;
+/* One UHCI instance.  The schedule parts live in this page-allocated
+ * structure; the frame list is its own 4 KB page.  The old fixed 0x3000
+ * frame list had room for exactly one controller; the EPIA exposes four
+ * UHCI companions and all of their ports have to be driven. */
+struct uhci_ctrl {
+	struct uhci_td tds[UHCI_NUM_TD];
+	struct uhci_qh qh;
+	unsigned char setup_buf[8];
+	struct uhci_int_ep int_eps[USB_HCD_INT_SLOTS];
+	struct uhci_qh bulk_in_qh;
+	struct uhci_qh bulk_out_qh;
+	struct uhci_td *bulk_in_td;
+	struct uhci_td *bulk_out_td;
+	unsigned char *bulk_rx;
 
-/* Bulk IN state: the armed chain, the endpoint it belongs to, and the data
- * toggle state of the batch.  bin_done counts the bytes of the current batch
- * the device already delivered into bulk_rx; bin_toggle is the first packet's
- * toggle for the next batch, bin_base for the armed one. */
-static unsigned int bin_addr, bin_ep, bin_mps, bin_toggle;
-static unsigned int bin_armed, bin_ntd, bin_want, bin_done, bin_base;
+	unsigned int io_base;
+	unsigned int pci_bus, pci_dev, pci_func;
+	unsigned int frame_list;
 
-/* Bulk OUT state: data toggle of the next packet, and whether a chain is
- * queued (see bulk_sched). */
-static unsigned int bout_addr, bout_ep, bout_toggle;
-static int bout_armed;
+	/* Bulk IN state: the armed chain, the endpoint it belongs to, and
+	 * the data toggle state of the batch. */
+	unsigned int bin_addr, bin_ep, bin_mps, bin_toggle;
+	unsigned int bin_armed, bin_ntd, bin_want, bin_done, bin_base;
+
+	/* Bulk OUT state. */
+	unsigned int bout_addr, bout_ep, bout_toggle;
+	int bout_armed;
+	int ctl_busy;
+};
+
+static struct uhci_ctrl *ctrls[USB_HCD_MAX_CTRL];
+static unsigned int n_ctrls;
+/* int_in_poll()/stop() get only the global slot; ctrl + 1, 0 = unused. */
+static unsigned int int_slot_ctrl[USB_HCD_INT_SLOTS];
+
+static struct uhci_ctrl *get_ctrl(unsigned int ctrl)
+{
+	return ctrl < n_ctrls ? ctrls[ctrl] : 0;
+}
 
 /* Full-speed bandwidth reclamation: point the last QH back at the control
  * queue only while a bulk chain is queued.  The spec suggests the loop
@@ -138,30 +148,27 @@ static int bout_armed;
  * PIO disk transfers (window drags got visibly slower).  With the loop
  * disabled each queue advances one packet per frame, which is enough for the
  * control/interrupt queues; a bulk chain turns it on for its duration. */
-static void bulk_sched(void)
+static void bulk_sched(struct uhci_ctrl *c)
 {
-	bulk_out_qh.link = (bin_armed || bout_armed) ?
-		((unsigned int)&qh | 0x2u) : 0x1u;
+	c->bulk_out_qh.link = (c->bin_armed || c->bout_armed) ?
+		((unsigned int)&c->qh | 0x2u) : 0x1u;
 }
 
-static unsigned int io_base;
-static unsigned int pci_bus, pci_dev, pci_func;
-static int found;
-static int ctl_busy;
-
-static unsigned short reg_readw(unsigned int reg)
+static unsigned short reg_readw(struct uhci_ctrl *c, unsigned int reg)
 {
-	return port_inw((unsigned short)(io_base + reg));
+	return port_inw((unsigned short)(c->io_base + reg));
 }
 
-static void reg_writew(unsigned int reg, unsigned short val)
+static void reg_writew(struct uhci_ctrl *c, unsigned int reg,
+		       unsigned short val)
 {
-	port_outw((unsigned short)(io_base + reg), val);
+	port_outw((unsigned short)(c->io_base + reg), val);
 }
 
-static void reg_writel(unsigned int reg, unsigned int val)
+static void reg_writel(struct uhci_ctrl *c, unsigned int reg,
+		       unsigned int val)
 {
-	port_outl((unsigned short)(io_base + reg), val);
+	port_outl((unsigned short)(c->io_base + reg), val);
 }
 
 static void delay_ms(unsigned int ms)
@@ -213,68 +220,78 @@ static void qh_advance(struct uhci_qh *qh, struct uhci_td *tds,
 
 /* Bring the controller up: global + host reset, empty schedule (control QH
    followed by the interrupt QHs and then the bulk queues), run state. */
-static void reset_controller(void)
+static void reset_controller(struct uhci_ctrl *c)
 {
-	unsigned int *fl = (unsigned int *)UHCI_FRAME_LIST_ADDR;
+	unsigned int *fl = (unsigned int *)c->frame_list;
 	unsigned int i;
 
-	reg_writew(USBCMD, USBCMD_GRESET);
+	reg_writew(c, USBCMD, USBCMD_GRESET);
 	delay_ms(50);
-	reg_writew(USBCMD, 0);
+	reg_writew(c, USBCMD, 0);
 	delay_ms(1);
 
-	reg_writew(USBCMD, USBCMD_HCRESET);
+	reg_writew(c, USBCMD, USBCMD_HCRESET);
 	delay_ms(50);
-	reg_writew(USBCMD, 0);
+	reg_writew(c, USBCMD, 0);
 	delay_ms(1);
 
 	for (i = 0; i < 1024; i++)
-		fl[i] = (unsigned int)&qh | 0x2u;
+		fl[i] = (unsigned int)&c->qh | 0x2u;
 
 	for (i = 0; i < USB_HCD_INT_SLOTS; i++) {
-		int_eps[i].qh.element = 0x1u;
-		int_eps[i].qh.link = (i + 1 < USB_HCD_INT_SLOTS)
-			? ((unsigned int)&int_eps[i + 1].qh | 0x2u) : 0x1u;
-		int_eps[i].td.status = 0;
-		int_eps[i].armed = 0;
+		c->int_eps[i].qh.element = 0x1u;
+		c->int_eps[i].qh.link = (i + 1 < USB_HCD_INT_SLOTS)
+			? ((unsigned int)&c->int_eps[i + 1].qh | 0x2u) : 0x1u;
+		c->int_eps[i].td.status = 0;
+		c->int_eps[i].armed = 0;
 	}
-	qh.link = (unsigned int)&int_eps[0].qh | 0x2u;
-	qh.element = 0x1u;
+	c->qh.link = (unsigned int)&c->int_eps[0].qh | 0x2u;
+	c->qh.element = 0x1u;
 
 	/* The controller walks control -> interrupt -> bulk for every frame.
 	 * The bulk queues stay linked; an empty queue is just a QH with a
 	 * terminated element pointer.  The last QH only loops back to the
 	 * control queue while a bulk chain is queued (bulk_sched). */
-	int_eps[USB_HCD_INT_SLOTS - 1].qh.link =
-		(unsigned int)&bulk_in_qh | 0x2u;
-	bulk_in_qh.link = (unsigned int)&bulk_out_qh | 0x2u;
-	bulk_in_qh.element = 0x1u;
-	bulk_out_qh.element = 0x1u;
-	bin_armed = 0;
-	bout_armed = 0;
-	bulk_sched();
+	c->int_eps[USB_HCD_INT_SLOTS - 1].qh.link =
+		(unsigned int)&c->bulk_in_qh | 0x2u;
+	c->bulk_in_qh.link = (unsigned int)&c->bulk_out_qh | 0x2u;
+	c->bulk_in_qh.element = 0x1u;
+	c->bulk_out_qh.element = 0x1u;
+	c->bin_armed = 0;
+	c->bout_armed = 0;
+	bulk_sched(c);
 
-	reg_writel(USBFLBASEADD, UHCI_FRAME_LIST_ADDR);
-	reg_writew(USBINTR, 0);
-	reg_writew(USBSTS, 0x3Fu);
-	reg_writew(USBCMD, USBCMD_RS | USBCMD_CF | USBCMD_MAXP);
+	reg_writel(c, USBFLBASEADD, c->frame_list);
+	reg_writew(c, USBINTR, 0);
+	reg_writew(c, USBSTS, 0x3Fu);
+	reg_writew(c, USBCMD, USBCMD_RS | USBCMD_CF | USBCMD_MAXP);
+}
+
+static void zero_region(unsigned int addr, unsigned int len)
+{
+	unsigned char *p = (unsigned char *)addr;
+
+	while (len--)
+		*p++ = 0;
 }
 
 static int uhci_init(void)
 {
 	unsigned int bus, dev, func;
-	unsigned int first_io = 0, first_bus = 0, first_dev = 0, first_func = 0;
-	int have_first = 0;
 
-	if (found)
-		return 1;
+	if (n_ctrls)
+		return (int)n_ctrls;
 
-	for (bus = 0; bus < 256 && !found; bus++) {
+	for (bus = 0; bus < 256 && n_ctrls < USB_HCD_MAX_CTRL; bus++) {
 		for (dev = 0; dev < 32; dev++) {
 			for (func = 0; func < 8; func++) {
 				unsigned int id = pci_cfg_read32(bus, dev, func, 0x00);
-				unsigned int class_rev, cmd, bar, io, st;
+				unsigned int class_rev, cmd, bar, io;
+				struct uhci_ctrl *c;
+				unsigned int page, fl;
 
+				if (n_ctrls >= USB_HCD_MAX_CTRL)
+					break;
 				if (id == 0xFFFFFFFFu || id == 0)
 					continue;
 				class_rev = pci_cfg_read32(bus, dev, func, 0x08);
@@ -298,65 +315,55 @@ static int uhci_init(void)
 				if (!io)
 					continue;   /* BAR not assigned */
 
-				/* Prefer a controller with something plugged in. */
-				st = (unsigned int)port_inw((unsigned short)(io + USBPORTSC1)) |
-				     (unsigned int)port_inw((unsigned short)(io + USBPORTSC2));
-				if (st & USBPORTSC_CCS) {
-					io_base = io;
-					pci_bus = bus;
-					pci_dev = dev;
-					pci_func = func;
-					found = 1;
-					break;
+				page = mm_alloc_page();
+				fl = mm_alloc_page();
+				if (!page || !fl) {
+					if (page)
+						mm_free_page(page);
+					if (fl)
+						mm_free_page(fl);
+					continue;
 				}
-				if (!have_first) {
-					have_first = 1;
-					first_io = io;
-					first_bus = bus;
-					first_dev = dev;
-					first_func = func;
-				}
+				zero_region(page, 4096);
+				zero_region(fl, 4096);
+				c = (struct uhci_ctrl *)page;
+				c->io_base = io;
+				c->pci_bus = bus;
+				c->pci_dev = dev;
+				c->pci_func = func;
+				c->frame_list = fl;
+
+				reset_controller(c);
+
+				serial_puts(SERIAL_COM1, "uhci: controller at ");
+				serial_putdec(SERIAL_COM1, bus);
+				serial_puts(SERIAL_COM1, ":");
+				serial_putdec(SERIAL_COM1, dev);
+				serial_puts(SERIAL_COM1, ".");
+				serial_putdec(SERIAL_COM1, func);
+				serial_puts(SERIAL_COM1, ", 2 ports\n");
+
+				ctrls[n_ctrls++] = c;
 			}
-			if (found)
-				break;
 		}
 	}
-
-	if (!found && have_first) {
-		io_base = first_io;
-		pci_bus = first_bus;
-		pci_dev = first_dev;
-		pci_func = first_func;
-		found = 1;
-	}
-	if (!found)
-		return 0;
-
-	reset_controller();
-
-	serial_puts(SERIAL_COM1, "uhci: controller at ");
-	serial_putdec(SERIAL_COM1, pci_bus);
-	serial_puts(SERIAL_COM1, ":");
-	serial_putdec(SERIAL_COM1, pci_dev);
-	serial_puts(SERIAL_COM1, ".");
-	serial_putdec(SERIAL_COM1, pci_func);
-	serial_puts(SERIAL_COM1, ", 2 ports\n");
-	return 1;
+	return (int)n_ctrls;
 }
 
 static unsigned int uhci_count(void)
 {
-	return found ? 1u : 0u;
+	return n_ctrls;
 }
 
 static void uhci_info(unsigned int ctrl, unsigned int *bus, unsigned int *dev,
 		      unsigned int *func, unsigned int *base, int *mmio)
 {
-	(void)ctrl;
-	*bus = pci_bus;
-	*dev = pci_dev;
-	*func = pci_func;
-	*base = io_base;
+	struct uhci_ctrl *c = get_ctrl(ctrl);
+
+	*bus = c ? c->pci_bus : 0;
+	*dev = c ? c->pci_dev : 0;
+	*func = c ? c->pci_func : 0;
+	*base = c ? c->io_base : 0;
 	*mmio = 0;
 }
 
@@ -368,66 +375,79 @@ static unsigned int uhci_port_count(unsigned int ctrl)
 
 static int uhci_port_connected(unsigned int ctrl, unsigned int port)
 {
+	struct uhci_ctrl *c = get_ctrl(ctrl);
 	unsigned int reg = (port == 0) ? USBPORTSC1 : USBPORTSC2;
-	(void)ctrl;
-	return (reg_readw(reg) & USBPORTSC_CCS) ? 1 : 0;
+
+	if (!c)
+		return 0;
+	return (reg_readw(c, reg) & USBPORTSC_CCS) ? 1 : 0;
 }
 
 static int uhci_port_low_speed(unsigned int ctrl, unsigned int port)
 {
+	struct uhci_ctrl *c = get_ctrl(ctrl);
 	unsigned int reg = (port == 0) ? USBPORTSC1 : USBPORTSC2;
-	(void)ctrl;
-	return (reg_readw(reg) & USBPORTSC_LSDA) ? 1 : 0;
+
+	if (!c)
+		return 0;
+	return (reg_readw(c, reg) & USBPORTSC_LSDA) ? 1 : 0;
 }
 
 static int uhci_port_take_change(unsigned int ctrl, unsigned int port)
 {
+	struct uhci_ctrl *c = get_ctrl(ctrl);
 	unsigned int reg = (port == 0) ? USBPORTSC1 : USBPORTSC2;
-	(void)ctrl;
-	if (!(reg_readw(reg) & USBPORTSC_CSC))
+
+	if (!c)
 		return 0;
-	reg_writew(reg, USBPORTSC_CSC);   /* write-1-to-clear */
+	if (!(reg_readw(c, reg) & USBPORTSC_CSC))
+		return 0;
+	reg_writew(c, reg, USBPORTSC_CSC);   /* write-1-to-clear */
 	return 1;
 }
 
 static int uhci_port_reset(unsigned int ctrl, unsigned int port)
 {
+	struct uhci_ctrl *c = get_ctrl(ctrl);
 	unsigned int reg = (port == 0) ? USBPORTSC1 : USBPORTSC2;
 	unsigned int st;
-	(void)ctrl;
+
+	if (!c)
+		return -1;
 
 	/* Assert reset (this also resets the attached device). */
-	st = reg_readw(reg);
-	reg_writew(reg, (unsigned short)((st & ~USBPORTSC_PE) | USBPORTSC_PR));
+	st = reg_readw(c, reg);
+	reg_writew(c, reg, (unsigned short)((st & ~USBPORTSC_PE) | USBPORTSC_PR));
 	delay_ms(50);
 
 	/* Deassert reset and clear the connect/enable change bits. */
-	st = reg_readw(reg);
-	reg_writew(reg, (unsigned short)((st & ~USBPORTSC_PR) |
-					 USBPORTSC_CSC | USBPORTSC_PEC));
+	st = reg_readw(c, reg);
+	reg_writew(c, reg, (unsigned short)((st & ~USBPORTSC_PR) |
+					    USBPORTSC_CSC | USBPORTSC_PEC));
 	delay_ms(20);
 
 	/* Enable the port: QEMU (and some hardware) require software to
 	   set PE explicitly after a reset. */
-	st = reg_readw(reg);
-	reg_writew(reg, (unsigned short)(st | USBPORTSC_PE));
+	st = reg_readw(c, reg);
+	reg_writew(c, reg, (unsigned short)(st | USBPORTSC_PE));
 	delay_ms(10);
 
-	st = reg_readw(reg);
+	st = reg_readw(c, reg);
 	if (!(st & USBPORTSC_PE))
 		return -1;
 	return 0;
 }
 
-static int control_transfer(unsigned int dev_addr, unsigned int mps,
-			    int low_speed, const unsigned char *setup,
+static int control_transfer(struct uhci_ctrl *c, unsigned int dev_addr,
+			    unsigned int mps, int low_speed,
+			    const unsigned char *setup,
 			    unsigned char *data, unsigned int len, int dir_in)
 {
 	unsigned int i, ntd = 0, n_data = 0;
 	unsigned int base = TD_ACTIVE | TD_CERR_3 | (low_speed ? TD_LS : 0);
 	unsigned int t0;
 
-	if (!found)
+	if (!c)
 		return -1;
 	if (mps == 0 || mps > 64)
 		mps = 64;
@@ -435,11 +455,12 @@ static int control_transfer(unsigned int dev_addr, unsigned int mps,
 		return -1;
 
 	for (i = 0; i < 8; i++)
-		setup_buf[i] = setup[i];
+		c->setup_buf[i] = setup[i];
 
 	/* SETUP stage (8 bytes, DATA0). */
-	td_set(&tds[ntd++], 0, base, td_token(TD_PID_SETUP, dev_addr, 0, 0, 8),
-	       (unsigned int)setup_buf);
+	td_set(&c->tds[ntd++], 0, base,
+	       td_token(TD_PID_SETUP, dev_addr, 0, 0, 8),
+	       (unsigned int)c->setup_buf);
 
 	/* DATA stage (split into max-packet-sized TDs, DATA1/DATA0/...). */
 	if (len > 0) {
@@ -450,7 +471,7 @@ static int control_transfer(unsigned int dev_addr, unsigned int mps,
 			unsigned int chunk = len - offset;
 			if (chunk > mps)
 				chunk = mps;
-			td_set(&tds[ntd++], 0, base,
+			td_set(&c->tds[ntd++], 0, base,
 			       td_token(dir_in ? TD_PID_IN : TD_PID_OUT,
 					dev_addr, 0, toggle, chunk),
 			       (unsigned int)(data + offset));
@@ -461,49 +482,49 @@ static int control_transfer(unsigned int dev_addr, unsigned int mps,
 	}
 
 	/* STATUS stage (0 bytes, DATA1). */
-	td_set(&tds[ntd++], 0, base,
+	td_set(&c->tds[ntd++], 0, base,
 	       td_token(dir_in ? TD_PID_OUT : TD_PID_IN, dev_addr, 0, 1, 0), 0);
 
 	/* Chain the TDs. */
 	for (i = 0; i + 1 < ntd; i++)
-		tds[i].link = (unsigned int)&tds[i + 1];
-	tds[ntd - 1].link = 0x1u;
+		c->tds[i].link = (unsigned int)&c->tds[i + 1];
+	c->tds[ntd - 1].link = 0x1u;
 
-	qh.element = (unsigned int)&tds[0];
+	c->qh.element = (unsigned int)&c->tds[0];
 
 	/* Run and poll until all TDs complete. */
-	reg_writew(USBCMD, USBCMD_RS | USBCMD_CF | USBCMD_MAXP);
+	reg_writew(c, USBCMD, USBCMD_RS | USBCMD_CF | USBCMD_MAXP);
 
 	t0 = get_ticks_ms();
 	for (;;) {
 		int done = 1;
 		for (i = 0; i < ntd; i++) {
-			unsigned int st = tds[i].status;
+			unsigned int st = c->tds[i].status;
 			if (st & TD_ACTIVE) {
 				done = 0;
 				continue;
 			}
 			if (st & TD_ERR_MASK) {
-				qh.element = 0x1u;
+				c->qh.element = 0x1u;
 				return -1;
 			}
 		}
 		if (done)
 			break;
-		qh_advance(&qh, tds, ntd);
+		qh_advance(&c->qh, c->tds, ntd);
 		if (get_ticks_ms() - t0 > 2000) {
-			qh.element = 0x1u;
+			c->qh.element = 0x1u;
 			return -1;
 		}
 		usb_poll_relax(t0);
 	}
 
-	qh.element = 0x1u;
+	c->qh.element = 0x1u;
 
 	{
 		unsigned int total = 0;
 		for (i = 0; i < n_data; i++) {
-			unsigned int st = tds[1 + i].status;
+			unsigned int st = c->tds[1 + i].status;
 			total += ((st & TD_ACTLEN) + 1) & TD_ACTLEN;
 		}
 		return (int)total;
@@ -516,14 +537,14 @@ static int uhci_control_transfer(unsigned int ctrl, unsigned int addr,
 				 unsigned char *data, unsigned int len,
 				 int dir_in)
 {
+	struct uhci_ctrl *c = get_ctrl(ctrl);
 	int r;
 
-	(void)ctrl;
-	if (ctl_busy)
+	if (!c || c->ctl_busy)
 		return -1;
-	ctl_busy = 1;
-	r = control_transfer(addr, mps, low_speed, setup, data, len, dir_in);
-	ctl_busy = 0;
+	c->ctl_busy = 1;
+	r = control_transfer(c, addr, mps, low_speed, setup, data, len, dir_in);
+	c->ctl_busy = 0;
 	return r;
 }
 
@@ -542,14 +563,14 @@ static int uhci_int_in_start(unsigned int ctrl, unsigned int slot,
 			     unsigned int mps, unsigned int len, int low_speed,
 			     unsigned int interval)
 {
+	struct uhci_ctrl *c = get_ctrl(ctrl);
 	struct uhci_int_ep *ep;
 
-	(void)ctrl;
 	(void)len;   /* UHCI transfers one packet per TD; boot HID reports only */
 	(void)interval;   /* UHCI polls every frame */
-	if (!found || slot >= USB_HCD_INT_SLOTS)
+	if (!c || slot >= USB_HCD_INT_SLOTS)
 		return -1;
-	ep = &int_eps[slot];
+	ep = &c->int_eps[slot];
 
 	/* Drop any old TD from the schedule, then write the new one. */
 	ep->armed = 0;
@@ -563,18 +584,23 @@ static int uhci_int_in_start(unsigned int ctrl, unsigned int slot,
 	ep->toggle = 0;   /* first report is DATA0 */
 	int_rearm(ep);
 	ep->armed = 1;
+	int_slot_ctrl[slot] = ctrl + 1;
 	return 0;
 }
 
 static int uhci_int_in_poll(unsigned int slot, unsigned char *buf,
 			    unsigned int len)
 {
+	struct uhci_ctrl *c;
 	struct uhci_int_ep *ep;
 	unsigned int st, n, i;
 
-	if (!found || slot >= USB_HCD_INT_SLOTS)
+	if (slot >= USB_HCD_INT_SLOTS || !int_slot_ctrl[slot])
 		return 0;
-	ep = &int_eps[slot];
+	c = get_ctrl(int_slot_ctrl[slot] - 1);
+	if (!c)
+		return 0;
+	ep = &c->int_eps[slot];
 	if (!ep->armed)
 		return 0;
 
@@ -606,14 +632,18 @@ static int uhci_int_in_poll(unsigned int slot, unsigned char *buf,
 
 static void uhci_int_in_stop(unsigned int slot)
 {
+	struct uhci_ctrl *c;
 	struct uhci_int_ep *ep;
 
-	if (slot >= USB_HCD_INT_SLOTS)
+	if (slot >= USB_HCD_INT_SLOTS || !int_slot_ctrl[slot])
 		return;
-	ep = &int_eps[slot];
+	c = get_ctrl(int_slot_ctrl[slot] - 1);
+	if (!c)
+		return;
+	ep = &c->int_eps[slot];
 	ep->armed = 0;
-	if (found)
-		ep->qh.element = 0x1u;
+	ep->qh.element = 0x1u;
+	int_slot_ctrl[slot] = 0;
 }
 
 /* ---- bulk transfers --------------------------------------------------- */
@@ -621,18 +651,18 @@ static void uhci_int_in_stop(unsigned int slot)
 /* One page holds both TD arrays (32 x 16 bytes each) and the bulk-IN bounce
  * buffer.  It is allocated on the first bulk transfer, so a machine without
  * USB storage or a USB NIC never pays for it. */
-static int bulk_alloc(void)
+static int bulk_alloc(struct uhci_ctrl *c)
 {
 	unsigned int p;
 
-	if (bulk_in_td)
+	if (c->bulk_in_td)
 		return 0;
 	p = mm_alloc_page();
 	if (!p)
 		return -1;
-	bulk_in_td = (struct uhci_td *)p;
-	bulk_out_td = (struct uhci_td *)(p + 512);
-	bulk_rx = (unsigned char *)(p + 1024);
+	c->bulk_in_td = (struct uhci_td *)p;
+	c->bulk_out_td = (struct uhci_td *)(p + 512);
+	c->bulk_rx = (unsigned char *)(p + 1024);
 	return 0;
 }
 
@@ -693,18 +723,18 @@ static int uhci_bulk_out(unsigned int ctrl, unsigned int addr,
 			 const unsigned char *buf, unsigned int len,
 			 int zero_packet)
 {
+	struct uhci_ctrl *c = get_ctrl(ctrl);
 	unsigned int off = 0, t0, packets;
 
-	(void)ctrl;
-	if (!found || !buf || !len || bulk_alloc() != 0)
+	if (!c || !buf || !len || bulk_alloc(c) != 0)
 		return -1;
 	if (mps == 0 || mps > 64)
 		mps = 64;
 
-	if (bout_addr != addr || bout_ep != ep) {
-		bout_addr = addr;
-		bout_ep = ep;
-		bout_toggle = 0;   /* SET_CONFIGURATION returns to DATA0 */
+	if (c->bout_addr != addr || c->bout_ep != ep) {
+		c->bout_addr = addr;
+		c->bout_ep = ep;
+		c->bout_toggle = 0;   /* SET_CONFIGURATION returns to DATA0 */
 	}
 
 	/* A USB Ethernet frame that ends on a max-packet boundary needs a
@@ -718,12 +748,12 @@ static int uhci_bulk_out(unsigned int ctrl, unsigned int addr,
 	while (off < len) {
 		unsigned int ntd, i, busy, err;
 
-		ntd = bulk_chain(bulk_out_td, addr, ep, mps,
-				 bout_toggle ^ ((off / mps) & 1u), 0, 0,
+		ntd = bulk_chain(c->bulk_out_td, addr, ep, mps,
+				 c->bout_toggle ^ ((off / mps) & 1u), 0, 0,
 				 buf + off, len - off);
-		bout_armed = 1;
-		bulk_sched();
-		bulk_out_qh.element = (unsigned int)&bulk_out_td[0];
+		c->bout_armed = 1;
+		bulk_sched(c);
+		c->bulk_out_qh.element = (unsigned int)&c->bulk_out_td[0];
 
 		/* Wait for the whole chain.  A UHCI controller leaves a
 		 * NAKed TD active; QEMU retires it, so make the same packet
@@ -732,7 +762,7 @@ static int uhci_bulk_out(unsigned int ctrl, unsigned int addr,
 		for (;;) {
 			busy = err = 0;
 			for (i = 0; i < ntd; i++) {
-				unsigned int st = bulk_out_td[i].status;
+				unsigned int st = c->bulk_out_td[i].status;
 
 				if (st & TD_ACTIVE) {
 					busy = 1;
@@ -741,14 +771,14 @@ static int uhci_bulk_out(unsigned int ctrl, unsigned int addr,
 				if (st & TD_ERR_NO_NAK) {
 					err = 1;
 				} else if (st & TD_NAK) {
-					bulk_out_td[i].status =
+					c->bulk_out_td[i].status =
 						TD_ACTIVE | TD_CERR_3;
 					busy = 1;
 				}
 			}
 			if (err || !busy)
 				break;
-			qh_advance(&bulk_out_qh, bulk_out_td, ntd);
+			qh_advance(&c->bulk_out_qh, c->bulk_out_td, ntd);
 			if (get_ticks_ms() - t0 > UHCI_BULK_TMO_MS) {
 				err = 1;
 				break;
@@ -756,9 +786,9 @@ static int uhci_bulk_out(unsigned int ctrl, unsigned int addr,
 			usb_poll_relax(t0);
 		}
 
-		bulk_disarm(&bulk_out_qh, err);
-		bout_armed = 0;
-		bulk_sched();
+		bulk_disarm(&c->bulk_out_qh, err);
+		c->bout_armed = 0;
+		bulk_sched(c);
 		if (err)
 			return -1;
 		off += ntd * mps;
@@ -766,28 +796,28 @@ static int uhci_bulk_out(unsigned int ctrl, unsigned int addr,
 
 	if (zero_packet && (len % mps) == 0) {
 		/* One zero-length packet at the current toggle. */
-		td_set(&bulk_out_td[0], 0x1u, TD_ACTIVE | TD_CERR_3,
-		       td_token(TD_PID_OUT, addr, ep, bout_toggle, 0),
+		td_set(&c->bulk_out_td[0], 0x1u, TD_ACTIVE | TD_CERR_3,
+		       td_token(TD_PID_OUT, addr, ep, c->bout_toggle, 0),
 		       (unsigned int)(buf + len));
-		bout_armed = 1;
-		bulk_sched();
-		bulk_out_qh.element = (unsigned int)&bulk_out_td[0];
+		c->bout_armed = 1;
+		bulk_sched(c);
+		c->bulk_out_qh.element = (unsigned int)&c->bulk_out_td[0];
 		t0 = get_ticks_ms();
-		while (bulk_out_td[0].status & TD_ACTIVE) {
+		while (c->bulk_out_td[0].status & TD_ACTIVE) {
 			if (get_ticks_ms() - t0 > UHCI_BULK_TMO_MS) {
-				bulk_disarm(&bulk_out_qh, 1);
+				bulk_disarm(&c->bulk_out_qh, 1);
 				return -1;
 			}
 			usb_poll_relax(t0);
 		}
-		bulk_disarm(&bulk_out_qh, 0);
-		bout_armed = 0;
-		bulk_sched();
-		if (bulk_out_td[0].status & TD_ERR_NO_NAK)
+		bulk_disarm(&c->bulk_out_qh, 0);
+		c->bout_armed = 0;
+		bulk_sched(c);
+		if (c->bulk_out_td[0].status & TD_ERR_NO_NAK)
 			return -1;
 	}
 
-	bout_toggle ^= packets & 1u;
+	c->bout_toggle ^= packets & 1u;
 	return 0;
 }
 
@@ -795,47 +825,48 @@ static int uhci_bulk_in(unsigned int ctrl, unsigned int addr,
 			unsigned int ep, unsigned int mps,
 			unsigned char *buf, unsigned int len)
 {
+	struct uhci_ctrl *c = get_ctrl(ctrl);
 	unsigned int i, npkt, off0;
 	int done = 1;
 
-	(void)ctrl;
-	if (!found || !buf || !len || bulk_alloc() != 0)
+	if (!c || !buf || !len || bulk_alloc(c) != 0)
 		return -1;
 	if (mps == 0 || mps > 64)
 		mps = 64;
 
-	if (bin_armed && (bin_addr != addr || bin_ep != ep ||
-			  bin_mps != mps)) {
-		bulk_disarm(&bulk_in_qh, 1);
-		bin_armed = 0;
-		bulk_sched();
+	if (c->bin_armed && (c->bin_addr != addr || c->bin_ep != ep ||
+			     c->bin_mps != mps)) {
+		bulk_disarm(&c->bulk_in_qh, 1);
+		c->bin_armed = 0;
+		bulk_sched(c);
 	}
-	if (bin_addr != addr || bin_ep != ep) {
-		bin_addr = addr;
-		bin_ep = ep;
-		bin_mps = mps;
-		bin_toggle = 0;   /* SET_CONFIGURATION returns to DATA0 */
+	if (c->bin_addr != addr || c->bin_ep != ep) {
+		c->bin_addr = addr;
+		c->bin_ep = ep;
+		c->bin_mps = mps;
+		c->bin_toggle = 0;   /* SET_CONFIGURATION returns to DATA0 */
 	}
 
-	if (!bin_armed) {
+	if (!c->bin_armed) {
 		unsigned int max = UHCI_BULK_TD * mps;
 
-		bin_want = len > max ? max : len;
-		bin_done = 0;
-		bin_base = bin_toggle;
-		bin_ntd = bulk_chain(bulk_in_td, addr, ep, mps, bin_base,
-				     1, bulk_rx, 0, bin_want);
-		bin_armed = 1;
-		bulk_sched();
-		bulk_in_qh.element = (unsigned int)&bulk_in_td[0];
+		c->bin_want = len > max ? max : len;
+		c->bin_done = 0;
+		c->bin_base = c->bin_toggle;
+		c->bin_ntd = bulk_chain(c->bulk_in_td, addr, ep, mps,
+					c->bin_base, 1, c->bulk_rx, 0,
+					c->bin_want);
+		c->bin_armed = 1;
+		bulk_sched(c);
+		c->bulk_in_qh.element = (unsigned int)&c->bulk_in_td[0];
 		return 0;
 	}
 
 	/* The armed chain retires in order. */
-	off0 = bin_done;
+	off0 = c->bin_done;
 	npkt = 0;
-	for (i = 0; i < bin_ntd; i++) {
-		unsigned int st = bulk_in_td[i].status;
+	for (i = 0; i < c->bin_ntd; i++) {
+		unsigned int st = c->bulk_in_td[i].status;
 		unsigned int n, chunk;
 
 		if (st & TD_ACTIVE) {
@@ -847,24 +878,25 @@ static int uhci_bulk_in(unsigned int ctrl, unsigned int addr,
 			 * retires it.  Make the same transaction active again
 			 * (toggle and buffer unchanged) so the next frame
 			 * retries it instead of restarting the whole chain. */
-			bulk_in_td[i].status = TD_ACTIVE | TD_CERR_3 | TD_SPD;
+			c->bulk_in_td[i].status = TD_ACTIVE | TD_CERR_3 | TD_SPD;
 			if (npkt)
-				qh_advance(&bulk_in_qh, bulk_in_td, bin_ntd);
+				qh_advance(&c->bulk_in_qh, c->bulk_in_td,
+					   c->bin_ntd);
 			return 0;
 		}
 		if (st & TD_ERR_NO_NAK) {
-			bulk_disarm(&bulk_in_qh, 1);
-			bin_armed = 0;
-			bulk_sched();
+			bulk_disarm(&c->bulk_in_qh, 1);
+			c->bin_armed = 0;
+			bulk_sched(c);
 			return -1;
 		}
-		chunk = bin_want - bin_done;
+		chunk = c->bin_want - c->bin_done;
 		if (chunk > mps)
 			chunk = mps;
 		n = ((st & TD_ACTLEN) + 1) & TD_ACTLEN;
 		if (n > chunk)
 			n = chunk;
-		bin_done += n;
+		c->bin_done += n;
 		npkt++;
 		if (n < chunk)
 			break;   /* a short packet ends the transfer */
@@ -872,19 +904,19 @@ static int uhci_bulk_in(unsigned int ctrl, unsigned int addr,
 	if (!done) {
 		/* Not finished; nudge the element pointer (PIIX bug). */
 		if (npkt)
-			qh_advance(&bulk_in_qh, bulk_in_td, bin_ntd);
+			qh_advance(&c->bulk_in_qh, c->bulk_in_td, c->bin_ntd);
 		return 0;
 	}
 
-	bin_armed = 0;
-	bulk_sched();
-	bulk_in_qh.element = 0x1u;
-	bin_toggle = bin_base ^ (((off0 / mps) + npkt) & 1u);
-	if (bin_done > len)
-		bin_done = len;
-	for (i = 0; i < bin_done; i++)
-		buf[i] = bulk_rx[i];
-	return (int)bin_done;
+	c->bin_armed = 0;
+	bulk_sched(c);
+	c->bulk_in_qh.element = 0x1u;
+	c->bin_toggle = c->bin_base ^ (((off0 / mps) + npkt) & 1u);
+	if (c->bin_done > len)
+		c->bin_done = len;
+	for (i = 0; i < c->bin_done; i++)
+		buf[i] = c->bulk_rx[i];
+	return (int)c->bin_done;
 }
 
 /* Abort the armed transfer of one direction and forget its data toggle, so
@@ -893,19 +925,22 @@ static int uhci_bulk_in(unsigned int ctrl, unsigned int addr,
 static void uhci_bulk_reset(unsigned int ctrl, unsigned int addr,
 			    unsigned int ep, int dir_in)
 {
+	struct uhci_ctrl *c = get_ctrl(ctrl);
+
 	(void)addr;
 	(void)ep;
-	(void)ctrl;
+	if (!c)
+		return;
 	if (dir_in) {
-		bulk_disarm(&bulk_in_qh, bin_armed);
-		bin_armed = 0;
-		bin_toggle = 0;
+		bulk_disarm(&c->bulk_in_qh, c->bin_armed);
+		c->bin_armed = 0;
+		c->bin_toggle = 0;
 	} else {
-		bulk_disarm(&bulk_out_qh, 1);
-		bout_armed = 0;
-		bout_toggle = 0;
+		bulk_disarm(&c->bulk_out_qh, 1);
+		c->bout_armed = 0;
+		c->bout_toggle = 0;
 	}
-	bulk_sched();
+	bulk_sched(c);
 }
 
 const struct usb_hcd_ops usb_uhci_ops = {

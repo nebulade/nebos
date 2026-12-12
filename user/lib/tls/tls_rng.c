@@ -51,12 +51,85 @@ static void seed(void)
 	seeded = 1;
 }
 
+static int cpu_has_cpuid_local(void)
+{
+	unsigned int a, b;
+
+	__asm__ volatile ("pushfl; popl %0" : "=r"(a));
+	b = a ^ (1u << 21);
+	__asm__ volatile ("pushl %0; popfl" :: "r"(b));
+	__asm__ volatile ("pushfl; popl %0" : "=r"(b));
+	return ((a ^ b) & (1u << 21)) != 0;
+}
+
+static int padlock_ok(void)
+{
+	static int cached = -1;
+	unsigned int a, b, c, d;
+	static const char want[] = "CentaurHauls";
+	char v[13];
+	int i;
+
+	if (cached >= 0)
+		return cached;
+	cached = 0;
+	if (!cpu_has_cpuid_local())
+		return 0;
+	a = 0;
+	__asm__ volatile ("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
+	((unsigned int *)v)[0] = b;
+	((unsigned int *)v)[1] = d;
+	((unsigned int *)v)[2] = c;
+	v[12] = '\0';
+	for (i = 0; i < 12; i++)
+		if (v[i] != want[i])
+			return 0;
+	a = 0xC0000001u;
+	__asm__ volatile ("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
+	if (d & (1u << 2))
+		cached = 1;
+	return cached;
+}
+
+static int padlock_byte(unsigned char *out)
+{
+	unsigned int v = 0, eax;
+	unsigned int edx = 3;          /* VIA_RNG_CHUNK_1: one byte */
+	unsigned int addr = (unsigned int)&v;
+
+	__asm__ volatile (".byte 0x0f,0xa7,0xc0"   /* xstore %edi */
+			  : "=m"(v), "=a"(eax), "+d"(edx), "+D"(addr)
+			  :
+			  : "memory");
+	if (!(eax & 0x0Fu))
+		return 0;
+	*out = (unsigned char)v;
+	return 1;
+}
+
 void tls_random(unsigned char *out, unsigned int len)
 {
 	struct sha256_ctx c;
 	unsigned char block[32];
 	unsigned int i, n;
 	int j;
+
+	/* The VIA PadLock RNG, when the kernel enabled MSR 0x110B, produces
+	 * true random bytes via `xstore`; it is much better than the jitter
+	 * DRBG below.  A CPU without it (or with the MSR left off) returns
+	 * zero bytes and falls through to the software DRBG. */
+	if (padlock_ok()) {
+		while (len) {
+			unsigned char b;
+
+			if (!padlock_byte(&b))
+				break;
+			*out++ = b;
+			len--;
+		}
+		if (!len)
+			return;
+	}
 
 	if (!seeded)
 		seed();

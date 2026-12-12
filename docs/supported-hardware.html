@@ -138,6 +138,11 @@
 						<td>Package temperature from <code>D18F3xA4</code>. No P-state governor; the CPU stays at the firmware's P0.</td>
 					</tr>
 					<tr>
+						<td>VIA C3 Nehemiah (family 6 model 9, EPIA)</td>
+						<td><span class="tag amber">partial</span></td>
+						<td>Generic boot and drivers, SSE (no SSE2), PadLock RNG enabled (and used by <code>tls_rng.c</code>). No DTS and no P-state driver (VIA LongHaul is not implemented); the VT1211 Super I/O provides the board temperature.</td>
+					</tr>
+					<tr>
 						<td>Other AMD and older Intel parts</td>
 						<td><span class="tag amber">partial</span></td>
 						<td>Generic boot and drivers; no temperature or frequency management.</td>
@@ -349,7 +354,7 @@
 					<tr>
 						<td>UHCI</td>
 						<td><span class="tag green">full</span></td>
-						<td>One instance, I/O ports, frame list at <code>0x3000</code>. Control, interrupt and bulk transfers: USB storage and USB NICs work on a USB 1.1 host (12 Mb/s, about a megabyte per second for a stick).</td>
+						<td>Up to 4 instances, I/O ports, one page-allocated frame list per controller. Control, interrupt and bulk transfers: USB storage and USB NICs work on a USB 1.1 host (12 Mb/s, about a megabyte per second for a stick).</td>
 					</tr>
 					<tr>
 						<td>OHCI</td>
@@ -695,6 +700,11 @@
 						<td>Board sensor — ITE IT87xx</td>
 						<td><span class="tag green">full</span></td>
 						<td>Read-only temperatures and fan tachometers through the Super I/O; 8- and 16-bit fan counters. Nothing is written to fan control.</td>
+					</tr>
+					<tr>
+						<td>Board sensor — VIA VT1211</td>
+						<td><span class="tag green">full</span></td>
+						<td>The EPIA's Super I/O: remote diode, internal diode, NTC channel and two fan tachometers, read-only. The internal diode (temp2) is used for the top bar; `sensors` shows every channel.</td>
 					</tr>
 					<tr>
 						<td>ThinkPad EC (TPEC)</td>

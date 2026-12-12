@@ -132,7 +132,7 @@
 					<tr><td><code>0x800</code></td><td>kexec and UEFI trampoline</td><td>Relocated at runtime; below the kernel</td></tr>
 					<tr><td><code>0x900</code></td><td>kexec/UEFI flat GDT and GDTR</td><td>Built at runtime; below the kernel</td></tr>
 					<tr><td><code>0x1000</code></td><td>E820 memory map</td><td>VESA stage, UEFI loader or kexec; parsed by <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/mm.c" target="_blank" rel="noopener">mm.c</a></code></td></tr>
-					<tr><td><code>0x3000</code></td><td>UHCI frame list</td><td>1024 × 4 bytes, 4 KB aligned</td></tr>
+					<tr><td><code>0x3000</code></td><td>Legacy rootfs staging buffer (free after boot)</td><td>16 KB; the ISA DMA buffer and AP trampoline reuse part of it</td></tr>
 					<tr><td><code>0x4000</code></td><td>ISA DMA buffer</td><td>One sector, used by the floppy driver</td></tr>
 					<tr><td><code>0x6000</code></td><td>AP real/protected-mode trampoline</td><td>SIPI vector <code>0x06</code>; image ends below <code>0x6C00</code></td></tr>
 					<tr><td><code>0x6C00</code></td><td>AP trampoline real-mode stack top</td><td>Grows down</td></tr>

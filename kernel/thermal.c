@@ -14,6 +14,7 @@
  */
 #include "thermal.h"
 #include "cpu.h"
+#include "it87.h"
 #include "pci.h"
 #include "sched.h"
 #include "serial.h"
@@ -26,6 +27,7 @@
 static int thermal_state = -1;  /* -1 unprobed, 0 unsupported, 1 DTS */
 static int thermal_amd;         /* 1 = AMD D18F3xA4 instead of Intel DTS */
 static int thermal_board;       /* 1 = a board/EC sensor (Sony TS1R) */
+static int thermal_board_vt1211;/* board source is the Super I/O, not Sony */
 static int thermal_tjmax_c = 100;
 static unsigned int thermal_tjmax_raw;   /* last MSR 0x1A2 sample */
 static int thermal_tjmax_msr;            /* TjMax came from the MSR */
@@ -202,6 +204,7 @@ void thermal_init(void)
 	thermal_state = 0;
 	thermal_amd = 0;
 	thermal_board = 0;
+	thermal_board_vt1211 = 0;
 	thermal_tjmax_c = 100;
 	if (!cpu_has_cpuid())
 		goto out;
@@ -268,9 +271,16 @@ void thermal_init(void)
 
 board:
 	/* A pre-Core CPU (the VAIO's Pentium M) has no DTS; its temperature is
-	 * the ACPI thermal zone's, which the Sony EC serves directly. */
+	 * the ACPI thermal zone's, which the Sony EC serves directly.  A board
+	 * with neither a DTS nor an EC (the VIA EPIA's C3 + VT1211) reads the
+	 * Super I/O's CPU thermal-diode channel instead. */
 	if (sony_temp_c() >= 0) {
 		thermal_board = 1;
+		thermal_state = 1;
+		thermal_tjmax_c = 0;
+	} else if (it87_temp_c() >= 0) {
+		thermal_board = 1;
+		thermal_board_vt1211 = 1;
 		thermal_state = 1;
 		thermal_tjmax_c = 0;
 	}
@@ -283,7 +293,10 @@ out:
 		serial_puts(SERIAL_COM1, " C\n");
 	} else if (thermal_state && thermal_board) {
 		serial_puts(SERIAL_COM1,
-			    "thermal: board sensor (Sony EC TS1R), no DTS\n");
+			    "thermal: board sensor (");
+		serial_puts(SERIAL_COM1,
+			    thermal_board_vt1211 ? "Super I/O" : "Sony EC TS1R");
+		serial_puts(SERIAL_COM1, "), no DTS\n");
 	} else if (thermal_state) {
 		serial_puts(SERIAL_COM1, "thermal: Intel DTS, model ");
 		serial_putdec(SERIAL_COM1, model);
@@ -317,7 +330,7 @@ int thermal_read_this_cpu(void)
 	if (!thermal_state)
 		return -1;
 	if (thermal_board)
-		return sony_temp_c();
+		return thermal_board_vt1211 ? it87_temp_c() : sony_temp_c();
 	if (thermal_amd)
 		return amd_temp_c();
 	if (thermal_status_this_cpu(&raw) != 0)
@@ -382,7 +395,7 @@ void thermal_housekeeping(void)
 	 * too slow for a timer interrupt: sample it here (kworker, BKL) and
 	 * publish it to every CPU like the AMD package value. */
 	if (thermal_board) {
-		t = sony_temp_c();
+		t = thermal_board_vt1211 ? it87_temp_c() : sony_temp_c();
 		for (i = 0; i < cpu_count && i < MAX_CPUS; i++)
 			cpus[i].temp_c = t;
 		return;

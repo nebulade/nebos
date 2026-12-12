@@ -385,7 +385,7 @@ a Pentium 1 (and a Pentium II board without ACPI) on the UP path.
 | `0x800`   | kexec and UEFI handoff trampoline (relocated at runtime; below the kernel) |
 | `0x900`   | kexec/UEFI flat GDT + GDTR (built at runtime; below the kernel) |
 | `0x1000`  | E820 memory map (`struct e820_map`, written by `vesa_stage.S` or the UEFI loader, parsed by `mm.c`); also the kexec trampoline's private stack top (grows down, below the map) |
-| `0x3000`  | UHCI frame list (1024 × 4 B, 4 KB-aligned; `uhci.c`) |
+| `0x3000`  | Legacy rootfs staging buffer (16 KB; free after boot; the ISA DMA buffer at `0x4000` and AP trampoline at `0x6000` reinitialise part of it) |
 | `0x4000`  | ISA DMA buffer, one sector (`disk.c`) |
 | `0x6000`  | AP real/protected-mode trampoline (`ap_tramp.S`/`ap_tramp.ld`; SIPI vector 0x06, image ends below `0x6C00`) |
 | `0x6C00`  | AP trampoline real-mode stack top (grows down) |
@@ -397,9 +397,8 @@ a Pentium 1 (and a Pentium II board without ACPI) on the UP path.
 | `0x100000`| VGA shadow buffer (`VGA_SHADOW_BASE`, `vga.h`) |
 
 The legacy stage uses `0x3000..0x6FFF` as a 16 KB-chunk rootfs staging
-buffer before the kernel starts; the UHCI frame list (`0x3000`), ISA DMA
-buffer (`0x4000`) and AP trampoline (`0x6000`) reinitialize those addresses
-later.
+buffer before the kernel starts; the ISA DMA buffer (`0x4000`) and AP
+trampoline (`0x6000`) reinitialize part of it later.
 
 The boot-time rootfs pack placement depends on the boot path: the legacy
 stage copies it directly to `0x900000`, the UEFI loader puts it at the top of
@@ -1773,7 +1772,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   HelloRetryRequest), and the ServerKeyExchange signature is not checked.  Certificates
   are **not verified** (phase A: encryption without authentication; a
   MITM is undetected) and the DRBG (`tls_rng.c`: RDTSC jitter + ticks +
-  MAC) is deliberately weak.  The crypto files are pure freestanding C
+  MAC) is deliberately weak; on a VIA PadLock CPU the kernel enables the RNG
+  MSR at boot and `tls_rng.c` uses the `xstore` instruction for the bytes,
+  falling back to the software DRBG when it returns none.  The crypto files
+  are pure freestanding C
   and have host vectors (`make test-crypto`, `tls_test.c`); the TLS code
   lives in the command pack, so `make net-cmds` updates it without a
   kernel reload.  Static IP default `192.168.178.240`, mask/gateway learned
@@ -2221,11 +2223,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   companions (low/full-speed) are driven together; EHCI is scanned first so
   its port resets hand non-high-speed devices back to the companions.
   `usb_hcd.h` is the host-controller ops vtable; `uhci.c` (I/O-port UHCI,
-  frame list at `0x3000`, one instance), `ohci.c` (MMIO OHCI, up to 4
-  instances, HCCA + ED/TD lists, polling), `ehci.c` (MMIO EHCI, QH/qTD
-  asynchronous schedule, up to 4 instances) and `xhci.c` (MMIO xHCI, USB2
-  and USB3 root ports; halt/HCH reset sequence and BIOS/OS handoff)
-  implement it.
+  up to 4 instances, page-allocated frame list per instance), `ohci.c`
+  (MMIO OHCI, up to 4 instances, HCCA + ED/TD lists, polling), `ehci.c`
+  (MMIO EHCI, QH/qTD asynchronous schedule, up to 4 instances) and `xhci.c`
+  (MMIO xHCI, USB2 and USB3 root ports; halt/HCH reset sequence and BIOS/OS
+  handoff) implement it.
   `lsusb.c` — the `lsusb` command (lists every controller and its tree).
   A scan (`usb_scan`/`usb_hotplug_poll`) and every `usbmsc` command claim
   the controllers for the calling process (`usb_bus_claim()`/
@@ -2369,16 +2371,21 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `#GP` risk.  A platform with neither Intel DTS nor AMD `D18F3xA4` falls
   back to a board sensor: on the Sony VAIO PCG-7D1M the Pentium M has no
   DTS, and `sony_temp_c()` (the DSDT thermal zone's `TS1R`, in °C) is used
-  instead (`thermal_board`).  That value is one per machine, so it is
-  sampled from `thermal_housekeeping()` like the AMD package value, never
-  from the timer tick (an EC port read there is far too slow).  Such a
+  instead (`thermal_board`).  The VIA EPIA's C3 has neither; `it87_temp_c()`
+  probes the VT1211 Super I/O and uses its internal diode (temp2, ~50 °C)
+  as the board/top-bar value while the remote diode (temp1, ~111 °C on this
+  board, probably unconnected) stays visible in `sensors`.  Such a
   platform reports `tjmax_c` 0 and no delta, and `sensors`/`cpuinfo` print
   the value without a TjMax.  Nothing else hides the temperature.
-- **Board sensors**: `it87.c/h` — read-only probe of the IT87xx Super I/O
-  (the AT3IONT-I and the 970A-DS3P's IT8728F expose temperatures and fan
-  tachometers), used
+- **Board sensors**: `it87.c/h` — read-only probe of the IT87xx and VIA
+  VT1211 Super I/O (the AT3IONT-I and the 970A-DS3P's IT8728F, and the VIA
+  EPIA's VT1211 expose temperatures and fan tachometers), used
   by `SYS_SENSORS` and the ring-3 `sensors` command to cross-check the DTS
-  and show whether the fans turn.  Nothing is written to the fan control.
+  and show whether the fans turn.  The VT1211 is at the 0x2E/0x4E config
+  ports with its own 0x87,0x87 key, logical device 0x0B; its temp1 (remote
+  diode) and temp2 (internal, -51 °C offset) and the NTC channel (when
+  UCH_CONFIG enables it) are filled into the same snapshot, and fans 1/2
+  use the 0x47 divider.  Nothing is written to the fan control.
   `tpec.c/h` adds the ThinkPad embedded controller of the X201
   (`SYS_TPEC_SENSORS` for temperatures/fan, `SYS_POWER_INFO` for AC/battery):
   a `_SM_` SMBIOS type 1 check gates the probe to Lenovo/IBM machines whose
@@ -4029,9 +4036,13 @@ briefly reporting disconnected.
   southbridge USB SMI enable (SMBus device `1002:4385`, config `0x64` bit
   15) once, so the firmware cannot take the OHCI ports back after handoff.
   Both are no-ops on Intel/QEMU.
-- **UHCI**: I/O ports, frame list at `0x3000`, control QH + one QH per
-  interrupt slot + a bulk-IN and a bulk-OUT QH, all serviced every frame
-  while the controller keeps running. Bulk builds chains of one-packet TDs
+- **UHCI**: I/O ports, one page-allocated frame list per instance, control QH
+  + one QH per interrupt slot + a bulk-IN and a bulk-OUT QH, all serviced
+  every frame while the controller keeps running.  Up to four PCI instances
+  are driven (the EPIA has four UHCI companions plus EHCI); each instance
+  owns its page-allocated `struct uhci_ctrl`, frame list and schedule, and
+  `int_slot_ctrl[]` maps the global HID slot to the controller that owns it.
+  Bulk builds chains of one-packet TDs
   (32 max, page-allocated) for storage and USB NICs; see the mass-storage
   bullet. The last QH loops back to the control queue (full-speed bandwidth
   reclamation: one TD per queue per pass, several passes per frame), and
@@ -4040,7 +4051,7 @@ briefly reporting disconnected.
   PIIX3/PIIX4 bug, Linux's `uhci_advance_check` workaround). The PCI scan
   checks **all functions** (real PIIX3/PIIX4/VIA
   layouts put the USB function at 0:07.2 / 0:01.2) and ignores controllers
-  whose BARs the firmware left unassigned. One instance only.
+  whose BARs the firmware left unassigned.
 - **xHCI**: MMIO BAR0 (PCI class `0c03:30`), up to two controllers
   (`XHCI_MAX_HCD`), polled.  The Yoga 720 has the Sunrise Point-LP PCH
   controller and, behind its Thunderbolt bridges, the Alpine Ridge
@@ -5037,7 +5048,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     stack call drain it).  The connect and firmware load hold the BKL for up
     to a few seconds.  Group rekeys need the background `wifi __keep` helper
     (it carries the PTK in its argument and memory); if it is killed the link
-    drops at the next rekey.  The SNonce comes from the weak TLS DRBG.
+    drops at the next rekey.  The SNonce comes from the TLS DRBG (the VIA
+    PadLock RNG on a Centaur CPU, else the weak software mix).
     RX CCMP is decrypted in software (`ccmp.c`) when the firmware reports
     `SEC_ENC_ERR`: on the tested 7265D-29 the firmware does not use keys that
     `ADD_STA_KEY` accepted, for either the PTK or the GTK, while TX (where the
@@ -5486,13 +5498,15 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     there is no RAID metadata parser and no VT6421 third port.  EHCI works:
     the VT8237 reports CAPLENGTH 0x10 (0x20 is common, not required), and the
     USB stick now enumerates as a high-speed device on the 8-port EHCI instead
-    of full-speed on UHCI.  Only one of the four UHCI functions is driven
-    (`uhci.c` is single-instance), so low/full-speed devices on the other
-    companions' ports are not seen.  The C3 has no supported P-state driver
-    (VIA LongHaul is not implemented) and no usable DTS, and the board's
-    Super I/O sensors are not recognised, so `power`/`cpufreq`/`thermal`/
-    `sensors` stay on their generic "not supported" paths and the top bar
-    shows no temperature.  The BIOS' 1600x1200 mode is inside the 1920x1080
-    WM cap and the 8 MB shadow reserve.
+    of full-speed on UHCI.  All four UHCI companions are driven too
+    (page-allocated frame lists), so low/full-speed devices on any of the
+    eight ports enumerate.  The VT1211 Super I/O is recognised: its internal
+    diode (temp2, ~50 °C) feeds the top bar, the remote diode (temp1, ~111 °C,
+    probably unconnected) and both fan tachs (0) stay visible in `sensors`.
+    PadLock RNG is present and enabled (`padlock: RNG enabled`), and
+    `tls_rng.c` uses `xstore` when available.  The C3 has no supported
+    P-state driver (VIA LongHaul is not implemented) and no usable DTS, so
+    `power`/`cpufreq` stay on their generic "not supported" paths.  The BIOS'
+    1600x1200 mode is inside the 1920x1080 WM cap and the 8 MB shadow reserve.
     `lspci`/`storage` and the new `via_rhine:`/`ata: ... sata`/`blk: ideN:
     <model>` serial lines are the bring-up trail on a serial-only board.

@@ -1,4 +1,4 @@
-/* Read-only ITE IT87xx Super I/O hardware monitor (AT3IONT-I). */
+/* Read-only ITE IT87xx / VIA VT1211 Super I/O hardware monitor. */
 #ifndef IT87_H
 #define IT87_H
 
@@ -16,5 +16,10 @@ struct it87_info {
 };
 
 void it87_read(struct it87_info *out);
+
+/* CPU/board temperature from the first temperature channel, or -1 when the
+ * Super I/O has no usable sensor.  Used as a fallback board sensor on CPUs
+ * without a DTS (the VIA EPIA's C3 + VT1211). */
+int it87_temp_c(void);
 
 #endif

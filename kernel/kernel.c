@@ -490,6 +490,7 @@ void kernel_main(void)
 	 * before any drawing path can select an SSE2 helper. */
 	cpu_enable_sse();
 	cpu_init_fpu();
+	cpu_padlock_init();
 	/* ACPI needs paging for table access; a missing or unusable MADT simply
 	 * leaves the machine at one CPU. */
 	acpi_init();

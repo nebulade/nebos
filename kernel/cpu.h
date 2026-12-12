@@ -24,4 +24,8 @@ void cpu_enable_sse(void);
 /* Native x87 error reporting and a clean FPU on this CPU (BSP and APs). */
 void cpu_init_fpu(void);
 
+/* Enable the VIA PadLock RNG MSR on this CPU when it has one, so ring 3
+ * (tls_rng.c) can use the `xstore` instruction. */
+void cpu_padlock_init(void);
+
 #endif

@@ -1,9 +1,11 @@
 /* sensors: CPU temperature plus the board's hardware monitor.
  *
  * Board sources: the IT87xx Super I/O (AT3IONT-I, three temperatures and fan
- * tachometers), the ThinkPad embedded controller (X201, temperatures at EC
- * 0x78..0x7F / 0xC0..0xC7 plus the fan tachometer) and the Chrome OS EC on
- * Chromebooks (EC memmap temperatures/fans, lid and power-button switches).
+ * tachometers), the VIA VT1211 Super I/O (EPIA: CPU thermal diode, internal
+ * diode, NTC and two fans), the ThinkPad embedded controller (X201,
+ * temperatures at EC 0x78..0x7F / 0xC0..0xC7 plus the fan tachometer) and the
+ * Chrome OS EC on Chromebooks (EC memmap temperatures/fans, lid and
+ * power-button switches).
  *
  * The DTS TjMax of the Atom 330 is not published; Intel only specifies
  * TJ = 90 C and Tcase-max = 85.2 C, while Linux coretemp uses 125 C for this
@@ -105,7 +107,10 @@ static int show_it87(void)
 
 	if (u_sensors(&s) != 0 || !s.present)
 		return 0;
-	u_puts("it87 chip 0x");
+	if ((s.chip_id & 0xFF00u) == 0x3C00u)
+		u_puts("vt1211 chip 0x");
+	else
+		u_puts("it87 chip 0x");
 	put_hex16(s.chip_id);
 	u_puts(" base 0x");
 	put_hex16(s.base);
