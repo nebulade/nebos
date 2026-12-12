@@ -1,0 +1,12 @@
+# usb.ids fixture for tools/devids_test.c.  The two-tab lines under a product
+# are interface names and must be ignored; the class section's protocol
+# entries are kept.
+046d  Logitech, Inc.
+	c52b  Unifying Receiver
+		c52b  Interface Name Ignored
+046d  Duplicate Vendor Ignored
+C 03  Human Interface Device
+	00  No Subclass
+		00  None
+	01  Boot Interface Subclass
+		01  Keyboard

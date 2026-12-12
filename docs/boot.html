@@ -235,9 +235,10 @@
 		<p>
 			The trade-off is that the CD inherits everything about a floppy
 			boot: the lite pack only (no <code>bin/browser.app</code>, WiFi
-			firmware, cursor bundle or <code>install/kernel.bin</code>), the
-			browser from <code>root.img</code>, and a disc that is otherwise
-			unused because there is no ISO9660 driver to read the rest of it.
+			firmware, cursor bundle, <code>install/kernel.bin</code> or device
+			names), the browser from <code>root.img</code>, and a disc that is
+			otherwise unused because there is no ISO9660 driver to read the rest
+			of it.
 			<code>make iso</code> builds the image and <code>make run-cd</code>
 			boots it in QEMU; <code>wodim -v dev=/dev/sr0 nebos.iso</code> burns
 			it. The firmware must implement floppy emulation (nearly all boards
@@ -538,7 +539,7 @@
 		<ul>
 			<li><strong>No VBE mode.</strong> The legacy stage cannot produce a framebuffer; the kernel may start headless or the boot stops in the stage.</li>
 			<li><strong>CD that does not boot.</strong> The firmware implements no El Torito floppy emulation (the boot sector then never runs), the drive cannot read CD-R, or the boot image is not exactly 1,474,560 bytes.  A kernel that starts but leaves the boot console up without a WM (<code>ramfs: no boot pack</code>, <code>mm: bitmap ... at 0x00900000</code>, then <code>init: /ramfs/bin/init not found</code>) means the emulated image is short or damaged: <code>vesa_stage.S</code>'s <code>Loading rootfs [...]...</code> line ends in <code> failed</code> after the chunks it could read.</li>
-			<li><strong>Pack larger than the cap.</strong> The compressed pack is capped at 4 MB: <code>PACK_MAX</code> in <span class="file">vesa_stage.S</span>, <code>CMDS_GZ_MAX</code> in the Makefile and the embedded-pack check in <span class="file">boot/efi/main.c</span> must agree. Hot reloads stage kernel + pack, or a raw runtime pack, in at most <code>KEXEC_MAX</code> (8 MB, <span class="file">kexec.h</span>), matching the 8 MB ramfs cap. The full pack is about 3.2 MB today (7265D + 8265 firmware), inflating to about 7.3 MB and adding roughly a second to the boot.</li>
+			<li><strong>Pack larger than the cap.</strong> The compressed pack is capped at 4 MB: <code>PACK_MAX</code> in <span class="file">vesa_stage.S</span>, <code>CMDS_GZ_MAX</code> in the Makefile and the embedded-pack check in <span class="file">boot/efi/main.c</span> must agree. The raw pack is capped at 10 MB (<code>RAMFS_MAX_DECOMPRESSED</code> in <span class="file">ramfs.c</span> and the buffer in <span class="file">mkpack.c</span>), and hot reloads stage kernel + pack, or a raw runtime pack, in at most <code>KEXEC_MAX</code> (10 MB, <span class="file">kexec.h</span>). The full pack is about 3.8 MB today (7265D/8265/6000 firmware plus the pci.ids/usb.ids device names), inflating to about 9.3 MB and adding roughly two seconds to the boot.</li>
 			<li><strong>PIT not ticking.</strong> <code>kernel_main</code> prints <code>*** PIT NOT TICKING ***</code> and halts; no process scheduling is possible.</li>
 			<li><strong>UEFI Secure Boot.</strong> The unsigned <code>BOOTX64.EFI</code> is rejected before any NebOS code runs.  Some firmware (the Insyde-based Framework and ThinkPad T14 among them) does not even create a boot option for an untrusted removable loader, so the symptom is that the stick never appears in the one-time boot menu (F12) &mdash; not just a failed boot.  Disable it before booting: Framework <em>F2 &rarr; Security &rarr; Secure Boot</em>, ThinkPad <em>F1 &rarr; Security &rarr; Secure Boot</em>.  <code>make flash</code> prints the same warning.  There is no signed loader yet; booting with Secure Boot on needs a Microsoft-signed shim and is not implemented.</li>
 			<li><strong>Black screen after the UEFI loader.</strong> A high-DPI panel exposes a GOP mode larger than the kernel's 1920×1080 desktop; the loader now uses that mode and paints only the top-left 1920×1080, leaving the rest black.  To see how far the loader got, look at the bottom-right of the logical screen: a green square means the video mode is up, blue means the kernel and rootfs are staged, red means it is about to enter the kernel.  The loader also writes a 512-byte stage log (magic <code>NBLD</code>, stage, native and logical mode) at LBA 17472 in the gap after the rootfs: <code>dd if=/dev/sdX bs=512 skip=17472 count=1 | xxd</code>.</li>

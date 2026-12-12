@@ -11,7 +11,7 @@
 #include "serial.h"
 #include "cursor.h"
 
-#define RAMFS_MAX_DECOMPRESSED (8u * 1024u * 1024u)
+#define RAMFS_MAX_DECOMPRESSED (10u * 1024u * 1024u)
 
 struct ramfs_hdr {
 	char magic[8];

@@ -21,12 +21,12 @@ the GPL.
 |-----------|----------|
 | `boot/` | `boot.S` (boot sector, `linker.ld`), `mbr.S`/`mbr.ld`, `vesa_stage.S` (linked first into `kernel.elf`), `boot/efi/` (UEFI loader) |
 | `kernel/` | The kernel, its drivers and services, `kernel.ld`, `ap_tramp.*`, `kexec_tramp.S`, `irqret.inc`; the ext2/3/4 driver `ext.c/h`, its formatter `extformat.c/h`, the GPT reader `gpt.c/h`; host tests `ccmp_test.c`, `touchpad_gesture_test.c`, `ext_test.c` |
-| `common/` | Freestanding code linked into both kernel and userland: `inflate.c/h`, `font_8x16.c/h` |
-| `include/` | ABI headers shared by boot, kernel, userland and host tools: `syscall.h`, `wm_abi.h`, `version.h`, `bootinfo.h`, `phys.h`, `rootfs.h`, `wifi_cfg.h`, `rtl8821a_tbl.h` |
+| `common/` | Freestanding code linked into both kernel and userland: `inflate.c/h`, `font_8x16.c/h`, `idsdb.c/h` (the NBDID1 device-name bundle parser, shared with the host test) |
+| `include/` | ABI headers shared by boot, kernel, userland and host tools: `syscall.h`, `wm_abi.h`, `version.h`, `bootinfo.h`, `phys.h`, `rootfs.h`, `wifi_cfg.h`, `rtl8821a_tbl.h`, `cursor_abi.h`, `icon_abi.h`, `app_icon_abi.h`, `devid_abi.h` |
 | `user/` | `ucmd_lib.h` (the ring-3 syscall wrappers), `service_proto.h` (the init/service protocol and unit table) and `ucmd.ld` |
 | `user/apps/<name>/` | One ring-3 program per directory: entry file `ucmd_<name>.c` plus private modules (`browser/` holds `browser.c`, `browser_html.c`, `js_*.c`, `svg_raster.c`; `chat/` holds `chat_login.c`; `gallery/` holds the real `gallery.c` behind the `ucmd_gallery.c` launcher; `init/` is the PID-1 service manager; `service/` holds the CLI/GUI client and its shared `service_defs.c`/`service_proto.c`; `hello/` has its own `hello.ld`) |
 | `user/lib/<lib>/` | Ring-3 libraries: `libc`, `ngui`, `ufont`, `img`, `tls` (crypto incl. `wpa_crypto.c`), `uhttp`, `ujson`, `uwm` (`uwm_lib.c`), `wifi` (`wifi_store.c`, `wpa.c`); host tests live next to their library |
-| `tools/` | Host tools (`mkpack.c`, `mkrootfs.c`, `mkrtwtbl.c`, `mkcursors.c`, `mkicons.c`, `mkappicons.c`, `jsstrip.c`, `mkwoff.py`, `kexec_send.c`, `netkexec_send.c`, `netmonitor.c`, `flash.sh`, `xcursor_trim.py`), the QMP test scripts and `cursor_test.c` |
+| `tools/` | Host tools (`mkpack.c`, `mkrootfs.c`, `mkrtwtbl.c`, `mkcursors.c`, `mkicons.c`, `mkappicons.c`, `mkdevids.c`, `jsstrip.c`, `mkwoff.py`, `kexec_send.c`, `netkexec_send.c`, `netmonitor.c`, `flash.sh`, `xcursor_trim.py`), the QMP test scripts and the host tests (`cursor_test.c`, `devids_test.c`, ...) |
 | `assets/` | Imported assets: `assets/cursors/adwaita/` (the Adwaita 24 px Xcursor files), `assets/icons/adwaita/` (the Adwaita symbolic SVGs used as UI icons) and `assets/icons/apps/` (the full-colour GNOME app and file-manager SVG icons and their 96 px PNG renders), with README, source commits and licences |
 | `linux/` | Linux SDL3 browser harness |
 
@@ -171,13 +171,17 @@ make clean
   header into `cmds.img` (the 8 MB USB partition image) and `BOOTX64.EFI`.
   The floppy images append `rootfs.bin`, built the same way from
   `cmds-lite.pack` (everything but `firmware/*`, the cursor bundle,
-  `install/kernel.bin` and `bin/browser.app`), because the ~1 MB WiFi
-  firmware and the ~500 KB gzip browser do not fit a 1.44 MB floppy; a
-  floppy boot runs the browser from `BROWSER` on `root.img`.  `bin/init` and
-  `bin/service` are in **both** packs; the current lite gzip pack is ~811 KB
-  and the floppy image still has ~217 KB of internal padding.  The kernel
+  `install/kernel.bin`, `bin/browser.app` and the device tables of the name
+  database), because the ~1 MB WiFi firmware and the ~500 KB gzip browser do
+  not fit a 1.44 MB floppy; a floppy boot runs the browser from `BROWSER` on
+  `root.img`.  `bin/init` and `bin/service` are in **both** packs; the current
+  lite gzip pack is ~942 KB and the floppy image has ~59 KB free.  The kernel
   itself no longer carries the pack; the boot path loads it into RAM and
-  `ramfs_init` takes a private copy (`bin/<name>` mounted at `/ramfs`).
+  `ramfs_init` takes a private copy (`bin/<name>` mounted at `/ramfs`).  The
+  full pack is ~3.84 MB gzip / ~9.3 MB raw (WiFi firmware plus the device
+  names); the raw pack cap is `RAMFS_MAX_DECOMPRESSED` (10 MB, `ramfs.c`),
+  matched by the buffer in `mkpack.c` and by `KEXEC_MAX` (10 MB) for the
+  runtime pack.
 - The WiFi firmware `firmware/iwlwifi-7265D-29.ucode` (Chromebook) and
   `firmware/iwlwifi-6000-4.ucode` (ThinkPad X201) are decompressed from the
   host's linux-firmware (`WIFI_FW_7265D` / `WIFI_FW_6000` override the
@@ -1559,6 +1563,25 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   first PIT interrupt, and `smp: ap N` while the APs start; `pit_ticking()`
   requires three ticks so a one-tick/blocked PIT cannot silently stall in
   `smp_init()`'s `get_ticks_ms()` waits.
+- **Device names (`lspci`/`lsusb`)**: `include/devid_abi.h` defines the
+  `NBDID1` bundle, `tools/mkdevids.c` builds it from the host's
+  `pci.ids`/`usb.ids` (`PCI_IDS`/`USB_IDS` override the search; missing
+  files print a note and build the packs without names), `common/idsdb.c`
+  validates it and binary-searches its six sorted `{u32 key, u32 name}`
+  tables, and `kernel/devids.c` wraps it with the ramfs path
+  (`devids/devids.bin`, revalidated on every lookup so a `cmds-dev`
+  replacement can never leave a cached pointer).  Keys are
+  vendor, `vendor<<16|device` and `class<<16|subclass<<8|progif`; the bare
+  class name uses `DEVID_KEY_TOPCLASS` so `C 06 Bridge` cannot shadow the
+  `0600 Host bridge` subclass.  Names are folded to ASCII by the generator
+  (the terminal/ngui text paths are Latin-1) and identical strings share one
+  pool.  `lspci` prints `class CCSS <subclass> [(progif)] irq N: vendor
+  device` and matches names in its filter; `lsusb` adds vendor/product to the
+  `Bus N Device A: ID vvvv:pppp` line, the class/subclass/protocol names to
+  interface lines, and the PCI name to each controller line.  The full pack
+  carries the device tables (~1.53 MB raw, ~0.5 MB gzip); the lite pack is
+  built with `--no-devices` (~193 KB raw) and shows vendors and classes only.
+  Host test: `make test-devids` (fixtures in `testdata/devids/`).
 - **Network**: `netdev.c/h` — NIC driver registry (`struct netdev`, first probe
   wins; drivers: `e1000e.c` Intel e1000/PCH LAN (82540EM emulated,
   82577LM/82578/82579; polled, PCI INTx disabled before MMIO, PCH D0 and
@@ -3602,7 +3625,7 @@ FADT and up to four SSDTs into `dir`, default `/share`, for a host AML
 disassembler), `ecdump [path]` (hex-dumps EC RAM 0x00..0xFF through the
 ACPI EC protocol and optionally writes the text to a file), `reboot`,
 `poweroff`,
-`display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb`, `touchpad [probe] [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional] [invert on|off]`, `lspci [id]`, `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `bootscan` (the live boot-log window with Boot/Serial/Scan tabs), `bootlog [save <path>]` (the boot console text), `seriallog save <path>|show` (the newest COM1 capture), `sched`, `format [-y] <device> [size] [ext4]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `ext4` writes the ext4-lite formatter instead of FAT; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; a target without the NebOS layout gets one created, BIOS-only; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
+`display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb` (vendor/product/class names from `devids/devids.bin`), `touchpad [probe] [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional] [invert on|off]`, `lspci [filter]` (BARs and vendor/device/class names; the filter matches hex ids and names), `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `bootscan` (the live boot-log window with Boot/Serial/Scan tabs), `bootlog [save <path>]` (the boot console text), `seriallog save <path>|show` (the newest COM1 capture), `sched`, `format [-y] <device> [size] [ext4]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `ext4` writes the ext4-lite formatter instead of FAT; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; a target without the NebOS layout gets one created, BIOS-only; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
 `ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `spin [ms]`, `membench` (ring-3 speed check: TSC, ALU, heap/BSS memcpy, syscall rates), `backlight [0-100|up|down]` (also `probe`), `keytest` (raw scancode tap), `help`, `clear`, `serial test`, `kexec`, `dbg`, `service [list|status <name>|start|stop|restart|kill <name>|logs <name>|logtail <name>|--gui]` (init's client; `websrv` is the first service and holds the raw NIC receiver while running), `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), `textedit [file]` (Notepad-like plain-text editor; start menu/dock *Textedit*), `browser [url|file]` (disk app launcher; waits for the app so a terminal launch is foreground), and `chat [config-path]` (Cloudron Chat client).
 
 Network: `netinfo`, `netrecv`, `netsend`, `netip [a.b.c.d]`, `dhcp` (re-run the
@@ -3701,17 +3724,20 @@ inflates it into page-allocated memory and mounts it read-only at `/ramfs`.
 The kernel image no longer contains it, so the pack no longer moves `_end`;
 the high-memory legacy path supports up to 4 MB (known issue 8).  Hot
 reloads stage kernel + gzip pack, or a raw runtime pack (`cmds-dev`/
-`net-cmds`, up to the 8 MB ramfs cap), in one buffer of at most `KEXEC_MAX`
-(8 MB, `kexec.h`; `PAYLOAD_MAX` in `payload.c` and `netkexec_send.c` match).  The UI
+`net-cmds`, up to the 10 MB ramfs cap), in one buffer of at most `KEXEC_MAX`
+(10 MB, `kexec.h`; the check in `netkexec_send.c` matches).  The UI
 font subsets live in the pack under `fonts/`, the WiFi firmware under
 `firmware/`, the mouse cursors at `cursors/adwaita24.cur` (full pack only),
-the UI icons at `icons/adwaita16.icn` and the full-colour app icons at
-`icons/apps96.icn` (both packs), and the flat kernel at `install/kernel.bin` (full pack only;
+the UI icons at `icons/adwaita16.icn`, the full-colour app icons at
+`icons/apps96.icn` (both packs), the device names at `devids/devids.bin`
+(both packs; the lite one has no device tables), and the flat kernel at
+`install/kernel.bin` (full pack only;
 `install self` reads it) plus the image-builder sectors `install/mbr.bin` and
 `install/boot.bin` (both packs: they let `install self` and `net-install`
 create a layout on a blank disk).  The floppy images use `cmds-lite.pack` (no
-firmware, cursor bundle, `install/kernel.bin` or `bin/browser.app`, to stay
-inside 1.44 MB; the browser launcher falls back to `BROWSER` on `root.img`).
+firmware, cursor bundle, `install/kernel.bin`, `bin/browser.app` or device
+names, to stay inside 1.44 MB; the browser launcher falls back to `BROWSER`
+on `root.img`).
 
 `rootfs.bin` is the floppy append (header + lite pack); `rootfs-full.bin`
 is the header + full gzip pack used by `make net-install`; `cmds.img` is the
@@ -4400,9 +4426,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    `kexec`, `reboot`, `poweroff`, `format`, `install`, `ps`/`kill`,
    `backlight`/`keytest`).
 8. The rootfs pack is inflated into one contiguous page-allocated run at
-   boot, capped by `RAMFS_MAX_DECOMPRESSED` (8 MB); a larger pack fails to
-   load (the USB rootfs partition is 8 MB, so this only bites if the cap is
-   raised without a bigger partition).  The legacy stage copies the
+   boot, capped by `RAMFS_MAX_DECOMPRESSED` (10 MB); a larger pack fails to
+   load (the USB rootfs partition is 8 MB, so this only bites if the
+   compressed image outgrows it).  The legacy stage copies the
    compressed pack directly to `0x900000` with a protected-mode
    `rep movsb`, so the cap is `PACK_MAX` 4 MB (raised from 1 MB for the WiFi
    firmware, then from 2 MB when the browser grew; it ends at `0xD00000`,
@@ -4413,14 +4439,15 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    WiFi firmwares (7265D 1,036,312 bytes, ~442 KiB gzip; 8265 2,432,528
    bytes, ~945 KiB gzip; 6000 454,608 bytes, ~204 KiB gzip), the RTL8821A
    firmware and tables (31,898 + 11,668
-   bytes), the 18 full-colour app icons and `install/kernel.bin` is
-   ~3.27 MB gzip (~0.7 MB under the cap), inflating to ~7.3 MB, which adds
-   about a second to the boot; the floppy lite pack is ~811 KB gzip
-   and deliberately omits the firmware, the cursor bundle,
-   `install/kernel.bin` and the browser (`BROWSER` on `root.img` is the
-   floppy copy).  `libdeflate-gzip -12` is still preferred.  Over
-   115200 serial a raw `cmds-dev` pack (7.3 MB) now takes about ten
-   minutes; use `net-cmds` (~45 s in QEMU).
+   bytes), the 18 full-colour app icons, the pci.ids/usb.ids name bundle
+   (1,531,755 bytes, ~0.5 MB gzip) and `install/kernel.bin` is
+   ~3.84 MB gzip (~0.35 MB under the cap), inflating to ~9.3 MB, which adds
+   about two seconds to the boot; the floppy lite pack is ~942 KB gzip
+   (vendors and classes only, no device names) and deliberately omits the
+   firmware, the cursor bundle, `install/kernel.bin` and the browser
+   (`BROWSER` on `root.img` is the floppy copy).  `libdeflate-gzip -12` is
+   still preferred.  Over 115200 serial a raw `cmds-dev` pack (9.3 MB) now
+   takes about twelve minutes; use `net-cmds` (~45 s in QEMU).
 9. SMP is **ACPI/MADT only**: no Intel MP-table fallback, so a Pentium II SMP
     board that exposes only MP tables stays UP (deliberate; there is no test
     hardware).
@@ -4522,7 +4549,10 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     up once more: `_end` is 0x92f00 (~37 KB of headroom), `.data` ends at
     0x78320, 3296 B below the next 4 KB boundary.  A few hundred more bytes
     of code will cross it again (+4096) -- harmless now, but `make size`
-    prints the distance.
+    prints the distance.  The device-name lookup (`devids.c`, `idsdb.c`)
+    adds ~8 KB of code and crossed that boundary again: `.data` ends around
+    0x7b360, BSS starts at 0x7c000 and `_end` is around 0x95f20 (~24.8 KB of
+    headroom).  `make size` always reports the live numbers.
     The WM and `sys_wm.o` build with `-Os` because their extra settings code
     otherwise pushed the `.data` end across a page boundary and moved the
     4 KB-aligned BSS by a whole page; the visible-frame geometry puts

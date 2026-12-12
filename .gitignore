@@ -43,5 +43,8 @@ firmware/
 /mkicons
 /mkappicons
 /icons/
+/mkdevids
+/devids/
 /cursor_test
+/devids_test
 ext_test

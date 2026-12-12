@@ -71,7 +71,7 @@ EFI_LDFLAGS = -nostdlib -Wl,--subsystem,10 -Wl,-e,efi_main \
               -Wl,--image-base,0x0 -Wl,--dynamicbase \
               -Wl,--enable-reloc-section -Wl,--no-insert-timestamp
 
-.PHONY: size all clean run run-smp run-floppy run-cd run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-net-link test-install test-net-install run-serial floppy iso usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors fonts appicons kernel-dev kernel-net-dev rootfs nowm
+.PHONY: size all clean run run-smp run-floppy run-cd run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-net-link test-install test-net-install run-serial floppy iso usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors test-devids fonts appicons kernel-dev kernel-net-dev rootfs nowm
 
 all: floppy.img usb.img final.bin nebos.iso root.img image.bin
 
@@ -87,7 +87,7 @@ $(B)/kernel/%.o: kernel/%.c
 
 $(B)/common/%.o: common/%.c
 	@mkdir -p $(@D)
-	$(CC) $(CFLAGS) $(SECTION_CFLAGS) -Icommon $(DEPFLAGS) -o $@ $<
+	$(CC) $(CFLAGS) $(SECTION_CFLAGS) -Iinclude -Icommon $(DEPFLAGS) -o $@ $<
 
 # Ring-3 C: by default the libc headers are visible (the old ucmd_%.o rule);
 # objects that were always built freestanding clear XFLAGS below.
@@ -119,9 +119,9 @@ KERNEL_LINK_ORDER = vesa_stage entry kernel timer switch sched process init mm \
 	bootcon blkdev sdhci ata ahci fatdetect gpt fatformat format ext extformat install vfs \
 	sys_fs sys_info sys_mem sys_net idle kexec kexec_tramp dbg lspci peek \
 	ne2000 r8168 e1000e e100 netdev netmgr net netcore netkexec netlog dhcp dns ntp tcp \
-	acpi ioapic lapic smp ap_tramp_embed inflate ramfs share payload
+	acpi ioapic lapic smp ap_tramp_embed inflate ramfs share payload devids idsdb
 kobj = $(if $(filter vesa_stage,$(1)),$(B)/boot/$(1).o,$(if $(filter \
-       font_8x16 inflate,$(1)),$(B)/common/$(1).o,$(B)/kernel/$(1).o))
+       font_8x16 inflate idsdb,$(1)),$(B)/common/$(1).o,$(B)/kernel/$(1).o))
 KERNEL_OBJS = $(foreach n,$(KERNEL_LINK_ORDER),$(call kobj,$(n)))
 
 # Size-sensitive kernel objects build -Os.  wm/sys_wm carry the settings
@@ -971,6 +971,14 @@ mkcursors: tools/mkcursors.c include/cursor_abi.h
 cursor_test: tools/cursor_test.c include/cursor_abi.h
 	gcc -O1 -g -Wall -Wextra -fsanitize=address,undefined -Iinclude -o $@ $<
 
+# Device names (lspci/lsusb): pci.ids/usb.ids -> NBDID1 bundle.
+mkdevids: tools/mkdevids.c include/devid_abi.h
+	gcc -O2 -Wall -Wextra -Iinclude -o $@ $<
+
+devids_test: tools/devids_test.c common/idsdb.c common/idsdb.h include/devid_abi.h
+	gcc -O1 -g -Wall -Wextra -fsanitize=address,undefined -Iinclude -Icommon \
+	    -o $@ tools/devids_test.c common/idsdb.c
+
 # ---- Command pack (the system rootfs) ---------------------------------------
 #
 # The ring-3 command ELFs plus hello and the browser/gallery apps, packed
@@ -992,6 +1000,16 @@ $(CURSOR_FILE): mkcursors $(filter-out %/README %/COPYING%,$(wildcard $(CURSOR_T
 # Defined after CURSOR_FILE: make expands a rule's prerequisites at once.
 test-cursors: cursor_test $(CURSOR_FILE)
 	./cursor_test $(CURSOR_FILE)
+
+# The NBDID1 bundle is built from the committed fixture ids, then
+# devids_test checks the names, the ASCII folding and the validation.
+DEVID_TEST_BIN = $(B)/devids-test.bin
+$(DEVID_TEST_BIN): mkdevids testdata/devids/pci.ids testdata/devids/usb.ids
+	@mkdir -p $(@D)
+	./mkdevids $@ testdata/devids/pci.ids testdata/devids/usb.ids
+
+test-devids: devids_test $(DEVID_TEST_BIN)
+	./devids_test $(DEVID_TEST_BIN)
 
 # UI icons: the Adwaita symbolic SVGs (assets/icons/adwaita/, LGPL-3 /
 # CC-BY-SA-3.0) rasterized by mkicons (with the browser's svg_raster.c) into
@@ -1089,15 +1107,51 @@ firmware/rtl8821a.tbl: mkrtwtbl
 	@mkdir -p firmware
 	./mkrtwtbl $@
 
-cmds.pack: $(PACK_DEPS) $(WIFI_FW_FILE) $(CURSOR_FILE) kernel.bin
+# Device names for `lspci`/`lsusb`: pci.ids and usb.ids from the host's
+# hwdata/usbutils package (PCI_IDS / USB_IDS override), converted by
+# mkdevids into the NBDID1 bundle (include/devid_abi.h) that
+# kernel/devids.c reads from /ramfs/devids/devids.bin.  The full pack carries
+# vendor, device and class names; the floppy lite pack only vendors and
+# classes (--no-devices), since the compressed device tables (~0.5 MB) do not
+# fit the 1.44 MB image.  A machine without the two files
+# still builds: the packs then have no device-name entry and the commands
+# print the bare hex as before.
+PCI_IDS ?= $(firstword $(wildcard /usr/share/hwdata/pci.ids \
+				   /usr/share/misc/pci.ids /usr/share/pci.ids))
+USB_IDS ?= $(firstword $(wildcard /usr/share/hwdata/usb.ids \
+				   /var/lib/usbutils/usb.ids \
+				   /usr/share/misc/usb.ids))
+DEVID_FILE = devids/devids.bin
+DEVID_LITE_FILE = devids/devids-lite.bin
+DEVID_DEPS =
+PACK_DEVICE_FILES =
+PACK_DEVICE_FILES_LITE =
+ifeq ($(and $(strip $(PCI_IDS)),$(strip $(USB_IDS))),)
+$(info note: pci.ids/usb.ids not found; building the packs without device names)
+else
+$(DEVID_FILE): mkdevids $(PCI_IDS) $(USB_IDS) include/devid_abi.h
+	@mkdir -p devids
+	./mkdevids $@ $(PCI_IDS) $(USB_IDS)
+
+$(DEVID_LITE_FILE): mkdevids $(PCI_IDS) $(USB_IDS) include/devid_abi.h
+	@mkdir -p devids
+	./mkdevids $@ $(PCI_IDS) $(USB_IDS) --no-devices
+
+DEVID_DEPS = $(DEVID_FILE) $(DEVID_LITE_FILE)
+PACK_DEVICE_FILES = $(DEVID_FILE)=$(DEVID_FILE)
+PACK_DEVICE_FILES_LITE = $(DEVID_FILE)=$(DEVID_LITE_FILE)
+endif
+
+cmds.pack: $(PACK_DEPS) $(DEVID_DEPS) $(WIFI_FW_FILE) $(CURSOR_FILE) kernel.bin
 	./mkpack $@ $(PACK_FILES) $(PACK_BROWSER_FILES) $(PACK_CURSOR_FILES) \
 	    $(PACK_INSTALL_FILES) $(PACK_BOOT_TEMPLATES) \
-	    $(PACK_FW_FILES)
+	    $(PACK_DEVICE_FILES) $(PACK_FW_FILES)
 
 # The floppy images cannot hold the ~1 MB firmware: they get the same pack
 # without firmware/* (and without the cursor bundle or bin/browser.app).
-cmds-lite.pack: $(PACK_DEPS)
-	./mkpack $@ $(PACK_FILES) $(PACK_BOOT_TEMPLATES)
+cmds-lite.pack: $(PACK_DEPS) $(DEVID_DEPS)
+	./mkpack $@ $(PACK_FILES) $(PACK_BOOT_TEMPLATES) \
+	    $(PACK_DEVICE_FILES_LITE)
 
 # The boot-time rootfs is gzip-compressed; the raw cmds.pack is still what
 # cmds-dev/net-cmds send for a runtime replacement.  Prefer libdeflate's
@@ -1507,7 +1561,9 @@ clean:
 	      cmds.pack cmds-lite.pack cmds_pack_gz.bin cmds_lite_gz.bin \
 	      rootfs.bin rootfs-full.bin cmds.img \
 	      firmware/*.ucode firmware/*.tbl firmware/*.bin cursors/*.cur icons/*.icn \
+	      devids/*.bin \
 	      mkpack mkrootfs mkrtwtbl mkcursors mkicons mkappicons jsstrip cursor_test kexec_send netkexec_send netmonitor \
+	      mkdevids devids_test \
 	      browser-linux curl-linux \
 	      ufont_test ufont_test_asan svg_test touchpad_gesture_test hid_report_test \
 	      ujson_test uhttp_cookie_test chat_login_test tls_test wpa_test \

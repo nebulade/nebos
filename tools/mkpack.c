@@ -17,6 +17,9 @@
 static const char MAGIC[8] = { 'N', 'B', 'P', 'A', 'K', '1', '\0', '\0' };
 #define PATH_MAX_ 32
 
+/* The raw pack cap; kernel/ramfs.c's RAMFS_MAX_DECOMPRESSED must match. */
+#define PACK_MAX_ (10u * 1024u * 1024u)
+
 struct hdr {
 	char magic[8];
 	uint32_t count;
@@ -87,7 +90,7 @@ int main(int argc, char **argv)
 	/* Reserve the header + table; data follows.  Build in memory: the
 	 * pack is a few hundred KB at most. */
 	off = (unsigned int)(sizeof(h) + (unsigned int)(argc - 2) * sizeof(*ents));
-	out = malloc(8u * 1024u * 1024u);
+	out = malloc(PACK_MAX_);
 	if (!out) {
 		fprintf(stderr, "mkpack: out of memory\n");
 		return 1;
@@ -115,7 +118,7 @@ int main(int argc, char **argv)
 
 		data = read_file(eq + 1, &n);
 		off = (off + 3u) & ~3u;              /* align each file */
-		if (off + (unsigned int)n > 8u * 1024u * 1024u) {
+		if (off + (unsigned int)n > PACK_MAX_) {
 			fprintf(stderr, "mkpack: pack too large\n");
 			return 1;
 		}

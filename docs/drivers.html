@@ -131,8 +131,27 @@
 			(see <a href="memory.html#paging">Memory → Paging</a>); drivers keep
 			the physical BAR only for logging. PCI
 			interrupts are disabled before touching MMIO, so every driver polls
-			its own status registers. <code>lspci</code> lists every function;
-			with a filter it prints BAR type, size and address details.
+			its own status registers. <code>lspci</code> lists every function
+			with vendor, device and class names from the pci.ids database (the
+			subclass plus its programming interface, e.g.
+			<code>USB controller (OHCI)</code>); with a filter it prints BAR
+			type, size and address details, and the filter matches the names as
+			well as the hex ids (<code>lspci intel</code>, <code>lspci sata</code>).
+		</p>
+		<p>
+			<code>lspci</code> and <code>lsusb</code> share one name database:
+			<span class="file">tools/mkdevids.c</span> converts the host's
+			<code>pci.ids</code> and <code>usb.ids</code> into a compact
+			<code>NBDID1</code> bundle (<span class="file">include/devid_abi.h</span>)
+			in the command pack, and <span class="file">kernel/devids.c</span> /
+			<span class="file">common/idsdb.c</span> look ids up in it straight
+			through the ramfs, without allocating. The full pack carries vendor,
+			device and class names; the floppy/CD lite pack only vendors and
+			classes, because the device tables still need ~0.4&nbsp;MB
+			compressed, more than the 1.44&nbsp;MB image has left. A pack built
+			without the two host files prints the bare hex exactly as before,
+			and <code>lsusb</code> uses the same names for its device, interface
+			and controller lines.
 		</p>
 
 		<h3>Reference machine: the Pentium 1</h3>

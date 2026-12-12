@@ -1,16 +1,22 @@
 /* lspci command: enumerate PCI functions.
  *
  *   lspci            one line per function:
- *                      bb:dd.f vvvv:dddd rNN class CCSS irq NN
+ *                      bb:dd.f vvvv:dddd rNN class CCSS <name> irq NN[: names]
  *   lspci <filter>   additionally print BAR details for every function whose
- *                    "vvvv:dddd" or "CCSS" contains <filter> (hex, case
- *                    insensitive), e.g. `lspci 8168` or `lspci 0200`.
+ *                    "vvvv:dddd", "CCSS", class name, vendor or device name
+ *                    contains <filter> (hex is case insensitive), e.g.
+ *                    `lspci 8168`, `lspci 0200` or `lspci intel`.
+ *
+ * The names come from the pci.ids database (kernel/devids.c); without it
+ * (a pack built without hwdata) only the hex and the built-in class names
+ * are printed.
  *
  * BAR sizes are probed by writing all-ones and restoring the original value
  * (the same trick lspci(8) uses).  Probing only happens for filter matches,
  * so a plain `lspci` never touches config space.
  */
 
+#include "devids.h"
 #include "io.h"
 #include "pci.h"
 
@@ -183,22 +189,35 @@ void program_lspci_main(const char *filter)
 
 			for (func = 0; func < nfunc; func++) {
 				unsigned int idf = pci_cfg_read32(bus, dev, func, 0x00);
-				unsigned int class_rev, cls, sub, irq, b;
-				const char *cn;
+				unsigned int class_rev, cls, sub, prog, irq, b;
+				unsigned int vendor, device;
+				const char *cn, *pn, *vn, *dn;
 				char vd[10], cs[5];
 
 				if (idf == 0xFFFFFFFFu || idf == 0)
 					continue;
 
+				vendor = idf & 0xFFFFu;
+				device = (idf >> 16) & 0xFFFFu;
 				class_rev = pci_cfg_read32(bus, dev, func, 0x08);
 				cls = (class_rev >> 24) & 0xFFu;
 				sub = (class_rev >> 16) & 0xFFu;
+				prog = (class_rev >> 8) & 0xFFu;
 				irq = pci_cfg_read32(bus, dev, func, 0x3C) & 0xFFu;
 
-				hex_str(vd, idf & 0xFFFFu, 4);
+				hex_str(vd, vendor, 4);
 				vd[4] = ':';
-				hex_str(vd + 5, (idf >> 16) & 0xFFFFu, 4);
+				hex_str(vd + 5, device, 4);
 				hex_str(cs, (cls << 8) | sub, 4);
+
+				cn = devids_pci_subclass(cls, sub);
+				if (!cn)
+					cn = devids_pci_top_class(cls);
+				if (!cn)
+					cn = class_name(cls);
+				pn = devids_pci_progif(cls, sub, prog);
+				vn = devids_pci_vendor(vendor);
+				dn = devids_pci_device(vendor, device);
 
 				put_hex2(bus);
 				io_putchar(':');
@@ -211,16 +230,33 @@ void program_lspci_main(const char *filter)
 				put_hex2(class_rev & 0xFFu);
 				io_putstr(" class ");
 				io_putstr(cs);
-				cn = class_name(cls);
 				if (cn) {
 					io_putchar(' ');
 					io_putstr(cn);
+					if (pn) {
+						io_putstr(" (");
+						io_putstr(pn);
+						io_putchar(')');
+					}
 				}
 				io_putstr(" irq ");
 				put_dec(irq);
+				if (vn) {
+					io_putstr(": ");
+					io_putstr(vn);
+					if (dn) {
+						io_putchar(' ');
+						io_putstr(dn);
+					}
+				}
 				io_putchar('\n');
 
-				if (!contains_ci(vd, filter) && !contains_ci(cs, filter))
+				if (!contains_ci(vd, filter) &&
+				    !contains_ci(cs, filter) &&
+				    !(cn && contains_ci(cn, filter)) &&
+				    !(pn && contains_ci(pn, filter)) &&
+				    !(vn && contains_ci(vn, filter)) &&
+				    !(dn && contains_ci(dn, filter)))
 					continue;
 				matches++;
 				for (b = 0; b < 6; )

@@ -3,6 +3,7 @@
    usb_hcd_ops vtable (uhci.c / ohci.c / ehci.c / xhci.c). */
 
 #include "pci.h"
+#include "devids.h"
 #include "fatformat.h"
 #include "io.h"
 #include "process.h"
@@ -493,6 +494,15 @@ static int probe_config(unsigned int ctrl, unsigned int addr, unsigned int mps,
 			info.proto = conf_buf[i + 7];
 			info.iface_num = conf_buf[i + 2];
 			if (print_devices) {
+				const char *n1 = devids_usb_top_class(info.cls);
+				const char *n2 = info.subcls ?
+					devids_usb_subclass(info.cls,
+							    info.subcls) : 0;
+				const char *n3 = info.proto ?
+					devids_usb_protocol(info.cls,
+							    info.subcls,
+							    info.proto) : 0;
+
 				io_putstr("    Interface ");
 				put_uint(info.iface_num);
 				io_putstr(": ");
@@ -501,6 +511,21 @@ static int probe_config(unsigned int ctrl, unsigned int addr, unsigned int mps,
 				put_hex(info.subcls, 2);
 				io_putchar('/');
 				put_hex(info.proto, 2);
+				if (n1 || n2 || n3) {
+					io_putchar(' ');
+					if (n1) {
+						io_putstr(n1);
+						if (n2 || n3)
+							io_putchar('/');
+					}
+					if (n2) {
+						io_putstr(n2);
+						if (n3)
+							io_putchar('/');
+					}
+					if (n3)
+						io_putstr(n3);
+				}
 				io_putchar('\n');
 			} else {
 				dbg_dec("usb:   iface class ", info.cls);
@@ -583,6 +608,10 @@ static int enumerate_device(unsigned int ctrl, unsigned int addr,
 	}
 
 	if (print_devices) {
+		const char *vn = devids_usb_vendor(vendor);
+		const char *pn = devids_usb_product(vendor, product);
+		const char *cn = cls ? devids_usb_top_class(cls) : 0;
+
 		indent(depth);
 		io_putstr("Bus ");
 		put_uint(ctrl + 1);
@@ -592,8 +621,18 @@ static int enumerate_device(unsigned int ctrl, unsigned int addr,
 		put_hex(vendor, 4);
 		io_putchar(':');
 		put_hex(product, 4);
-		io_putchar(' ');
-		io_putstr(class_name(cls));
+		if (vn) {
+			io_putchar(' ');
+			io_putstr(vn);
+			if (pn) {
+				io_putchar(' ');
+				io_putstr(pn);
+			}
+			io_putstr(": ");
+		} else {
+			io_putchar(' ');
+		}
+		io_putstr(cn ? cn : class_name(cls));
 		io_putstr(" [");
 		put_hex(cls, 2);
 		io_putchar('/');
@@ -1062,7 +1101,24 @@ int usb_scan(usb_probe_fn probe)
 			put_hex(func, 1);
 			io_putstr(mmio ? ", MMIO 0x" : ", I/O 0x");
 			put_hex(base, mmio ? 8 : 4);
-			io_putstr(")\n");
+			{
+				unsigned int id = pci_cfg_read32(bus, dev, func, 0x00);
+				const char *vn = devids_pci_vendor(id & 0xFFFFu);
+				const char *dn = devids_pci_device(id & 0xFFFFu,
+								   id >> 16);
+
+				if (vn) {
+					io_putstr("): ");
+					io_putstr(vn);
+					if (dn) {
+						io_putchar(' ');
+						io_putstr(dn);
+					}
+					io_putchar('\n');
+				} else {
+					io_putstr(")\n");
+				}
+			}
 			if (ops->print_ports)
 				ops->print_ports(local);
 		}

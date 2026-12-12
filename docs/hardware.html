@@ -138,7 +138,7 @@
 					<tr><td>ThinkPad X201</td><td>Intel 6200/6300 WiFi, ThinkPad EC battery/fan sensors</td></tr>
 					<tr><td>HP Chromebook 11 G5 (N3060)</td><td>Braswell power/thermal, Elan I2C touchpad, eMMC, 7265D WiFi</td></tr>
 					<tr><td>Lenovo Yoga 720-13IKB</td><td>Kaby Lake HWP, Synaptics I2C touchpad, IdeaPad EC, 8265 WiFi</td></tr>
-					<tr><td>Sony VAIO PCG-7H1M / PCG-7D1M</td><td>82562 PRO/100 VE, Sony EC battery, GeForce Go GPU PWM (7H1M) and Sony SNC backlight (7D1M)</td></tr>
+					<tr><td>Sony VAIO PCG-7H1M / PCG-7D1M</td><td>82562 PRO/100 VE, Sony EC battery, GeForce Go GPU PWM (7H1M), Sony SNC backlight and Pentium M SpeedStep with ACPI C2/C3 (7D1M)</td></tr>
 				</tbody>
 			</table>
 		</div>
@@ -292,7 +292,9 @@ sudo dd if=floppy.img of=/dev/fd0 bs=512 conv=fsync status=progress</code></pre>
 		<p>
 			Two limits come with the 1.44 MB size. The image carries the
 			<strong>lite pack</strong>: no WiFi firmware, no cursor bundle, no
-			<code>install/kernel.bin</code> and no <code>bin/browser.app</code>.
+			<code>install/kernel.bin</code>, no <code>bin/browser.app</code> and
+			only vendor/class names for <code>lspci</code>/<code>lsusb</code>
+			(no device models).
 			The desktop, terminal, files, textedit, gallery and the rest are
 			there; the browser launcher falls back to <code>BROWSER</code> on a
 			second floppy built from <code>root.img</code>:
