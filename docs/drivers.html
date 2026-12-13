@@ -894,10 +894,14 @@
 			samples.
 		</p>
 		<p>
-			Both codecs support variable rate (the EPIA's VT1616/VT1617 and
-			QEMU's STAC9700 report VRA), so a 44.1&nbsp;kHz MP3 plays without
-			resampling; a fixed-rate codec is reported as 48&nbsp;kHz and the
-			player resamples linearly. The PC speaker (PIT channel&nbsp;2) is the
+			On Intel the codec's variable-rate (VRA) support plays the stream
+			rate directly. On VIA the codec stays at its native 48&nbsp;kHz and
+			the DXS sample-rate converter produces the stream rate, the
+			<code>VIA_DXS_SRC</code> policy Linux's <code>via82xx</code> applies
+			to VIA subsystems; programming the codec's VRA to 44.1&nbsp;kHz
+			distorted audibly on the EPIA, while the SRC path is clean. A
+			fixed-rate codec is reported as 48&nbsp;kHz and the player resamples
+			linearly. The PC speaker (PIT channel&nbsp;2) is the
 			last-resort backend: tone only, so <code>play</code> says the machine
 			has no PCM device instead of emitting noise.
 		</p>

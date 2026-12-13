@@ -133,8 +133,13 @@ static void rs_frame(short l, short r)
 	}
 	while (rs_acc < 65536) {
 		unsigned int f = rs_acc;
-		short il = (short)(rs_pl + (((int)l - rs_pl) * (int)f >> 16));
-		short ir = (short)(rs_pr + (((int)r - rs_pr) * (int)f >> 16));
+		/* 64-bit product: a full-scale 16-bit step times f overflows a
+		 * signed 32-bit multiply and used to put spikes into the
+		 * resampled stream (fixed-rate codecs only). */
+		long long dl = (long long)l - rs_pl;
+		long long dr = (long long)r - rs_pr;
+		short il = (short)(rs_pl + (int)((dl * f) >> 16));
+		short ir = (short)(rs_pr + (int)((dr * f) >> 16));
 
 		out_frame(il, ir);
 		rs_acc += rs_step;

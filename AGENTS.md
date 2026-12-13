@@ -2524,6 +2524,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   the current index (bits 24-31) and remaining bytes (bits 0-23) at `0x0c`.
   The link is reset unconditionally at probe (the SGD engine is only reliable
   after that); `start` rejects a channel whose status ACTIVE bit never sets.
+  The codec stays at its native 48 kHz and `via_set_rate` puts the stream's
+  rate in the DXS rate field, letting the DXS sample-rate converter produce
+  it: that is the `VIA_DXS_SRC` policy Linux's via82xx applies to VIA
+  subsystems (the EPIA reports `1106:aa01`).  Programming the codec's VRA to
+  44.1 kHz instead is what the quirk avoids -- it distorted audibly on the
+  EPIA, while the DXS SRC path is clean.
   `ac97_ich.c` drives the Intel 82801 family (`8086:2415/2425/2445/2485/24c5/
   24d5/2668/2698/27de/7195/7605`): NAM at BAR0 for the codec (CAS semaphore
   at NABM+0x34), NABM at BAR1 with PCM out at `+0x10`, a `{addr,

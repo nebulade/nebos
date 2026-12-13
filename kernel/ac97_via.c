@@ -279,11 +279,14 @@ static unsigned int via_pos(void)
 
 static int via_set_rate(unsigned int hz)
 {
-	if (ac97_codec_set_rate(&codec, hz) != 0) {
-		cur_rate = 48000;
-		write_stop_idx();
-		return 48000;
-	}
+	/* Keep the codec at its native 48 kHz and let the DXS sample-rate
+	 * converter produce the stream's rate; the rate field in STOP_IDX is
+	 * that source rate.  Linux's via82xx does the same on VIA-branded
+	 * boards (`VIA_DXS_SRC` in check_dxs_list) and avoids programming the
+	 * codec's VRA: on the EPIA a 44.1 kHz VRA setting produced audibly
+	 * distorted output, while the DXS SRC path is clean.  A codec without
+	 * VRA is at 48 kHz anyway, so the write is harmless there. */
+	(void)ac97_codec_set_rate(&codec, 48000);
 	cur_rate = hz;
 	write_stop_idx();
 	return (int)hz;
@@ -300,6 +303,8 @@ static void via_dump(void)
 	io_puthex(base);
 	io_putstr(" rev 0x");
 	io_puthex(rev);
+	io_putstr(" subsys 0x");
+	io_puthex(pci_cfg_read32(bus_no, dev_no, func_no, 0x2C));
 	io_putstr(" status 0x");
 	io_puthex(port_inb((unsigned short)(base + VIA_STATUS)));
 	io_putstr(" ctrl 0x");
