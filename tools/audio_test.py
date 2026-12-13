@@ -235,21 +235,32 @@ def main():
             return 1
         time.sleep(0.4)
 
+        # The WM plays a startup chime through `play -q` right after boot, so
+        # the PCM stream can still be owned for a few seconds.  Retry while
+        # the device reports busy instead of failing the test on that race.
+        def play_file(path, timeout):
+            deadline = time.time() + 15.0
+            while True:
+                t0 = time.time()
+                tel.sendall(("play %s\r\n" % path).encode())
+                out, got = telnet_read_until(tel, b"\n[/", timeout)
+                text = out.decode("latin-1")
+                if "busy" in text and time.time() < deadline:
+                    time.sleep(1.0)
+                    continue
+                return text, got, time.time() - t0
+
         t0 = time.time()
-        tel.sendall(b"play /share/TONE440.MP3\r\n")
-        out, got = telnet_read_until(tel, b"\n[/", 30.0)
-        print("mp3: %.1fs %s" % (time.time() - t0,
-                                 out.strip().decode("latin-1")[-120:]))
+        text, got, took = play_file("/share/TONE440.MP3", 30.0)
+        print("mp3: %.1fs %s" % (took, text.strip()[-120:]))
         if not got:
             print("FAIL: MP3 playback did not finish")
             return 1
         time.sleep(0.3)
 
         t0 = time.time()
-        tel.sendall(b"play /share/TONE660.WAV\r\n")
-        out, got = telnet_read_until(tel, b"\n[/", 20.0)
-        print("wav: %.1fs %s" % (time.time() - t0,
-                                 out.strip().decode("latin-1")[-120:]))
+        text, got, took = play_file("/share/TONE660.WAV", 20.0)
+        print("wav: %.1fs %s" % (took, text.strip()[-120:]))
         if not got:
             print("FAIL: WAV playback did not finish")
             return 1

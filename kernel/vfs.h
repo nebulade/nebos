@@ -21,6 +21,38 @@ struct vfs_file {
 	unsigned int size;
 };
 
+/* Open file handles (SYS_OPEN/READ/PREAD/SEEK...).  A handle is a cursor
+ * into one file: the mount slot and its generation identify the filesystem,
+ * `pos` is the implicit read position, and the union holds whatever the
+ * backend needs to continue a sequential read without re-resolving the path
+ * (the FAT cluster cursor is what makes chunked reads affordable -- a
+ * stateless ranged read would walk the cluster chain from the start every
+ * time).  Handles live in a per-process table (VFS_FD_MAX entries), are not
+ * inherited by children, and die with the process. */
+#define VFS_FD_MAX 16
+#define VFS_FD_FREE 0xFFFFFFFFu
+
+struct vfs_handle {
+	unsigned int mount;     /* index into vfs_mounts, or VFS_FD_FREE */
+	unsigned int gen;       /* mount generation at open (remount/share write) */
+	unsigned int pos;       /* current read position */
+	unsigned int size;
+	unsigned int is_dir;
+	union {
+		struct {
+			unsigned int first;     /* first cluster */
+			unsigned int cur;       /* cluster holding cur_off */
+			unsigned int cur_off;   /* file offset of that cluster */
+		} fat;
+		struct {
+			unsigned int ino;
+		} ext;
+		struct {
+			const void *data;       /* borrowed pointer (RAM mounts) */
+		} ram;
+	} u;
+};
+
 /* One directory entry.  `name` is the raw 8.3 field for FAT (space padded,
  * `raw_83` set) or the plain file name for the name-string filesystems
  * (ext names are up to 255 bytes). */
@@ -38,6 +70,7 @@ struct vfs_dirent {
 #define VFS_EINVAL (-3)
 #define VFS_EROFS  (-4)
 #define VFS_ENOSPC (-5)
+#define VFS_ESTALE (-6)   /* the mount was remounted/changed under the handle */
 
 /* Per-filesystem operations.  Paths are relative to the mount (no leading
  * '/'); "" is the mount root.  Implementations never print; list_dir returns
@@ -51,6 +84,14 @@ struct fs_ops {
 	void (*release_file)(struct vfs_mount *m, struct vfs_file *f);
 	int (*stat)(struct vfs_mount *m, const char *path,
 		    unsigned int *size, int *is_dir);
+	/* Open/read/close for the fd API.  open() resolves the path and fills
+	 * size/is_dir/u; read() reads `len` bytes at an absolute offset and
+	 * may update the handle's backend cursor; close() releases it. */
+	int (*open)(struct vfs_mount *m, const char *path,
+		    struct vfs_handle *h);
+	int (*read)(struct vfs_mount *m, struct vfs_handle *h,
+		    unsigned int off, void *buf, unsigned int len);
+	void (*close)(struct vfs_mount *m, struct vfs_handle *h);
 	int (*write_file)(struct vfs_mount *m, const char *path,
 			  const void *buf, unsigned int len);
 	int (*unlink)(struct vfs_mount *m, const char *path);
@@ -68,6 +109,7 @@ typedef struct vfs_mount {
 	const struct fs_ops *ops;
 	int mounted;
 	int ro;
+	unsigned int gen;            /* bumped on (re)mount and share mutation */
 	fat_fs_t fs;                 /* FAT mounts only */
 	struct ext_fs *ext;          /* ext2/3/4 mounts only */
 	unsigned int total_sectors;  /* for the mount listing */
@@ -151,6 +193,22 @@ int vfs_resolve(const char *path, struct vfs_mount **m,
 int vfs_load_file(const char *path, struct vfs_file *out,
 		  struct vfs_mount **m_out);
 void vfs_release_file(struct vfs_mount *m, struct vfs_file *f);
+
+/* ---- open file handles (SYS_OPEN/READ/PREAD/SEEK/CLOSE/FSTAT) ----
+ * vfs_open_handle() resolves `rel` inside a mount the caller already picked
+ * (sys_fs.c does the path resolution) and records the mount generation.
+ * vfs_read_handle() validates that generation again on every call, so a
+ * remount, format or /share rewrite between two chunks fails with
+ * VFS_ESTALE instead of reading through a stale mount.  The caller holds the
+ * fs section (sys_fs_enter) around each call. */
+int vfs_open_handle(struct vfs_handle *h, struct vfs_mount *m, const char *rel);
+int vfs_read_handle(struct vfs_handle *h, unsigned int off, void *buf,
+		    unsigned int len);
+void vfs_close_handle(struct vfs_handle *h);
+/* 1 when the handle's mount is still the one it was opened on. */
+int vfs_handle_valid(const struct vfs_handle *h);
+/* Invalidate every handle on a mount (bumped generation). */
+void vfs_mount_changed(struct vfs_mount *m);
 
 /* Convenience wrappers for the shell and completion. */
 int vfs_stat(const char *path, unsigned int *size, int *is_dir);

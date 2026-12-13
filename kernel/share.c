@@ -290,6 +290,8 @@ static int share_op_write_file(struct vfs_mount *m, const char *path,
 	ents[idx].size = len;
 	ents[idx].is_dir = 0;
 	used_bytes += len;
+	/* Open handles borrow the page(s) above; a rewrite invalidates them. */
+	vfs_mount_changed(m);
 	return 0;
 }
 
@@ -297,12 +299,12 @@ static int share_op_unlink(struct vfs_mount *m, const char *path)
 {
 	int idx = lookup(path);
 
-	(void)m;
 	if (idx < 0)
 		return VFS_ENOENT;
 	if (ents[idx].is_dir)
 		return VFS_EINVAL;
 	remove_ent((unsigned int)idx);
+	vfs_mount_changed(m);
 	return 0;
 }
 
@@ -345,6 +347,7 @@ static int share_op_mkdir(struct vfs_mount *m, const char *path)
 	ents[i].base = 0;
 	ents[i].size = 0;
 	ents[i].is_dir = 1;
+	vfs_mount_changed(m);
 	return 0;
 }
 
@@ -371,6 +374,7 @@ static int share_op_rmdir(struct vfs_mount *m, const char *path)
 			return VFS_EINVAL;      /* not empty */
 	}
 	remove_ent((unsigned int)idx);
+	vfs_mount_changed(m);
 	return 0;
 }
 
@@ -442,7 +446,48 @@ static int share_op_rename(struct vfs_mount *m, const char *from, const char *to
 		tmp[n] = '\0';
 		s_copy(ents[i].path, tmp, sizeof(ents[i].path));
 	}
+	vfs_mount_changed(m);
 	return 0;
+}
+
+/* ---- fd API (open/read/close) ---- */
+
+static int share_op_open(struct vfs_mount *m, const char *path,
+			 struct vfs_handle *h)
+{
+	int idx;
+
+	(void)m;
+	if (path[0] == '\0') {
+		h->is_dir = 1;
+		h->u.ram.data = 0;
+		return 0;
+	}
+	idx = lookup(path);
+	if (idx < 0)
+		return VFS_ENOENT;
+	h->is_dir = ents[idx].is_dir;
+	h->size = ents[idx].is_dir ? 0 : ents[idx].size;
+	h->u.ram.data = ents[idx].is_dir ? 0 : (const void *)ents[idx].base;
+	return 0;
+}
+
+static int share_op_read(struct vfs_mount *m, struct vfs_handle *h,
+			 unsigned int off, void *buf, unsigned int len)
+{
+	(void)m;
+	if (!h->u.ram.data || off >= h->size)
+		return 0;
+	if (len > h->size - off)
+		len = h->size - off;
+	mem_copy(buf, (const unsigned char *)h->u.ram.data + off, len);
+	return (int)len;
+}
+
+static void share_op_close(struct vfs_mount *m, struct vfs_handle *h)
+{
+	(void)m;
+	(void)h;
 }
 
 static int share_op_list_dir(struct vfs_mount *m, const char *path,
@@ -512,6 +557,9 @@ const struct fs_ops share_ops = {
 	.load_file = share_op_load_file,
 	.release_file = share_op_release_file,
 	.stat = share_op_stat,
+	.open = share_op_open,
+	.read = share_op_read,
+	.close = share_op_close,
 	.write_file = share_op_write_file,
 	.unlink = share_op_unlink,
 	.mkdir = share_op_mkdir,

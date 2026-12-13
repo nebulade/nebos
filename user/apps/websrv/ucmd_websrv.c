@@ -1254,8 +1254,7 @@ static void do_get(int head)
 		return;
 	}
 	{
-		int n = u_syscall3(SYS_READ_FILE, (int)rq.path, (int)body,
-				   (int)body_cap);
+		int n = u_read_file(rq.path, body, body_cap);
 
 		if (n < 0) {
 			send_error(http_from_vfs(n));
@@ -1496,8 +1495,7 @@ static void do_move(void)
 		}
 		existed = 1;
 	}
-	r = u_syscall3(SYS_READ_FILE, (int)rq.path, (int)body,
-		       (int)body_cap);
+	r = u_read_file(rq.path, body, body_cap);
 	if (r < 0) {
 		send_error(http_from_vfs(r));
 		return;

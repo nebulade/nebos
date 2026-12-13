@@ -16,7 +16,7 @@ void _start(const char *path)
 		u_exit(1);
 	}
 
-	n = u_syscall3(SYS_READ_FILE, (int)path, (int)buf, DUMP_BUF_SIZE);
+	n = u_read_file(path, buf, DUMP_BUF_SIZE);
 	if (n == SYS_ENODEV) {
 		u_puts("cat: no such device\n");
 		u_exit(1);

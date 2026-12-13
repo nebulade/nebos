@@ -13,6 +13,18 @@ void sys_fs_exit(void);
 
 int sys_read_file(const char *path, void *buf, unsigned int max);
 int sys_write_file(const char *path, const void *buf, unsigned int len);
+
+/* Open file handles (SYS_OPEN/READ/SEEK/CLOSE/FSTAT). */
+struct process;
+struct vfs_file;
+int sys_open(const char *path, unsigned int flags);
+int sys_read(int fd, void *buf, unsigned int len);
+int sys_seek(int fd, int off, int whence);
+int sys_close(int fd);
+int sys_fstat(int fd, struct sys_stat *out);
+void sys_fs_reap(struct process *p);
+/* Read a whole file for SYS_SPAWN in bounded chunks (see sys_fs.c). */
+int sys_fs_load_file(const char *path, struct vfs_file *out);
 int sys_unlink(const char *path);
 int sys_mkdir(const char *path);
 int sys_rmdir(const char *path);

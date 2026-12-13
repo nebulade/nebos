@@ -33,6 +33,7 @@
 
 struct sys_procinfo; /* forward decl (see syscall.h; `top` snapshot) */
 struct surface;      /* forward decl (see vga.h; render target override) */
+struct vfs_handle;   /* forward decl (see vfs.h; open file table) */
 
 struct process {
 	unsigned int esp;            /* offset 0: switch.S saves it here */
@@ -90,6 +91,9 @@ struct process {
 	/* Interrupt flag saved by sys_fs_enter(): a kernel thread enters with
 	 * IF set and must get it back, a syscall enters with IF clear. */
 	unsigned int fs_if;
+	/* Open file handles (SYS_OPEN): a lazily allocated table of VFS_FD_MAX
+	 * entries, freed by the reaper.  0 when the process never opened one. */
+	struct vfs_handle *fds;
 };
 
 /* User-mode virtual address layout (ring-3 processes). */

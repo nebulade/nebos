@@ -1110,8 +1110,7 @@ static void wall_load(void)
 
 	wall_ready = 0;
 	for (i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
-		rn = u_syscall3(SYS_READ_FILE, (int)paths[i], (int)wall_data,
-				(int)(sizeof(wall_data) - 512));
+		rn = u_read_file(paths[i], wall_data, sizeof(wall_data) - 512);
 		if (rn < (int)sizeof(*h) || !wall_magic_ok(h))
 			continue;
 		if (!h->width || !h->height ||
@@ -1154,7 +1153,7 @@ static int prefs_read_file(const char *path)
 	struct wm_prefs_file *f = (struct wm_prefs_file *)buf;
 	int n;
 
-	n = u_syscall3(SYS_READ_FILE, (int)path, (int)buf, (int)sizeof(*f));
+	n = u_read_file(path, buf, sizeof(*f));
 	if (n < (int)sizeof(*f) || !prefs_file_magic_ok(f) ||
 	    f->version != WM_PREFS_VERSION)
 		return -1;

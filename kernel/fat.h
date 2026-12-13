@@ -45,6 +45,19 @@ int fat_list_dir(fat_fs_t *fs, unsigned int dir_cluster, fat_root_callback_t cal
 int fat_read_file_in(fat_fs_t *fs, unsigned int dir_cluster, const char *name_8_3,
 		     void *buf, unsigned int max_len);
 
+/* Resolve one entry for the fd API: first cluster, size and directory flag. */
+int fat_open_in(fat_fs_t *fs, unsigned int dir_cluster, const char *name_8_3,
+		unsigned int *first, unsigned int *size, int *is_dir);
+
+/* Read `len` bytes at file offset `off` from a file opened with
+ * fat_open_in().  The caller keeps a cluster cursor (cur, cur_off: the
+ * cluster that holds file offset cur_off); it keeps a sequential read from
+ * walking the chain again for every chunk.  Returns the byte count, 0 at
+ * EOF, or -2 on an I/O error. */
+int fat_read_at(fat_fs_t *fs, unsigned int first, unsigned int size,
+		unsigned int *cur, unsigned int *cur_off,
+		unsigned int off, void *buf, unsigned int len);
+
 /* Write / delete / mkdir / rmdir (FAT12/16/32). */
 int fat_write_file_in(fat_fs_t *fs, unsigned int dir_cluster, const char *name_8_3,
 		      const void *buf, unsigned int size);

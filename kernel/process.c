@@ -709,6 +709,7 @@ void process_reap_dead(void)
 		sys_net_reap(p->pid);   /* release a held NIC */
 		pcm_reap(p->pid);       /* stop a stream it owns */
 		tty_reap(p->pid);       /* drop its terminal queue */
+		sys_fs_reap(p);         /* close its open file handles */
 		if (p->stack_base)
 			mm_free_page(p->stack_base);
 		if (p->cr3 && p->cr3 != cur_cr3) {

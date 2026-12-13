@@ -153,8 +153,104 @@ int linux_fs_read(const char *path, void *buf, unsigned int max)
 	return (int)done;
 }
 
-int linux_fs_write(const char *path, const void *buf, unsigned int len)
+/* ---- guest file handles ---- */
+
+#define LINUX_FD_MAX 16
+
+static int lfd[LINUX_FD_MAX] = { -1, -1, -1, -1, -1, -1, -1, -1,
+				 -1, -1, -1, -1, -1, -1, -1, -1 };
+
+static int lfd_valid(int fd)
 {
+	return fd >= 0 && fd < LINUX_FD_MAX && lfd[fd] >= 0;
+}
+
+int linux_fs_open(const char *path)
+{
+	char real[LINUX_PATH_MAX];
+	int host, i;
+
+	if (guest_to_linux(path, real, sizeof(real)) != 0)
+		return SYS_ENOENT;
+	host = open(real, O_RDONLY);
+	if (host < 0)
+		return SYS_ENOENT;
+	for (i = 0; i < LINUX_FD_MAX; i++) {
+		if (lfd[i] < 0) {
+			lfd[i] = host;
+			return i;
+		}
+	}
+	close(host);
+	return SYS_EINVAL;
+}
+
+int linux_fs_read_fd(int fd, void *buf, unsigned int len)
+{
+	unsigned char *p = (unsigned char *)buf;
+	unsigned int done = 0;
+
+	if (!lfd_valid(fd))
+		return SYS_EBADF;
+	while (done < len) {
+		ssize_t n = read(lfd[fd], p + done, len - done);
+
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			return SYS_EIO;
+		}
+		if (n == 0)
+			break;
+		done += (unsigned int)n;
+	}
+	return (int)done;
+}
+
+int linux_fs_seek_fd(int fd, int off, int whence)
+{
+	int w = SEEK_SET;
+	off_t r;
+
+	if (!lfd_valid(fd))
+		return SYS_EBADF;
+	if (whence == SYS_SEEK_CUR)
+		w = SEEK_CUR;
+	else if (whence == SYS_SEEK_END)
+		w = SEEK_END;
+	else if (whence != SYS_SEEK_SET)
+		return SYS_EINVAL;
+	r = lseek(lfd[fd], (off_t)off, w);
+	if (r < 0)
+		return SYS_EINVAL;
+	return (int)r;
+}
+
+int linux_fs_close_fd(int fd)
+{
+	if (!lfd_valid(fd))
+		return SYS_EBADF;
+	close(lfd[fd]);
+	lfd[fd] = -1;
+	return 0;
+}
+
+int linux_fs_fstat_fd(int fd, unsigned int *size, unsigned int *is_dir)
+{
+	struct stat st;
+
+	if (!lfd_valid(fd))
+		return SYS_EBADF;
+	if (fstat(lfd[fd], &st) != 0)
+		return SYS_EIO;
+	if (size)
+		*size = (unsigned int)st.st_size;
+	if (is_dir)
+		*is_dir = S_ISDIR(st.st_mode) ? 1u : 0u;
+	return 0;
+}
+
+int linux_fs_write(const char *path, const void *buf, unsigned int len){
 	char real[LINUX_PATH_MAX];
 	const unsigned char *p = (const unsigned char *)buf;
 	unsigned int done = 0;

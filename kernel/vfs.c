@@ -176,6 +176,50 @@ static void fat_op_release_file(struct vfs_mount *m, struct vfs_file *f)
 	f->size = 0;
 }
 
+/* ---- fd API (open/read/close) ---- */
+
+static int fat_op_open(struct vfs_mount *m, const char *path,
+		       struct vfs_handle *h)
+{
+	unsigned int dir;
+	char name[12];
+	int r, is_dir = 0;
+
+	r = fat_resolve_path(&m->fs, path, &dir, name);
+	if (r == -2)
+		return VFS_EIO;
+	if (r != 0)
+		return VFS_ENOENT;
+	r = fat_open_in(&m->fs, dir, name, &h->u.fat.first, &h->size, &is_dir);
+	if (r == -2)
+		return VFS_EIO;
+	if (r != 0)
+		return VFS_ENOENT;
+	h->is_dir = (unsigned int)is_dir;
+	if (h->is_dir)
+		h->size = 0;
+	h->u.fat.cur = h->u.fat.first;
+	h->u.fat.cur_off = 0;
+	return 0;
+}
+
+static int fat_op_read(struct vfs_mount *m, struct vfs_handle *h,
+		       unsigned int off, void *buf, unsigned int len)
+{
+	int r = fat_read_at(&m->fs, h->u.fat.first, h->size,
+			    &h->u.fat.cur, &h->u.fat.cur_off, off, buf, len);
+
+	if (r == -2)
+		return VFS_EIO;
+	return r;
+}
+
+static void fat_op_close(struct vfs_mount *m, struct vfs_handle *h)
+{
+	(void)m;
+	(void)h;
+}
+
 static int fat_op_write_file(struct vfs_mount *m, const char *path,
 			     const void *buf, unsigned int len)
 {
@@ -417,6 +461,9 @@ static const struct fs_ops fat_ops = {
 	.load_file = fat_op_load_file,
 	.release_file = fat_op_release_file,
 	.stat = fat_op_stat,
+	.open = fat_op_open,
+	.read = fat_op_read,
+	.close = fat_op_close,
 	.write_file = fat_op_write_file,
 	.unlink = fat_op_unlink,
 	.mkdir = fat_op_mkdir,
@@ -494,6 +541,53 @@ static void ramfs_op_release_file(struct vfs_mount *m, struct vfs_file *f)
 {
 	(void)m;
 	(void)f;
+}
+
+/* fd API: the pack is immutable between kexec replaces, and the mount
+ * generation catches a ramfs_replace() that does happen. */
+static int ramfs_op_open(struct vfs_mount *m, const char *path,
+			 struct vfs_handle *h)
+{
+	const void *data;
+	unsigned int size = 0;
+	struct ramfs_dirent e;
+
+	(void)m;
+	if (path[0] == '\0') {
+		h->is_dir = 1;
+		h->u.ram.data = 0;
+		return 0;
+	}
+	data = ramfs_lookup(path, &size);
+	if (data) {
+		h->u.ram.data = data;
+		h->size = size;
+		return 0;
+	}
+	if (ramfs_list(path, 0, &e) == 1) {
+		h->is_dir = 1;
+		h->u.ram.data = 0;
+		return 0;
+	}
+	return VFS_ENOENT;
+}
+
+static int ramfs_op_read(struct vfs_mount *m, struct vfs_handle *h,
+			 unsigned int off, void *buf, unsigned int len)
+{
+	(void)m;
+	if (!h->u.ram.data || off >= h->size)
+		return 0;
+	if (len > h->size - off)
+		len = h->size - off;
+	mem_copy(buf, (const unsigned char *)h->u.ram.data + off, len);
+	return (int)len;
+}
+
+static void ramfs_op_close(struct vfs_mount *m, struct vfs_handle *h)
+{
+	(void)m;
+	(void)h;
 }
 
 static int ramfs_op_stat(struct vfs_mount *m, const char *path,
@@ -599,6 +693,9 @@ static const struct fs_ops ramfs_ops = {
 	.load_file = ramfs_op_load_file,
 	.release_file = ramfs_op_release_file,
 	.stat = ramfs_op_stat,
+	.open = ramfs_op_open,
+	.read = ramfs_op_read,
+	.close = ramfs_op_close,
 	.write_file = ramfs_op_write_file,
 	.unlink = ramfs_op_unlink,
 	.mkdir = ramfs_op_mkdir,
@@ -635,6 +732,9 @@ static vfs_mount_t *mount_slot(const char *name, const char *dev)
 		m->key[0] = '\0';
 		m->ext = 0;
 		m->mounted = 1;
+		/* A reused slot gets a new generation, so an open handle can
+		 * never continue reading through the previous mount. */
+		m->gen++;
 		return m;
 	}
 }
@@ -902,8 +1002,12 @@ void vfs_refresh_ramfs(void)
 {
 	vfs_mount_t *m = vfs_find("ramfs");
 
-	if (m)
+	if (m) {
 		m->total_sectors = (ramfs_pack_size() + 511u) / 512u;
+		/* ramfs_replace() may have moved every file; open handles on the
+		 * old pack must not keep reading it. */
+		m->gen++;
+	}
 }
 
 /* Writable RAM store for network uploads.  Unlike the pack ramfs it is not a
@@ -1239,6 +1343,83 @@ void vfs_release_file(struct vfs_mount *m, struct vfs_file *f)
 {
 	if (m && m->ops->release_file)
 		m->ops->release_file(m, f);
+}
+
+/* ---- open file handles ---- */
+
+int vfs_handle_valid(const struct vfs_handle *h)
+{
+	if (!h || h->mount >= vfs_mount_count)
+		return 0;
+	return vfs_mounts[h->mount].mounted &&
+	       vfs_mounts[h->mount].gen == h->gen;
+}
+
+void vfs_mount_changed(struct vfs_mount *m)
+{
+	if (m)
+		m->gen++;
+}
+
+int vfs_open_handle(struct vfs_handle *h, struct vfs_mount *m, const char *rel)
+{
+	unsigned int idx, i;
+	int r;
+
+	if (!h || !m || !m->ops)
+		return VFS_EINVAL;
+	idx = (unsigned int)(m - vfs_mounts);
+	if (idx >= vfs_mount_count || idx >= VFS_MAX_MOUNTS)
+		return VFS_EINVAL;
+	if (!m->ops->open || !m->ops->read)
+		return VFS_EINVAL;
+	h->mount = VFS_FD_FREE;
+	h->gen = m->gen;
+	h->pos = 0;
+	h->size = 0;
+	h->is_dir = 0;
+	{
+		unsigned char *b = (unsigned char *)&h->u;
+
+		for (i = 0; i < sizeof(h->u); i++)
+			b[i] = 0;
+	}
+	r = m->ops->open(m, rel, h);
+	if (r != 0) {
+		h->mount = VFS_FD_FREE;
+		return r;
+	}
+	h->mount = idx;
+	h->gen = m->gen;
+	return 0;
+}
+
+int vfs_read_handle(struct vfs_handle *h, unsigned int off, void *buf,
+		    unsigned int len)
+{
+	struct vfs_mount *m;
+
+	if (!vfs_handle_valid(h))
+		return VFS_ESTALE;
+	m = &vfs_mounts[h->mount];
+	if (h->is_dir)
+		return VFS_EINVAL;
+	if (off >= h->size || !len)
+		return 0;
+	if (len > h->size - off)
+		len = h->size - off;
+	if (!m->ops->read)
+		return VFS_EINVAL;
+	return m->ops->read(m, h, off, buf, len);
+}
+
+void vfs_close_handle(struct vfs_handle *h)
+{
+	if (!h)
+		return;
+	if (vfs_handle_valid(h) && vfs_mounts[h->mount].ops->close)
+		vfs_mounts[h->mount].ops->close(&vfs_mounts[h->mount], h);
+	h->mount = VFS_FD_FREE;
 }
 
 int vfs_stat(const char *path, unsigned int *size, int *is_dir)

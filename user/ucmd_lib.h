@@ -662,9 +662,75 @@ static inline int u_stat(const char *path, struct sys_stat *out)
 	return u_syscall2(SYS_FS_STAT, (int)path, (int)out);
 }
 
+/* ---- open file handles ---- */
+static inline int u_open(const char *path, unsigned int flags)
+{
+	return u_syscall2(SYS_OPEN, (int)path, (int)flags);
+}
+
+static inline int u_read(int fd, void *buf, unsigned int len)
+{
+	return u_syscall3(SYS_READ, fd, (int)buf, (int)len);
+}
+
+static inline int u_seek(int fd, int off, int whence)
+{
+	return u_syscall3(SYS_SEEK, fd, off, whence);
+}
+
+static inline int u_close(int fd)
+{
+	return u_syscall1(SYS_CLOSE, fd);
+}
+
+static inline int u_fstat(int fd, struct sys_stat *out)
+{
+	return u_syscall2(SYS_FSTAT, fd, (int)out);
+}
+
+/* Positional read.  The syscall ABI has three arguments, so this is a seek
+ * followed by a read: it moves the handle's position, so a caller must not
+ * interleave it with u_read() on the same handle. */
+static inline int u_pread(int fd, unsigned int off, void *buf, unsigned int len)
+{
+	int r = u_seek(fd, (int)off, SYS_SEEK_SET);
+
+	if (r < 0)
+		return r;
+	return u_read(fd, buf, len);
+}
+
+/* Whole file in bounded chunks: each SYS_READ is one short filesystem
+ * operation, so a multi-megabyte file on a slow disk no longer holds the
+ * kernel lock for its whole length.  The chunk size bounds the longest
+ * stall (16 KB is about 16 ms on a 1 MB/s USB stick and a millisecond or
+ * two on a real disk; an emulator's polled PIO path is slower). */
+#define U_READ_CHUNK 16384u
+
 static inline int u_read_file(const char *path, void *buf, unsigned int max)
 {
-	return u_syscall3(SYS_READ_FILE, (int)path, (int)buf, (int)max);
+	int fd, done = 0;
+
+	fd = u_open(path, SYS_O_RDONLY);
+	if (fd < 0)
+		return fd;
+	while ((unsigned int)done < max) {
+		unsigned int n = max - (unsigned int)done;
+		int r;
+
+		if (n > U_READ_CHUNK)
+			n = U_READ_CHUNK;
+		r = u_read(fd, (char *)buf + done, n);
+		if (r < 0) {
+			u_close(fd);
+			return r;
+		}
+		if (!r)
+			break;
+		done += r;
+	}
+	u_close(fd);
+	return done;
 }
 
 static inline int u_write_file(const char *path, const void *buf,

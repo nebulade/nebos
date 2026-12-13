@@ -392,6 +392,28 @@ struct sys_screen {
 #define SYS_EROFS   (-7)     /* read-only filesystem (ramfs) */
 #define SYS_ENOSPC  (-8)     /* no space left on the filesystem */
 #define SYS_EXDEV   (-9)     /* rename/move across different filesystems */
+#define SYS_EBADF   (-10)    /* no such open file handle */
+#define SYS_ESTALE  (-11)    /* the mount changed under the handle (remount,
+			      * format, /share rewrite): reopen the path */
+
+/* ---- open file handles (SYS_OPEN/READ/SEEK/CLOSE/FSTAT) ----
+ * SYS_OPEN is read-only for now (`flags` must be SYS_O_RDONLY); the fd is
+ * 0..SYS_FD_MAX-1 and negative values are SYS_E*.  Handles are per process,
+ * not inherited by children, and closed by the kernel when the process dies.
+ * Reads are ordinary short syscalls: a caller that wants to keep the system
+ * responsive and show progress reads in chunks (u_read_file uses 32 KB).
+ * A positional read is SYS_SEEK + SYS_READ (the target's u_pread helper). */
+#define SYS_OPEN   138  /* (const char *path, unsigned int flags) -> fd/<0 */
+#define SYS_READ   139  /* (int fd, void *buf, unsigned int len) -> bytes/0/<0 */
+#define SYS_SEEK   140  /* (int fd, int off, int whence) -> new position/<0 */
+#define SYS_CLOSE  141  /* (int fd) -> 0/<0 */
+#define SYS_FSTAT  142  /* (int fd, struct sys_stat *out) -> 0/<0 */
+
+#define SYS_O_RDONLY   0
+#define SYS_SEEK_SET   0
+#define SYS_SEEK_CUR   1
+#define SYS_SEEK_END   2
+#define SYS_FD_MAX     16
 
 /* One directory entry.  `name` is a display name: raw 8.3 for FAT mounts
  * (space padded, `raw_83` set) or the plain name for name-string filesystems

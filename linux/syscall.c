@@ -132,6 +132,30 @@ int u_syscall3(int num, int a1, int a2, int a3)
 	case SYS_READ_FILE:
 		return linux_fs_read((const char *)argp(a1), argp(a2),
 				    (unsigned int)a3);
+	case SYS_OPEN:
+		return linux_fs_open((const char *)argp(a1));
+	case SYS_READ:
+		return linux_fs_read_fd(a1, argp(a2), (unsigned int)a3);
+	case SYS_SEEK:
+		return linux_fs_seek_fd(a1, a2, a3);
+	case SYS_CLOSE:
+		return linux_fs_close_fd(a1);
+	case SYS_FSTAT: {
+		struct sys_stat *st = (struct sys_stat *)argp(a2);
+		unsigned int size = 0, is_dir = 0;
+		int r;
+
+		if (!st)
+			return -1;
+		memset(st, 0, sizeof(*st));
+		r = linux_fs_fstat_fd(a1, &size, &is_dir);
+		if (r != 0)
+			return r;
+		st->size = size;
+		st->is_dir = is_dir;
+		st->ro = 0;
+		return 0;
+	}
 	case SYS_WRITE_FILE:
 		return linux_fs_write((const char *)argp(a1), argp(a2),
 				     (unsigned int)a3);

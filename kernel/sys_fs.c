@@ -22,6 +22,7 @@
 #include "kmalloc.h"
 #include "paging.h"
 #include "process.h"
+#include "timer.h"
 #include "usbmsc.h"
 #include "vfs.h"
 
@@ -79,8 +80,7 @@ static int fs_resolve(const char *path, struct vfs_mount **m,
 		      char *rel, unsigned int rel_size);
 
 /* The disk may need its IRQ (floppy), and the FAT driver's static state must
- * not be preempted in the middle of an operation. */
-static void fs_preempt_enter(void)
+ * not be preempted in the middle of an operation. */static void fs_preempt_enter(void)
 {
 	struct process *p = current_proc();
 	unsigned int f;
@@ -157,6 +157,7 @@ static int sys_err(int vfs_err)
 	case VFS_ENOENT: return SYS_ENOENT;
 	case VFS_EROFS:  return SYS_EROFS;
 	case VFS_ENOSPC: return SYS_ENOSPC;
+	case VFS_ESTALE: return SYS_ESTALE;
 	default:         return SYS_EINVAL;
 	}
 }
@@ -241,6 +242,263 @@ int sys_read_file(const char *path, void *buf, unsigned int max)
 		r = sys_err(r);
 	sys_fs_exit();
 	return r;
+}
+
+/* ---- open file handles (SYS_OPEN/READ/SEEK/CLOSE/FSTAT) ---- */
+
+static struct vfs_handle *fd_table(int create)
+{
+	struct process *p = current_proc();
+	struct vfs_handle *t;
+	unsigned int i;
+
+	if (!p)
+		return 0;
+	t = p->fds;
+	if (!t && create) {
+		t = (struct vfs_handle *)kmalloc(VFS_FD_MAX * sizeof(*t));
+		if (!t)
+			return 0;
+		for (i = 0; i < VFS_FD_MAX; i++)
+			t[i].mount = VFS_FD_FREE;
+		p->fds = t;
+	}
+	return t;
+}
+
+static struct vfs_handle *fd_lookup(int fd)
+{
+	struct vfs_handle *t = fd_table(0);
+
+	if (!t || fd < 0 || fd >= VFS_FD_MAX || t[fd].mount == VFS_FD_FREE)
+		return 0;
+	return &t[fd];
+}
+
+int sys_open(const char *path, unsigned int flags)
+{
+	struct vfs_mount *m;
+	struct vfs_handle h;
+	struct vfs_handle *t;
+	char rel[VFS_PATH_MAX];
+	unsigned int i;
+	int r;
+
+	(void)flags;      /* read-only for now */
+	if (!path)
+		return SYS_EINVAL;
+	r = sys_fs_begin(path, &m, rel, sizeof(rel));
+	if (r != 0)
+		return r;
+	r = vfs_open_handle(&h, m, rel);
+	sys_fs_exit();
+	if (r != 0)
+		return sys_err(r);
+
+	t = fd_table(1);
+	if (!t)
+		return SYS_EINVAL;
+	for (i = 0; i < VFS_FD_MAX; i++)
+		if (t[i].mount == VFS_FD_FREE)
+			break;
+	if (i >= VFS_FD_MAX)
+		return SYS_EINVAL;
+	t[i] = h;
+	return (int)i;
+}
+
+/* The common tail of SYS_READ: `off` is the absolute file
+ * offset.  One short syscall per call, so a chunked reader bounds how long
+ * the BKL can be held. */
+static int read_handle_at(struct vfs_handle *h, unsigned int off, void *buf,
+			  unsigned int len)
+{
+	int r;
+
+	if (!paging_user_range_ok(current_proc()->cr3, (unsigned int)buf,
+				  len, 1))
+		return SYS_EINVAL;
+	sys_fs_enter();
+	r = vfs_read_handle(h, off, buf, len);
+	sys_fs_exit();
+	if (r < 0)
+		return sys_err(r);
+	return r;
+}
+
+int sys_read(int fd, void *buf, unsigned int len)
+{
+	struct vfs_handle *h = fd_lookup(fd);
+	int r;
+
+	if (!h)
+		return SYS_EBADF;
+	if (!len)
+		return 0;
+	r = read_handle_at(h, h->pos, buf, len);
+	if (r > 0)
+		h->pos += (unsigned int)r;
+	return r;
+}
+
+int sys_seek(int fd, int off, int whence)
+{
+	struct vfs_handle *h = fd_lookup(fd);
+	long long np;
+
+	if (!h)
+		return SYS_EBADF;
+	if (whence == SYS_SEEK_SET)
+		np = off;
+	else if (whence == SYS_SEEK_CUR)
+		np = (long long)h->pos + off;
+	else if (whence == SYS_SEEK_END)
+		np = (long long)h->size + off;
+	else
+		return SYS_EINVAL;
+	if (np < 0)
+		return SYS_EINVAL;
+	if (np > (long long)h->size)
+		np = (long long)h->size;
+	h->pos = (unsigned int)np;
+	return (int)h->pos;
+}
+
+int sys_close(int fd)
+{
+	struct vfs_handle *h = fd_lookup(fd);
+
+	if (!h)
+		return SYS_EBADF;
+	sys_fs_enter();
+	vfs_close_handle(h);
+	sys_fs_exit();
+	return 0;
+}
+
+int sys_fstat(int fd, struct sys_stat *out)
+{
+	struct vfs_handle *h;
+	struct vfs_mount *m;
+	int r = 0;
+
+	if (!out || !paging_user_range_ok(current_proc()->cr3,
+					  (unsigned int)out, sizeof(*out), 1))
+		return SYS_EINVAL;
+	h = fd_lookup(fd);
+	if (!h)
+		return SYS_EBADF;
+	sys_fs_enter();
+	if (!vfs_handle_valid(h)) {
+		r = SYS_ESTALE;
+	} else {
+		m = &vfs_mounts[h->mount];
+		out->size = h->size;
+		out->is_dir = h->is_dir;
+		out->ro = (unsigned int)m->ro;
+	}
+	sys_fs_exit();
+	return r;
+}
+
+/* Close every handle of a dead process.  No backend owns memory that needs
+ * freeing (ramfs/share borrow their data), so this only has to clear the
+ * table and return it to the heap. */
+void sys_fs_reap(struct process *p)
+{
+	unsigned int i;
+
+	if (!p || !p->fds)
+		return;
+	for (i = 0; i < VFS_FD_MAX; i++)
+		if (p->fds[i].mount != VFS_FD_FREE)
+			vfs_close_handle(&p->fds[i]);
+	kfree(p->fds);
+	p->fds = 0;
+}
+
+/* Load an ELF/image for SYS_SPAWN through the handle layer in bounded
+ * chunks: a big FAT command no longer holds the BKL for the whole file, so
+ * the desktop and terminals stay alive while it loads.  The mount generation
+ * is revalidated per chunk, so a rescan in between fails the spawn instead of
+ * reading through a stale mount. */
+#define SYS_FS_LOAD_CHUNK (16u * 1024u)
+
+int sys_fs_load_file(const char *path, struct vfs_file *out)
+{
+	struct vfs_mount *m;
+	struct vfs_handle h;
+	char rel[VFS_PATH_MAX];
+	unsigned char *buf;
+	unsigned int off = 0, last = 0;
+	int r;
+
+	if (!path || !out)
+		return SYS_EINVAL;
+	r = sys_fs_begin(path, &m, rel, sizeof(rel));
+	if (r != 0)
+		return r;
+	r = vfs_open_handle(&h, m, rel);
+	sys_fs_exit();
+	if (r != 0)
+		return sys_err(r);
+	if (h.is_dir || !h.size || h.size > VFS_FILE_MAX) {
+		sys_fs_enter();
+		vfs_close_handle(&h);
+		sys_fs_exit();
+		return SYS_EINVAL;
+	}
+	buf = (unsigned char *)kmalloc(h.size);
+	if (!buf) {
+		sys_fs_enter();
+		vfs_close_handle(&h);
+		sys_fs_exit();
+		return SYS_EINVAL;
+	}
+	while (off < h.size) {
+		unsigned int n = h.size - off;
+		char rel2[VFS_PATH_MAX];
+		struct vfs_mount *m2;
+
+		if (n > SYS_FS_LOAD_CHUNK)
+			n = SYS_FS_LOAD_CHUNK;
+		/* Resolve again per chunk (like a ring-3 read does) so the
+		 * RAM mounts keep skipping a storage scan's wait, and so a
+		 * remount between chunks is seen by the handle's generation
+		 * check instead of running through a stale mount. */
+		r = sys_fs_begin(path, &m2, rel2, sizeof(rel2));
+		if (r != 0) {
+			kfree(buf);
+			sys_fs_enter();
+			vfs_close_handle(&h);
+			sys_fs_exit();
+			return r;
+		}
+		(void)m2;
+		r = vfs_read_handle(&h, off, buf + off, n);
+		sys_fs_exit();
+		if (r != (int)n) {
+			kfree(buf);
+			sys_fs_enter();
+			vfs_close_handle(&h);
+			sys_fs_exit();
+			return r < 0 ? sys_err(r) : SYS_EIO;
+		}
+		off += n;
+		/* Between two chunks the fs section is closed (preemption is
+		 * enabled again); yield once a couple of milliseconds went by
+		 * so a kernel-thread load cannot starve the desktop. */
+		if (off < h.size && get_ticks_ms() - last >= 2) {
+			sched_yield();
+			last = get_ticks_ms();
+		}
+	}
+	sys_fs_enter();
+	vfs_close_handle(&h);
+	sys_fs_exit();
+	out->data = buf;
+	out->size = h.size;
+	return 0;
 }
 
 int sys_write_file(const char *path, const void *buf, unsigned int len)

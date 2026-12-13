@@ -9,7 +9,7 @@ int img_read_file(const char *path, void *buf, unsigned int cap)
 
 	if (!path || !buf || cap == 0)
 		return IMG_ERR_IO;
-	n = u_syscall3(SYS_READ_FILE, (int)path, (int)buf, (int)cap);
+	n = u_read_file(path, buf, cap);
 	if (n < 0)
 		return IMG_ERR_IO;
 	if (n == 0)

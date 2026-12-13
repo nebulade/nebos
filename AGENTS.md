@@ -26,7 +26,7 @@ the GPL.
 | `include/` | ABI headers shared by boot, kernel, userland and host tools: `syscall.h`, `wm_abi.h`, `version.h`, `bootinfo.h`, `phys.h`, `rootfs.h`, `wifi_cfg.h`, `rtl8821a_tbl.h`, `cursor_abi.h`, `icon_abi.h`, `app_icon_abi.h`, `devid_abi.h` |
 | `user/` | `ucmd_lib.h` (the ring-3 syscall wrappers), `service_proto.h` (the init/service protocol and unit table) and `ucmd.ld` |
 | `user/apps/<name>/` | One ring-3 program per directory: entry file `ucmd_<name>.c` plus private modules (`browser/` holds `browser.c`, `browser_html.c`, `js_*.c`, `svg_raster.c`; `chat/` holds `chat_login.c`; `gallery/` holds the real `gallery.c` behind the `ucmd_gallery.c` launcher; `init/` is the PID-1 service manager; `service/` holds the CLI/GUI client and its shared `service_defs.c`/`service_proto.c`; `hello/` has its own `hello.ld`) |
-| `user/lib/<lib>/` | Ring-3 libraries: `libc`, `ngui`, `ufont`, `img`, `tls` (crypto incl. `wpa_crypto.c`), `uhttp`, `ujson`, `uwm` (`uwm_lib.c`), `wifi` (`wifi_store.c`, `wpa.c`) and `shell` (`ushell.c/h`, the shell core shared by `term` and `telnetd`); host tests live next to their library |
+| `user/lib/<lib>/` | Ring-3 libraries: `libc`, `ngui`, `ufont`, `img`, `tls` (crypto incl. `wpa_crypto.c`), `uhttp`, `ujson`, `uwm` (`uwm_lib.c`), `wifi` (`wifi_store.c`, `wpa.c`), `audio` (`afile.c/h`, the WAV/MP3 decoder shared by `play`, `player` and the browser) and `shell` (`ushell.c/h`, the shell core shared by `term` and `telnetd`); host tests live next to their library |
 | `tools/` | Host tools (`mkpack.c`, `mkrootfs.c`, `mkrtwtbl.c`, `mkcursors.c`, `mkicons.c`, `mkappicons.c`, `mkdevids.c`, `jsstrip.c`, `mkwoff.py`, `kexec_send.c`, `netkexec_send.c`, `netmonitor.c`, `flash.sh`, `xcursor_trim.py`), the QMP test scripts and the host tests (`cursor_test.c`, `devids_test.c`, ...) |
 | `assets/` | Imported assets: `assets/cursors/adwaita/` (the Adwaita 24 px Xcursor files), `assets/icons/adwaita/` (the Adwaita symbolic SVGs used as UI icons) and `assets/icons/apps/` (the full-colour GNOME app and file-manager SVG icons and their 96 px PNG renders), with README, source commits and licences |
 | `linux/` | Linux SDL3 browser harness |
@@ -1496,7 +1496,17 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   whole-file read/write, index-based directory listing, mount listing,
   unlink/mkdir/rmdir/rename (writes to the ramfs return a read-only error;
   a rename across mounts returns `SYS_EXDEV` and the Files app turns that
-  into a copy + delete).  `SYS_RENAME` (131) renames a file or directory
+  into a copy + delete).  It also owns the read-only handle API
+  (`SYS_OPEN`/`SYS_READ`/`SYS_SEEK`/`SYS_CLOSE`/`SYS_FSTAT`, 138–142): a
+  per-process table of `VFS_FD_MAX` (16) handles, allocated from the kernel
+  heap on first use and closed by the reaper.  A handle stores the mount slot
+  and its generation, the file size/position and a backend cursor (the FAT
+  cluster the next read continues in), so a chunked reader does not walk the
+  cluster chain again per chunk; a remount, format or `/share` rewrite bumps
+  the mount generation and the next read returns `SYS_ESTALE` instead of
+  reading through a stale mount.  Handles are not inherited by children, are
+  not seekable past the size and have no write mode yet (`SYS_OPEN` flags
+  must be `SYS_O_RDONLY`).  `SYS_RENAME` (131) renames a file or directory
   within one mount, including a cross-directory move (a moved FAT
   directory's `..` entry is updated; `/share` rewrites the whole path
   prefix), and refuses a directory move into its own subtree.  A file
@@ -1516,7 +1526,19 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   disk stay usable during a format.  `storage` skips its rescan while a
   format runs instead of sleeping for the whole job, and a USB format owner
   is a sleepable USB waiter (`usb_can_sleep`), so HID and other CPUs keep
-  running.  Expect a brief stall (not ticks —
+  running.  A long read is split across several syscalls, so each section
+  holds the BKL for one chunk, not for the whole file: `u_read_file()` in
+  `ucmd_lib.h` reads 16 KB at a time (every whole-file caller, including the
+  browser's local pages, `view`, `websrv` and `textedit`, gets that for
+  free), the players load a track into the heap in 16 KB chunks and decode
+  it from RAM (`u_read_file`; `play`, `player`), and
+  `sys_fs_load_file()` loads a spawned ELF in 16 KB chunks
+  (re-resolving the path and checking the handle generation between them).
+  A 16 KB read is ~16 ms on a 1 MB/s USB stick and a few milliseconds on a
+  real ATA/SATA disk; an emulator's polled PIO path is slower per sector, so
+  the measured hold there is a few tens of milliseconds (`sched` reports it).  Writes are
+  still one whole-file operation (`SYS_WRITE_FILE`), so a large WebDAV PUT
+  keeps its long section.  Expect a brief stall (not ticks —
   the PIT keeps running) while a command reads or writes a disk.  A raw
   sector read (`SYS_BLK_READ`, the Disks app's partition view) publishes
   itself as a scan-owned section but does not disable preemption: disk file
@@ -2551,14 +2573,19 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   writes them through `SYS_AUDIO_WRITE`; it opens at the file's own rate (a
   VRA codec plays 44.1 kHz without resampling, otherwise a linear resampler
   converts), waits for the queued bytes to drain before stopping, and
-  `--stats` prints decoded milliseconds, decode time and underruns.  The MP3
+  `--stats` prints decoded milliseconds, decode time and underruns.  The
+  file is read whole through `u_read_file` in 16 KB chunks (so the system
+  stays responsive) into one heap buffer and decoded from RAM, so playback
+  is gapless; the 64 MB cap only guards the heap.  The MP3
   fixture decodes at ~18x real time on the EPIA's 1 GHz C3.  `play` is in
   the full pack only (`UCMDS_LITE_SKIP`), and `sound [info|tone <hz> [s]|
   volume <0-100>|stop|regs]` is the privileged kernel command (`regs` prints
   the controller and codec registers to the console).  Host tests:
-  `make test-mp3` (decoder hash/length/rate) and `make test-audio` (QEMU AC'97
+  `make test-mp3` (decoder hash/length/rate) and
+  `make test-audio` (QEMU AC'97
   with `-audiodev wav`, MP3/WAV playback through telnetd, zero-crossing
-  frequency check of the captured DAC output).  Fixtures: `testdata/audio/`.
+  frequency check of the captured DAC output; it retries while the WM's
+  startup chime still owns the PCM stream).  Fixtures: `testdata/audio/`.
 - **Board sensors**: `it87.c/h` — read-only probe of the IT87xx and VIA
   VT1211 Super I/O (the AT3IONT-I and the 970A-DS3P's IT8728F, and the VIA
   EPIA's VT1211 expose temperatures and fan tachometers), used
@@ -2717,7 +2744,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   gallery launchers spawn the real app parented and wait for it, so a
   terminal launch stays foreground and Ctrl-C/terminal close kills the app;
   files/disks/chat and the WiFi helpers use detached spawns.  They talk to the kernel through
-  `int 0x80` (`syscall.h`: putstr/ticks/sleep/exit, the whole-file service in
+  `int 0x80` (`syscall.h`: putstr/ticks/sleep/exit, the whole-file and
+  handle file service in
   `sys_fs.c`, the state snapshots in `sys_info.c` and the network service in
   `sys_net.c`) and inherit the terminal's screen, so their output lands in
   the owning window.  Each process inherits the spawning terminal's working
@@ -2769,7 +2797,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   when `SYS_AUDIO_CTL INFO` reports `SYS_AUDIO_CAP_PCM16`) and
   `m:ss / m:ss`.  It decodes through the shared
   `user/lib/audio/afile.c` (WAV PCM 8/16-bit mono/stereo and MP3 via minimp3,
-  with the MP3 frame index) and feeds the kernel ring from the main loop in
+  with the MP3 frame index) from the heap buffer that `u_read_file` filled
+  in 16 KB chunks (a disk-backed track no longer stalls the rest of the
+  system while it loads).  It feeds the kernel ring from the main loop in
   bounded chunks so the window keeps redrawing; a seek flushes the ring
   (`SYS_AUDIO_STOP`) and restarts the decoder at the target frame.  Opening a
   file auto-plays it, and the Files app opens `.mp3`/`.wav` entries with it.
@@ -4863,7 +4893,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     BSP-only.
 11. The BKL serializes all kernel execution: a long FAT/disk operation, a
     non-network driver wait or a big shadow-buffer operation can stall syscalls
-    on the other CPUs for its duration.  `bkl_pause()`/`bkl_resume()` is used
+    on the other CPUs for its duration.  Disk *reads* are split into 16 KB
+    chunks by the chunked readers (`u_read_file`, `afile`'s fd window, the
+    ELF loader), so the stall is one chunk; a whole-file `SYS_WRITE_FILE`
+    (a large WebDAV PUT), a mount rescan or a format still holds it for its
+    full operation.  `bkl_pause()`/`bkl_resume()` is used
     for serial/raw-network waits, the format raw-sector loop and the installer's
     target writes; the installer keeps the BKL only for its source-read burst
     so a USB source cannot be re-enumerated mid-read.
@@ -5190,7 +5224,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     can starve the pump and leave an audible gap.
     TLS is phase A (no certificate verification); `https` is shown as
     unverified.  The disk app
-    is loaded from FAT at spawn time, so a cold floppy start takes a few
+    is loaded from FAT at spawn time (in 16 KB chunks, so the desktop keeps
+    running), so a cold floppy start still takes a few
     seconds; the layout state is deliberately static.
 
 23. UEFI boot is x86-64 firmware only (no `BOOTIA32.EFI` yet) and the loader
@@ -5268,10 +5303,15 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `ngui_text_area` uses the mono face.
 
 27. Ring-3 stdio/time/math limits: `FILE` is read-only and whole-file
-    (4 MB cap); there is no `open/read/write/lseek`/fd layer yet, and
-    `stdin` is EOF.  The TODO is in `user/lib/libc/stdio_file.c`; writable files and
-    streaming need kernel `SYS_OPEN/READ/WRITE/LSEEK/CLOSE` plus offset
-    `fs_ops`.  `time` keeps the UTC clock in 64-bit `time_t` (RTC range
+    (4 MB cap) and still built on `SYS_READ_FILE`; the read-only kernel fd
+    layer exists (`SYS_OPEN`/`SYS_READ`/`SYS_SEEK`/`SYS_CLOSE`/`SYS_FSTAT`,
+    16 handles per process, `SYS_ESTALE` after a remount), but there is no
+    write mode (`SYS_OPEN` is read-only), no directory handles beyond
+    `SYS_FSTAT`'s flags and no `dup`/`pread` (a positional read is
+    `SYS_SEEK` + `SYS_READ`, exposed as `u_pread()`; it moves the handle's
+    position), and `stdin` is EOF.  The TODO is in `user/lib/libc/stdio_file.c`; writable files and
+    streaming writes need `SYS_OPEN` write flags plus
+    `SYS_WRITE` and the FAT/ext write paths.  `time` keeps the UTC clock in 64-bit `time_t` (RTC range
     1970-2069) and applies the kernel's POSIX TZ zone in
     `localtime`/`mktime`; there is no IANA zoneinfo/tzdata database, only a
     fixed offset plus one recurring DST rule (no historical transitions, no
@@ -5913,13 +5953,15 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     processes (a second opener gets `SYS_AUDIO_EBUSY` while the first is
     alive).  The player is full-pack only: the floppy lite pack is at its
     1.44 MB wall, so a floppy/CD boot has `sound tone` but no `play`.
-    `play` reads a file whole through `SYS_FS_STAT` + `SYS_READ_FILE` into
-    one heap buffer (not the libc `FILE` layer, whose 4 MB cap a normal MP3
-    exceeds; the player caps at 64 MB and reports "too large (N MB, limit
-    64 MB)" instead of "cannot open"), decodes WAV PCM 8/16-bit and MP3
+    `play` and `player` read the file whole through `u_read_file` in 16 KB
+    chunks (so a slow disk does not freeze the system) into one heap buffer
+    and decode from RAM, so playback is gapless.  The 64 MB cap is only a
+    heap sanity check ("too large (N MB, limit 64 MB)" instead of "cannot
+    open").  The open pass walks the MP3 frame headers to build the exact
+    seek index.  They decode WAV PCM 8/16-bit and MP3
     (minimp3, no MPEG-1 Layer I/II-specific paths, no ID3 tags, no gapless
-    replay), resamples linearly only when the codec is fixed-rate, and does
-    not seek or pause.  Mount names in paths are case-sensitive (`/data`, not
+    replay), resample linearly only when the codec is fixed-rate, and `play`
+    does not seek or pause while `player` does (pause re-seeks on resume).  Mount names in paths are case-sensitive (`/data`, not
     `/DATA`); FAT 8.3 names are shown by `ls`.  A ring underrun flushes
     the stream and restarts from offset 0 (a short audible gap); QEMU's
     `-audiodev wav` backend consumes in bursts but paces to real time.  The

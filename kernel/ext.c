@@ -2696,12 +2696,65 @@ static int ext_op_rename(struct vfs_mount *m, const char *from, const char *to)
 	return 0;
 }
 
+/* ---- fd API (open/read/close) ---- */
+
+static int ext_op_open(struct vfs_mount *m, const char *path,
+		       struct vfs_handle *h)
+{
+	struct ext_fs *fs = m->ext;
+	struct ext_inode in;
+	unsigned int ino;
+	unsigned long long size;
+	int r;
+
+	if (!fs || !fs->mounted)
+		return VFS_EIO;
+	r = ext_resolve(fs, path, &ino);
+	if (r != 0)
+		return r;
+	if (ext_inode_read(fs, ino, &in) != 0)
+		return VFS_EIO;
+	size = ext_inode_size_of(&in);
+	h->u.ext.ino = ino;
+	h->is_dir = ext_inode_is_dir(&in) ? 1 : 0;
+	h->size = (h->is_dir || size > 0xFFFFFFFFull) ? 0 : (unsigned int)size;
+	return 0;
+}
+
+static int ext_op_read(struct vfs_mount *m, struct vfs_handle *h,
+		       unsigned int off, void *buf, unsigned int len)
+{
+	struct ext_fs *fs = m->ext;
+	struct ext_inode in;
+	int r;
+
+	if (!fs || !fs->mounted)
+		return VFS_EIO;
+	/* The inode is re-read per call (one cached block read) instead of
+	 * living in the handle, which keeps the per-process fd table small. */
+	if (ext_inode_read(fs, h->u.ext.ino, &in) != 0)
+		return VFS_EIO;
+	r = ext_read_data(fs, &in, off, buf, len);
+	if (r < 0)
+		return r;
+	return r;
+}
+
+static void ext_op_close(struct vfs_mount *m, struct vfs_handle *h)
+{
+	(void)m;
+	(void)h;
+}
+
 const struct fs_ops ext_ops = {
 	.raw_83 = 0,
 	.read_file = ext_op_read_file,
 	.load_file = ext_op_load_file,
 	.release_file = ext_op_release_file,
 	.stat = ext_op_stat,
+	.open = ext_op_open,
+	.read = ext_op_read,
+	.close = ext_op_close,
 	.write_file = ext_op_write_file,
 	.unlink = ext_op_unlink,
 	.mkdir = ext_op_mkdir,

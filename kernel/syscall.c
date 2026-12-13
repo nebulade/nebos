@@ -6,6 +6,7 @@
 #include "bootcon.h"
 #include "init.h"
 #include "io.h"
+#include "kmalloc.h"
 #include "paging.h"
 #include "power.h"
 #include "process.h"
@@ -71,6 +72,16 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 		return 0;
 	case SYS_READ_FILE:
 		return sys_read_file((const char *)a1, (void *)a2, (unsigned int)a3);
+	case SYS_OPEN:
+		return sys_open((const char *)a1, (unsigned int)a2);
+	case SYS_READ:
+		return sys_read(a1, (void *)a2, (unsigned int)a3);
+	case SYS_SEEK:
+		return sys_seek(a1, a2, a3);
+	case SYS_CLOSE:
+		return sys_close(a1);
+	case SYS_FSTAT:
+		return sys_fstat(a1, (struct sys_stat *)a2);
 	case SYS_WRITE_FILE:
 		return sys_write_file((const char *)a1, (const void *)a2,
 				      (unsigned int)a3);
@@ -486,7 +497,6 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 	case SYS_SPAWN: {
 		struct sys_spawn in;
 		struct vfs_file f;
-		struct vfs_mount *m = 0;
 		struct process *self = current_proc();
 		char path[VFS_PATH_MAX], arg[VFS_PATH_MAX], cwd[VFS_PATH_MAX];
 		unsigned int parent_pid, cflags = 0;
@@ -520,12 +530,11 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 			cflags = PROC_CREATE_DETACH;
 		}
 
-		/* A FAT load reads the floppy through IRQ 6, so open the
-		 * syscall's interrupts-off section for the duration (the same
-		 * window SYS_READ_FILE uses). */
-		sys_fs_enter_path(path);
-		lr = vfs_load_file(path, &f, &m);
-		sys_fs_exit();
+		/* Load in bounded chunks through the handle layer (see
+		 * sys_fs_load_file): the fs section is reopened per chunk, so a
+		 * large FAT command no longer holds the BKL for its whole
+		 * size.  The buffer is always ours to free. */
+		lr = sys_fs_load_file(path, &f);
 		if (lr != 0)
 			return -1;
 		name = path;
@@ -539,7 +548,8 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 		}
 		pid = process_create_user_full(name, f.data, f.size, arg, cwd,
 					       in.tty, parent_pid, cflags);
-		vfs_release_file(m, &f);
+		kfree((void *)f.data);
+		f.data = 0;
 		return pid;
 	}
 	case SYS_SPAWN_KCMD: {

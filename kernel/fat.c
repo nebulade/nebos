@@ -507,6 +507,139 @@ int fat_read_file_in(fat_fs_t *fs, unsigned int dir_cluster, const char *name_8_
 	return (int)copied;
 }
 
+/* Read `n` bytes starting `boff` bytes into the cluster at `lba` into dst.
+ * Whole sectors go straight into the destination; a partial first/last
+ * sector is staged in a one-sector buffer, so no cluster-sized scratch is
+ * needed on the kernel stack. */
+static int fat_read_span(fat_fs_t *fs, unsigned int lba, unsigned int boff,
+			 unsigned char *dst, unsigned int n)
+{
+	unsigned char sec[SECTOR_SIZE];
+	unsigned int i;
+
+	lba += fs->part_lba;
+	if (boff & (SECTOR_SIZE - 1)) {
+		unsigned int skip = boff & (SECTOR_SIZE - 1);
+		unsigned int take = SECTOR_SIZE - skip;
+
+		if (take > n)
+			take = n;
+		if (blk_read(fs->dev, lba, sec, 1) != 0)
+			return -2;
+		for (i = 0; i < take; i++)
+			dst[i] = sec[skip + i];
+		dst += take;
+		n -= take;
+		lba++;
+	}
+	if (n >= SECTOR_SIZE) {
+		unsigned int sectors = n / SECTOR_SIZE;
+
+		if (blk_read(fs->dev, lba, dst, sectors) != 0)
+			return -2;
+		dst += sectors * SECTOR_SIZE;
+		n -= sectors * SECTOR_SIZE;
+		lba += sectors;
+	}
+	if (n) {
+		if (blk_read(fs->dev, lba, sec, 1) != 0)
+			return -2;
+		for (i = 0; i < n; i++)
+			dst[i] = sec[i];
+	}
+	return 0;
+}
+
+int fat_open_in(fat_fs_t *fs, unsigned int dir_cluster, const char *name_8_3,
+		unsigned int *first, unsigned int *size, int *is_dir)
+{
+	unsigned int cluster = 0, sz = 0;
+	unsigned char attr = 0;
+	int r;
+
+	if (!fs || !fs->mounted || !name_8_3)
+		return -1;
+	r = fat_lookup(fs, dir_cluster, (const unsigned char *)name_8_3,
+		       &cluster, &sz, &attr, 0, 0);
+	if (r == -2)
+		return -2;
+	if (r != 0)
+		return -1;
+	if (first)
+		*first = cluster;
+	if (size)
+		*size = sz;
+	if (is_dir)
+		*is_dir = (attr & 0x10) ? 1 : 0;
+	return 0;
+}
+
+int fat_read_at(fat_fs_t *fs, unsigned int first, unsigned int size,
+		unsigned int *cur, unsigned int *cur_off,
+		unsigned int off, void *buf, unsigned int len)
+{
+	unsigned int csize, cluster, coff, done = 0;
+	unsigned char *dst = buf;
+
+	if (!fs || !fs->mounted || !buf || !cur || !cur_off)
+		return -2;
+	if (off >= size || !len)
+		return 0;
+	if (len > size - off)
+		len = size - off;
+	csize = fs->sectors_per_cluster * SECTOR_SIZE;
+	if (!csize)
+		return -2;
+
+	/* Pick the cluster cursor: restart from the first cluster when the
+	 * handle has none or the request went backwards, otherwise walk
+	 * forward from where the last read stopped. */
+	cluster = *cur;
+	coff = *cur_off;
+	if (cluster < 2 || coff > off) {
+		cluster = first;
+		coff = 0;
+	}
+	while (coff + csize <= off) {
+		unsigned int next;
+
+		if (cluster < 2 || fat_is_eoc(fs, cluster) ||
+		    fat_entry_get(fs, cluster, &next) != 0)
+			return -2;
+		cluster = next;
+		coff += csize;
+	}
+
+	while (done < len) {
+		unsigned int boff, n, lba, next;
+
+		if (cluster < 2 || fat_is_eoc(fs, cluster))
+			break;          /* a shorter chain than the size says */
+		boff = off - coff;
+		n = csize - boff;
+		if (n > len - done)
+			n = len - done;
+		lba = fs->data_start + (cluster - 2) * fs->sectors_per_cluster;
+		if (fat_read_span(fs, lba, boff, dst + done, n) != 0)
+			return -2;
+		done += n;
+		off += n;
+		/* The cursor points at the cluster the next chunk continues
+		 * in; a read that ends mid-cluster keeps this one. */
+		*cur = cluster;
+		*cur_off = coff;
+		if (done >= len)
+			break;
+		if (fat_entry_get(fs, cluster, &next) != 0)
+			return -2;
+		cluster = next;
+		coff += csize;
+		*cur = cluster;
+		*cur_off = coff;
+	}
+	return (int)done;
+}
+
 /* ---- write support ---- */
 
 static int fat_find_free_cluster(fat_fs_t *fs)
