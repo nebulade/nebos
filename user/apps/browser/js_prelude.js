@@ -175,17 +175,50 @@ class TextEncoder {
 	get encoding() { return "utf-8"; }
 	encode(s) { return utf8(s === undefined ? "" : s); }
 }
+/* UTF-16 (LE/BE) for TextDecoder.  Monaco's line renderer stores the
+ * markup in a Uint16Array and decodes it with new TextDecoder('UTF-16LE'):
+ * decoding those bytes as UTF-8 stops at the first NUL, so innerHTML got
+ * one character ("<") and no line nodes at all. */
+function unutf16(u, n, be, strip_bom) {
+	var units = new Uint16Array(n >> 1), k = 0, s = "", i, c, j;
+
+	for (i = 0; i + 1 < n; i += 2) {
+		c = be ? ((u[i] << 8) | u[i + 1]) : (u[i] | (u[i + 1] << 8));
+		if (strip_bom && k === 0 && c === 0xFEFF)
+			continue;
+		units[k++] = c;
+	}
+	for (i = 0; i < k; i += 4096) {
+		j = Math.min(k, i + 4096);
+		s += String.fromCharCode.apply(null, units.subarray(i, j));
+	}
+	return s;
+}
 class TextDecoder {
 	constructor(label, opt) {
-		this.encoding = "utf-8";
+		var l = String(label === undefined ? "utf-8" : label)
+			.trim().toLowerCase().replace(/[_\s]/g, "-");
+		if (l === "utf-16be" || l === "unicodefffe" ||
+		    l === "unicodebigunmarked")
+			this.encoding = "utf-16be";
+		else if (l === "utf-16le" || l === "utf-16" ||
+			 l === "utf16le" || l === "unicode" ||
+			 l === "ucs-2" || l === "csunicode" ||
+			 l === "iso-10646-ucs-2" || l === "unicodefeff")
+			this.encoding = "utf-16le";
+		else
+			this.encoding = "utf-8";
 		this.fatal = !!(opt && opt.fatal);
 		this.ignoreBOM = !!(opt && opt.ignoreBOM);
 		this._pend = null;
+		this._first = true;
 	}
-	/* {stream: true} keeps an incomplete trailing UTF-8 sequence for the
-	 * next call, so chunked input (streams) is not mangled. */
+	/* {stream: true} keeps an incomplete trailing UTF-8 sequence (or the
+	 * odd byte of a UTF-16 code unit) for the next call, so chunked
+	 * input (streams) is not mangled. */
 	decode(b, opt) {
 		var u = b ? bytesOf(b) : new Uint8Array(0), k, n, lead, need;
+
 		if (this._pend) {
 			var m = new Uint8Array(this._pend.length + u.length);
 			m.set(this._pend);
@@ -193,6 +226,20 @@ class TextDecoder {
 			u = m;
 			this._pend = null;
 		}
+		if (this.encoding !== "utf-8") {
+			var be = this.encoding === "utf-16be";
+			var strip = this._first && !this.ignoreBOM;
+
+			n = u.length & ~1;
+			/* An odd trailing byte without {stream:true} is dropped;
+			 * with it, the next call supplies its partner. */
+			if ((u.length & 1) && opt && opt.stream)
+				this._pend = u.slice(n);
+			if (n)
+				this._first = false;
+			return n ? unutf16(u, n, be, strip) : "";
+		}
+		this._first = false;
 		if (opt && opt.stream) {
 			n = u.length;
 			for (k = 1; k <= 3 && k <= n; k++) {
