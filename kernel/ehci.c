@@ -439,7 +439,7 @@ static int qtd_wait(struct ehci_qtd *qtd, struct ehci_qtd *early,
 
 	while (qtd->token & QTD_ACTIVE) {
 		if (early && !(early->token & QTD_ACTIVE) &&
-		    qtd_error(early->token))
+		    (early->token & QTD_HALT))
 			return -1;
 		if (get_ticks_ms() - t0 >= ms)
 			return -1;
@@ -984,6 +984,49 @@ static int ehci_int_in_poll(unsigned int slot, unsigned char *buf,
 }
 
 /* ---- control transfers ------------------------------------------------- */
+static void ehci_ctl_fail(struct ehci_ctrl *c, const char *why,
+			  unsigned int addr, unsigned int len, int dir_in,
+			  const unsigned char *setup,
+			  unsigned int t0_tok, unsigned int t1_tok,
+			  unsigned int t2_tok)
+{
+	serial_puts(SERIAL_COM1, "ehci: ctl ");
+	serial_puts(SERIAL_COM1, why);
+	serial_puts(SERIAL_COM1, " pci ");
+	serial_putdec(SERIAL_COM1, c->bus);
+	serial_puts(SERIAL_COM1, ":");
+	serial_putdec(SERIAL_COM1, c->dev);
+	serial_puts(SERIAL_COM1, ".");
+	serial_putdec(SERIAL_COM1, c->func);
+	serial_puts(SERIAL_COM1, " addr ");
+	serial_putdec(SERIAL_COM1, addr);
+	serial_puts(SERIAL_COM1, " req ");
+	serial_puthex(SERIAL_COM1, setup[0]);
+	serial_putc(SERIAL_COM1, '/');
+	serial_puthex(SERIAL_COM1, setup[1]);
+	serial_puts(SERIAL_COM1, " val ");
+	serial_putdec(SERIAL_COM1, (unsigned int)setup[2] |
+		      ((unsigned int)setup[3] << 8));
+	serial_puts(SERIAL_COM1, " idx ");
+	serial_putdec(SERIAL_COM1, (unsigned int)setup[4] |
+		      ((unsigned int)setup[5] << 8));
+	serial_puts(SERIAL_COM1, " len ");
+	serial_putdec(SERIAL_COM1, len);
+	serial_puts(SERIAL_COM1, dir_in ? " in" : " out");
+	serial_puts(SERIAL_COM1, " port ");
+	serial_putdec(SERIAL_COM1, c->last_port + 1);
+	serial_puts(SERIAL_COM1, " ps ");
+	serial_puthex(SERIAL_COM1, c->last_port >= 0 ?
+		      rd32(port_reg(c, (unsigned int)c->last_port)) : 0);
+	serial_puts(SERIAL_COM1, "\nehci:   tok ");
+	serial_puthex(SERIAL_COM1, t0_tok);
+	serial_putc(SERIAL_COM1, ' ');
+	serial_puthex(SERIAL_COM1, t1_tok);
+	serial_putc(SERIAL_COM1, ' ');
+	serial_puthex(SERIAL_COM1, t2_tok);
+	serial_putc(SERIAL_COM1, '\n');
+}
+
 static int ehci_control(struct ehci_ctrl *c, unsigned int addr,
 			unsigned int mps, int low_speed,
 			const unsigned char *setup, unsigned char *data,
@@ -1045,6 +1088,8 @@ static int ehci_control(struct ehci_ctrl *c, unsigned int addr,
 
 	qh_arm(qh, q0);
 	if (qtd_wait(last, early, 2000) < 0) {
+		ehci_ctl_fail(c, "timeout", addr, len, dir_in, setup,
+			      q0->token, q1->token, q2->token);
 		qh_disarm(qh);
 		delay_ms(1);
 		c->ctl_busy = 0;
@@ -1055,8 +1100,23 @@ static int ehci_control(struct ehci_ctrl *c, unsigned int addr,
 	}
 	qh_disarm(qh);
 
-	if (qtd_error(q0->token) || qtd_error(q2->token) ||
-	    (len && qtd_error(q1->token))) {
+	/* A setup-stage error whose data and status stages completed is a
+	 * latched retry, not a failure: the VT8237 sets Transaction Error on
+	 * the setup qTD when its first setup attempt times out (the device is
+	 * still applying the new address) and the retry succeeds.  The
+	 * descriptor/response in the data stage is valid, and a real setup
+	 * stall leaves the later qTDs active and ends in qtd_wait instead. */
+	if (qtd_error(q2->token) || (len && qtd_error(q1->token))) {
+		ehci_ctl_fail(c, "error", addr, len, dir_in, setup,
+			      q0->token, q1->token, q2->token);
+		if (data && len >= 8) {
+			serial_puts(SERIAL_COM1, "ehci:   data ");
+			for (i = 0; i < 8; i++) {
+				serial_puthex(SERIAL_COM1, data[i]);
+				serial_putc(SERIAL_COM1, ' ');
+			}
+			serial_putc(SERIAL_COM1, '\n');
+		}
 		c->ctl_busy = 0;
 		ehci_sched_put(c);
 		if (ehci_halted(c))
@@ -1083,6 +1143,13 @@ static int ehci_control(struct ehci_ctrl *c, unsigned int addr,
 
 	c->ctl_busy = 0;
 	ehci_sched_put(c);
+
+	/* Some devices need a short gap before they accept the next SETUP:
+	 * the Alcor card reader timed out its 32-byte config-descriptor read
+	 * when it followed the 9-byte header immediately (the controller
+	 * exhausted its setup retries and halted the qTD).  A 20 ms settle
+	 * makes enumeration repeatable. */
+	delay_ms(20);
 	return (int)actual;
 }
 
@@ -1092,10 +1159,22 @@ static int ehci_control_transfer(unsigned int ctrl, unsigned int addr,
 				 unsigned char *data, unsigned int len,
 				 int dir_in)
 {
+	unsigned int try;
+	int r;
+
 	if (ctrl >= n_ctrls)
 		return -1;
-	return ehci_control(&ctrls[ctrl], addr, mps, low_speed, setup, data,
-			    len, dir_in);
+	for (try = 0; try < 2; try++) {
+		r = ehci_control(&ctrls[ctrl], addr, mps, low_speed, setup,
+				 data, len, dir_in);
+		if (r >= 0)
+			return r;
+		/* The VT8237 occasionally misses the first SETUP after a
+		 * burst of transfers (the card reader's CLEAR_FEATURE after a
+		 * failed BOT command); the same request works on a retry. */
+		delay_ms(20);
+	}
+	return -1;
 }
 
 /* ---- root hub ports ---------------------------------------------------- */
@@ -1246,25 +1325,31 @@ static int ehci_port_reset_once(unsigned int ctrl, unsigned int port)
 	     PORT_CSC | PORT_PEC | PORT_OCC | PORT_RESET);
 	delay_ms(50);
 
-	/* EHCI expects software to end the reset, but some controllers hold
-	   PR set while the device is still chirping.  Give it up to 200 ms to
-	   self-clear before forcing the write. */
+	/* Terminate the reset.  Keep PED: a high-speed handshake can finish
+	   while PR is still set, and the EHCI spec lets the controller set
+	   PED before software clears PR.  Linux preserves PED here as well;
+	   clearing it dropped a successfully negotiated high-speed device
+	   (the Alcor card reader on the VT8237) and handed it to the
+	   companion, where it cannot run. */
+	ps = rd32(port_reg(c, port));
+	wr32(port_reg(c, port),
+	     (ps & ~(PORT_RWC | PORT_RESET | PORT_SUSPEND | PORT_RESUME)) |
+	     PORT_CSC | PORT_PEC | PORT_OCC);
 	t0 = get_ticks_ms();
-	while (get_ticks_ms() - t0 < 200) {
-		if (!(rd32(port_reg(c, port)) & PORT_RESET))
+	while (rd32(port_reg(c, port)) & PORT_RESET) {
+		if (get_ticks_ms() - t0 > 100)
 			break;
 		delay_ms(1);
 	}
 
-	/* Force completion if the controller still holds PR; retry because
-	   the first write can land while the reset is still in progress. */
+	/* Some controllers need more than one write to release PR. */
 	for (try = 0; try < 20; try++) {
 		ps = rd32(port_reg(c, port));
 		if (!(ps & PORT_RESET))
 			break;
 		wr32(port_reg(c, port),
-		     (ps & ~(PORT_RWC | PORT_RESET | PORT_PE |
-			     PORT_SUSPEND | PORT_RESUME)) |
+		     (ps & ~(PORT_RWC | PORT_RESET | PORT_SUSPEND |
+			     PORT_RESUME)) |
 		     PORT_CSC | PORT_PEC | PORT_OCC);
 		delay_ms(10);
 	}
@@ -1285,7 +1370,7 @@ static int ehci_port_reset_once(unsigned int ctrl, unsigned int port)
 
 	t0 = get_ticks_ms();
 	while (!(rd32(port_reg(c, port)) & PORT_PE)) {
-		if (get_ticks_ms() - t0 > 200)
+		if (get_ticks_ms() - t0 > 100)
 			break;
 		usb_poll_relax(t0);
 	}
@@ -1294,19 +1379,14 @@ static int ehci_port_reset_once(unsigned int ctrl, unsigned int port)
 	if (!(ps & PORT_PE)) {
 		if (ps & PORT_OWNER)
 			return -1;
-		/* Not enabled after the reset: the device is not high-speed
-		   (EHCI 4.2.2), whatever the line state reads -- a full-speed
-		   receiver on the MCP79 reports SE0 here.  It belongs to the
-		   companion.  Only a controller without companions (Intel PCH
-		   rate-matching hubs) can have a genuinely stuck HS reset. */
-		if (n_companions(c) || PORT_USB11(ps)) {
-			port_to_companion(c, port, ps);
-			return -1;
-		}
-		serial_puts(SERIAL_COM1, "ehci: reset no PED ");
-		serial_puthex(SERIAL_COM1, ps);
-		serial_putc(SERIAL_COM1, '\n');
-		return -2;
+		/* Not enabled after the reset: the device did not chirp
+		   high-speed.  Usually that is a full-speed device, which
+		   belongs to the companion, but the VT8237 also loses the
+		   occasional high-speed chirp, so the caller retries the
+		   reset before handing the port over. */
+		if (!n_companions(c))
+			return -2;
+		return -3;
 	}
 	if (ps & PORT_OWNER)
 		return -1;
@@ -1324,6 +1404,21 @@ static int ehci_port_reset(unsigned int ctrl, unsigned int port)
 		return -1;
 	c = &ctrls[ctrl];
 	r = ehci_port_reset_once(ctrl, port);
+
+	/* A device that lost the high-speed chirp looks exactly like a
+	   full-speed device after one reset.  Try once more before giving
+	   the port to the companion: the VT8237 EHCI drops the occasional
+	   chirp on a warm port, and a handed-off high-speed-only device
+	   then fails enumeration under the UHCI companion. */
+	if (r == -3) {
+		delay_ms(10);
+		r = ehci_port_reset_once(ctrl, port);
+		if (r == -3) {
+			port_to_companion(c, port, rd32(port_reg(c, port)));
+			r = -1;
+		}
+	}
+
 	if (r == -2 && !c->recovering) {
 		c->recovering = 1;
 		serial_puts(SERIAL_COM1,

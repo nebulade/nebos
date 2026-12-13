@@ -4055,11 +4055,14 @@ briefly reporting disconnected.
   list with the control QH after the reclamation head); the periodic list is
   not used.  Polling only (no IRQs).  Ports are claimed from the companions
   with CONFIGFLAG; `port_reset` holds PORT_RESET for 50 ms, then clears it
-  (QEMU and hardware complete the reset on that write), waits for PED and
-  sets PORT_OWNER for a non-high-speed device: a K line state before the
-  reset (low speed), or no PED after it whatever the line state (EHCI 4.2.2;
-  the ION's MCP79 reads SE0 there for a full-speed receiver, which used to
-  loop through controller resets that also stole the companions' ports).
+  while keeping PED (a high-speed chirp can complete while PR is still set,
+  and clearing PED there demoted the EPIA's Alcor card reader to its UHCI
+  companion, where it STALLs SET_ADDRESS), waits for PED and, only after a
+  second reset attempt, sets PORT_OWNER for a non-high-speed device: a K
+  line state before the reset (low speed), or no PED after it whatever the
+  line state (EHCI 4.2.2; the ION's MCP79 reads SE0 there for a full-speed
+  receiver, which used to loop through controller resets that also stole the
+  companions' ports).
   Handed-off ports are remembered (`cc_ports`) so a later scan does not take
   them back; the stuck-reset controller-reset retry is only for controllers
   without companions (HCSPARAMS N_CC 0).  `ehci.c` supports up to four
@@ -4070,6 +4073,13 @@ briefly reporting disconnected.
   transfer or an armed interrupt endpoint needs it (`ehci_sched_get/put`);
   with nothing attached the controller stops fetching QHs and qTDs, which
   keeps package C-states reachable (the port watcher only reads PORTSC).
+  A control transfer counts as complete when its status and data qTDs
+  finished even if the setup qTD carries a latched `XactErr`: the VT8237
+  retries a timed-out setup and leaves the bit set while the descriptor data
+  is valid (the EPIA's Alcor reader does this on every descriptor read).  A
+  20 ms settle follows each control transfer, because the same reader
+  exhausted its setup retries when the 32-byte config descriptor read
+  followed the 9-byte header immediately.
   Disabling clears ASE and acknowledges `STS_IAA`; leaving the IAA doorbell
   status set stalls the next enable.  Bulk `out` splits a transfer into
   chained qTDs of at most 16 KiB (`EHCI_TX_CHUNK`) because one qTD can name
@@ -4369,7 +4379,9 @@ briefly reporting disconnected.
   through the netlog mirror on serial-less boards); `mouseinfo` shows the
   active mouse backend, the Elan/Synaptics VID/PID when the I2C touchpad is
   present, whether a USB keyboard is attached, and the USB mouse's protocol
-  (boot/report/DJ) and wheel support; `usb.c`'s
+  (boot/report/DJ) and wheel support; a control transfer that fails logs its
+  request, port and TD/qTD status words (`uhci: td ...`, `ehci: ctl ...`),
+  always on.  `usb.c`'s
   `USB_DEBUG` and `usbhid.c`'s `USBHID_DEBUG` (both default 0) add
   scan/report tracing.  Headless tests: `make test-usb` runs
   `tools/qmp_cursor_test.py` (injects mouse motion with QMP

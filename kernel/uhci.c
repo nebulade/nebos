@@ -198,6 +198,52 @@ static unsigned int td_token(unsigned int pid, unsigned int addr,
 	       (explen << 21);
 }
 
+/* A control transfer that does not complete must leave a trail: a device
+ * that never enumerates on a UHCI companion is otherwise silent.  The TD
+ * status words separate "the device answered STALL/CRC" from "nothing came
+ * back at all", which is what a speed mismatch or a wedged device looks
+ * like. */
+static void td_fail_dump(struct uhci_ctrl *c, const char *why,
+			 unsigned int addr, unsigned int mps, int low_speed,
+			 unsigned int ntd, unsigned int len, int dir_in)
+{
+	unsigned int i;
+
+	serial_puts(SERIAL_COM1, "uhci: ");
+	serial_puts(SERIAL_COM1, why);
+	serial_puts(SERIAL_COM1, " pci ");
+	serial_putdec(SERIAL_COM1, c->pci_bus);
+	serial_puts(SERIAL_COM1, ":");
+	serial_putdec(SERIAL_COM1, c->pci_dev);
+	serial_puts(SERIAL_COM1, ".");
+	serial_putdec(SERIAL_COM1, c->pci_func);
+	serial_puts(SERIAL_COM1, " addr ");
+	serial_putdec(SERIAL_COM1, addr);
+	serial_puts(SERIAL_COM1, " mps ");
+	serial_putdec(SERIAL_COM1, mps);
+	serial_puts(SERIAL_COM1, " low ");
+	serial_putdec(SERIAL_COM1, low_speed ? 1u : 0u);
+	serial_puts(SERIAL_COM1, " len ");
+	serial_putdec(SERIAL_COM1, len);
+	serial_puts(SERIAL_COM1, dir_in ? " in" : " out");
+	serial_puts(SERIAL_COM1, " ntd ");
+	serial_putdec(SERIAL_COM1, ntd);
+	serial_puts(SERIAL_COM1, "\nuhci:   portsc ");
+	serial_puthex(SERIAL_COM1, reg_readw(c, USBPORTSC1));
+	serial_putc(SERIAL_COM1, ' ');
+	serial_puthex(SERIAL_COM1, reg_readw(c, USBPORTSC2));
+	serial_putc(SERIAL_COM1, '\n');
+	for (i = 0; i < ntd; i++) {
+		serial_puts(SERIAL_COM1, "uhci:   td ");
+		serial_putdec(SERIAL_COM1, i);
+		serial_puts(SERIAL_COM1, " st ");
+		serial_puthex(SERIAL_COM1, c->tds[i].status);
+		serial_puts(SERIAL_COM1, " tok ");
+		serial_puthex(SERIAL_COM1, c->tds[i].token);
+		serial_putc(SERIAL_COM1, '\n');
+	}
+}
+
 /* Early Intel UHCI controllers (PIIX3/PIIX4) sometimes do not write an
  * advanced element pointer back into the queue head after a TD completes
  * (Linux's uhci_advance_check workaround), which leaves the queue stuck on
@@ -505,6 +551,8 @@ static int control_transfer(struct uhci_ctrl *c, unsigned int dev_addr,
 				continue;
 			}
 			if (st & TD_ERR_MASK) {
+				td_fail_dump(c, "td error", dev_addr, mps,
+					     low_speed, ntd, len, dir_in);
 				c->qh.element = 0x1u;
 				return -1;
 			}
@@ -513,6 +561,8 @@ static int control_transfer(struct uhci_ctrl *c, unsigned int dev_addr,
 			break;
 		qh_advance(&c->qh, c->tds, ntd);
 		if (get_ticks_ms() - t0 > 2000) {
+			td_fail_dump(c, "timeout", dev_addr, mps, low_speed,
+				     ntd, len, dir_in);
 			c->qh.element = 0x1u;
 			return -1;
 		}

@@ -280,7 +280,7 @@
 						<td>A CD only boots through El Torito floppy emulation; the disc itself is unreadable.</td>
 					</tr>
 					<tr>
-						<td>RAID, LVM, LUKS, USB3 hubs, SD readers, FireWire</td>
+						<td>RAID, LVM, LUKS, USB3 hubs, built-in SD readers, FireWire</td>
 						<td><span class="tag">none</span></td>
 						<td>No block layer for any of them.</td>
 					</tr>
@@ -364,7 +364,7 @@
 					<tr>
 						<td>EHCI</td>
 						<td><span class="tag green">full</span></td>
-						<td>Up to 4 instances, asynchronous QH/qTD schedule, polling. High-speed root ports only: no transaction translator for low/full-speed devices behind a high-speed hub. The operational-register base comes from the controller's CAPLENGTH (the VIA VT8237 uses 0x10 rather than the usual 0x20).</td>
+						<td>Up to 4 instances, asynchronous QH/qTD schedule, polling. High-speed root ports only: no transaction translator for low/full-speed devices behind a high-speed hub. The operational-register base comes from the controller's CAPLENGTH (the VIA VT8237 uses 0x10 rather than the usual 0x20). The VT8237 can finish the high-speed handshake while the port reset is still asserted, so the reset preserves the port-enable bit and retries once before handing a non-high-speed device to the companion. A control transfer is accepted when its data and status stages completed even if the setup stage carries a latched transaction error (the VT8237 retries a timed-out setup and leaves the bit set), and a 20 ms settle follows each control transfer.</td>
 					</tr>
 					<tr>
 						<td>xHCI</td>
@@ -400,6 +400,11 @@
 						<td>Mass storage</td>
 						<td><span class="tag green">full</span></td>
 						<td>Class 8 / subclass 6 / protocol 0x50 (Bulk-Only, SCSI transparent). See <a href="#storage">Storage</a>.</td>
+					</tr>
+					<tr>
+						<td>Card readers and USB flash</td>
+						<td><span class="tag green">full</span></td>
+						<td>Bulk-Only card readers and sticks, such as the Alcor Micro <code>058F:6362</code> multicard reader and the Chipsbank CBM4082 SD reader (on UHCI, EHCI and xHCI). A reader shows up as a block device only once a card is inserted; an empty slot reports no medium. The card's filesystem must be FAT12/16/32 or ext (see <a href="#filesystems">Filesystems</a>); exFAT is not mounted.</td>
 					</tr>
 					<tr>
 						<td>Ethernet — ASIX AX88772</td>
