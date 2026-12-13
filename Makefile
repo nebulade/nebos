@@ -71,7 +71,7 @@ EFI_LDFLAGS = -nostdlib -Wl,--subsystem,10 -Wl,-e,efi_main \
               -Wl,--image-base,0x0 -Wl,--dynamicbase \
               -Wl,--enable-reloc-section -Wl,--no-insert-timestamp
 
-.PHONY: size all clean run run-smp run-floppy run-cd run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-net-link test-listeners test-install test-net-install run-serial floppy iso usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-ngui test-ngui-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors test-devids test-tz fonts appicons kernel-dev kernel-net-dev rootfs nowm
+.PHONY: size all clean run run-smp run-floppy run-cd run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-net-link test-listeners test-install test-net-install run-serial floppy iso usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-ngui test-ngui-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors test-devids test-tz test-mp3 test-audio run-audio fonts appicons kernel-dev kernel-net-dev rootfs nowm
 
 all: floppy.img usb.img final.bin nebos.iso root.img image.bin
 
@@ -104,6 +104,11 @@ $(B)/$(QJS_DIR)/%.o: $(QJS_DIR)/%.c
 	@mkdir -p $(@D)
 	$(CC) $(QJS_CFLAGS) $(DEPFLAGS) -o $@ $<
 
+# Vendored single-file libraries (third_party/minimp3).
+$(B)/third_party/%.o: third_party/%.c
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(OPT) $(XFLAGS) $(DEPFLAGS) -o $@ $<
+
 # ---- Kernel ----------------------------------------------------------------
 
 # Link order is part of the image layout: keep it stable.  vesa_stage comes
@@ -117,7 +122,8 @@ KERNEL_LINK_ORDER = vesa_stage entry kernel timer switch sched process init mm \
 	touchpad_gesture uhci ohci ehci xhci asix rndis iwl_trans iwl_mvm \
 	iwl_dvm wifi_fw rtl8821au wifi ccmp usb usbmsc hid_report usbhid lsusb panic \
 	bootcon blkdev sdhci ata ahci fatdetect gpt fatformat format ext extformat install vfs \
-	sys_fs sys_info sys_mem sys_net idle kexec kexec_tramp dbg lspci peek \
+	sys_fs sys_info sys_mem sys_net audio pcm ac97_core ac97_ich ac97_via pcspk sys_audio \
+	idle kexec kexec_tramp dbg lspci peek \
 	ne2000 r8168 e1000e e100 via_rhine netdev netmgr net netcore netkexec netlog dhcp dns ntp tcp \
 	acpi ioapic lapic smp ap_tramp_embed inflate ramfs share payload devids idsdb tz
 kobj = $(if $(filter vesa_stage,$(1)),$(B)/boot/$(1).o,$(if $(filter \
@@ -131,8 +137,12 @@ KERNEL_OS = terminal disk fat ext extformat gpt nvidia nv50 uhci ohci ehci xhci 
 	iwl_trans iwl_mvm iwl_dvm wifi_fw rtl8821au wifi ccmp usb lsusb lspci \
 	peek ne2000 r8168 e100 via_rhine blkdev fatdetect fatformat format install usbmsc dbg vfs \
 	wm sys_wm ideapad i2c touchpad hid_report usbhid tpec cros_ec thermal it87 \
-	sony smbios snc hotkey backlight tzconf
+	sony smbios snc hotkey backlight tzconf \
+	audio pcm ac97_core ac97_ich ac97_via pcspk sys_audio
 $(addprefix $(B)/kernel/,$(addsuffix .o,$(KERNEL_OS))): OPT = -Os
+# The audio core is cold-ish code (probe, control, ring management) and the
+# floppy image is at its 1.44 MB wall; squeeze every byte.
+$(addprefix $(B)/kernel/,$(addsuffix .o,audio pcm ac97_core ac97_ich ac97_via pcspk sys_audio)): OPT = -Oz
 # The visible window frame's geometry costs wm.o a few bytes at -Os, which
 # crosses the .data page boundary and moves the 4 KB-aligned BSS up a page.
 # -Oz keeps the kernel under the low-memory wall.
@@ -478,6 +488,12 @@ UWM_BLIT = $(UL)/uwm/uwm_blit.o
 $(UWM_BLIT): OPT = -O2
 $(UWM_BLIT): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
 
+# Shared shell core (term and telnetd): line editor, history, completion,
+# builtins and command execution.  Both hosts link the same object.
+USHELL = $(UL)/shell/ushell.o
+$(USHELL): OPT = -Oz
+$(USHELL): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
+
 # Image library: pure freestanding decoders + RGB565 compositing.
 IMGLIB_OBJS = $(addprefix $(UL)/img/,img.o img_mem.o img_blit.o img_png.o \
               img_bmp.o img_gif.o img_jpeg.o img_tga.o img_pnm.o img_ico.o \
@@ -485,12 +501,6 @@ IMGLIB_OBJS = $(addprefix $(UL)/img/,img.o img_mem.o img_blit.o img_png.o \
 IMG_DECODE_OBJS = $(addprefix $(UL)/img/,img.o img_mem.o img_blit.o img_png.o \
                   img_bmp.o img_gif.o img_jpeg.o img_tga.o img_pnm.o img_ico.o \
                   img_pam.o)
-# Shared shell core (term and telnetd): line editor, history, completion,
-# builtins and command execution.  Both hosts link the same object.
-USHELL = $(UL)/shell/ushell.o
-$(USHELL): OPT = -Oz
-$(USHELL): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
-
 $(IMGLIB_OBJS): XFLAGS = $(SECTION_CFLAGS)
 # The integer IDCT deliberately relies on 32-bit wrap-around.
 $(UL)/img/img_jpeg.o: XFLAGS = $(SECTION_CFLAGS) -fwrapv
@@ -532,7 +542,7 @@ UCMDS = cpuinfo ls cat save rm mkdir rmdir \
         netconsole netregs netloop netreset net100 netmac curl \
         files view sensors powerinfo mines solitaire \
         settime date tz gallery websrv browser chat \
-        wifi netmenu settings disks membench init service
+        wifi netmenu settings disks membench init service play
 
 app = $(U)/apps/$(1)/ucmd_$(1)
 UCMD_ELFS = $(foreach a,$(UCMDS),$(call app,$(a)).elf)
@@ -660,6 +670,17 @@ $(call app,chat).o: OPT = -Os
 $(call app,chat).o: XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
 
 $(call app,chat).elf: $(call app,chat).o $(CHAT_LOGIN) $(UJSON) $(UHTTP_OBJS) $(NGUI_APP) $(IMG_DECODE_OBJS) $(INFLATE) $(TLSLIB_OBJS) $(UCMD_LD) $(LIBC_A)
+	$(ULINK)
+
+# play: WAV/MP3 player over the kernel PCM device.  minimp3 is compiled -O2
+# (the decoder is the only CPU-bound part); the app itself -Os with libc.
+# Full pack only: the floppy lite pack is at its wall.
+MINIMP3 = $(B)/third_party/minimp3/minimp3.o
+$(MINIMP3): OPT = -O2
+$(MINIMP3): XFLAGS = $(LIBC_INC) -Ithird_party/minimp3
+$(call app,play).o: OPT = -Os
+$(call app,play).o: XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC) -Ithird_party/minimp3
+$(call app,play).elf: $(call app,play).o $(MINIMP3) $(UCMD_LD) $(LIBC_A)
 	$(ULINK)
 
 # gallery: a live showcase of every ngui widget and primitive.  The real ELF
@@ -912,6 +933,13 @@ mkappicons: tools/mkappicons.c include/app_icon_abi.h $(IMGLIB_SRCS) $(IMGTEST_D
 test-images: img_test
 	./img_test
 
+# Host test for the vendored minimp3 decoder (see tools/mp3_test.c).
+mp3_test: tools/mp3_test.c third_party/minimp3/minimp3.c third_party/minimp3/minimp3.h
+	gcc -O2 -Wall -Ithird_party/minimp3 -o mp3_test tools/mp3_test.c third_party/minimp3/minimp3.c
+
+test-mp3: mp3_test
+	./mp3_test testdata/audio/tone440.mp3
+
 test-images-asan: $(IMGTEST_SRCS) $(IMGTEST_DEPS)
 	# -fwrapv: the integer IDCT deliberately relies on 32-bit wrap-around.
 	gcc -O1 -g -fwrapv -fsanitize=address,undefined $(IMGTEST_INC) -o img_test_asan $(IMGTEST_SRCS)
@@ -932,6 +960,25 @@ $(LT)/malloc_host.o: $(LSRC)/malloc.c
 $(LT)/test_host_mem.o: $(LSRC)/test_host_mem.c
 	@mkdir -p $(@D)
 	gcc -O2 -Wall -Wextra $(DEPFLAGS) -c -o $@ $<
+
+# string.c defines the host libc's memset/strlen/... symbols; rename every
+# global it defines so the host libc keeps working.
+HOST_STRING_DEFS = -Dmemcpy=libc_memcpy -Dmemmove=libc_memmove \
+                   -Dmemset=libc_memset -Dmemcmp=libc_memcmp \
+                   -Dmemchr=libc_memchr -Dstrlen=libc_strlen \
+                   -Dstrcpy=libc_strcpy -Dstrncpy=libc_strncpy \
+                   -Dstrcat=libc_strcat -Dstrcmp=libc_strcmp \
+                   -Dstrncmp=libc_strncmp -Dstrchr=libc_strchr \
+                   -Dstrrchr=libc_strrchr -Dstrstr=libc_strstr \
+                   -Dstrnlen=libc_strnlen -Dstrlcpy=libc_strlcpy \
+                   -Dstrlcat=libc_strlcat
+
+$(LT)/string_host.o: $(LSRC)/string.c
+	@mkdir -p $(@D)
+	gcc -O2 -Wall -Wextra $(LIBC_INC) -fno-builtin $(HOST_STRING_DEFS) $(DEPFLAGS) -c -o $@ $<
+
+string_test: $(LSRC)/test_string.c $(LT)/string_host.o
+	gcc -O2 -Wall -Wextra -o $@ $^
 
 malloc_test: $(LSRC)/test_malloc.c $(LT)/malloc_host.o $(LT)/test_host_mem.o
 	gcc -O2 -Wall -Wextra -o $@ $^
@@ -958,25 +1005,6 @@ format_test: $(LSRC)/test_format.c $(LT)/stdio_host.o $(LT)/dtoa_host.o
 math_test: $(LSRC)/test_math.c $(LT)/math_host.o
 	gcc -O2 -Wall -Wextra -o $@ $^ -lm
 
-# string.c defines the host libc's memset/strlen/... symbols; rename every
-# global it defines so the host libc keeps working.
-HOST_STRING_DEFS = -Dmemcpy=libc_memcpy -Dmemmove=libc_memmove \
-                   -Dmemset=libc_memset -Dmemcmp=libc_memcmp \
-                   -Dmemchr=libc_memchr -Dstrlen=libc_strlen \
-                   -Dstrcpy=libc_strcpy -Dstrncpy=libc_strncpy \
-                   -Dstrcat=libc_strcat -Dstrcmp=libc_strcmp \
-                   -Dstrncmp=libc_strncmp -Dstrchr=libc_strchr \
-                   -Dstrrchr=libc_strrchr -Dstrstr=libc_strstr \
-                   -Dstrnlen=libc_strnlen -Dstrlcpy=libc_strlcpy \
-                   -Dstrlcat=libc_strlcat
-
-$(LT)/string_host.o: $(LSRC)/string.c
-	@mkdir -p $(@D)
-	gcc -O2 -Wall -Wextra $(LIBC_INC) -fno-builtin $(HOST_STRING_DEFS) $(DEPFLAGS) -c -o $@ $<
-
-string_test: $(LSRC)/test_string.c $(LT)/string_host.o
-	gcc -O2 -Wall -Wextra -o $@ $^
-
 div64_test: $(LSRC)/test_div64.c $(LT)/div64_host.o
 	gcc -O2 -Wall -Wextra -o $@ $^
 
@@ -989,6 +1017,7 @@ test-libc: malloc_test format_test math_test div64_test setjmp_test string_test
 	./math_test
 	./div64_test
 	./setjmp_test
+	./string_test
 
 # POSIX TZ engine (shared with the kernel): parser, transition boundaries,
 # southern hemisphere, the local->UTC inverse and the civil helpers.
@@ -1014,7 +1043,6 @@ mkpack: tools/mkpack.c
 
 mkrootfs: tools/mkrootfs.c include/rootfs.h
 	gcc -O2 -Iinclude -o $@ $<
-	./string_test
 
 mkrtwtbl: tools/mkrtwtbl.c include/rtl8821a_tbl.h third_party/rtw88/rtw8821a_table.inc
 	gcc -O2 -Wall -Wextra -I. -Iinclude -o $@ $<
@@ -1122,11 +1150,15 @@ PACK_FILES = $(foreach a,$(UCMDS),bin/$(a)=$(call app,$(a)).elf) \
              $(ICON_FILE)=$(ICON_FILE) \
              $(APPICON_FILE)=$(APPICON_FILE)
 # Commands that only fit the full pack: the floppy's lite pack is at its
-# 1.44 MB wall, and the Settings Date & Time page can set the zone there.
-UCMDS_LITE_SKIP = tz
+# 1.44 MB wall.  The Settings Date & Time page can set the zone there
+# (tz), audio playback carries minimp3 (play), and the two card games are
+# the largest self-contained GUI apps that are not part of the desktop's
+# core (solitaire, mines).  The gallery stays: it is the toolkit showcase.
+UCMDS_LITE_SKIP = tz play solitaire mines
+PACK_GALLERY_LITE = bin/gallery.app=gallery.elf
 PACK_FILES_LITE = $(foreach a,$(filter-out $(UCMDS_LITE_SKIP),$(UCMDS)),bin/$(a)=$(call app,$(a)).elf) \
              bin/hello=$(HELLO_ELF) \
-             bin/gallery.app=gallery.elf \
+             $(PACK_GALLERY_LITE) \
              $(foreach f,$(FONT_FILES),$(f)=$(f)) \
              $(ICON_FILE)=$(ICON_FILE) \
              $(APPICON_FILE)=$(APPICON_FILE)
@@ -1366,6 +1398,24 @@ run-cd: nebos.iso root.img
 run-usb: usb.img root.img
 	qemu-system-i386 -M pc -m $(QEMU_MEM) -boot c -device pci-ohci -device usb-mouse -drive file=usb.img,format=raw,if=ide -drive file=root.img,format=raw,if=floppy 2>/dev/null || \
 	qemu-system-x86_64 -M pc -m $(QEMU_MEM) -boot c -device pci-ohci -device usb-mouse -drive file=usb.img,format=raw,if=ide -drive file=root.img,format=raw,if=floppy
+
+# Audio: QEMU's Intel 82801 AC'97 (the same bus-master code as older Intel
+# boards) with the host's own audio output.  The full pack boots from the IDE
+# disk, so `play` exists; `sound tone 440 1` and `sound info` are the quick
+# checks.  AUDIODEV overrides the host backend (pipewire, alsa, ...).
+AUDIODEV ?= pa,id=s0
+run-audio: usb.img
+	qemu-system-i386 -M pc -m $(QEMU_MEM) -device pci-ohci -device usb-mouse \
+	  -device AC97,audiodev=s0 -audiodev $(AUDIODEV) \
+	  -drive file=usb.img,format=raw,if=ide 2>/dev/null || \
+	qemu-system-x86_64 -M pc -m $(QEMU_MEM) -device pci-ohci -device usb-mouse \
+	  -device AC97,audiodev=s0 -audiodev $(AUDIODEV) \
+	  -drive file=usb.img,format=raw,if=ide
+
+# Headless audio end-to-end: AC'97 + WAV capture, MP3 and WAV playback from a
+# telnetd session, then a frequency check of the captured DAC output.
+test-audio: usb.img
+	python3 tools/audio_test.py $(AUDIO_TEST_ARGS)
 
 # UHCI variant (machines with an Intel/VIA-style controller, and the
 # regression test for the UHCI backend of the USB core).
@@ -1660,7 +1710,7 @@ clean:
 	      ufont_test ufont_test_asan ngui_test ngui_test_asan svg_test touchpad_gesture_test hid_report_test \
 	      ujson_test uhttp_cookie_test chat_login_test tls_test wpa_test \
 	      wifi_store_test ccmp_test img_test img_test_asan malloc_test \
-	      format_test math_test div64_test setjmp_test js_test tz_test
+	      format_test math_test div64_test setjmp_test js_test tz_test mp3_test
 
 # Compiler-generated header dependencies.
 -include $(shell find $(B) linux/build -name '*.d' 2>/dev/null)

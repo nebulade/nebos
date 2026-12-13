@@ -58,6 +58,7 @@
 			<li><a href="#usb">USB stack</a></li>
 			<li><a href="#wifi">WiFi (Intel 7265D/3165/8265, 6200/6300, RTL8821AU)</a></li>
 			<li><a href="#hid">Input</a></li>
+			<li><a href="#audio">Audio</a></li>
 			<li><a href="#serial">Serial</a></li>
 			<li><a href="#sensors">Sensors &amp; power</a></li>
 			<li><a href="#rtc">Wall clock (RTC)</a></li>
@@ -89,6 +90,7 @@
 					<tr><td>WiFi</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_trans.c" target="_blank" rel="noopener">iwl_trans.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_mvm.c" target="_blank" rel="noopener">iwl_mvm.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/iwl_dvm.c" target="_blank" rel="noopener">iwl_dvm.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi.c" target="_blank" rel="noopener">wifi.c</a></td><td>PCIe, Intel 7265D/3165 (<code>8086:095a/095b/3165/3166</code>), 8265 (<code>8086:24fd</code>) and 6200/6300 (<code>8086:4239/422c</code>, <code>4238/422b</code>)</td><td>Polled RX ring; firmware from <code>/ramfs/firmware</code>, loaded on first use</td></tr>
 					<tr><td>USB WiFi</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rtl8821au.c" target="_blank" rel="noopener">rtl8821au.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi.c" target="_blank" rel="noopener">wifi.c</a></td><td>USB 2.0 high speed, Realtek RTL8821AU/8811AU (TP-Link Archer T2U Nano <code>2357:011f</code> and the other Linux <code>rtw88_8821au</code> IDs)</td><td>Vendor control requests for registers, one bulk-IN/one bulk-OUT endpoint; firmware + register tables from <code>/ramfs/firmware</code></td></tr>
 					<tr><td>Panel backlight</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/backlight.c" target="_blank" rel="noopener">backlight.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/snc.c" target="_blank" rel="noopener">snc.c</a></td><td>Intel graphics MMIO: Braswell/Cherryview display engine (<code>8086:22b0/22b1</code>, <code>0x1E1250</code>/<code>0x1E1254</code>) and Kaby Lake Sunrise Point-LP PCH PWM (<code>8086:5916/591e/5926</code>, <code>0xC8250</code>/<code>0xC8254</code>); GeForce Go display PWM in PMC <code>0x15F0</code> (level bits 20:16 against the firmware's scale in bits 4:0); Sony VAIO SNC mailbox (<code>GBRT</code>/<code>SBRT</code>) last</td><td>Polled register writes; F6/F7 and <code>E0 14</code>/<code>E0 15</code> step 10%; <code>SYS_BACKLIGHT</code> drives the control-panel slider</td></tr>
+					<tr><td>Audio</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ac97_via.c" target="_blank" rel="noopener">ac97_via.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ac97_ich.c" target="_blank" rel="noopener">ac97_ich.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/pcm.c" target="_blank" rel="noopener">pcm.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/pcspk.c" target="_blank" rel="noopener">pcspk.c</a></td><td>PCI AC'97: VIA DXS (<code>1106:3059</code>, the EPIA's VT8237) and the Intel 82801 NABM layout (QEMU <code>-device AC97</code>); PIT channel 2 as a tone-only fallback</td><td>Polled DMA: the kworker advances the ring every 2 ms, no interrupts; one stream, 16-bit stereo, blocking writes</td></tr>
 					<tr><td>PS/2</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/mouse.c" target="_blank" rel="noopener">mouse.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/io.c" target="_blank" rel="noopener">io.c</a></td><td>i8042</td><td>IRQ 1 keyboard, IRQ 12 mouse; polling fallback</td></tr>
 					<tr><td>Touchpad</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/i2c.c" target="_blank" rel="noopener">i2c.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/touchpad.c" target="_blank" rel="noopener">touchpad.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/touchpad_gesture.c" target="_blank" rel="noopener">touchpad_gesture.c</a></td><td>LPSS DesignWare I2C; Elan <code>0x15</code>, Synaptics <code>0x2C</code></td><td>Polled input register every 25 ms; software tap and two-finger scroll gestures; no GPIO interrupt driver</td></tr>
 					<tr><td>Serial</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/serial.c" target="_blank" rel="noopener">serial.c</a></td><td>16550 UART, COM1</td><td>COM1 presence probe; PIT-polled receive ring, polled transmitter</td></tr>
@@ -846,6 +848,75 @@
 		</ul>
 	</section>
 
+	<section id="audio">
+		<h2>Audio</h2>
+		<p>
+			Playback is one 16-bit signed little-endian stereo stream at a time,
+			owned by the process that opened it. The kernel owns a 128&nbsp;KiB
+			ring (32 periods of 4&nbsp;KiB, in the lowmem zone) and a backend
+			drives it; the kworker calls <code>pcm_poll()</code> every 2&nbsp;ms
+			to turn the controller's byte position into consumed bytes, keep the
+			controller's valid-buffer window ahead of it, and wake writers
+			blocked on a full ring. There are no interrupts: both AC'97 engines
+			are polled like the rest of the drivers, and there is no mixer
+			beyond the codec's Master and PCM Out volume registers.
+		</p>
+		<p>
+			Two register backends sit behind one <code>struct audio_dev</code>
+			(<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/audio.h" target="_blank" rel="noopener">audio.h</a>);
+			the first that probes owns the ring for the rest of the boot. The VIA
+			southbridge's AC'97 (VT8233/8235/8237, <code>1106:3059</code>,
+			function&nbsp;5) is <em>not</em> the Intel bus-master layout: it has a
+			single I/O BAR with four "DXS" scatter-gather channels at
+			<code>0x00/0x10/0x20/0x30</code> and its own AC'97 command register
+			at <code>0x80</code>. Playback uses DXS&nbsp;0: a table of
+			<code>{address, length|flags}</code> pairs (8&nbsp;bytes per entry,
+			EOL on the last, FLAG on the period boundaries), a stop index of
+			<code>0xff</code> so the channel walks the table forever, the 20-bit
+			rate field next to the 16-bit/stereo type bits (48&nbsp;kHz does not
+			fit in 20 bits, so it uses <code>0xfffff</code> exactly like Linux's
+			<code>via82xx</code>; using <code>0x100000</code> there collides with
+			the stereo bit and the engine runs at rate&nbsp;0), and the current
+			index/remaining count in the dword at <code>0x0c</code>. The AC link
+			is brought up through PCI config space (<code>0x40</code> status,
+			<code>0x41</code> control: enable, reset, PCM, VRA) with the Award
+			BIOS MC97 workaround.
+		</p>
+		<p>
+			The Intel 82801 AC'97 controller (the same <code>pci.ids</code> family
+			QEMU emulates as <code>-device AC97</code>) uses the AC'97 2.3
+			bus-master layout instead: NAM at BAR0 for the mixer, NABM at BAR1
+			with the PCM-out block at <code>+0x10</code>, a descriptor list of
+			<code>{address, length-in-samples|IOC}</code> pairs, and Last Valid
+			Index/Current Index registers. The controller halts at LVI, so the
+			poll moves LVI ahead of the current index and re-arms the bus master
+			when it did halt; the position is CIV times the period plus PICB in
+			samples.
+		</p>
+		<p>
+			Both codecs support variable rate (the EPIA's VT1616/VT1617 and
+			QEMU's STAC9700 report VRA), so a 44.1&nbsp;kHz MP3 plays without
+			resampling; a fixed-rate codec is reported as 48&nbsp;kHz and the
+			player resamples linearly. The PC speaker (PIT channel&nbsp;2) is the
+			last-resort backend: tone only, so <code>play</code> says the machine
+			has no PCM device instead of emitting noise.
+		</p>
+		<p>
+			Ring-3 reaches the stream through <code>SYS_AUDIO_CTL</code>
+			(info/open/set-rate/volume/stop/tone/close) and
+			<code>SYS_AUDIO_WRITE</code>; the owner's death stops the DMA
+			(<code>pcm_reap</code>), and a kexec stops it before the ring pages
+			are reused. <code>/ramfs/bin/play</code> decodes WAV (RIFF PCM
+			8/16-bit mono/stereo) and MP3 (vendored minimp3, CC0) and waits for
+			<code>queued</code> to reach zero before stopping, so a short file is
+			not cut off. The MP3 fixture decodes at ~18x real time on the EPIA's
+			1&nbsp;GHz C3. <code>sound [info|tone&nbsp;&lt;hz&gt;&nbsp;[s]|volume|
+			stop|regs]</code> is the privileged kernel command, and
+			<code>sound regs</code> prints the controller and codec registers to
+			the console.
+		</p>
+	</section>
+
 	<section id="serial">
 		<h2>Serial</h2>
 		<p>
@@ -1006,6 +1077,13 @@
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi.c" target="_blank" rel="noopener">kernel/wifi.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/wifi.h" target="_blank" rel="noopener">kernel/wifi.h</a></code> — 802.11 station, <code>wifi</code> netdev, <code>SYS_WIFI</code></li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ccmp.c" target="_blank" rel="noopener">kernel/ccmp.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ccmp.h" target="_blank" rel="noopener">kernel/ccmp.h</a></code> — software CCMP (AES-CCM): RX fallback, RTL8821AU TX</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/install.c" target="_blank" rel="noopener">kernel/install.c</a></code> — live-image clone installer</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/audio.c" target="_blank" rel="noopener">kernel/audio.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/audio.h" target="_blank" rel="noopener">kernel/audio.h</a></code> — backend probe and the <code>struct audio_dev</code> interface</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/pcm.c" target="_blank" rel="noopener">kernel/pcm.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/pcm.h" target="_blank" rel="noopener">kernel/pcm.h</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sys_audio.c" target="_blank" rel="noopener">kernel/sys_audio.c</a></code> — ring, blocking writes, <code>SYS_AUDIO_*</code></li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ac97_core.c" target="_blank" rel="noopener">kernel/ac97_core.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ac97.h" target="_blank" rel="noopener">kernel/ac97.h</a></code> — AC'97 codec registers (reset, VRA, front DAC rate, volume)</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ac97_via.c" target="_blank" rel="noopener">kernel/ac97_via.c</a></code> — VIA VT8233/8235/8237 DXS playback</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ac97_ich.c" target="_blank" rel="noopener">kernel/ac97_ich.c</a></code> — Intel 82801 AC'97 bus-master playback</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/pcspk.c" target="_blank" rel="noopener">kernel/pcspk.c</a></code> — PC speaker tone fallback</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/play/ucmd_play.c" target="_blank" rel="noopener">user/apps/play/ucmd_play.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/third_party/minimp3" target="_blank" rel="noopener">third_party/minimp3/</a></code> — WAV/MP3 player</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/backlight.c" target="_blank" rel="noopener">kernel/backlight.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/backlight.h" target="_blank" rel="noopener">kernel/backlight.h</a></code> — panel PWM: Intel display engine, GeForce Go PMC register and Sony SNC</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/snc.c" target="_blank" rel="noopener">kernel/snc.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/snc.h" target="_blank" rel="noopener">kernel/snc.h</a></code> — Sony SNC SMI mailbox (brightness levels, raw diagnostics)</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/hotkey.c" target="_blank" rel="noopener">kernel/hotkey.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/hotkey.h" target="_blank" rel="noopener">kernel/hotkey.h</a></code> — VAIO EC hotkey GPE polling (<code>_Q</code> query dispatch)</li>

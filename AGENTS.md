@@ -11,7 +11,8 @@ NebOS is free software under the GNU General Public License, version 3 or
 later (`GPL-3.0-or-later`); the full text is in `LICENSE` and the copyright
 notice and third-party licence table in `README.md`.  Bundled third-party
 code and artwork keep their upstream licences (`third_party/quickjs/` MIT,
-`third_party/rtw88/` BSD-3-Clause, the Adwaita/icon and font assets as
+`third_party/minimp3/` CC0-1.0, `third_party/rtw88/` BSD-3-Clause, the
+Adwaita/icon and font assets as
 documented next to each copy); do not import code that is incompatible with
 the GPL.
 
@@ -143,6 +144,9 @@ make test-ngui  # host ngui drawing regression (CRC) and primitive cycle test
 make test-ngui-asan  # ASan/UBSan variant
 make test-svg   # host tests for the inline-SVG rasterizer (ASan/UBSan)
 make test-touchpad  # host tests for the contact gesture engine
+make run-audio      # usb.img + QEMU AC'97 on the host's audio (AUDIODEV=...)
+make test-audio     # headless AC'97 + WAV capture, MP3/WAV/tone check (python3)
+make test-mp3       # host test for the vendored minimp3 decoder (fixtures)
 make test-ext       # host tests for the ext2/3/4 driver and ext4 formatter
 make test-cursors   # host test for the NBCUR1 cursor bundle (mkcursors output)
 make test-wpa   # host tests for the WPA2-PSK supplicant (SHA-1/PBKDF2/PRF/AES, 4-way)
@@ -183,15 +187,19 @@ make clean
   header into `cmds.img` (the 8 MB USB partition image) and `BOOTX64.EFI`.
   The floppy images append `rootfs.bin`, built the same way from
   `cmds-lite.pack` (everything but `firmware/*`, the cursor bundle,
-  `install/kernel.bin`, `bin/browser.app` and the device tables of the name
-  database), because the ~1 MB WiFi firmware and the ~500 KB gzip browser do
-  not fit a 1.44 MB floppy; a floppy boot runs the browser from `BROWSER` on
-  `root.img`.  `bin/init` and `bin/service` are in **both** packs; `bin/tz` is in the full
-  pack only (the lite pack's 1.44 MB wall; its Settings Date & Time page
-  sets the zone).  The current
-  lite gzip pack is ~2.28 MB raw / ~981 KB gzip and the floppy image has only
-  ~4 KB free (`make size` prints the live number), so a new always-linked
-  drawing helper needs a size check.  The kernel
+  `install/kernel.bin`, `bin/browser.app`, `bin/play`, `bin/solitaire`,
+  `bin/mines` and the device tables of the name database), because the ~1 MB
+  WiFi firmware, the ~500 KB gzip browser, minimp3 and the two ~30 KB/18 KB
+  gzip card games do not fit a 1.44 MB floppy; a floppy boot runs the browser
+  from `BROWSER` on `root.img` (the launcher tries `/share` first and then
+  the FAT mounts).  The gallery ships in **both** packs (its ELF is ~51 KB
+  gzip and fits after the games moved out).  `bin/init` and `bin/service` are
+  in both packs; `bin/tz` and `bin/play` are in the full pack only (the lite
+  pack's 1.44 MB wall; the Settings Date & Time page sets the zone and a
+  floppy boot can still `sound tone`).  The current lite gzip pack is
+  ~2.23 MB raw / ~965 KB gzip and the floppy image has ~35 KB free
+  (`make size` prints the live number), which covers the ~11 KB audio kernel;
+  a new always-linked helper still needs a size check.  The kernel
   itself no longer carries the pack; the boot path loads it into RAM and
   `ramfs_init` takes a private copy (`bin/<name>` mounted at `/ramfs`).  The
   full pack is ~3.89 MB gzip / ~9.37 MB raw (WiFi firmware plus the device
@@ -2483,6 +2491,58 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   board, probably unconnected) stays visible in `sensors`.  Such a
   platform reports `tjmax_c` 0 and no delta, and `sensors`/`cpuinfo` print
   the value without a TjMax.  Nothing else hides the temperature.
+- **Audio**: `audio.c/h` is the backend probe and the `struct audio_dev`
+  interface (`init`, `prepare`, `set_rate`, `volume`, `start`, `stop`,
+  `limits`, `pos`, `halted`, `dump`); the first backend that probes owns the
+  stream for the boot.  `pcm.c/h` is the PCM core: a page-allocated 128 KiB
+  ring (32 periods of 4 KiB, `AUDIO_PERIODS`/`AUDIO_PERIOD_BYTES`), blocking
+  writes from ring 3 (`SYS_AUDIO_WRITE`), `SYS_AUDIO_CTL` (info/open/set-rate/
+  volume/stop/tone/close), and `pcm_poll()` from the kworker every 2 ms,
+  which turns the backend's byte position into consumed bytes, keeps the
+  Intel controller's last-valid index ahead, stops the DMA when the ring runs
+  dry, and wakes blocked writers.  One stream at a time, 16-bit signed
+  little-endian stereo; the opening process owns it and the reaper stops it
+  (`pcm_reap`), as does a kexec (`pcm_shutdown`).  `sys_audio.c` is the
+  syscall bridge.  `ac97_core.c/h` is the codec half shared by both AC'97
+  controllers (reset, powerdown, VRA, front DAC rate, Master/PCM Out volume
+  as a 0..100 mapping); 48 kHz does not fit the 20-bit rate field, the
+  codecs and the DXS both use `0xfffff` for it.
+  `ac97_via.c` drives the VIA VT8233/8235/8237 AC'97 (`1106:3059`, function
+  5, the EPIA's VT8237 with its VT1616/VT1617 codec).  That controller is not
+  the Intel bus-master layout: one I/O BAR, four "DXS" scatter-gather
+  channels at `0x00/0x10/0x20/0x30`, the AC'97 command register at `0x80`
+  (codec id/read/valid/busy in the top bits) and the AC link enabled through
+  PCI config `0x40`/`0x41` (enable, reset, PCM, VRA) with the Award BIOS MC97
+  workaround.  Playback uses DXS 0 with a table of `{addr, len|flag}` pairs
+  (FLAG `0x40000000` per period, EOL `0x80000000` last), stop index
+  `0xff` so it walks the table forever, type bits `0x200000`/`0x100000` plus
+  the 20-bit rate, per-channel volume bytes at `0x02`/`0x03` set to 0, and
+  the current index (bits 24-31) and remaining bytes (bits 0-23) at `0x0c`.
+  The link is reset unconditionally at probe (the SGD engine is only reliable
+  after that); `start` rejects a channel whose status ACTIVE bit never sets.
+  `ac97_ich.c` drives the Intel 82801 family (`8086:2415/2425/2445/2485/24c5/
+  24d5/2668/2698/27de/7195/7605`): NAM at BAR0 for the codec (CAS semaphore
+  at NABM+0x34), NABM at BAR1 with PCM out at `+0x10`, a `{addr,
+  length-in-samples|IOC}` descriptor list, cold AC-link reset and GLOB_STA
+  PCR wait.  The controller halts at LVI, so the poll moves LVI ahead and
+  re-arms the bus master when DCH is set; the position is CIV * period +
+  PICB samples.  QEMU's `-device AC97` is this controller, so `make
+  run-audio`/`test-audio` exercise it on the host.
+  `pcspk.c` is the tone-only fallback (PIT channel 2): `sound tone` and
+  `play --tone` work, `play <file>` reports that there is no PCM device.
+  `user/apps/play/ucmd_play.c` (`play`) decodes WAV (RIFF PCM 8/16-bit,
+  mono/stereo) and MP3 (vendored minimp3, `third_party/minimp3/`, CC0) and
+  writes them through `SYS_AUDIO_WRITE`; it opens at the file's own rate (a
+  VRA codec plays 44.1 kHz without resampling, otherwise a linear resampler
+  converts), waits for the queued bytes to drain before stopping, and
+  `--stats` prints decoded milliseconds, decode time and underruns.  The MP3
+  fixture decodes at ~18x real time on the EPIA's 1 GHz C3.  `play` is in
+  the full pack only (`UCMDS_LITE_SKIP`), and `sound [info|tone <hz> [s]|
+  volume <0-100>|stop|regs]` is the privileged kernel command (`regs` prints
+  the controller and codec registers to the console).  Host tests:
+  `make test-mp3` (decoder hash/length/rate) and `make test-audio` (QEMU AC'97
+  with `-audiodev wav`, MP3/WAV playback through telnetd, zero-crossing
+  frequency check of the captured DAC output).  Fixtures: `testdata/audio/`.
 - **Board sensors**: `it87.c/h` — read-only probe of the IT87xx and VIA
   VT1211 Super I/O (the AT3IONT-I and the 970A-DS3P's IT8728F, and the VIA
   EPIA's VT1211 expose temperatures and fan tachometers), used
@@ -2684,7 +2744,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   prompt (only dialog windows get `WIN_EV_CLOSE`).  The
   old `edit` command remains the 8x16 terminal-canvas editor for shell-only
   use.
-- **Gallery**: `gallery.c` is the ngui widget gallery: typography and
+- **Gallery**: `gallery.c` is the ngui widget gallery (`bin/gallery.app` in
+  both packs): typography and
   truncation, the drawing primitives and clip stack, the theme palette, every
   icon in `ICON_LIST`, live buttons/icon buttons, a live `ngui_tabs` strip,
   a live `ngui_dropdown` whose selection is reported in the status line,
@@ -2750,7 +2811,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   calls `SYS_KILL`, which also kills the process's descendants.  Kernel
   threads and the monitor itself are protected (`sys_procinfo.kernel_thread`,
   `SYS_GETPID`); init is protected in the kernel.  Esc closes the window.
-- **Solitaire**: `ucmd_solitaire.c` — a Klondike game on the canvas service:
+- **Solitaire**: `ucmd_solitaire.c` (full pack only: the floppy lite pack
+  omits it) — a Klondike game on the canvas service:
   green felt and the classic cards, with ngui chrome (a dark toolbar with
   Game/Help buttons and their menu items: new game, draw one/three, blue or
   red deck), four foundations, seven tableau piles, stock/waste,
@@ -3818,7 +3880,7 @@ FADT and up to four SSDTs into `dir`, default `/share`, for a host AML
 disassembler), `ecdump [path]` (hex-dumps EC RAM 0x00..0xFF through the
 ACPI EC protocol and optionally writes the text to a file), `reboot`,
 `poweroff`,
-`display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `lsusb` (vendor/product/class names from `devids/devids.bin`), `touchpad [probe] [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional] [invert on|off]`, `lspci [filter]` (BARs and vendor/device/class names; the filter matches hex ids and names), `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `bootscan` (the live boot-log window with Boot/Serial/Scan tabs), `bootlog [save <path>]` (the boot console text), `seriallog save <path>|show` (the newest COM1 capture), `sched`, `format [-y] <device> [size] [ext4]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `ext4` writes the ext4-lite formatter instead of FAT; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; a target without the NebOS layout gets one created, BIOS-only; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
+`display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `sound [info|tone <hz> [s]|volume <0-100>|stop|regs]`, `lsusb` (vendor/product/class names from `devids/devids.bin`), `touchpad [probe] [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional] [invert on|off]`, `lspci [filter]` (BARs and vendor/device/class names; the filter matches hex ids and names), `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `bootscan` (the live boot-log window with Boot/Serial/Scan tabs), `bootlog [save <path>]` (the boot console text), `seriallog save <path>|show` (the newest COM1 capture), `sched`, `format [-y] <device> [size] [ext4]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `ext4` writes the ext4-lite formatter instead of FAT; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; a target without the NebOS layout gets one created, BIOS-only; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
 `ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c2|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `date [-u] [+FORMAT]` (the local classic date line, UTC with `-u`, `%z`/`%Z` supported), `tz [list|<zone>|UTC+hh:mm|posix <SPEC>]` (show or set the time zone; saved to `/data/TZ.CFG`), `spin [ms]`, `membench` (ring-3 speed check: TSC, ALU, heap/BSS memcpy, syscall rates), `backlight [0-100|up|down]` (also `probe`), `keytest` (raw scancode tap), `help`, `clear`, `serial test`, `kexec`, `dbg`, `service [list|status <name>|start|stop|restart|kill <name>|logs <name>|logtail <name>|--gui]` (init's client; `websrv` is the first service and a shared TCP listener), `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), `textedit [file]` (Notepad-like plain-text editor; start menu/dock *Textedit*), `browser [url|file]` (disk app launcher; waits for the app so a terminal launch is foreground), and `chat [config-path]` (Cloudron Chat client).
 
 Network: `netinfo`, `netrecv`, `netsend`, `netip [a.b.c.d]`, `dhcp` (re-run the
@@ -3851,7 +3913,7 @@ changed with `cd`; paths may be absolute (`/floppy1/…`) or relative (`.`, `..`
 nested). `/` is the read-only VFS root listing the mounted filesystems (the
 filesystem commands operate inside a mount, e.g. `cat /floppy1/HELLO.TXT`).
 
-`cpuinfo`, `ls`, `cat`, `save`, `rm`, `mkdir`, `rmdir`, `meminfo`, `top`, `process`, `spin`,
+`cpuinfo`, `ls`, `cat`, `save`, `rm`, `mkdir`, `rmdir`, `meminfo`, `top`, `process`, `play`, `spin`,
 `clock`, `colors`, `settime`, `date`, `tz`, `files`, `textedit`, `disks`, `gallery`, `chat`, `view`, `sensors`, `powerinfo`, `mouseinfo`, `storage`, `netinfo`, `netip`, `netdns`, `host`, `dhcp`, `ping`,
 `pong`, `netsend`, `netrecv`, `netlog`, `netconsole`, `netregs`, `netloop`,
 `netreset`, `websrv`, `curl`, `wifi`, `netmenu`, `settings`, `solitaire` and `hello` are files in `/ramfs/bin`
@@ -4786,7 +4848,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     state and the USB mass-storage diagnostics bring it to 0x8fe60.
     The xHCI hub-slot/interval diagnostics and endpoint recovery bring it
     to 0x8fea0.  The ext2/3/4 driver, ext4 formatter, GPT reader and the
-    wider VFS name/path buffers bring `_end` to 0x995e0.  The OHCI HCCA page
+    wider VFS name/path buffers bring `_end` to 0x995e0.  The AC'97/VIA/
+    Intel audio backends and the PCM core (`ac97_via.c`, `ac97_ich.c`,
+    `ac97_core.c`, `pcm.c`, `audio.c`, `pcspk.c`, `sys_audio.c`, all `-Os`)
+    bring it to 0x99c60 (`make size`), ~9 KB below the 0x9C000 wall.  The
+    OHCI HCCA page
     adds 4 KB of uncached BSS (one page instead of a page-allocator HCCA);
     the Sony EC/SNC backends bring `_end` to 0x9a6e0, and the PS/2 controller
     init fix (drain, deterministic config, probe flush) to 0x9b6e0.  The UHCI
@@ -5463,7 +5529,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     and the 32-bit block layer caps volumes at 2 TiB.  GPT is parsed for
     mounting only (up to 16 entries); NebOS install/boot stay MBR.  A crash
     during a write needs `e2fsck` on Linux.  The driver's state pool and
-    three 1K/4K block buffers are page-allocated; `_end` is ~0x995e0 with the
+    three 1K/4K block buffers are page-allocated; with the audio core `_end`
+    is 0x99c60 with the
     `0x9C000` wall (see item 21).  The Disks app's GPT view is still the
     protective MBR entry (mounted ext/FAT volumes do appear in the mount
     list).
@@ -5722,3 +5789,37 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     and the card is not mounted — use an SD 1.x card (2 GB or less).
     `lspci`/`storage` and the new `via_rhine:`/`ata: ... sata`/`blk: ideN:
     <model>` serial lines are the bring-up trail on a serial-only board.
+    Audio works: the VT8237's AC'97 (`00:11.5`, `1106:3059` rev `0x60`, BAR0
+    I/O `0xE000`) is driven by `ac97_via.c` with its VT1616/VT1617 codec
+    (vendor `0x5649:0x4170`, VRA), so `sound tone`, `play` and the PCM
+    device work; the EPIA plays a WAV and an MP3 in real time, and minimp3
+    decodes at ~18x real time on the C3.  The register-level trap found on
+    this board: the DXS 20-bit rate field cannot hold 48 kHz (`0x100000`) --
+    that value collides with the stereo bit, so 48 kHz is `0xfffff` and
+    anything else is the Linux `via82xx` formula.
+
+54. Audio limits (`ac97_via.c`, `ac97_ich.c`, `pcm.c`, `play`): AC'97 only
+    (VIA VT8233/8235/8237 and the Intel 82801 family); Intel HD Audio (the
+    Yoga 720, AT3IONT-I and 970A-DS3P onboard codecs), USB audio and the
+    pre-iwlwifi laptops have no driver, so those machines are silent apart
+    from the PC-speaker tone.  One stream at a time, 16-bit signed
+    little-endian stereo, no capture/recording, no mixer beyond Master and
+    PCM Out, no hardware volume persistence across reboot and no mixing of two
+    processes (a second opener gets `SYS_AUDIO_EBUSY` while the first is
+    alive).  The player is full-pack only: the floppy lite pack is at its
+    1.44 MB wall, so a floppy/CD boot has `sound tone` but no `play`.
+    `play` reads a file whole through `SYS_FS_STAT` + `SYS_READ_FILE` into
+    one heap buffer (not the libc `FILE` layer, whose 4 MB cap a normal MP3
+    exceeds; the player caps at 64 MB and reports "too large (N MB, limit
+    64 MB)" instead of "cannot open"), decodes WAV PCM 8/16-bit and MP3
+    (minimp3, no MPEG-1 Layer I/II-specific paths, no ID3 tags, no gapless
+    replay), resamples linearly only when the codec is fixed-rate, and does
+    not seek or pause.  Mount names in paths are case-sensitive (`/data`, not
+    `/DATA`); FAT 8.3 names are shown by `ls`.  A ring underrun flushes
+    the stream and restarts from offset 0 (a short audible gap); QEMU's
+    `-audiodev wav` backend consumes in bursts but paces to real time.  The
+    `underruns` counter counts a starved stop, and `pcm_stop`/`close` clears
+    it so a clean end reads zero.  The codec reset in `ac97_codec_init`
+    writes register 0 and busy-waits 20 ms with port-0x80 delays, so audio
+    probe adds ~20 ms to the boot.  `third_party/minimp3` is CC0-1.0; keep it
+    out of the GPL-incompatible alternatives (Helix/RPSL).

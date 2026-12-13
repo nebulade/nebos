@@ -38,6 +38,7 @@ chat-test-out/
 wpa_test
 wifi_store_test
 ccmp_test
+mp3_test
 linux/build/
 browser-linux
 curl-linux

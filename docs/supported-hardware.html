@@ -65,6 +65,7 @@
 			<li><a href="#wired">Wired network</a></li>
 			<li><a href="#wifi">WiFi</a></li>
 			<li><a href="#power">Power &amp; sensors</a></li>
+			<li><a href="#audio">Audio</a></li>
 			<li><a href="#unsupported">Not supported</a></li>
 			<li><a href="#sources">Source map</a></li>
 		</ul>
@@ -746,6 +747,51 @@
 		</div>
 	</section>
 
+	<section id="audio">
+		<h2>Audio</h2>
+		<div class="table-wrap">
+			<table>
+				<thead>
+					<tr><th>Controller</th><th>Status</th><th>Coverage</th></tr>
+				</thead>
+				<tbody>
+					<tr>
+						<td>VIA AC'97 (VT8233/8235/8237)</td>
+						<td><span class="tag green">full</span></td>
+						<td><code>1106:3059</code> at function&nbsp;5, the VIA EPIA's VT8237 with its VT1616/VT1617 codec: DXS scatter-gather playback, variable rate 8-48&nbsp;kHz via the codec, Master/PCM Out volume. Validated on the EPIA (tone, WAV, MP3).</td>
+					</tr>
+					<tr>
+						<td>Intel 82801 AC'97</td>
+						<td><span class="tag green">full</span></td>
+						<td><code>8086:2415/2425/2445/2485/24c5/24d5/2668/27de/7195</code>: NAM/NABM bus-master playback, the same driver path QEMU's <code>-device AC97</code> exercises in <code>make test-audio</code> and the EPIA bring-up harness.</td>
+					</tr>
+					<tr>
+						<td>PC speaker</td>
+						<td><span class="tag yellow">tone</span></td>
+						<td>PIT channel&nbsp;2, square-wave tones only (<code>sound tone</code>, <code>play --tone</code>); no PCM, so a player reports that the machine has no PCM device.</td>
+					</tr>
+					<tr>
+						<td>Intel HD Audio (Azalia)</td>
+						<td><span class="tag red">none</span></td>
+						<td>The Yoga 720-13IKB, AT3IONT-I and 970A-DS3P onboard audio are HDA and silent: no CORB/RIRB, codec widget or converter programming yet.</td>
+					</tr>
+					<tr>
+						<td>USB audio, recording</td>
+						<td><span class="tag red">none</span></td>
+						<td>No isochronous USB transfers, no capture path, no mixing of two streams, no hardware MIDI.</td>
+					</tr>
+				</tbody>
+			</table>
+		</div>
+		<p>
+			One stream plays at a time (16-bit signed little-endian stereo),
+			owned by the process that opened it; <code>play</code> handles WAV and
+			MP3, and <code>sound</code> is the bring-up command. The player and
+			minimp3 (<code>third_party/minimp3</code>, CC0) are in the full pack
+			only: the floppy's lite pack is at its 1.44&nbsp;MB wall.
+		</p>
+	</section>
+
 	<section id="unsupported">
 		<h2>Not supported</h2>
 		<p>
@@ -762,6 +808,7 @@
 					<tr><td>Storage</td><td>NVMe, ATAPI/ISO9660, SD card reader, USB3 hubs, UAS, 4Kn, RAID, LVM, LUKS</td></tr>
 					<tr><td>Filesystems</td><td>exFAT, NTFS, btrfs, XFS, ZFS; FAT long-name writes; journal replay</td></tr>
 					<tr><td>USB</td><td>Isochronous transfers, audio/video/Bluetooth class drivers, absolute tablets</td></tr>
+					<tr><td>Audio</td><td>Intel HD Audio, USB audio, recording/capture, two simultaneous streams, OGG/Vorbis and FLAC decoding</td></tr>
 					<tr><td>Display</td><td>Native GPU modesetting, 3D/video acceleration, multiple monitors</td></tr>
 					<tr><td>Networking</td><td>IPv6, CDC-ECM/NCM, and most other NIC families</td></tr>
 					<tr><td>WiFi</td><td>WPA3/SAE, WEP, TKIP, 802.1X, hidden-SSID connects, 802.11n/ac aggregation</td></tr>

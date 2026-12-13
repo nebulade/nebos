@@ -201,6 +201,10 @@
 				<h3>8 MB rootfs</h3>
 				<p>The command pack travels as a compressed <code>NBROOT1</code> image and is inflated into a read-only ramfs at boot. Runtime replacement needs no reboot.</p>
 			</div>
+			<div class="card">
+				<h3>128 KiB audio ring</h3>
+				<p>One 16-bit stereo stream, 32 descriptors of 4 KiB, advanced by the kworker every 2 ms. The VIA EPIA's VT8237 DXS engine and the Intel 82801 AC'97 bus-master path share one backend interface; <code>play</code> decodes WAV and MP3 (minimp3).</p>
+			</div>
 		</div>
 	</section>
 
@@ -261,7 +265,7 @@
 			</a>
 			<a class="card" href="drivers.html">
 				<h3>Drivers &amp; buses</h3>
-				<p>PCI enumeration, FDC/PATA/SATA/eMMC, the USB core and four host controllers, HID, the I2C touchpad, serial, board sensors and the ThinkPad/IdeaPad/Chrome EC power sources.</p>
+				<p>PCI enumeration, FDC/PATA/SATA/eMMC, the USB core and four host controllers, HID, the I2C touchpad, AC'97 audio (VIA DXS and Intel NABM), serial, board sensors and the ThinkPad/IdeaPad/Chrome EC power sources.</p>
 				<span class="card-tag">drivers.html</span>
 			</a>
 			<a class="card" href="filesystems.html">

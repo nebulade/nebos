@@ -721,6 +721,42 @@ struct sys_wifi_ptk {
 	unsigned char replay[8];
 };
 
+/* Sound (see kernel/audio.h and kernel/pcm.c).  One process owns the stream
+ * between OPEN and CLOSE; playback is 16-bit signed little-endian stereo at
+ * the rate OPEN reports, queued with SYS_AUDIO_WRITE (which blocks while the
+ * ring is full).  SYS_AUDIO_CTL multiplexes the control ops. */
+#define SYS_AUDIO_CTL     136
+#define SYS_AUDIO_WRITE   137
+
+#define SYS_AUDIO_INFO      0   /* (struct sys_audio_info *) -> 1 / 0 */
+#define SYS_AUDIO_OPEN      1   /* (rate) -> achieved rate / SYS_AUDIO_EBUSY */
+#define SYS_AUDIO_SET_RATE  2   /* (rate) -> achieved rate */
+#define SYS_AUDIO_VOLUME    3   /* (0..100) -> applied volume */
+#define SYS_AUDIO_STOP      4   /* () -> 0 */
+#define SYS_AUDIO_TONE      5   /* (struct sys_audio_tone *) -> 0 */
+#define SYS_AUDIO_CLOSE     6   /* () -> 0 */
+#define SYS_AUDIO_EBUSY    (-10) /* another process owns the stream */
+#define SYS_AUDIO_CAP_PCM16 0x1
+#define SYS_AUDIO_CAP_TONE  0x2
+
+struct sys_audio_info {
+	unsigned int caps;      /* SYS_AUDIO_CAP_* */
+	unsigned int rate;      /* current sample rate */
+	unsigned int channels;  /* always 2 */
+	unsigned int volume;    /* 0..100 */
+	unsigned int ring;      /* ring bytes */
+	unsigned int period;    /* bytes per period */
+	unsigned int played;    /* bytes played since OPEN (low 32 bits) */
+	unsigned int queued;    /* bytes still buffered (not played yet) */
+	unsigned int underruns;
+	char name[16];          /* backend, e.g. "via8233" */
+};
+
+struct sys_audio_tone {
+	unsigned int hz;        /* 0 = silence */
+	unsigned int ms;
+};
+
 int syscall_dispatch(int num, int a1, int a2, int a3);
 
 #endif

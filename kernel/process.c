@@ -18,6 +18,7 @@
 #include "sys_fs.h"
 #include "sys_mem.h"
 #include "sys_net.h"
+#include "pcm.h"
 #include "syscall.h"
 #include "timer.h"
 #include "tty.h"
@@ -706,6 +707,7 @@ void process_reap_dead(void)
 		/* Safety net for a child born while its parent was dying. */
 		process_kill_children(p->pid);
 		sys_net_reap(p->pid);   /* release a held NIC */
+		pcm_reap(p->pid);       /* stop a stream it owns */
 		tty_reap(p->pid);       /* drop its terminal queue */
 		if (p->stack_base)
 			mm_free_page(p->stack_base);

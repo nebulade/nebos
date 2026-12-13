@@ -1,6 +1,7 @@
 /* Syscall dispatcher: services int 0x80 requests from ring-3. */
 
 #include "syscall.h"
+#include "sys_audio.h"
 #include "backlight.h"
 #include "bootcon.h"
 #include "init.h"
@@ -415,6 +416,10 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 		if (a1 == SYS_CPUFREQ_GET)
 			return power_cpufreq_mode();
 		return power_cpufreq_set_mode(a1);
+	case SYS_AUDIO_CTL:
+		return sys_audio_ctl(a1, a2, a3);
+	case SYS_AUDIO_WRITE:
+		return sys_audio_write((const void *)a1, a2);
 	case SYS_WIN_KEY_WAIT:
 		return sys_win_key_wait((unsigned int)a1);
 	case SYS_WIN_RESIZE_SELF:

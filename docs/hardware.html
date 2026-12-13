@@ -200,7 +200,9 @@ make run-usb              # usb.img attached as an IDE disk
 make run-cd               # nebos.iso as a CD-ROM, root.img as second floppy
 make run-uefi             # usb-efi.img under OVMF (x86-64 UEFI)
 make run-smp              # the same with four CPUs
-make run-net              # NE2000 on slirp, host ports 8080 and 2323</code></pre>
+make run-net              # NE2000 on slirp, host ports 8080 and 2323
+make run-audio            # usb.img + QEMU's AC'97 on the host's audio
+make test-audio           # headless: AC'97 + WAV capture, MP3/WAV/tone check</code></pre>
 		<p>
 			The guest gets 1 GB by default. Override it with
 			<code>QEMU_MEM</code>, for example <code>make run QEMU_MEM=3G</code>
@@ -211,9 +213,14 @@ make run-net              # NE2000 on slirp, host ports 8080 and 2323</code></pr
 		<p>
 			QEMU is also the only place to try the optional device backends
 			without hardware: <code>run-uhci</code>, <code>run-ehci</code>,
-			<code>run-xhci</code>, <code>run-rndis</code>, <code>run-ahci</code>
-			and <code>run-amd</code> are listed with the other
-			<a href="development.html#targets">make targets</a>.
+			<code>run-xhci</code>, <code>run-rndis</code>, <code>run-ahci</code>,
+			<code>run-audio</code> and <code>run-amd</code> are listed with the
+			other <a href="development.html#targets">make targets</a>.
+			<code>make test-audio</code> boots <code>usb.img</code> with QEMU's
+			Intel 82801 AC'97 and captures the DAC output to a WAV file
+			(<code>-audiodev wav</code>), plays the MP3 and WAV fixtures from
+			<code>/share</code> through telnetd, and checks the captured tone
+			frequencies; it needs no sound device on the host.
 		</p>
 	</section>
 

@@ -28,6 +28,7 @@
 #include "io.h"
 #include "mm.h"
 #include "net.h"
+#include "pcm.h"
 #include "netdev.h"
 #include "power.h"
 #include "ramfs.h"
@@ -305,6 +306,9 @@ void kexec_jump(unsigned int entry, unsigned int kernel_size,
 	/* Stop NIC DMA before overwriting the kernel: otherwise the old
 	 * receive ring keeps writing into pages the new kernel reuses. */
 	netdev_shutdown();
+	/* Same for the audio ring: the DXS/NABM engine would otherwise keep
+	 * reading pages the new kernel hands out again. */
+	pcm_shutdown();
 
 	/* Leave the CPU at its maximum ratio: the new kernel reads the top
 	 * ratio from IA32_PERF_STATUS at boot, and a throttled idle state

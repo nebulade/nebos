@@ -4,6 +4,7 @@
 #include "io.h"
 #include "hotkey.h"
 #include "acpi.h"
+#include "audio.h"
 #include "backlight.h"
 #include "ec.h"
 #include "snc.h"
@@ -15,8 +16,10 @@
 #include "kexec.h"
 #include "kmalloc.h"
 #include "mm.h"
+#include "pcm.h"
 #include "process.h"
 #include "sys_fs.h"
+#include "syscall.h"
 #include "terminal.h"
 #include "timer.h"
 #include "wm.h"
@@ -88,6 +91,7 @@ static int cmd_renice(struct term *t, const char *args);
 static int cmd_sched(struct term *t, const char *args);
 static int cmd_reboot(struct term *t, const char *args);
 static int cmd_serial(struct term *t, const char *args);
+static int cmd_sound(struct term *t, const char *args);
 
 /* Table order defines the `help` layout (printed as two columns).  Ring-3
  * commands are not listed here: they are files on the PATH. */
@@ -102,6 +106,7 @@ static const struct kcmd cmds[] = {
 	{ "display",    "display",                       CK_SPAWN, 0, program_display_main, 0, 0, 0 },
 	{ "gfxbench",   "gfxbench",                      CK_SPAWN, 0, program_gfxbench_main, 0, 0, 0 },
 	{ "backlight",  "backlight [0-100|up|down]",     CK_CUSTOM, 0, 0, 0, 0, cmd_backlight },
+	{ "sound",      "sound [info|tone <hz> [s]|volume N|stop|regs]", CK_CUSTOM, 0, 0, 0, 0, cmd_sound },
 	{ "pointer",    "pointer [speed|accel|scroll]", CK_CUSTOM, 0, 0, 0, 0, cmd_pointer },
 	{ "keytest",    "keytest",                       CK_CUSTOM, 0, 0, 0, 0, cmd_keytest },
 	{ "lsusb",      "lsusb",                         CK_SPAWN, 0, program_lsusb_main, 0, 0, 0 },
@@ -904,6 +909,117 @@ static int cmd_backlight(struct term *t, const char *args)
 		return 0;
 	}
 	io_putstr("backlight: usage backlight [0-100|up|down|probe|snc get|set|ec]\n");
+	return 0;
+}
+
+/* Sound: bring-up and quick checks for the PCM device.  `tone` synthesises a
+ * sine through the ring (or the PC speaker) and blocks until it has played,
+ * which is how the codec/DMA path is verified on a serial-less board. */
+static int cmd_sound(struct term *t, const char *args)
+{
+	struct sys_audio_info info;
+	const char *p = args;
+
+	(void)t;
+	while (*p == ' ')
+		p++;
+	if (!*p || arg_is(p, "info")) {
+		if (!pcm_info(&info) || !info.caps) {
+			io_putstr("sound: no playback device\n");
+			return 0;
+		}
+		io_putstr("sound: ");
+		io_putstr(info.name);
+		io_putstr((info.caps & SYS_AUDIO_CAP_PCM16) ? " pcm16" : " tone");
+		io_putstr(" rate ");
+		cmd_put_dec(info.rate);
+		io_putstr(" volume ");
+		cmd_put_dec(info.volume);
+		io_putstr(" ring ");
+		cmd_put_dec(info.ring);
+		io_putstr(" played ");
+		cmd_put_dec(info.played);
+		io_putstr(" underruns ");
+		cmd_put_dec(info.underruns);
+		io_putchar('\n');
+		return 0;
+	}
+	if (arg_is(p, "regs")) {
+		if (audio_active() && audio_active()->dump)
+			audio_active()->dump();
+		else
+			io_putstr("sound: no device\n");
+		return 0;
+	}
+	if (arg_is(p, "stop")) {
+		pcm_stop(current_proc()->pid);
+		io_putstr("sound: stopped\n");
+		return 0;
+	}
+	if (arg_word(p, "volume", &p)) {
+		unsigned int pct = 0, digits = 0;
+
+		while (*p == ' ')
+			p++;
+		while (*p >= '0' && *p <= '9') {
+			pct = pct * 10 + (unsigned int)(*p++ - '0');
+			digits = 1;
+		}
+		if (!digits) {
+			io_putstr("sound: volume <0-100>\n");
+			return 0;
+		}
+		pct = (unsigned int)pcm_volume((int)pct);
+		io_putstr("sound: volume ");
+		cmd_put_dec(pct);
+		io_putchar('\n');
+		return 0;
+	}
+	if (arg_word(p, "tone", &p)) {
+		unsigned int hz = 0, secs = 0, digits = 0, frac = 0, scale = 1;
+		int r;
+
+		while (*p == ' ')
+			p++;
+		while (*p >= '0' && *p <= '9') {
+			hz = hz * 10 + (unsigned int)(*p++ - '0');
+			digits = 1;
+		}
+		if (!digits) {
+			io_putstr("sound: tone <hz> [seconds]\n");
+			return 0;
+		}
+		digits = 0;
+		while (*p == ' ')
+			p++;
+		while (*p >= '0' && *p <= '9') {
+			secs = secs * 10 + (unsigned int)(*p++ - '0');
+			digits = 1;
+		}
+		if (*p == '.') {
+			p++;
+			while (*p >= '0' && *p <= '9' && scale < 1000) {
+				frac = frac * 10 + (unsigned int)(*p++ - '0');
+				scale *= 10;
+			}
+		}
+		if (!digits)
+			secs = 1;
+		{
+			unsigned int ms = secs * 1000 + frac * 1000 / scale;
+
+			r = pcm_tone(current_proc()->pid, hz, ms);
+		}
+		if (r < 0) {
+			io_putstr("sound: tone failed\n");
+			return 0;
+		}
+		io_putstr("sound: tone ");
+		cmd_put_dec(hz);
+		io_putstr(" Hz done\n");
+		return 0;
+	}
+	io_putstr("sound: usage sound [info|tone <hz> [s]|volume N|stop|regs]\n");
 	return 0;
 }
 

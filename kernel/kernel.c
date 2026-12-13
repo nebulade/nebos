@@ -2,6 +2,7 @@
 
 #include "acpi.h"
 #include "asix.h"
+#include "audio.h"
 #include "bootcon.h"
 #include "bootinfo.h"
 #include "cpu.h"
@@ -24,6 +25,7 @@
 #include "netlog.h"
 #include "netmgr.h"
 #include "paging.h"
+#include "pcm.h"
 #include "power.h"
 #include "process.h"
 #include "ramfs.h"
@@ -285,6 +287,7 @@ static void system_housekeeping(void)
 	}
 	thermal_housekeeping();
 	mouse_poll_update();
+	pcm_poll();
 	netmgr_poll();
 #ifndef NOWM
 	wm_pump_keyboard();
@@ -555,6 +558,9 @@ void kernel_main(void)
 	bootcon_puts("ps2: init\n");
 	mouse_init();
 	boot_trace("ps2");
+	bootcon_puts("audio: init\n");
+	audio_init();
+	boot_trace("audio");
 	bootcon_puts("vga: init\n");
 	vga_shadow_init();
 	vga_fb_flush();
