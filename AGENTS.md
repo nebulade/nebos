@@ -12,7 +12,7 @@ later (`GPL-3.0-or-later`); the full text is in `LICENSE` and the copyright
 notice and third-party licence table in `README.md`.  Bundled third-party
 code and artwork keep their upstream licences (`third_party/quickjs/` MIT,
 `third_party/minimp3/` CC0-1.0, `third_party/rtw88/` BSD-3-Clause, the
-Adwaita/icon and font assets as
+Adwaita/icon and font assets and the startup chime `sounds/welcome.wav` as
 documented next to each copy); do not import code that is incompatible with
 the GPL.
 
@@ -202,8 +202,9 @@ make clean
   a new always-linked helper still needs a size check.  The kernel
   itself no longer carries the pack; the boot path loads it into RAM and
   `ramfs_init` takes a private copy (`bin/<name>` mounted at `/ramfs`).  The
-  full pack is ~3.89 MB gzip / ~9.37 MB raw (WiFi firmware plus the device
-  names); the raw pack cap is `RAMFS_MAX_DECOMPRESSED` (10 MB, `ramfs.c`),
+  full pack is ~4.03 MB gzip / ~9.59 MB raw (WiFi firmware, the device
+  names and `sounds/welcome.wav`); the raw pack cap is
+  `RAMFS_MAX_DECOMPRESSED` (10 MB, `ramfs.c`),
   matched by the buffer in `mkpack.c` and by `KEXEC_MAX` (10 MB) for the
   runtime pack.
 - The WiFi firmware `firmware/iwlwifi-7265D-29.ucode` (Chromebook) and
@@ -702,7 +703,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   WM (`wm_last_seen` > 15 s) and init respawns it.  The WM paints the desktop,
   spawns the `/ramfs/bin/bootscan` live-log window first and only then the
   first terminal after `wm_server_boot_ready()`, so the terminal is the
-  newest window and keeps the keyboard focus on startup, and composites the
+  newest window and keeps the keyboard focus on startup, plays the startup
+  chime (`/ramfs/sounds/welcome.wav` through a `play -q` child, only when
+  `SYS_AUDIO_CTL INFO` reports `SYS_AUDIO_CAP_PCM16`; one chime per WM start,
+  so an init respawn replays it, and a lite pack without `play`/`sounds/`
+  just fails the spawn), and composites the
   canvases into the shadow.  A normal
   window has a one-pixel raised frame (`WM_BORDER_W` 1 px): the top/left edge
   is lit and the bottom/right shaded, the same bevel an ngui button draws, in
@@ -4024,14 +4029,16 @@ font subsets live in the pack under `fonts/`, the WiFi firmware under
 `firmware/`, the mouse cursors at `cursors/adwaita24.cur` (full pack only),
 the UI icons at `icons/adwaita16.icn`, the full-colour app icons at
 `icons/apps96.icn` (both packs), the device names at `devids/devids.bin`
-(both packs; the lite one has no device tables), and the flat kernel at
+(both packs; the lite one has no device tables), the WM's startup chime at
+`sounds/welcome.wav` (full pack only; mono 22.05 kHz PCM, ~82 KB gzip,
+provenance and the format conversion in `sounds/README`), the flat kernel at
 `install/kernel.bin` (full pack only;
 `install self` reads it) plus the image-builder sectors `install/mbr.bin` and
 `install/boot.bin` (both packs: they let `install self` and `net-install`
 create a layout on a blank disk).  The floppy images use `cmds-lite.pack` (no
-firmware, cursor bundle, `install/kernel.bin`, `bin/browser.app` or device
-names, to stay inside 1.44 MB; the browser launcher falls back to `BROWSER`
-on `root.img`).
+firmware, cursor bundle, `install/kernel.bin`, `bin/browser.app`, device
+names or startup chime, to stay inside 1.44 MB; the browser launcher falls
+back to `BROWSER` on `root.img`).
 
 `rootfs.bin` is the floppy append (header + lite pack); `rootfs-full.bin`
 is the header + full gzip pack used by `make net-install`; `cmds.img` is the
@@ -4781,13 +4788,15 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    bytes, ~945 KiB gzip; 6000 454,608 bytes, ~204 KiB gzip), the RTL8821A
    firmware and tables (31,898 + 11,668
    bytes), the 18 full-colour app icons, the pci.ids/usb.ids name bundle
-   (1,531,755 bytes, ~0.5 MB gzip) and `install/kernel.bin` is
-   ~3.89 MB gzip (~0.30 MB under the cap), inflating to ~9.37 MB, which adds
+   (1,531,755 bytes, ~0.5 MB gzip), the startup chime (91,434 bytes, ~82 KB
+   gzip) and `install/kernel.bin` is
+   ~4.03 MB gzip (~0.16 MB under the cap), inflating to ~9.59 MB, which adds
    about two seconds to the boot; the floppy lite pack is ~981 KB gzip
    (vendors and classes only, no device names) and deliberately omits the
-   firmware, the cursor bundle, `install/kernel.bin`, `bin/tz` and the browser
+   firmware, the cursor bundle, `install/kernel.bin`, `bin/tz`, the startup
+   chime and the browser
    (`BROWSER` on `root.img` is the floppy copy).  `libdeflate-gzip -12` is
-   still preferred.  Over 115200 serial a raw `cmds-dev` pack (9.4 MB) now
+   still preferred.  Over 115200 serial a raw `cmds-dev` pack (9.6 MB) now
    takes about twelve minutes; use `net-cmds` (~45 s in QEMU).
 9. SMP is **ACPI/MADT only**: no Intel MP-table fallback, so a Pentium II SMP
     board that exposes only MP tables stays UP (deliberate; there is no test

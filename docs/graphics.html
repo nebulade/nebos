@@ -373,7 +373,11 @@
 			flush budget. If init or the WM binary is missing the console
 			stays visible. The WM starts the bootscan window and the first
 			terminal once <code>wm_server_boot_ready</code> is set, before the
-			storage scan; its <code>/data</code> wallpaper and settings reads
+			storage scan; on that first pass it also plays the startup chime,
+			<code>/ramfs/sounds/welcome.wav</code>, by spawning
+			<code>play -q</code> only when <code>SYS_AUDIO_CTL INFO</code>
+			reports a PCM device, one chime per WM start so an init respawn
+			replays it. Its <code>/data</code> wallpaper and settings reads
 			wait for <code>wm_status.storage_busy</code> to clear so its loop
 			never sleeps behind the scan. The console uses the same
 			8×16 face and top-left origin as the terminal, so the first frame

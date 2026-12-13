@@ -47,3 +47,4 @@ licence text and provenance are next to each copy:
 | `assets/icons/adwaita/` | GNOME Adwaita symbolic icons | LGPL-3.0 or CC-BY-SA-3.0 |
 | `assets/cursors/adwaita/` | GNOME Adwaita cursors | LGPL-3.0 or CC-BY-SA-3.0 |
 | `fonts/` | Arimo / Liberation Mono / Noto Emoji subsets | Apache-2.0 (Arimo), SIL OFL-1.1 (see `fonts/README`) |
+| `sounds/` | Desktop startup chime (converted) | SFXMint UI sound, terms to be recorded (see `sounds/README`) |

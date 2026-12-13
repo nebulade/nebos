@@ -1,0 +1,27 @@
+Desktop sound effects
+=====================
+
+welcome.wav
+-----------
+The startup chime.  The WM plays it once per start when SYS_AUDIO_CTL INFO
+reports a PCM device (kernel/pcm.c); the pack entry is
+/ramfs/sounds/welcome.wav and it is in the full pack only (the floppy lite
+pack is at its 1.44 MB wall and has no `play`).
+
+Source:      sfxmint-ui-power-on-15.wav, a UI "power on" effect from the
+             SFXMint sound pack.  The original file is 44.1 kHz, 16-bit
+             stereo, 91,391 frames (2.07 s).
+
+Modifications:   format conversion only, with the python stdlib `wave` module:
+             2:1 decimation to mono 22.05 kHz 16-bit PCM, each output frame
+             being the 4-tap box average (L0 + R0 + L1 + R1) / 4 of the
+             source's two frame pairs.  That keeps the whole 2.07 s and
+             halves its pack cost (~82 KB gzip inside the gzip rootfs,
+             against ~300 KB for the original stereo file, which would not
+             fit the pack cap).
+
+Licence:     TODO: record the SFXMint licence terms that permit
+             redistribution in this tree before a release.  Every other
+             bundled asset documents its upstream licence next to the copy
+             and in README.md's third-party table; this one needs the same
+             before it can be considered final.

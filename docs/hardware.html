@@ -299,7 +299,9 @@ sudo dd if=floppy.img of=/dev/fd0 bs=512 conv=fsync status=progress</code></pre>
 		<p>
 			Two limits come with the 1.44 MB size. The image carries the
 			<strong>lite pack</strong>: no WiFi firmware, no cursor bundle, no
-			<code>install/kernel.bin</code>, no <code>bin/browser.app</code> and
+			<code>install/kernel.bin</code>, no <code>bin/browser.app</code>, no
+			<code>sounds/welcome.wav</code> (so no startup chime, see
+			<a href="drivers.html#audio">the audio section</a>) and
 			only vendor/class names for <code>lspci</code>/<code>lsusb</code>
 			(no device models).
 			The desktop, terminal, files, textedit, gallery and the rest are

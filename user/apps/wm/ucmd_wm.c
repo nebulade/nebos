@@ -125,6 +125,7 @@ static int close_dirty;
 static unsigned int prev_buttons;
 static int full_redraw = 1;
 static int boot_term_spawned;
+static int boot_chime_started;
 static int boot_scan_spawned;
 static int boot_scan_pid;
 static int boot_scan_placed;
@@ -2856,6 +2857,26 @@ static void remap_window_contents(void)
 	}
 }
 
+/* One startup chime per WM start, so init restarting the WM after a crash
+ * replays it.  Only a real PCM device (the AC'97 codecs) gets it; the
+ * PC-speaker tone fallback has SYS_AUDIO_CAP_TONE alone.  play runs in its
+ * own process, so the first frame never waits on the 2 s stream, and -q
+ * keeps its progress lines out of a spawn with no tty.  A lite pack (no
+ * bin/play, no sounds/) or a refused open just makes the spawn or the child
+ * fail silently. */
+static void boot_welcome_sound(void)
+{
+	struct sys_audio_info ai;
+
+	if (boot_chime_started)
+		return;
+	boot_chime_started = 1;
+	if (u_syscall2(SYS_AUDIO_CTL, SYS_AUDIO_INFO, (int)&ai) <= 0 ||
+	    !(ai.caps & SYS_AUDIO_CAP_PCM16))
+		return;
+	u_spawn("/ramfs/bin/play", "-q /ramfs/sounds/welcome.wav", 0, "/");
+}
+
 static void do_update(struct wm_status *st)
 {
 	struct wm_present_info present;
@@ -2906,6 +2927,7 @@ static void do_update(struct wm_status *st)
 	 * for the scan window to exist before starting the terminal; a failed
 	 * or wedged helper is bounded so the shell is never held back. */
 	if (st->boot_ready && !boot_term_spawned) {
+		boot_welcome_sound();
 		if (!boot_scan_spawned) {
 			boot_scan_spawned = 1;
 			if (free_window_slot()) {

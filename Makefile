@@ -1149,6 +1149,13 @@ $(APPICON_FILE): mkappicons $(filter-out %/README %/COPYING%,$(wildcard $(APPICO
 	@mkdir -p icons
 	./mkappicons $(APPICON_THEME) 96 $@
 
+# The desktop startup chime: a committed WAV (sounds/README) packed
+# unchanged, so its cost in the gzip rootfs is its own compression (~82 KB
+# for the mono 22.05 kHz 2.07 s file).  Full pack only: the floppy lite pack
+# is at its 1.44 MB wall and has no `play`, and the WM's spawn then simply
+# fails.
+SOUND_FILE = sounds/welcome.wav
+
 HELLO_ELF = $(U)/apps/hello/hello.elf
 PACK_FILES = $(foreach a,$(UCMDS),bin/$(a)=$(call app,$(a)).elf) \
              bin/hello=$(HELLO_ELF) \
@@ -1170,8 +1177,9 @@ PACK_FILES_LITE = $(foreach a,$(filter-out $(UCMDS_LITE_SKIP),$(UCMDS)),bin/$(a)
              $(ICON_FILE)=$(ICON_FILE) \
              $(APPICON_FILE)=$(APPICON_FILE)
 PACK_DEPS = $(UCMD_ELFS) $(HELLO_ELF) browser.elf gallery.elf $(FONT_FILES) \
-            $(ICON_FILE) $(APPICON_FILE) mbr.bin boot.bin mkpack
+            $(ICON_FILE) $(APPICON_FILE) $(SOUND_FILE) mbr.bin boot.bin mkpack
 PACK_CURSOR_FILES = $(CURSOR_FILE)=$(CURSOR_FILE)
+PACK_SOUND_FILES = $(SOUND_FILE)=$(SOUND_FILE)
 # The browser (~500 KB gzip) is in the full pack only: a floppy boot runs it
 # from BROWSER on root.img, which the bin/browser launcher already tries.
 PACK_BROWSER_FILES = bin/browser.app=browser.elf
@@ -1270,7 +1278,8 @@ PACK_DEVICE_FILES_LITE = $(DEVID_FILE)=$(DEVID_LITE_FILE)
 endif
 
 cmds.pack: $(PACK_DEPS) $(DEVID_DEPS) $(WIFI_FW_FILE) $(CURSOR_FILE) kernel.bin
-	./mkpack $@ $(PACK_FILES) $(PACK_BROWSER_FILES) $(PACK_CURSOR_FILES) \
+	./mkpack $@ $(PACK_FILES) $(PACK_SOUND_FILES) $(PACK_BROWSER_FILES) \
+	    $(PACK_CURSOR_FILES) \
 	    $(PACK_INSTALL_FILES) $(PACK_BOOT_TEMPLATES) \
 	    $(PACK_DEVICE_FILES) $(PACK_FW_FILES)
 

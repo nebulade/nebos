@@ -919,6 +919,21 @@
 			<code>sound regs</code> prints the controller and codec registers to
 			the console.
 		</p>
+		<p>
+			The desktop startup chime is
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/sounds/welcome.wav" target="_blank" rel="noopener">sounds/welcome.wav</a>
+			(mono 22.05&nbsp;kHz PCM, packed as
+			<code>/ramfs/sounds/welcome.wav</code>, provenance and the format
+			conversion in <code>sounds/README</code>). The WM spawns
+			<code>play -q</code> on it once per start, but only when
+			<code>SYS_AUDIO_CTL INFO</code> reports
+			<code>SYS_AUDIO_CAP_PCM16</code>: the PC-speaker fallback cannot
+			decode a file and stays silent, and the floppy/CD lite pack, which
+			has neither <code>play</code> nor the sound, just fails the spawn.
+			The file is in the full pack only (~82&nbsp;KB gzip) and plays for
+			its 2.07&nbsp;s while the desktop appears, because <code>play</code>
+			runs in its own process instead of the WM loop.
+		</p>
 	</section>
 
 	<section id="serial">
@@ -1087,7 +1102,7 @@
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ac97_via.c" target="_blank" rel="noopener">kernel/ac97_via.c</a></code> — VIA VT8233/8235/8237 DXS playback</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ac97_ich.c" target="_blank" rel="noopener">kernel/ac97_ich.c</a></code> — Intel 82801 AC'97 bus-master playback</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/pcspk.c" target="_blank" rel="noopener">kernel/pcspk.c</a></code> — PC speaker tone fallback</li>
-			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/play/ucmd_play.c" target="_blank" rel="noopener">user/apps/play/ucmd_play.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/third_party/minimp3" target="_blank" rel="noopener">third_party/minimp3/</a></code> — WAV/MP3 player</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/play/ucmd_play.c" target="_blank" rel="noopener">user/apps/play/ucmd_play.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/third_party/minimp3" target="_blank" rel="noopener">third_party/minimp3/</a></code> — WAV/MP3 player; <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/sounds/welcome.wav" target="_blank" rel="noopener">sounds/welcome.wav</a></code> — the WM's startup chime</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/backlight.c" target="_blank" rel="noopener">kernel/backlight.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/backlight.h" target="_blank" rel="noopener">kernel/backlight.h</a></code> — panel PWM: Intel display engine, GeForce Go PMC register and Sony SNC</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/snc.c" target="_blank" rel="noopener">kernel/snc.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/snc.h" target="_blank" rel="noopener">kernel/snc.h</a></code> — Sony SNC SMI mailbox (brightness levels, raw diagnostics)</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/hotkey.c" target="_blank" rel="noopener">kernel/hotkey.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/hotkey.h" target="_blank" rel="noopener">kernel/hotkey.h</a></code> — VAIO EC hotkey GPE polling (<code>_Q</code> query dispatch)</li>
