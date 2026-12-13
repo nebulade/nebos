@@ -39,6 +39,7 @@ wpa_test
 wifi_store_test
 ccmp_test
 mp3_test
+browser_audio_test
 linux/build/
 browser-linux
 curl-linux

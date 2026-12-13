@@ -934,6 +934,19 @@
 			its 2.07&nbsp;s while the desktop appears, because <code>play</code>
 			runs in its own process instead of the WM loop.
 		</p>
+		<p>
+			The browser is the other ring-3 consumer: its
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/browser/browser_audio.c" target="_blank" rel="noopener">browser_audio.c</a>
+			decodes <code>&lt;audio&gt;</code> sources with the shared
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/audio/afile.c" target="_blank" rel="noopener">user/lib/audio/afile.c</a>
+			and writes the same <code>SYS_AUDIO_WRITE</code> ring, paced by
+			<code>INFO</code>'s <code>queued</code> so a playing page never blocks.
+			On the host, <code>make&nbsp;test-browser-audio</code> runs that engine
+			against a fake ring and clock, and
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/linux/audio.c" target="_blank" rel="noopener">linux/audio.c</a>
+			implements the same syscalls with an SDL3 audio stream for
+			<code>browser-linux</code>.
+		</p>
 	</section>
 
 	<section id="serial">

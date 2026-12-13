@@ -78,6 +78,13 @@ static unsigned int node_of(void *p)
 	return (unsigned int)(uintptr_t)p - 1;
 }
 
+static int node_is_media(unsigned int node)
+{
+	return D && node < D->nnode && D->nodes[node].type == BR_NODE_ELEM &&
+	       (D->nodes[node].tag == BR_TAG_AUDIO ||
+		D->nodes[node].tag == BR_TAG_VIDEO);
+}
+
 static int node_has(js_State *state, void *p, const char *name);
 static int node_put(js_State *state, void *p, const char *name);
 static int node_delete(js_State *state, void *p, const char *name);
@@ -2347,16 +2354,46 @@ static int node_has(js_State *state, void *p, const char *name)
 		js_getproperty(state, -1, name);
 		return 1;
 	}
-	/* <video>/<audio> are placeholder boxes: give them the
-	 * HTMLMediaElement methods from the prelude (__nb_media) and report a
-	 * paused, never-loaded element.  The global object stays below the
-	 * method on the stack; the hook result is the top value. */
+	/* <video>/<audio> media elements: the HTMLMediaElement methods come
+	 * from the prelude (__nb_media, backed by __nb_media_call), and
+	 * <audio> reports its live playback state from browser_audio.c.
+	 * <video> stays a placeholder (paused, readyState 0).  The global
+	 * object stays below the method on the stack; the hook result is the
+	 * top value. */
 	if (n->type == BR_NODE_ELEM &&
 	    (n->tag == BR_TAG_VIDEO || n->tag == BR_TAG_AUDIO)) {
 		if (!strcmp(name, "play") || !strcmp(name, "pause") ||
 		    !strcmp(name, "load") || !strcmp(name, "canPlayType")) {
 			js_getglobal(state, "__nb_media");
 			js_getproperty(state, -1, name);
+			return 1;
+		}
+		if (n->tag == BR_TAG_AUDIO && host.media_state &&
+		    (!strcmp(name, "paused") || !strcmp(name, "ended") ||
+		     !strcmp(name, "duration") ||
+		     !strcmp(name, "currentTime") ||
+		     !strcmp(name, "volume") || !strcmp(name, "muted") ||
+		     !strcmp(name, "readyState"))) {
+			struct js_media_state st;
+
+			memset(&st, 0, sizeof(st));
+			st.paused = 1;
+			st.volume = 100;
+			host.media_state(node, &st);
+			if (!strcmp(name, "paused"))
+				js_pushboolean(state, st.paused);
+			else if (!strcmp(name, "ended"))
+				js_pushboolean(state, st.ended);
+			else if (!strcmp(name, "duration"))
+				js_pushnumber(state, st.dur_ms / 1000.0);
+			else if (!strcmp(name, "currentTime"))
+				js_pushnumber(state, st.pos_ms / 1000.0);
+			else if (!strcmp(name, "volume"))
+				js_pushnumber(state, st.volume / 100.0);
+			else if (!strcmp(name, "muted"))
+				js_pushboolean(state, st.muted);
+			else
+				js_pushnumber(state, st.ready ? 4 : 0);
 			return 1;
 		}
 		if (!strcmp(name, "paused")) {
@@ -2647,6 +2684,37 @@ static int node_put(js_State *state, void *p, const char *name)
 			host.changed();
 		return 1;
 	}
+	if (node_is_media(node) && host.media_state) {
+		if (!strcmp(name, "currentTime")) {
+			double s = js_tonumber(state, -1);
+
+			if (!(s > 0))
+				s = 0;
+			if (host.media_seek)
+				host.media_seek(node,
+						(unsigned int)(s * 1000.0));
+			return 1;
+		}
+		if (!strcmp(name, "volume")) {
+			double v = js_tonumber(state, -1);
+			int vol = (int)(v * 100.0 + 0.5);
+
+			if (vol < 0)
+				vol = 0;
+			if (vol > 100)
+				vol = 100;
+			if (host.media_volume)
+				host.media_volume(node, vol, -1);
+			return 1;
+		}
+		if (!strcmp(name, "muted")) {
+			if (host.media_volume)
+				host.media_volume(node, -1,
+						  js_toboolean(state, -1) ?
+						  1 : 0);
+			return 1;
+		}
+	}
 	if (!strcmp(name, "id") || !strcmp(name, "className") ||
 	    !strcmp(name, "href") || !strcmp(name, "src") ||
 	    !strcmp(name, "value") || !strcmp(name, "type") ||
@@ -2660,6 +2728,9 @@ static int node_put(js_State *state, void *p, const char *name)
 			node_set_string(node, "class", value);
 		else
 			node_set_string(node, name, value);
+		if (!strcmp(name, "src") && node_is_media(node) &&
+		    host.media_src_changed)
+			host.media_src_changed(node);
 		return 1;
 	}
 	if (!strcmp(name, "selectedIndex")) {
@@ -3531,6 +3602,46 @@ static void nb_storage(js_State *state)
 static void url_resolve(const char *base, const char *rel,
 			char *out, unsigned int cap);
 
+/* __nb_media_call(element, op): the prelude's HTMLMediaElement methods.
+ * Returns 1 when the call was accepted (play()/load() start loading), 0 for
+ * a non-media element or an unknown op. */
+static void nb_media_call(js_State *state)
+{
+	unsigned int node;
+	const char *op;
+
+	if (!js_isuserdata(state, 1, "node")) {
+		js_pushboolean(state, 0);
+		return;
+	}
+	/* arg_node() returns the wrapper handle (node + 1). */
+	node = arg_node(state, 1) - 1;
+	op = js_tostring(state, 2);
+	if (!D || node >= D->nnode || D->nodes[node].type != BR_NODE_ELEM ||
+	    D->nodes[node].tag != BR_TAG_AUDIO) {
+		js_pushboolean(state, 0);
+		return;
+	}
+	if (!strcmp(op, "play")) {
+		js_pushboolean(state, host.media_play &&
+				      host.media_play(node) == 0);
+		return;
+	}
+	if (!strcmp(op, "pause")) {
+		if (host.media_pause)
+			host.media_pause(node);
+		js_pushboolean(state, 1);
+		return;
+	}
+	if (!strcmp(op, "load")) {
+		if (host.media_load)
+			host.media_load(node);
+		js_pushboolean(state, 1);
+		return;
+	}
+	js_pushboolean(state, 0);
+}
+
 static void nb_resolve(js_State *state)
 {
 	char out[512];
@@ -3550,6 +3661,8 @@ static void install_prelude(js_State *state)
 	js_defglobal(state, "__nb_storage", 0);
 	js_newcfunction(state, nb_resolve, "__nb_resolve", 2);
 	js_defglobal(state, "__nb_resolve", 0);
+	js_newcfunction(state, nb_media_call, "__nb_media_call", 2);
+	js_defglobal(state, "__nb_media_call", 0);
 	js_getregistry(state, "nodeproto");
 	js_defglobal(state, "__nb_nodeproto", 0);
 	if (js_ploadstring(state, "[prelude]", js_prelude_source)) {

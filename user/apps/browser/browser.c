@@ -18,6 +18,7 @@
 #include "ucmd_lib.h"
 #include "ngui.h"
 #include "browser_html.h"
+#include "browser_audio.h"
 #include "js_browser.h"
 #include "uhttp.h"
 #include "uhttp_cookie.h"
@@ -1538,6 +1539,61 @@ static int fetch_worker_status(const struct fetch_worker *w);
 static void dl_poll(void);
 static void dl_load(void);
 
+/* ---- <audio> media glue ------------------------------------------------ *
+ * The decoder and the PCM stream live in browser_audio.c; browser.c resolves
+ * an element's source, fetches or reads the bytes (through the same
+ * fetch-helper pool as pages and images), paints the inline player and maps
+ * its clicks.  One track plays at a time, and it stops when the page goes
+ * away.  The box rectangles of the last painted frame let the idle path
+ * repaint only the progress without re-rendering the page. */
+#define MEDIA_FILE_MAX   (12u * 1024u * 1024u)
+#define MEDIA_BOX_H      34
+#define MEDIA_MAX_BOXES  6
+#define MEDIA_BTN_W      30
+
+struct media_box {
+	unsigned int node;
+	int x, y, w, h;
+};
+
+static char media_url[BR_URL_MAX];      /* resolved URL of the loaded track */
+static int media_busy;                  /* a media fetch is in flight */
+static int media_prev_loaded, media_prev_paused = 1, media_prev_ended;
+static int media_draw_playing = -1, media_draw_ended = -1;
+/* volume/muted set before the track was loaded (a script fades in before
+ * play()); applied once ba_load() has adopted the element. */
+static unsigned int media_set_node;
+static int media_set_vol = -1, media_set_muted = -1;
+/* Last media failure, kept in the player box and re-shown in the status bar
+ * for a few seconds: the image preloader and the page-load tail replace the
+ * status right after an autoplay failure. */
+static char media_err_text[80];
+static unsigned int media_err_node;
+static unsigned int media_err_until;
+static unsigned int media_last_tu, media_last_paint;
+static struct media_box media_boxes[MEDIA_MAX_BOXES];
+static int media_box_n;
+
+static void media_stop_all(void);
+static void media_tick(void);
+static void media_autoplay(void);
+static int  media_repaint_due(void);
+static void media_paint_progress(void);
+static void media_paint_box(struct ngui *ui, int x, int y, int w, int h,
+			    unsigned int node, int hot);
+static void media_click(unsigned int node, int x, int y);
+static int  media_is_audio_url(const char *url);
+static char *media_page_html(const char *url, char *label,
+			     unsigned int cap);
+static int  js_host_media_play(unsigned int node);
+static void js_host_media_pause(unsigned int node);
+static void js_host_media_load(unsigned int node);
+static int  js_host_media_seek(unsigned int node, unsigned int ms);
+static void js_host_media_volume(unsigned int node, int vol, int muted);
+static int  js_host_media_state(unsigned int node,
+				struct js_media_state *out);
+static void js_host_media_src_changed(unsigned int node);
+
 /* Nonzero while JavaScript is suspended in a synchronous fetch()/XHR or a
  * module load: the wait must not pump input, or a click would dispatch DOM
  * events into the middle of the running script. */
@@ -2466,6 +2522,13 @@ static void run_page_scripts(void)
 	host.cookie = js_host_cookie;
 	host.storage = js_host_storage;
 	host.set_hash = js_host_set_hash;
+	host.media_play = js_host_media_play;
+	host.media_pause = js_host_media_pause;
+	host.media_load = js_host_media_load;
+	host.media_seek = js_host_media_seek;
+	host.media_volume = js_host_media_volume;
+	host.media_state = js_host_media_state;
+	host.media_src_changed = js_host_media_src_changed;
 	host.page_url = page_url;
 	host.width = ui.w;
 	host.height = ui.h;
@@ -3567,6 +3630,7 @@ struct fetch_meta {
 static void draw(unsigned int *action);
 static void handle_keys(unsigned int *action);
 static void handle_page_click(unsigned int *action);
+
 #define FETCH_WORKERS 4
 #define FETCH_PATH_MAX 32
 
@@ -3651,6 +3715,7 @@ static void worker_wait_ui(void)
 {
 	unsigned int action = 0;
 
+	ba_pump();
 	dl_poll();
 	if (!ngui_begin(&ui))
 		return;
@@ -7178,6 +7243,10 @@ static void load_page(const char *url, int local, int push)
 	unsigned int w_css = 0, w_js = 0;
 	int upgraded = nav_https_upgraded;
 	int retried = 0;
+	int media_page = 0;
+	char media_label[96];
+	char *media_html = 0;
+	unsigned int media_html_len = 0;
 	int rv;
 
 	nav_https_upgraded = 0;
@@ -7187,6 +7256,7 @@ static void load_page(const char *url, int local, int push)
 	cancel_fetch = 0;
 	preload_active = 0;
 	preload_pending = 0;
+	media_stop_all();
 	fetch_workers_prepare_nav(url);
 
 	js_browser_stop();
@@ -7224,9 +7294,30 @@ static void load_page(const char *url, int local, int push)
 	ngui_font_attach(&ui);
 	redraw_now();
 	browser_rules_alloc();
-	rv = read_url(url, BR_PAGE_MAX, &body, &len, &local, ctype,
-		     sizeof(ctype), final, sizeof(final), err, sizeof(err),
-		     &truncated, post, post_len);
+	rv = 0;
+	if (media_is_audio_url(url)) {
+		/* A direct audio link: synthesize the player page here and let
+		 * the engine fetch/read the track, because an audio file is
+		 * far larger than the 2 MB page cap. */
+		media_html = media_page_html(url, media_label,
+					     sizeof(media_label));
+		if (!media_html) {
+			show_error("Out of memory",
+				   "Cannot open the audio file");
+			return;
+		}
+		media_page = 1;
+		media_html_len = (unsigned int)s_len(media_html);
+		body = (unsigned char *)media_html;
+		len = media_html_len;
+		local = url[0] == '/';
+		s_copy(ctype, "text/html", sizeof(ctype));
+		s_copy(final, url, sizeof(final));
+	} else {
+		rv = read_url(url, BR_PAGE_MAX, &body, &len, &local, ctype,
+			      sizeof(ctype), final, sizeof(final), err,
+			      sizeof(err), &truncated, post, post_len);
+	}
 	if (rv != 0 && rv != FETCH_ABORT && !local && !retried &&
 	    fetch_last_error == UHTTP_ERR_DNS) {
 		/* A busy previous page can leave the receiver ring full just
@@ -7292,6 +7383,22 @@ static void load_page(const char *url, int local, int push)
 		url_in.scroll = 0;
 	}
 
+	/* A server that labels an extensionless URL as audio: replace the
+	 * (truncated) page body with the same player page the direct-link
+	 * path builds.  The engine fetches the track itself. */
+	if (!media_page && contains_ci(ctype, "audio/") && body) {
+		char *html = media_page_html(final[0] ? final : url,
+					     media_label,
+					     sizeof(media_label));
+
+		if (html) {
+			media_page = 1;
+			body = (unsigned char *)html;
+			len = (unsigned int)s_len(html);
+			s_copy(ctype, "text/html", sizeof(ctype));
+		}
+	}
+
 	page_theme_set(0);
 	if (contains_ci(ctype, "text/plain")) {
 		br_parse_plain(&doc, (const char *)body, len);
@@ -7353,6 +7460,12 @@ static void load_page(const char *url, int local, int push)
 	t_mark = u_ticks_ms();
 	redraw_now();
 	t_paint = u_ticks_ms() - t_mark;
+	/* Start <audio autoplay> once the player box has a laid-out rect and
+	 * a painted frame.  A failed or cancelled load leaves the page as it
+	 * is; the status bar names the reason. */
+	media_autoplay();
+	if (pending_action)
+		return;
 	/* Start one image download before the scripts.  The other workers
 	 * fetch the external script bodies in parallel, and the remaining
 	 * images start as soon as the script phase ends. */
@@ -7459,6 +7572,7 @@ static void load_home(int push)
 	cancel_fetch = 0;
 	preload_active = 0;
 	preload_pending = 0;
+	media_stop_all();
 	js_browser_stop();
 	js_last_status[0] = '\0';
 	js_last_error = 0;
@@ -11456,6 +11570,41 @@ static void layout_block(struct lay *l, unsigned int node,
 				  0x4208);
 		}
 		l->y += vh + 4;
+	} else if (doc.nodes[node].tag == BR_TAG_AUDIO) {
+		/* The inline player of browser_audio.c.  An element without
+		 * controls/autoplay is audio-only (JS or a page script starts
+		 * it) and takes no space, like a browser's hidden <audio>. */
+		if (br_find_attr(&doc, node, "controls") ||
+		    br_find_attr(&doc, node, "autoplay")) {
+			int aw = l->right - l->left;
+			int ah = MEDIA_BOX_H;
+
+			if (aw > 420)
+				aw = 420;
+			if (aw < 80)
+				aw = 80;
+			if (l->draw) {
+				int hot = ui.inside && !ui.buttons &&
+					  ui.mouse_x >= l->left &&
+					  ui.mouse_x < l->left + aw &&
+					  ui.mouse_y >= l->y &&
+					  ui.mouse_y < l->y + ah;
+
+				media_paint_box(l->ui, l->left, l->y, aw, ah,
+						node, hot);
+				if (media_box_n < MEDIA_MAX_BOXES &&
+				    l->y + ah > page_rect.y &&
+				    l->y < page_rect.y + page_rect.h) {
+					media_boxes[media_box_n].node = node;
+					media_boxes[media_box_n].x = l->left;
+					media_boxes[media_box_n].y = l->y;
+					media_boxes[media_box_n].w = aw;
+					media_boxes[media_box_n].h = ah;
+					media_box_n++;
+				}
+			}
+			l->y += ah + 4;
+		}
 	} else if (doc.nodes[node].tag == BR_TAG_SVG) {
 		int dw, dh, cw = l->right - l->left;
 
@@ -15524,6 +15673,7 @@ static void render_flow(struct lay *l, int left, int right, int y0)
 	struct br_style base;
 
 	inline_box_pass_id++;
+	media_box_n = 0;
 	l->box_owner = 0;
 	l->draw = 1;
 	l->ui = &ui;
@@ -17542,6 +17692,763 @@ static void page_hover_events(void)
 				       old, cx, cy);
 }
 
+static const char *audio_src(unsigned int node)
+{
+	const char *s = br_src(&doc, node);
+	unsigned int i;
+
+	if (s && s[0])
+		return s;
+	for (i = 1; i < doc.nnode; i++)
+		if (doc.nodes[i].type == BR_NODE_ELEM &&
+		    doc.nodes[i].tag == BR_TAG_SOURCE &&
+		    doc.nodes[i].parent == node) {
+			s = br_src(&doc, i);
+			if (s && s[0])
+				return s;
+		}
+	return 0;
+}
+
+/* Case-insensitive suffix match on the URL path (query/fragment ignored). */
+static int media_suffix(const char *url, const char *ext)
+{
+	const char *end = url;
+	unsigned int elen = s_len(ext), i;
+
+	while (*end && *end != '?' && *end != '#')
+		end++;
+	if ((unsigned int)(end - url) < elen)
+		return 0;
+	for (i = 0; i < elen; i++) {
+		char a = end[-(int)elen + (int)i], b = ext[i];
+
+		if (a >= 'A' && a <= 'Z')
+			a = (char)(a + 32);
+		if (b >= 'A' && b <= 'Z')
+			b = (char)(b + 32);
+		if (a != b)
+			return 0;
+	}
+	return 1;
+}
+
+static int media_is_audio_url(const char *url)
+{
+	return url && (media_suffix(url, ".mp3") || media_suffix(url, ".wav"));
+}
+
+static void media_basename(const char *url, char *out, unsigned int cap)
+{
+	const char *end = url, *start;
+	unsigned int n = 0;
+
+	while (*end && *end != '?' && *end != '#')
+		end++;
+	start = end;
+	while (start > url && start[-1] != '/')
+		start--;
+	while (start < end && n + 1 < cap)
+		out[n++] = *start++;
+	out[n] = '\0';
+	if (!out[0])
+		s_copy(out, "Audio", cap);
+}
+
+/* Smaller label for the page <title>/<h2> (no decode of %XX, just a cap). */
+static void media_label_from_url(const char *url, char *out, unsigned int cap)
+{
+	char name[96];
+
+	media_basename(url, name, sizeof(name));
+	if (s_len(name) > 60)
+		name[60] = '\0';
+	s_copy(out, name, cap);
+}
+
+static void media_esc(char *dst, unsigned int *n, unsigned int cap,
+		      const char *s)
+{
+	for (; s && *s; s++) {
+		const char *rep = 0;
+
+		if (*s == '&')
+			rep = "&amp;";
+		else if (*s == '<')
+			rep = "&lt;";
+		else if (*s == '>')
+			rep = "&gt;";
+		else if (*s == '"')
+			rep = "&quot;";
+		else if (*s == '\'')
+			rep = "&#39;";
+		if (!rep) {
+			if (*n + 1 < cap)
+				dst[(*n)++] = *s;
+		} else {
+			while (*rep && *n + 1 < cap)
+				dst[(*n)++] = *rep++;
+		}
+	}
+	dst[*n] = '\0';
+}
+
+/* A self-contained player page for a direct audio URL.  Returns a malloc'ed
+ * HTML string; the <audio> element carries the absolute URL as its src. */
+static char *media_page_html(const char *url, char *label, unsigned int cap)
+{
+	unsigned int need = 1024 + 2 * s_len(url) + 2 * s_len(label);
+	char *html = (char *)malloc(need);
+	unsigned int n = 0;
+
+	if (!html)
+		return 0;
+	media_label_from_url(url, label, cap);
+	s_append(html, &n,
+		 "<html><head><title>", need);
+	media_esc(html, &n, need, label);
+	s_append(html, &n,
+		 "</title><style>body{margin:28px;font-family:sans-serif;"
+		 "color:#222222;background:#ffffff}h2{margin:0 0 18px 0;"
+		 "font-size:21px;font-weight:bold}p{color:#666666}"
+		 "</style></head><body><h2>", need);
+	media_esc(html, &n, need, label);
+	s_append(html, &n,
+		 "</h2><audio controls autoplay src=\"", need);
+	media_esc(html, &n, need, url);
+	s_append(html, &n,
+		 "\"></audio><p>NebOS media player: MP3 and WAV playback. "
+		 "Use the player or the address bar to open another file."
+		 "</p></body></html>", need);
+	return html;
+}
+
+static void media_stop_all(void)
+{
+	ba_stop();
+	media_url[0] = '\0';
+	media_busy = 0;
+	media_prev_loaded = 0;
+	media_prev_paused = 1;
+	media_prev_ended = 0;
+	media_draw_playing = -1;
+	media_draw_ended = -1;
+	media_box_n = 0;
+	media_set_node = 0;
+	media_set_vol = -1;
+	media_set_muted = -1;
+	media_err_text[0] = '\0';
+	media_err_node = 0;
+	media_err_until = 0;
+}
+
+/* The player's pixels live in the rendered page, which draw_page() blits
+ * from its own back buffer: a state change (loaded, play, pause, seek) must
+ * drop that cache so the box is re-rendered, not just the window. */
+static void media_page_dirty(void)
+{
+	page_cache_valid = 0;
+	ngui_invalidate(&ui);
+}
+
+static void media_error(unsigned int node, const char *msg)
+{
+	if (!msg)
+		msg = "Audio playback failed";
+	s_copy(media_err_text, msg, sizeof(media_err_text));
+	media_err_node = node;
+	media_err_until = u_ticks_ms() + 6000;
+	set_status(msg, 1, 6000);
+	page_cache_valid = 0;
+	if (node && js_browser_active())
+		js_browser_event(node, "error", 0, 0);
+	ba_clear_error();
+}
+
+static int media_read_file(const char *path, unsigned char **out,
+			   unsigned int *len, char *err, unsigned int errcap)
+{
+	struct sys_stat st;
+	unsigned char *buf;
+	int r;
+
+	if (u_stat(path, &st) != 0 || st.is_dir) {
+		s_copy(err, "Audio file not found", errcap);
+		return -1;
+	}
+	if (!st.size) {
+		s_copy(err, "Audio file is empty", errcap);
+		return -1;
+	}
+	if (st.size > MEDIA_FILE_MAX) {
+		s_copy(err, "Audio file is too large (12 MB)", errcap);
+		return -1;
+	}
+	buf = (unsigned char *)malloc(st.size);
+	if (!buf) {
+		s_copy(err, "Out of memory for the audio file", errcap);
+		return -1;
+	}
+	r = u_read_file(path, buf, st.size);
+	if (r < 0 || (unsigned int)r != st.size) {
+		free(buf);
+		s_copy(err, "Audio file read failed", errcap);
+		return -1;
+	}
+	*out = buf;
+	*len = st.size;
+	return 0;
+}
+
+/* Fetch a URL through the download helper (no gzip, progress file) and read
+ * the body back.  The UI keeps running while it waits, and a navigation
+ * cancels it. */
+static int media_fetch_remote(const char *url, unsigned char **out,
+			      unsigned int *len, char *err,
+			      unsigned int errcap)
+{
+	struct fetch_worker *w = fetch_worker_alloc_fg(url);
+	unsigned char *buf;
+	unsigned int got = 0, last_prog = 0;
+	int rv;
+
+	if (!w) {
+		s_copy(err, "Network busy", errcap);
+		return -1;
+	}
+	fetch_last_error = 0;
+	if (fetch_worker_submit_req(w, url, MEDIA_FILE_MAX, 0, 0, 0, 0, 0, 0,
+				    0, 0, 1, err, errcap) != 0) {
+		fetch_worker_release(w);
+		return -1;
+	}
+	for (;;) {
+		rv = fetch_worker_poll(w, err, errcap);
+		if (rv != 0)
+			break;
+		worker_wait_ui();
+		if (cancel_fetch || pending_action) {
+			fetch_worker_stop(w);
+			fetch_worker_release(w);
+			return FETCH_ABORT;
+		}
+		if ((unsigned int)(u_ticks_ms() - last_prog) >= 500) {
+			static char prog[48];
+			char *p = prog;
+			int pn;
+
+			last_prog = u_ticks_ms();
+			pn = u_syscall3(SYS_READ_FILE, (int)w->prog, (int)prog,
+					(int)(sizeof(prog) - 1));
+			if (pn > 0) {
+				unsigned int seq, total;
+				char msg[64];
+				unsigned int mn = 0;
+
+				prog[pn] = '\0';
+				seq = meta_uint(&p);
+				got = meta_uint(&p);
+				total = meta_uint(&p);
+				(void)seq;
+				if (total) {
+					s_append(msg, &mn, "Loading audio ",
+						 sizeof(msg));
+					s_append_dec(msg, &mn,
+						     got * 100 / total,
+						     sizeof(msg));
+					s_append(msg, &mn, "%", sizeof(msg));
+					set_status_quiet(msg);
+				}
+			}
+		}
+		u_sleep_ms(10);
+	}
+	if (rv < 0) {
+		fetch_last_error = w->m.error;
+		fetch_worker_release(w);
+		return -1;
+	}
+	if (w->m.status < 200 || w->m.status >= 300) {
+		s_copy(err, "Audio file not found", errcap);
+		fetch_worker_release(w);
+		return -1;
+	}
+	if (w->m.trunc) {
+		s_copy(err, "Audio file is too large (12 MB)", errcap);
+		fetch_worker_release(w);
+		return -1;
+	}
+	*len = w->m.len;
+	buf = (unsigned char *)malloc(*len ? *len : 1);
+	if (!buf) {
+		s_copy(err, "Out of memory for the audio file", errcap);
+		fetch_worker_release(w);
+		return -1;
+	}
+	rv = *len ? u_syscall3(SYS_READ_FILE, (int)w->body, (int)buf,
+			       (int)*len) : 0;
+	if (rv < 0 || (unsigned int)rv != *len) {
+		free(buf);
+		s_copy(err, "Audio download is incomplete", errcap);
+		fetch_worker_release(w);
+		return -1;
+	}
+	fetch_worker_release(w);        /* unlinks the /share body file */
+	*out = buf;
+	return 0;
+}
+
+/* Load the element's source if it is not the loaded track.  Returns 0 when
+ * the track is ready to play. */
+static int media_ensure(unsigned int node)
+{
+	char url[BR_URL_MAX];
+	char err[80];
+	const char *src = audio_src(node);
+	unsigned char *buf = 0;
+	unsigned int len = 0;
+	int rv;
+
+	if (!src || !src[0]) {
+		media_error(node, "No audio source");
+		return -1;
+	}
+	if (resolve_link(page_url, src, url, sizeof(url)) != 0) {
+		media_error(node, "Unsupported audio URL");
+		return -1;
+	}
+	if (ba_loaded(node) && s_eq(media_url, url))
+		return 0;
+	if (media_busy)
+		return -1;
+	if (!ba_pcm_present()) {
+		media_error(node, "No audio device");
+		return -1;
+	}
+	media_busy = 1;
+	set_status("Loading audio...", 0, 0);
+	media_page_dirty();
+	err[0] = '\0';
+	if (url[0] == '/') {
+		rv = media_read_file(url, &buf, &len, err, sizeof(err));
+	} else if (is_http(url)) {
+		rv = media_fetch_remote(url, &buf, &len, err, sizeof(err));
+		if (rv == FETCH_ABORT) {
+			media_busy = 0;
+			return -1;
+		}
+	} else {
+		s_copy(err, "Unsupported audio URL", sizeof(err));
+		rv = -1;
+	}
+	media_busy = 0;
+	if (rv != 0) {
+		media_error(node, err);
+		return -1;
+	}
+	ba_stop();
+	if (ba_load(node, buf, len,
+		    br_find_attr(&doc, node, "loop") != 0) != 0) {
+		media_error(node, ba_error());
+		return -1;
+	}
+	s_copy(media_url, url, sizeof(media_url));
+	media_prev_loaded = 0;
+	media_prev_paused = 1;
+	media_prev_ended = 0;
+	if (media_set_node == node)
+		ba_set_volume(node, media_set_vol, media_set_muted);
+	media_err_text[0] = '\0';
+	media_err_node = 0;
+	media_err_until = 0;
+	set_status("", 0, 0);
+	media_page_dirty();
+	return 0;
+}
+
+static void media_play_node(unsigned int node)
+{
+	if (media_ensure(node) != 0)
+		return;
+	if (ba_play(node) != 0) {
+		media_error(node, ba_error());
+		return;
+	}
+	media_last_paint = u_ticks_ms();
+	media_page_dirty();
+}
+
+static void media_pause_node(unsigned int node)
+{
+	if (ba_node() == node) {
+		ba_pause();
+		media_page_dirty();
+	}
+}
+
+static void media_load_node(unsigned int node)
+{
+	if (ba_node() == node || media_url[0]) {
+		ba_stop();
+		media_url[0] = '\0';
+		media_prev_loaded = 0;
+		media_prev_paused = 1;
+		media_prev_ended = 0;
+	}
+	media_page_dirty();
+}
+
+static void media_volume_node(unsigned int node, int vol, int muted)
+{
+	if (ba_node() == node)
+		ba_set_volume(node, vol, muted);
+	media_set_node = node;
+	if (vol >= 0)
+		media_set_vol = vol;
+	if (muted >= 0)
+		media_set_muted = muted;
+}
+
+static int js_host_media_state(unsigned int node, struct js_media_state *out)
+{
+	struct ba_info in;
+
+	if (!out)
+		return 0;
+	memset(out, 0, sizeof(*out));
+	out->paused = 1;
+	out->volume = 100;
+	if (ba_state(node, &in)) {
+		out->paused = in.paused;
+		out->ended = in.ended;
+		out->ready = in.loaded;
+		out->volume = in.volume;
+		out->muted = in.muted;
+		out->pos_ms = in.pos_ms;
+		out->dur_ms = in.dur_ms;
+	}
+	return 1;
+}
+
+static int js_host_media_play(unsigned int node)
+{
+	media_play_node(node);
+	return ba_node() == node && ba_playing() ? 0 : -1;
+}
+
+static void js_host_media_pause(unsigned int node)
+{
+	media_pause_node(node);
+}
+
+static void js_host_media_load(unsigned int node)
+{
+	media_load_node(node);
+}
+
+static int js_host_media_seek(unsigned int node, unsigned int ms)
+{
+	int r;
+
+	if (!ba_loaded(node))
+		return -1;
+	r = ba_seek(node, ms);
+	if (r == 0)
+		media_page_dirty();
+	return r;
+}
+
+static void js_host_media_volume(unsigned int node, int vol, int muted)
+{
+	media_volume_node(node, vol, muted);
+}
+
+static void js_host_media_src_changed(unsigned int node)
+{
+	if (ba_node() == node) {
+		ba_stop();
+		media_url[0] = '\0';
+		media_prev_loaded = 0;
+		media_prev_paused = 1;
+		media_prev_ended = 0;
+	}
+	media_page_dirty();
+}
+
+static void media_time(char *buf, unsigned int *n, unsigned int cap,
+		       unsigned int ms)
+{
+	unsigned int sec = ms / 1000;
+
+	s_append_dec(buf, n, sec / 60, cap);
+	s_append(buf, n, ":", cap);
+	if (sec % 60 < 10)
+		s_append(buf, n, "0", cap);
+	s_append_dec(buf, n, sec % 60, cap);
+}
+
+static void media_paint_box(struct ngui *ui, int x, int y, int w, int h,
+			    unsigned int node, int hot)
+{
+	struct ba_info in;
+	unsigned short bg = hot ? ui->theme.panel_alt : ui->theme.panel;
+	unsigned short fg = ui->theme.text;
+	int has = ba_state(node, &in);
+	int playing = has && in.state == BA_PLAYING;
+	int bx = x + 5, by = y + (h - 24) / 2;
+	char line[80];
+	unsigned int n = 0;
+	int text_x, bar_x, bar_w, bar_y;
+
+	ngui_fill_round_rect(ui, (struct ngui_rect){x, y, w, h},
+			     6, 6, 6, 6, bg);
+	ngui_frame_round(ui, (struct ngui_rect){x, y, w, h}, 6, 6, 6, 6,
+			 1, ui->theme.border);
+	ngui_fill_round_rect(ui, (struct ngui_rect){bx, by, 24, 24},
+			     5, 5, 5, 5,
+			     playing ? ui->theme.selection : ui->theme.button);
+	if (playing) {
+		ngui_fill_rect(ui, (struct ngui_rect){bx + 7, by + 6, 3, 12},
+			       fg);
+		ngui_fill_rect(ui, (struct ngui_rect){bx + 14, by + 6, 3, 12},
+			       fg);
+	} else {
+		ngui_line(ui, bx + 8, by + 6, bx + 17, by + 12, fg);
+		ngui_line(ui, bx + 17, by + 12, bx + 8, by + 18, fg);
+		ngui_line(ui, bx + 8, by + 18, bx + 8, by + 6, fg);
+	}
+	text_x = x + 34;
+	if (has && in.type) {
+		s_append(line, &n, in.type, sizeof(line));
+	} else {
+		const char *src = br_src(&doc, node);
+
+		if (src && src[0]) {
+			char name[44];
+
+			media_basename(src, name, sizeof(name));
+			s_append(line, &n, name, sizeof(line));
+		} else {
+			s_append(line, &n, "Audio", sizeof(line));
+		}
+	}
+	if (!has && media_err_node == node && media_err_text[0]) {
+		s_append(line, &n, " - ", sizeof(line));
+		s_append(line, &n, media_err_text, sizeof(line));
+	} else if (has && in.error) {
+		s_append(line, &n, " - ", sizeof(line));
+		s_append(line, &n, in.error, sizeof(line));
+	} else if (has && in.dur_ms) {
+		s_append(line, &n, "  ", sizeof(line));
+		media_time(line, &n, sizeof(line), in.pos_ms);
+		s_append(line, &n, " / ", sizeof(line));
+		media_time(line, &n, sizeof(line), in.dur_ms);
+	}
+	ngui_text_px(ui, text_x, y + 3, line, n, fg, 13, 0, 0, 0);
+	bar_x = text_x;
+	bar_w = x + w - 9 - bar_x;
+	bar_y = y + h - 9;
+	if (bar_w < 8)
+		bar_w = 8;
+	ngui_fill_round_rect(ui, (struct ngui_rect){bar_x, bar_y, bar_w, 4},
+			     2, 2, 2, 2, ui->theme.border);
+	if (has && in.dur_ms && bar_w > 2) {
+		unsigned int fill = (unsigned int)
+			((unsigned long long)bar_w * in.pos_ms / in.dur_ms);
+
+		if (fill > (unsigned int)bar_w)
+			fill = (unsigned int)bar_w;
+		ngui_fill_round_rect(ui,
+				     (struct ngui_rect){bar_x, bar_y,
+							(int)fill, 4},
+				     2, 2, 2, 2, ui->theme.accent);
+	}
+	ngui_cursor_rect(ui, (struct ngui_rect){x, y, w, h}, CURSOR_POINTER);
+	ngui_hot_rect(ui, (struct ngui_rect){x, y, w, h});
+}
+
+static void media_click(unsigned int node, int x, int y)
+{
+	int i;
+
+	if (media_busy)
+		return;
+	(void)y;
+	for (i = 0; i < media_box_n; i++) {
+		struct media_box *b = &media_boxes[i];
+
+		if (b->node != node || x < b->x || x >= b->x + b->w)
+			continue;
+		if (x - b->x < MEDIA_BTN_W) {
+			if (!ba_loaded(node))
+				media_play_node(node);
+			else if (ba_toggle(node))
+				media_last_paint = u_ticks_ms();
+			media_page_dirty();
+			return;
+		}
+		{
+			struct ba_info in;
+
+			if (ba_state(node, &in) && in.dur_ms &&
+			    b->w > 34 + 8) {
+				unsigned int rel = (unsigned int)
+					(x - (b->x + 34));
+				unsigned int span = (unsigned int)
+					(b->w - 34 - 8);
+				unsigned int ms = (unsigned int)
+					((unsigned long long)rel * in.dur_ms /
+					 span);
+
+				if (ba_seek(node, ms) == 0) {
+					media_last_paint = u_ticks_ms();
+					media_page_dirty();
+				}
+			}
+		}
+		return;
+	}
+	if (!ba_loaded(node))
+		media_play_node(node);
+	else if (ba_toggle(node))
+		media_last_paint = u_ticks_ms();
+	media_page_dirty();
+}
+
+static int media_repaint_due(void)
+{
+	unsigned int now;
+
+	if (!media_box_n || !ba_playing())
+		return 0;
+	now = u_ticks_ms();
+	if ((unsigned int)(now - media_last_paint) < 250)
+		return 0;
+	media_last_paint = now;
+	return 1;
+}
+
+static void media_paint_progress(void)
+{
+	unsigned short *saved_px = ui.px;
+	int saved_w = ui.w, saved_h = ui.h;
+	int use_buf = page_backbuf && pagebuf_w == ui.w && pagebuf_h == ui.h &&
+		      page_cache_valid;
+	int pass, i;
+
+	/* Paint the player boxes into the page back buffer too, so the cached
+	 * page that draw_page() blits on a hover or scroll keeps the new
+	 * progress instead of reverting it until the next render. */
+	for (pass = 0; pass < 2; pass++) {
+		if (pass && !use_buf)
+			break;
+		if (pass) {
+			ui.px = page_backbuf;
+			ui.w = pagebuf_w;
+			ui.h = pagebuf_h;
+		}
+		for (i = 0; i < media_box_n; i++) {
+			struct media_box *b = &media_boxes[i];
+			int hot = !pass && ui.inside && !ui.buttons &&
+				  ui.mouse_x >= b->x &&
+				  ui.mouse_x < b->x + b->w &&
+				  ui.mouse_y >= b->y &&
+				  ui.mouse_y < b->y + b->h;
+
+			media_paint_box(&ui, b->x, b->y, b->w, b->h, b->node,
+					hot);
+		}
+	}
+	ui.px = saved_px;
+	ui.w = saved_w;
+	ui.h = saved_h;
+}
+
+static void media_events(void)
+{
+	unsigned int node = ba_node();
+	struct ba_info in;
+	unsigned int now;
+
+	if (!node || !js_browser_active())
+		return;
+	ba_state(node, &in);
+	if (in.loaded != media_prev_loaded) {
+		media_prev_loaded = in.loaded;
+		media_prev_paused = in.paused;
+		media_prev_ended = in.ended;
+		js_browser_event(node, "loadedmetadata", 0, 0);
+		js_browser_event(node, "durationchange", 0, 0);
+		js_browser_event(node, "canplay", 0, 0);
+		return;
+	}
+	if (in.paused != media_prev_paused) {
+		media_prev_paused = in.paused;
+		/* The end state also reports paused; a browser fires only
+		 * "ended" then, not a following "pause". */
+		if (!in.paused)
+			js_browser_event(node, "play", 0, 0);
+		else if (!in.ended)
+			js_browser_event(node, "pause", 0, 0);
+	}
+	if (in.ended != media_prev_ended) {
+		media_prev_ended = in.ended;
+		if (in.ended)
+			js_browser_event(node, "ended", 0, 0);
+	}
+	now = u_ticks_ms();
+	if (!in.paused && !in.ended &&
+	    (unsigned int)(now - media_last_tu) >= 250) {
+		media_last_tu = now;
+		js_browser_event(node, "timeupdate", 0, 0);
+	}
+}
+
+static void media_tick(void)
+{
+	const char *e;
+	struct ba_info in;
+	int playing, ended = 0;
+
+	ba_pump();
+	e = ba_error();
+	if (e && ba_node())
+		media_error(ba_node(), e);
+	/* The player box shows the play/pause glyph and the end position:
+	 * repaint the page when the transport state changes (the 250 ms
+	 * quick path only runs while something plays). */
+	playing = ba_playing();
+	if (ba_node() && ba_state(ba_node(), &in))
+		ended = in.ended;
+	/* preload_step() and the page-load tail replace the status right
+	 * after an autoplay failure: keep the message up for a few seconds. */
+	if (media_err_text[0] && !status_text[0] &&
+	    (int)(u_ticks_ms() - media_err_until) < 0)
+		set_status(media_err_text, 1, media_err_until - u_ticks_ms());
+	if (playing != media_draw_playing || ended != media_draw_ended) {
+		media_draw_playing = playing;
+		media_draw_ended = ended;
+		media_page_dirty();
+	}
+	media_events();
+}
+
+/* Autoplay after a page is parsed: the first <audio autoplay> starts. */
+static void media_autoplay(void)
+{
+	unsigned int i;
+
+	for (i = 1; i < doc.nnode && i < BR_MAX_NODES; i++) {
+		if (doc.nodes[i].type != BR_NODE_ELEM ||
+		    doc.nodes[i].tag != BR_TAG_AUDIO)
+			continue;
+		if (br_find_attr(&doc, i, "autoplay")) {
+			media_play_node(i);
+			return;
+		}
+	}
+}
+
 static void handle_page_click(unsigned int *action)
 {
 	int node;
@@ -17558,9 +18465,14 @@ static void handle_page_click(unsigned int *action)
 	if (!node) {
 		unsigned int box;
 
+		box = find_box_hit(ui.press_x, ui.press_y);
+		if (box && doc.nodes[box].type == BR_NODE_ELEM &&
+		    doc.nodes[box].tag == BR_TAG_AUDIO) {
+			media_click(box, ui.press_x, ui.press_y);
+			return;
+		}
 		if (!js_browser_active())
 			return;
-		box = find_box_hit(ui.press_x, ui.press_y);
 		if (box) {
 			form_blur();
 			js_browser_event(box, "click", 1, 1);
@@ -17650,6 +18562,7 @@ void _start(const char *arg)
 		}
 		js_force_layout_pass_reset();
 		js_browser_tick();
+		media_tick();
 		if (resize_pending && !pending_action) {
 			resize_pending = 0;
 			resize_sent_w = layout_right - layout_left;
@@ -17668,6 +18581,14 @@ void _start(const char *arg)
 		}
 		if (!ngui_begin(&ui)) {
 			page_idle_hover();
+			/* The playing track's progress: repaint only the player
+			 * box and present the changed pixels, instead of
+			 * re-rendering the whole page at 4 Hz. */
+			if (media_repaint_due()) {
+				media_paint_progress();
+				ngui_end_ex(&ui, 1);
+				continue;
+			}
 			/* A queued navigation (e.g. Enter in the URL bar during
 			 * a slow fetch) must be handled even when this frame
 			 * needs no redraw. */
@@ -17734,6 +18655,7 @@ void _start(const char *arg)
 	}
 	fetch_workers_stop_all();
 	fetch_worker_stop(&dl_worker);
+	media_stop_all();
 	u_win_close();
 	u_exit(0);
 }

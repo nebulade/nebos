@@ -64,7 +64,7 @@ static const struct uhttp_hooks hooks = {
 
 #define FETCH_PATH_MAX 32
 #define FETCH_POST_MAX (256u * 1024u)
-#define FETCH_MAX   (4u * 1024u * 1024u)
+#define FETCH_MAX   (16u * 1024u * 1024u)
 
 /* Each browser worker gets its own set of /share files; slot -1 keeps the
  * historical single-helper names for the one-shot __fetch mode. */
@@ -528,7 +528,7 @@ static void fetch_once(void)
 	if (cap == 0 || cap > FETCH_MAX)
 		cap = FETCH_MAX;
 
-	buf = (unsigned char *)malloc(FETCH_MAX);
+	buf = (unsigned char *)malloc(cap);
 	if (!buf) {
 		fetch_fail(0, -1, "", "", "");
 		u_exit(1);
@@ -556,7 +556,8 @@ static void fetch_serve(const char *arg)
 	static struct uhttp h;
 	static char req[UHTTP_PATH_MAX + UHTTP_HOST_MAX + 256];
 	struct fetch_times times;
-	unsigned char *buf, *post;
+	unsigned char *buf = 0, *post;
+	unsigned int buf_cap = 0;
 	unsigned int last_seq = 0, idle = 0, session = 0;
 	int slot = -1;
 
@@ -588,9 +589,10 @@ static void fetch_serve(const char *arg)
 	}
 	fetch_paths_init(session, slot);
 
-	buf = (unsigned char *)malloc(FETCH_MAX);
+	buf = 0;
+	buf_cap = 0;
 	post = (unsigned char *)malloc(FETCH_POST_MAX);
-	if (!buf || !post)
+	if (!post)
 		u_exit(1);
 	uhttp_init(&h);
 	h.user_agent = "Mozilla/5.0 (X11; Linux i686) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
@@ -722,6 +724,19 @@ static void fetch_serve(const char *arg)
 		last_seq = seq;
 		if (cap == 0 || cap > FETCH_MAX)
 			cap = FETCH_MAX;
+		/* Size the body buffer to this request's cap: image and
+		 * script jobs stay small, a browser audio job asks for up to
+		 * FETCH_MAX, and an idle helper holds no body buffer at all. */
+		if (cap > buf_cap) {
+			unsigned char *nb = (unsigned char *)malloc(cap);
+
+			if (!nb)
+				u_exit(1);
+			if (buf)
+				free(buf);
+			buf = nb;
+			buf_cap = cap;
+		}
 		if (is_post) {
 			int pn;
 

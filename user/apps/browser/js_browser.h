@@ -19,6 +19,18 @@ struct js_http_resp {
 	unsigned int len;
 };
 
+/* Live state of an <audio>/<video> element's playback, for the media
+ * properties and events. */
+struct js_media_state {
+	int paused;
+	int ended;
+	int ready;              /* metadata parsed (readyState 4) */
+	int volume;             /* 0..100 */
+	int muted;
+	unsigned int pos_ms;
+	unsigned int dur_ms;
+};
+
 struct js_browser_host {
 	void (*status)(const char *msg, int error);
 	void (*report)(const char *msg);
@@ -61,6 +73,18 @@ struct js_browser_host {
 	 * page (returns 0); otherwise the page's Cookie header value is read
 	 * into out (returns its length).  Backed by the helpers' jar. */
 	int (*cookie)(const char *set, char *out, int cap);
+	/* <audio> playback (browser_audio.c).  play/load start the element's
+	 * source (loading it when needed) and return 0 on success; pause
+	 * pauses the active track; seek takes milliseconds; volume takes
+	 * 0..100 and a -1 "unchanged" muted flag; state fills the live
+	 * values.  A node that is not the active track reports idle/paused. */
+	int (*media_play)(unsigned int node);
+	void (*media_pause)(unsigned int node);
+	void (*media_load)(unsigned int node);
+	int (*media_seek)(unsigned int node, unsigned int ms);
+	void (*media_volume)(unsigned int node, int vol, int muted);
+	int (*media_state)(unsigned int node, struct js_media_state *out);
+	void (*media_src_changed)(unsigned int node);
 	const char *page_url;   /* location.href for every script on the page */
 	unsigned int width;     /* viewport size for window.inner* */
 	unsigned int height;

@@ -71,7 +71,7 @@ EFI_LDFLAGS = -nostdlib -Wl,--subsystem,10 -Wl,-e,efi_main \
               -Wl,--image-base,0x0 -Wl,--dynamicbase \
               -Wl,--enable-reloc-section -Wl,--no-insert-timestamp
 
-.PHONY: size all clean run run-smp run-floppy run-cd run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-net-link test-listeners test-install test-net-install run-serial floppy iso usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-ngui test-ngui-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors test-devids test-tz test-mp3 test-audio run-audio fonts appicons kernel-dev kernel-net-dev rootfs nowm
+.PHONY: size all clean run run-smp run-floppy run-cd run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-net-link test-listeners test-install test-net-install run-serial floppy iso usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-ngui test-ngui-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors test-devids test-tz test-mp3 test-browser-audio test-audio run-audio fonts appicons kernel-dev kernel-net-dev rootfs nowm
 
 all: floppy.img usb.img final.bin nebos.iso root.img image.bin
 
@@ -703,14 +703,16 @@ gallery.elf: $(U)/apps/gallery/gallery.o $(NGUI_APP) $(UCMD_LD) $(LIBC_A)
 # and linked with --gc-sections: unreachable image, TLS and UI paths are
 # dropped.
 BR = $(U)/apps/browser
-BROWSER_OBJS = $(BR)/browser.o $(BR)/browser_html.o $(BR)/svg_raster.o \
-               $(BR)/js_browser.o $(BR)/js_mu.o
+BROWSER_OBJS = $(BR)/browser.o $(BR)/browser_html.o $(BR)/browser_audio.o \
+               $(BR)/svg_raster.o $(BR)/js_browser.o $(BR)/js_mu.o
 $(BROWSER_OBJS): OPT = -Os
 $(BROWSER_OBJS): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
 $(BR)/browser_html.o: XFLAGS = $(SECTION_CFLAGS)
+$(BR)/browser_audio.o: XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC) \
+	-Iuser/lib/audio
 $(BR)/js_mu.o: XFLAGS = $(SECTION_CFLAGS) -Wno-unused-parameter $(LIBC_INC) -I$(QJS_DIR)
 
-browser.elf: $(BR)/browser.o $(BR)/browser_html.o $(BR)/svg_raster.o $(BR)/js_browser.o $(BR)/js_prelude.o $(UHTTP_OBJS) $(NGUI_APP) $(UFONT_WOFF) $(IMGLIB_OBJS) $(INFLATE) $(TLSLIB_OBJS) $(BR)/js_mu.o $(QJS_OBJS) $(UCMD_LD) $(LIBC_A)
+browser.elf: $(BR)/browser.o $(BR)/browser_html.o $(BR)/browser_audio.o $(BR)/svg_raster.o $(BR)/js_browser.o $(BR)/js_prelude.o $(AFILE) $(MINIMP3) $(UHTTP_OBJS) $(NGUI_APP) $(UFONT_WOFF) $(IMGLIB_OBJS) $(INFLATE) $(TLSLIB_OBJS) $(BR)/js_mu.o $(QJS_OBJS) $(UCMD_LD) $(LIBC_A)
 	$(ULINK)
 
 # hello: the first ring-3 test program (its own linker script).
@@ -730,7 +732,8 @@ LINUX_BUILD = linux/build
 LINUX_CFLAGS = -m32 -O1 -g -Wall -Wextra -Wno-unused-parameter \
                -Wno-sign-compare -Wno-unused-function -Wno-format-truncation \
                -fno-strict-aliasing -fno-omit-frame-pointer $(USER_INC) \
-               -Ilinux/include -Ithird_party/quickjs -I/usr/include/SDL3 \
+               -Ilinux/include -Ithird_party/quickjs -Ithird_party/minimp3 \
+               -I/usr/include/SDL3 \
                -DUCMD_LINUX -DJS_MU_LINUX -D__nebos__ -D_GNU_SOURCE \
                -DCONFIG_VERSION='"2026-06-04"'
 # The ring-3 allocator is reused on Linux: rename its entry points so
@@ -754,7 +757,8 @@ LINUX_QUERY_SRCS = $(addprefix $(QJS_DIR)/,quickjs.c cutils.c dtoa.c \
 LINUX_UHTTP_SRCS = user/lib/uhttp/uhttp.c user/lib/uhttp/uhttp_cookie.c
 
 LINUX_BROWSER_APP_SRCS = $(addprefix user/apps/browser/,browser.c \
-                         browser_html.c svg_raster.c js_browser.c) \
+                         browser_html.c browser_audio.c svg_raster.c \
+                         js_browser.c) \
                          $(LINUX_UHTTP_SRCS) user/lib/ngui/ngui.c \
                          user/lib/ngui/ngui_blit.c \
                          common/font_8x16.c \
@@ -762,6 +766,7 @@ LINUX_BROWSER_APP_SRCS = $(addprefix user/apps/browser/,browser.c \
                          ufont_draw.c ufont_file.c ufont_woff.c) \
                          $(LINUX_IMGLIB_SRCS) common/inflate.c $(LINUX_TLS_SRCS) \
                          user/apps/browser/js_mu.c user/lib/libc/malloc.c \
+                         user/lib/audio/afile.c third_party/minimp3/minimp3.c \
                          $(LINUX_QUERY_SRCS)
 LINUX_CURL_APP_SRCS = user/apps/curl/ucmd_curl.c $(LINUX_UHTTP_SRCS) \
                       $(LINUX_IMGLIB_SRCS) common/inflate.c $(LINUX_TLS_SRCS) \
@@ -769,7 +774,7 @@ LINUX_CURL_APP_SRCS = user/apps/curl/ucmd_curl.c $(LINUX_UHTTP_SRCS) \
 
 LINUX_COMMON_SRCS = linux/runtime.c linux/syscall.c linux/fs.c linux/net.c \
                     linux/proc.c linux/heap.c linux/window.c \
-                    linux/window_sdl3.c linux/window_headless.c
+                    linux/window_sdl3.c linux/window_headless.c linux/audio.c
 LINUX_COMMON_OBJS = $(addprefix $(LINUX_BUILD)/,$(LINUX_COMMON_SRCS:.c=.o))
 LINUX_BROWSER_APP_OBJS = $(addprefix $(LINUX_BUILD)/,$(LINUX_BROWSER_APP_SRCS:.c=.o))
 LINUX_CURL_APP_OBJS = $(addprefix $(LINUX_BUILD)/,$(LINUX_CURL_APP_SRCS:.c=.o))
@@ -946,6 +951,23 @@ mp3_test: tools/mp3_test.c third_party/minimp3/minimp3.c third_party/minimp3/min
 
 test-mp3: mp3_test
 	./mp3_test testdata/audio/tone440.mp3
+
+# Host test for the browser's audio engine: browser_audio.c over a fake
+# kernel PCM ring (SYS_AUDIO_* INFO/OPEN/STOP/CLOSE/WRITE) and a fake
+# millisecond clock, so duration/seek/pacing/EOF are checked without a card.
+browser_audio_test: user/apps/browser/browser_audio_test.c \
+                    user/apps/browser/browser_audio.c \
+                    user/apps/browser/browser_audio.h \
+                    user/lib/audio/afile.c user/lib/audio/afile.h \
+                    third_party/minimp3/minimp3.c
+	gcc -m32 -O1 -g -Wall -Wextra -DUCMD_LINUX -Iinclude -Iuser \
+	    -Iuser/apps/browser -Iuser/lib/audio -Ithird_party/minimp3 \
+	    -o $@ user/apps/browser/browser_audio_test.c \
+	    user/apps/browser/browser_audio.c user/lib/audio/afile.c \
+	    third_party/minimp3/minimp3.c
+
+test-browser-audio: browser_audio_test
+	./browser_audio_test
 
 test-images-asan: $(IMGTEST_SRCS) $(IMGTEST_DEPS)
 	# -fwrapv: the integer IDCT deliberately relies on 32-bit wrap-around.
@@ -1726,7 +1748,8 @@ clean:
 	      ufont_test ufont_test_asan ngui_test ngui_test_asan svg_test touchpad_gesture_test hid_report_test \
 	      ujson_test uhttp_cookie_test chat_login_test tls_test wpa_test \
 	      wifi_store_test ccmp_test img_test img_test_asan malloc_test \
-	      format_test math_test div64_test setjmp_test js_test tz_test mp3_test
+	      format_test math_test div64_test setjmp_test js_test tz_test mp3_test \
+	      browser_audio_test
 
 # Compiler-generated header dependencies.
 -include $(shell find $(B) linux/build -name '*.d' 2>/dev/null)

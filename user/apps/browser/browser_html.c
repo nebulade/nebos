@@ -10800,6 +10800,11 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	case BR_TAG_VIDEO:
 		out->display = BR_DISPLAY_BLOCK;
 		break;
+	case BR_TAG_AUDIO:
+		/* The inline player is a block box (see layout_block(): the
+		 * <audio> branch paints it and advances the flow). */
+		out->display = BR_DISPLAY_BLOCK;
+		break;
 	case BR_TAG_SVG:
 		/* An SVG is a replaced inline box, like <img>: Docusaurus'
 		 * external-link icon follows its link text on the same line.

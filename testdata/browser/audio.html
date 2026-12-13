@@ -1,0 +1,57 @@
+<!doctype html>
+<!-- Browser media test page.  Upload the fixtures to the board's writable
+     volume first, e.g.
+       curl -T testdata/audio/tone660.wav http://<board>:8080/share/tone660.wav
+       curl -T testdata/audio/tone440.mp3 http://<board>:8080/share/tone440.mp3
+     or copy them into <harness-root>/share for browser-linux:
+       ./browser-linux --root DIR --headless --shot out.ppm testdata/browser/audio.html
+     The inline players need the /share paths above; the script block drives a
+     new Audio() element, so the same page also tests the JS media API. -->
+<html>
+<head>
+<title>Audio test</title>
+<style>
+body { margin: 24px; font-family: sans-serif; background: #ffffff; color: #222222; }
+h1 { font-size: 24px; color: #245a8a; }
+p { color: #555555; }
+pre { background: #eeeeee; padding: 8px; font-family: monospace; }
+</style>
+</head>
+<body>
+<h1>Audio test</h1>
+<p>Inline audio controls (WAV and MP3 from /share):</p>
+<audio controls src="/share/tone660.wav"></audio>
+<audio controls src="/share/tone440.mp3"></audio>
+<p>Script control: <b>new Audio()</b>, play/pause, currentTime,
+duration, and the play/timeupdate/ended events.</p>
+<button id="js-play">Play</button>
+<button id="js-pause">Pause</button>
+<button id="js-seek">Seek 1s</button>
+<pre id="js-log">starting</pre>
+<script>
+var log = document.getElementById("js-log");
+var a = new Audio("/share/tone440.mp3");
+function note(s) { log.textContent = s + "\n" + log.textContent; }
+a.addEventListener("play", function () { note("play"); });
+a.addEventListener("pause", function () { note("pause"); });
+a.addEventListener("timeupdate", function () {
+	note("time " + a.currentTime.toFixed(2) + " / " + a.duration.toFixed(2));
+});
+a.addEventListener("ended", function () { note("ended"); });
+document.getElementById("js-play").addEventListener("click", function () {
+	a.play();
+	note("play() paused=" + a.paused);
+});
+document.getElementById("js-pause").addEventListener("click", function () {
+	a.pause();
+	note("pause() paused=" + a.paused);
+});
+document.getElementById("js-seek").addEventListener("click", function () {
+	a.currentTime = 1;
+	note("seek -> " + a.currentTime.toFixed(2));
+});
+note("duration " + a.duration.toFixed(2) + " ready " + a.readyState +
+     " canPlay " + JSON.stringify(a.canPlayType("audio/mpeg")));
+</script>
+</body>
+</html>

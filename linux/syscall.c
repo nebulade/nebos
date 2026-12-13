@@ -17,6 +17,7 @@
 #include "proc.h"
 #include "syscall.h"
 #include "window.h"
+#include "audio.h"
 
 static void *argp(int a)
 {
@@ -122,6 +123,11 @@ int u_syscall3(int num, int a1, int a2, int a3)
 		fflush(stderr);
 		exit(a1);
 		return 0;
+
+	case SYS_AUDIO_CTL:
+		return linux_audio_ctl(a1, a2, a3);
+	case SYS_AUDIO_WRITE:
+		return linux_audio_write(argp(a1), a2);
 
 	case SYS_READ_FILE:
 		return linux_fs_read((const char *)argp(a1), argp(a2),

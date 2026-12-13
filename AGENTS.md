@@ -147,6 +147,7 @@ make test-touchpad  # host tests for the contact gesture engine
 make run-audio      # usb.img + QEMU AC'97 on the host's audio (AUDIODEV=...)
 make test-audio     # headless AC'97 + WAV capture, MP3/WAV/tone check (python3)
 make test-mp3       # host test for the vendored minimp3 decoder (fixtures)
+make test-browser-audio # host test for the browser's audio engine (fake PCM ring)
 make test-ext       # host tests for the ext2/3/4 driver and ext4 formatter
 make test-cursors   # host test for the NBCUR1 cursor bundle (mkcursors output)
 make test-wpa   # host tests for the WPA2-PSK supplicant (SHA-1/PBKDF2/PRF/AES, 4-way)
@@ -194,9 +195,9 @@ make clean
   from `BROWSER` on `root.img` (the launcher tries `/share` first and then
   the FAT mounts).  The gallery ships in **both** packs (its ELF is ~51 KB
   gzip and fits after the games moved out).  `bin/init` and `bin/service` are
-  in both packs; `bin/tz` and `bin/play` are in the full pack only (the lite
-  pack's 1.44 MB wall; the Settings Date & Time page sets the zone and a
-  floppy boot can still `sound tone`).  The current lite gzip pack is
+  in both packs; `bin/tz`, `bin/play` and `bin/player` are in the full pack
+  only (the lite pack's 1.44 MB wall; the Settings Date & Time page sets the
+  zone and a floppy boot can still `sound tone`).  The current lite gzip pack is
   ~2.23 MB raw / ~965 KB gzip and the floppy image has ~35 KB free
   (`make size` prints the live number), which covers the ~11 KB audio kernel;
   a new always-linked helper still needs a size check.  The kernel
@@ -3115,6 +3116,38 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `max-width: 100%` and covered heise's teasers).  `browser.c`
   opens at 1100x700 (960x640 and 780x540 fallbacks on smaller screens), the
   layout/render, URL bar, history, status bar and inline `<img>` decoding.
+  **Media playback (`<audio>`)** is the player engine in
+  `user/apps/browser/browser_audio.c` plus the glue in `browser.c`: it decodes
+  WAV/MP3 through the shared `user/lib/audio/afile.c` decoder (`play`'s, with
+  its MP3 seek index), owns the kernel PCM stream while a track plays and
+  pumps from the browser loop, so `SYS_AUDIO_WRITE` never blocks the UI (it
+  asks `SYS_AUDIO_INFO` how much of the ring is queued and decodes only while
+  there is room). The device opens at the file's own rate on play and closes
+  on pause/stop/end, so a terminal `play` can take it between tracks; another
+  owner shows "Audio device busy". An `<audio>` with `controls` or `autoplay`
+  is a 34 px block box (at most 420 px wide; without either attribute it is
+  audio-only and takes no space) with a play/pause button, the format and
+  `m:ss / m:ss`, and a progress bar; a click on the button toggles and a
+  click on the bar seeks. While a visible track plays, the idle path repaints
+  only the player box every 250 ms (and the page back buffer with it)
+  instead of re-rendering the page. A `<source src>` child is used when the
+  element has no `src`. Navigating to an `.mp3`/`.wav` URL (or a response
+  whose type is `audio/*`) opens a small synthesized player page
+  (`<audio controls autoplay src=...>`, the file name as title); the engine
+  then fetches the track itself (12 MB cap, through the download helper: no
+  gzip, `/share` body file removed after the read -- the helper's `FETCH_MAX`
+  is 16 MB and its body buffer is sized per request now). Scripts get the
+  media API on `<audio>`: `play()` (a resolved Promise; a failure fires
+  `error` and names the reason in the status bar), `pause()`, `load()`,
+  `canPlayType()` ("maybe" for MPEG/WAV), `paused`, `ended`, `currentTime`
+  (get/set), `duration`, `volume` (per-element sample scaling), `muted`,
+  `readyState`, and `loadedmetadata`/`durationchange`/`canplay`/`play`/
+  `pause`/`ended`/`timeupdate` events; a changed `src` stops the track, and
+  `new Audio(url)` works. One stream at a time: playing another element
+  replaces the track, and `<video>` stays a placeholder with no playback.
+  `make test-browser-audio` runs the engine over a fake PCM ring on the host,
+  and `linux/audio.c` gives `browser-linux` an SDL3 stream for the same
+  syscalls.
   A dotted input without a scheme that is not a known local file extension
   (`cloudron.io`) is treated as a hostname and skips the local-file stat;
   it is tried as `https://` first (skipping the usual http -> https redirect
@@ -3950,7 +3983,7 @@ changed with `cd`; paths may be absolute (`/floppy1/…`) or relative (`.`, `..`
 nested). `/` is the read-only VFS root listing the mounted filesystems (the
 filesystem commands operate inside a mount, e.g. `cat /floppy1/HELLO.TXT`).
 
-`cpuinfo`, `ls`, `cat`, `save`, `rm`, `mkdir`, `rmdir`, `meminfo`, `top`, `process`, `play`, `spin`,
+`cpuinfo`, `ls`, `cat`, `save`, `rm`, `mkdir`, `rmdir`, `meminfo`, `top`, `process`, `play`, `player`, `spin`,
 `clock`, `colors`, `date`, `tz`, `files`, `textedit`, `disks`, `gallery`, `chat`, `view`, `sensors`, `powerinfo`, `mouseinfo`, `storage`, `netinfo`, `netip`, `netdns`, `host`, `dhcp`, `ping`,
 `pong`, `netsend`, `netrecv`, `netlog`, `netconsole`, `netregs`, `netloop`,
 `netreset`, `websrv`, `curl`, `wifi`, `netmenu`, `settings`, `solitaire` and `hello` are files in `/ramfs/bin`
@@ -5124,6 +5157,14 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `/share`, skip `data:`/`mailto:`/`javascript:` targets, and the panel
     shows only the newest twelve of 24 entries.  The history file is
     last-writer-wins between browser windows.
+    Media playback is one stream at a time through the kernel PCM device, so
+    a terminal `play` gets "busy" while the browser plays and the browser
+    reports the same when `play` owns it.  A track is fetched whole before it
+    starts (no progressive streaming or range requests), the cap is 12 MB,
+    MP3 seeking lands on a frame boundary, and Ogg/Opus/AAC/FLAC have no
+    decoder (`<video>` never plays its audio track either).  Autoplay is
+    allowed without a user gesture.  On a very slow CPU a heavy page render
+    can starve the pump and leave an audible gap.
     TLS is phase A (no certificate verification); `https` is shown as
     unverified.  The disk app
     is loaded from FAT at spawn time, so a cold floppy start takes a few
@@ -5860,7 +5901,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     the stream and restarts from offset 0 (a short audible gap); QEMU's
     `-audiodev wav` backend consumes in bursts but paces to real time.  The
     `underruns` counter counts a starved stop, and `pcm_stop`/`close` clears
-    it so a clean end reads zero.  The codec reset in `ac97_codec_init`
+    it so a clean end reads zero.  The browser's `<audio>` engine and the
+    `player` window are more ring-3 consumers of the same one stream; on the
+    Linux harness `SYS_AUDIO_*` is an SDL3 stream (`linux/audio.c`), which
+    reports queued/played bytes like the kernel ring so the same pacing and
+    position accounting runs there.  The codec reset in `ac97_codec_init`
     writes register 0 and busy-waits 20 ms with port-0x80 delays, so audio
     probe adds ~20 ms to the boot.  `third_party/minimp3` is CC0-1.0; keep it
     out of the GPL-incompatible alternatives (Helix/RPSL).
