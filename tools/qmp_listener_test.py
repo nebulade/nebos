@@ -7,6 +7,8 @@ autostarted).  It checks that
 
   * both listeners answer at the same time,
   * a telnet session can stay open while HTTP requests are served,
+  * a multi-megabyte WebDAV PUT round-trips (the body buffer is sized from
+    the request, not a fixed 4 MB),
   * the service logs show both processes listening.
 
 Requires: floppy.img/root.img built (make all), python3, QEMU.
@@ -83,6 +85,14 @@ def http_get(path, timeout=4.0):
         return r.status, r.read(4096)
 
 
+def http_put(path, blob, timeout=120.0):
+    req = urllib.request.Request(
+        "http://127.0.0.1:%d%s" % (HTTP_PORT, path), data=blob,
+        method="PUT")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.status, r.read(64)
+
+
 def main():
     if not (os.path.exists(os.path.join(ROOT, "floppy.img")) and
             os.path.exists(os.path.join(ROOT, "root.img"))):
@@ -117,7 +127,7 @@ def main():
             return 1
         tel.settimeout(4.0)
 
-        # websrv may need a moment longer (it allocates its buffer first).
+        # websrv may need a moment longer (it starts right after the WM).
         status = None
         while time.time() < deadline:
             try:
@@ -137,6 +147,21 @@ def main():
             return 1
         if http_get("/floppy1/DEMO.HTM")[0] != 200:
             print("FAIL: second HTTP request")
+            return 1
+
+        # A multi-megabyte WebDAV PUT used to be refused with 413 by the fixed
+        # 4 MB body buffer.  /share is a 16 MB RAM store, so 5 MB fits.
+        big = bytes((i * 31 + 7) & 0xFF for i in range(5 * 1024 * 1024))
+        st, _ = http_put("/share/BIG.BIN", big)
+        if st not in (201, 204):
+            print("FAIL: 5 MB PUT: %r" % (st,))
+            return 1
+        with urllib.request.urlopen(
+                "http://127.0.0.1:%d/share/BIG.BIN" % HTTP_PORT,
+                timeout=120.0) as r:
+            back = r.read()
+        if back != big:
+            print("FAIL: 5 MB round trip (%d bytes)" % len(back))
             return 1
         tel.sendall(b"help\r\n")
         # help spawns the kernel command, which lists the registry and the
