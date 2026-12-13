@@ -1574,6 +1574,10 @@ var doc = g.document;
  * x-for/x-if/x-teleport clone. */
 Object.defineProperty(nodeproto, "content", { configurable: true,
 	get: function () {
+		/* HTMLMetaElement.content reflects the attribute (the
+		 * version-check script compares it with /build.json). */
+		if (this.nodeType === 1 && this.tagName === "META")
+			return this.getAttribute("content") || "";
 		if (this.nodeType !== 1 || this.tagName !== "TEMPLATE")
 			return undefined;
 		var f = this.__nb_tc;

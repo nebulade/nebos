@@ -2939,23 +2939,50 @@ static int parse_color(const char *s, unsigned int len, unsigned short *out)
 	while (i < len && is_space(s[i]))
 		i++;
 	if (i < len && s[i] == '#') {
-		int d[6], nd = 0;
+		int d[8], nd = 0;
+		unsigned int r, g, b, a = 255;
 
 		i++;
-		while (i < len && nd < 6 && hexval(s[i]) >= 0)
+		while (i < len && nd < 8 && hexval(s[i]) >= 0)
 			d[nd++] = hexval(s[i++]);
+		if (nd == 4 || nd == 8) {
+			/* #rgba / #rrggbbaa: Minified CSS writes a translucent
+			 * colour this way (Cubby's 10% black panel is
+			 * #0000001a), and reading only the first six digits
+			 * painted it opaque. */
+			if (nd == 4) {
+				r = (unsigned int)(d[0] * 17);
+				g = (unsigned int)(d[1] * 17);
+				b = (unsigned int)(d[2] * 17);
+				a = (unsigned int)(d[3] * 17);
+			} else {
+				r = (unsigned int)(d[0] * 16 + d[1]);
+				g = (unsigned int)(d[2] * 16 + d[3]);
+				b = (unsigned int)(d[4] * 16 + d[5]);
+				a = (unsigned int)(d[6] * 16 + d[7]);
+			}
+			if (a < 255) {
+				r = (r * a + 255u * (255u - a)) / 255u;
+				g = (g * a + 255u * (255u - a)) / 255u;
+				b = (b * a + 255u * (255u - a)) / 255u;
+			}
+			*out = (unsigned short)(((r >> 3) << 11) |
+						((g >> 2) << 5) | (b >> 3));
+			return 1;
+		}
 		if (nd == 3) {
-			unsigned int r = (unsigned int)d[0], g = (unsigned int)d[1];
-			unsigned int b = (unsigned int)d[2];
+			r = (unsigned int)d[0];
+			g = (unsigned int)d[1];
+			b = (unsigned int)d[2];
 			*out = (unsigned short)(((r * 17 >> 3) << 11) |
 						((g * 17 >> 2) << 5) |
 						(b * 17 >> 3));
 			return 1;
 		}
 		if (nd >= 6) {
-			unsigned int r = (unsigned int)(d[0] * 16 + d[1]);
-			unsigned int g = (unsigned int)(d[2] * 16 + d[3]);
-			unsigned int b = (unsigned int)(d[4] * 16 + d[5]);
+			r = (unsigned int)(d[0] * 16 + d[1]);
+			g = (unsigned int)(d[2] * 16 + d[3]);
+			b = (unsigned int)(d[4] * 16 + d[5]);
 			*out = (unsigned short)(((r >> 3) << 11) |
 						((g >> 2) << 5) | (b >> 3));
 			return 1;
