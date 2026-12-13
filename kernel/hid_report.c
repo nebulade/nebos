@@ -1,4 +1,5 @@
-/* Minimal HID report-descriptor parser for mouse reports.
+/* Minimal HID report-descriptor parser for mouse reports, plus the
+ * Logitech Unifying receiver's DJ mouse report.
  *
  * See hid_report.h.  The item walk keeps a global state (usage page, report
  * size/count, logical minimum and report ID), a small push/pop stack and the
@@ -397,4 +398,60 @@ int hid_mouse_decode(const struct hid_mouse_layout *l,
 			: (int)bits(rep, base + l->wheel_off, l->wheel_size);
 	}
 	return 1;
+}
+
+/* Logitech DJ mouse report: [0] = 0x20/0x21, [1] = device index, [2] = 2,
+ * then 16 buttons (2 bytes), 12-bit X, 12-bit Y, wheel and AC Pan.  The
+ * receiver's HID descriptor defines exactly this layout for the paired
+ * devices. */
+int hid_dj_mouse_decode(const unsigned char *rep, unsigned int len,
+			struct hid_mouse_frame *out)
+{
+	const unsigned char *p;
+	int x, y;
+
+	if (!rep || !out || len < HID_DJ_MOUSE_MIN_LEN)
+		return 0;
+	if (rep[0] != HID_DJ_REPORT_SHORT && rep[0] != HID_DJ_REPORT_LONG)
+		return 0;
+	if (rep[1] < 1u || rep[1] > 7u || rep[2] != HID_DJ_TYPE_MOUSE)
+		return 0;
+
+	p = rep + 3;
+	out->buttons = p[0] | ((unsigned int)p[1] << 8);
+	x = p[2] | ((p[3] & 0x0Fu) << 8);
+	y = (p[3] >> 4) | (p[4] << 4);
+	if (x & 0x800)
+		x -= 0x1000;
+	if (y & 0x800)
+		y -= 0x1000;
+	out->dx = x;
+	out->dy = y;
+	out->wheel = (int)(signed char)p[5];
+	return 1;
+}
+
+/* The Unifying receiver's boot mouse interface high-resolution layout,
+ * which its 148-byte report descriptor declares.  Kept here so the host
+ * test can check the exact offsets and decode a report through it. */
+void hid_c52b_mouse_layout(struct hid_mouse_layout *out)
+{
+	unsigned int i;
+
+	if (!out)
+		return;
+	for (i = 0; i < sizeof(*out); i++)
+		((unsigned char *)out)[i] = 0;
+	out->x_off = 16;
+	out->y_off = 28;
+	out->wheel_off = 40;
+	out->x_size = 12;
+	out->y_size = 12;
+	out->wheel_size = 8;
+	out->report_id = 2;
+	out->report_bytes = 8;
+	out->flags = HID_ML_VALID | HID_ML_HAS_ID | HID_ML_X_SIGNED |
+		     HID_ML_Y_SIGNED | HID_ML_WHEEL_SIGNED;
+	for (i = 0; i < 8; i++)
+		out->btn_bit[i] = (unsigned char)(i + 1u);
 }

@@ -26,11 +26,11 @@
 #define MAP_PAGES   ((UINT32)(MAP_LIMIT / PAGE_SIZE_))
 #define E820_ADDR   0x1000u
 
-/* The kernel image is linked to live at 0x7E00.  Its file image must stay
- * below the legacy pack staging gap at 0x60000 (kernel.ld asserts
- * __bss_start <= 0x60000); KERNEL_MAX is a generous sanity bound. */
+/* The kernel image is linked to live at 0x7E00.  Its flat file image must
+ * fit the 1024-sector P1 partition (0x80000 bytes); the low-memory wall
+ * (0x9C000) leaves room above it for BSS and the boot stack. */
 #define KERNEL_DEST 0x7E00u
-#define KERNEL_MAX  0x70000u
+#define KERNEL_MAX  0x80000u
 
 /* Trampoline copy address: below the kernel, same low-memory slot kexec uses
  * (trampoline at 0x800, flat GDT inside the blob, stack at 0x7C00). */

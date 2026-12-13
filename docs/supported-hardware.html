@@ -389,12 +389,12 @@
 					<tr>
 						<td>HID keyboard / mouse</td>
 						<td><span class="tag green">full</span></td>
-						<td>Boot-protocol and report-protocol devices, composite keyboard + mouse, wheel decoding from report descriptors, software typematic. Absolute tablets/pointers are ignored.</td>
+						<td>Boot-protocol and report-protocol devices, composite keyboard + mouse, wheel decoding from report descriptors (and byte 3 of an extended boot report), the Logitech HID++ switch, software typematic. Absolute tablets/pointers are ignored.</td>
 					</tr>
 					<tr>
 						<td>Logitech Unifying receiver</td>
 						<td><span class="tag green">full</span></td>
-						<td><code>046d:c52b</code> DJ interface: paired mouse reports (12-bit X/Y, wheel). A receiver left in boot mode uses the boot mouse interface.</td>
+						<td><code>046d:c52b</code> DJ interface: the probe sends the HID++ switch, so a cold-boot receiver enters DJ mode; paired mouse reports (12-bit X/Y, wheel) and the eight-byte keyboard layout are decoded. The boot interface remains the fallback.</td>
 					</tr>
 					<tr>
 						<td>Mass storage</td>
@@ -530,7 +530,7 @@
 					<tr>
 						<td>USB HID keyboard / mouse</td>
 						<td><span class="tag green">full</span></td>
-						<td>Boot and report protocol, composite devices and the Logitech DJ receiver; see <a href="#usb">USB</a>.</td>
+						<td>Boot and report protocol, composite devices and the Logitech DJ receiver (HID++ switch, mouse and keyboard reports); see <a href="#usb">USB</a>.</td>
 					</tr>
 					<tr>
 						<td>Elan I2C touchpad (HP Chromebook 11 G5)</td>

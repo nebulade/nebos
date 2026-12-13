@@ -4,9 +4,11 @@
  * (class 3 / subclass 1 / protocol 2 or 1), report-protocol HID interfaces
  * whose report descriptor says "mouse"/"pointer" or "keyboard" (class 3,
  * other subclasses — many modern and composite devices), and the vendor
- * DJ interface of a Logitech Unifying receiver.  Each claimed interface
- * gets its own interrupt slot, so a composite device (keyboard + mouse in
- * one) and several devices can coexist.
+ * DJ interface of a Logitech Unifying receiver.  The DJ interface gets the
+ * HID++ switch-to-DJ command on attach, so a cold-boot receiver carries its
+ * paired mouse/keyboard reports there; each claimed interface gets its own
+ * interrupt slot, so a composite device (keyboard + mouse in one) and
+ * several devices can coexist.
  *
  * Mouse reports are handed back to mouse.c; keyboard reports are decoded
  * into PS/2 set-1 scancodes and injected into the regular input queue
@@ -27,6 +29,7 @@
 #define RT_DEV2HOST_CLS_IF 0x81u   /* class request to an interface, IN */
 #define REQ_GET_DESCRIPTOR 0x06u
 #define REQ_SET_CONFIGURATION 0x09u
+#define REQ_SET_REPORT      0x09u   /* class request; same value as above */
 #define REQ_SET_PROTOCOL      0x0Bu
 
 /* Hotplug watcher period (must match usb.c's internal throttle). */
@@ -42,7 +45,8 @@
  * beyond it. */
 #define REPORT_MAX 240
 
-/* One PS/2/IntelliMouse wheel notch, shared with the DJ report path. */
+/* One wheel notch (PS/2, IntelliMouse, report-protocol, DJ or the optional
+ * byte 3 of an extended boot report), in scroll pixels. */
 #define USB_WHEEL_PX 48
 
 #if HID_REPORT_MAX > USB_INT_MAX
@@ -56,12 +60,18 @@ struct hid_dev {
 	int present;              /* endpoint armed */
 	int claimed;              /* claimed by the scan in progress */
 	unsigned int ctrl, addr, ep, mps, port;
+	unsigned int mps0;        /* device EP0 max packet (control requests) */
+	unsigned int iface;       /* interface number */
+	unsigned int configured;  /* the device-wide SET_CONFIGURATION took */
 	unsigned int interval;    /* endpoint descriptor bInterval */
 	unsigned int xfer;        /* report buffer size for int_in_start */
 	int low;
 	unsigned int err;         /* consecutive transfer errors */
 	unsigned int disc;        /* consecutive "port disconnected" reads */
 	unsigned int report_mode; /* 1 = decode with layout, 0 = boot format */
+	unsigned int dj_ready;    /* HID++ switch accepted or DJ report seen */
+	unsigned int dj_seen;     /* a DJ mouse report was decoded */
+	unsigned int dj_kbd;      /* a DJ keyboard report was decoded */
 	struct hid_mouse_layout layout;
 	/* keyboard report-diff state */
 	unsigned char prev[6];
@@ -73,6 +83,15 @@ static int hcd_ok;
 static int need_rescan;
 static unsigned int gen;
 static unsigned int last_watch;
+/* SET_CONFIGURATION is a device-wide request; send it once per device per
+ * scan instead of once per HID interface. */
+static unsigned int cfg_ctrl, cfg_addr;
+static int cfg_valid;
+/* Set when a c52b receiver's boot-mouse report-descriptor read failed.  The
+ * control endpoint is then unreliable; the boot interface already decodes
+ * the known high-resolution layout, so the optional HID++ switch is skipped
+ * instead of poking the same endpoint again. */
+static int c52b_desc_failed;
 
 /* --- keyboard report decoding ------------------------------------------ */
 
@@ -225,10 +244,34 @@ static unsigned int hid_classify(const unsigned char *rep, unsigned int n)
 /* --- manager ------------------------------------------------------------ */
 
 /* Read up to `cap` bytes of the interface's HID report descriptor.  The
- * request stays within UHCI's 30-TD control limit for an 8-byte EP0. */
+ * HID descriptor's wDescriptorLength is used when available, so a device
+ * that returns a short descriptor does not make the UHCI controller walk
+ * past the short packet (a short control-IN needs the TD's Short Packet
+ * Detect bit, which the control path does not set).  The request stays
+ * within UHCI's 30-TD control limit for an 8-byte EP0. */
+static int read_hid_desc_len(const struct usb_iface_info *in,
+			     unsigned int *out_len)
+{
+	unsigned char hd[9];
+	int n;
+
+	n = usb_control_in(in->ctrl, in->addr, in->mps, in->low_speed,
+			   RT_DEV2HOST_CLS_IF, REQ_GET_DESCRIPTOR,
+			   (unsigned short)(0x21u << 8),
+			   (unsigned short)in->iface_num, hd, sizeof(hd));
+	if (n < 9 || hd[0] < 9 || hd[1] != 0x21u)
+		return 0;
+	*out_len = (unsigned int)hd[7] | ((unsigned int)hd[8] << 8);
+	return *out_len ? 1 : 0;
+}
+
 static int read_report_desc(const struct usb_iface_info *in,
 			    unsigned char *buf, unsigned int cap)
 {
+	unsigned int exact;
+
+	if (read_hid_desc_len(in, &exact) && exact < cap)
+		cap = exact;
 	return usb_control_in(in->ctrl, in->addr, in->mps, in->low_speed,
 			      RT_DEV2HOST_CLS_IF, REQ_GET_DESCRIPTOR,
 			      (unsigned short)(0x22u << 8),
@@ -274,6 +317,13 @@ static int hid_probe(const struct usb_iface_info *in)
 					  KIND_FREE;
 		if (kind == KIND_MOUSE && desc_len)
 			layout_ok = hid_parse_mouse(desc, desc_len, &layout);
+		if (kind == KIND_MOUSE && !layout_ok &&
+		    in->vendor == 0x046du && in->product == 0xc52bu &&
+		    in->iface_num == 1) {
+			c52b_desc_failed = 1;
+			hid_c52b_mouse_layout(&layout);
+			layout_ok = 1;
+		}
 	}
 	if (kind == KIND_FREE) {
 		if (desc)
@@ -307,27 +357,39 @@ static int hid_probe(const struct usb_iface_info *in)
 		return 0;   /* every slot is busy */
 	}
 	d->report_mode = 0;
-	d->layout.flags = 0;
+	d->configured = cfg_valid && cfg_ctrl == in->ctrl &&
+			cfg_addr == in->addr;
 
-	/* The endpoint is unusable until the device is configured. */
-	usb_control_out(in->ctrl, in->addr, in->mps, in->low_speed,
-			RT_HOST2DEV_STD, REQ_SET_CONFIGURATION,
-			(unsigned short)(in->config_value & 0xFFu), 0);
+	/* The core does not configure HID devices.  SET_CONFIGURATION is
+	 * device-wide, so send it once per device and let a later interface
+	 * retry if the receiver NAKed it. */
+	if (!d->configured) {
+		int cr = usb_control_out(in->ctrl, in->addr, in->mps,
+					 in->low_speed, RT_HOST2DEV_STD,
+					 REQ_SET_CONFIGURATION,
+					 (unsigned short)(in->config_value &
+							  0xFFu), 0);
+
+		if (cr >= 0) {
+			cfg_ctrl = in->ctrl;
+			cfg_addr = in->addr;
+			cfg_valid = 1;
+			d->configured = 1;
+		}
+	}
 
 	/* A wheel lives only in the report descriptor: boot protocol has no
-	 * field for it.  Such a mouse runs in report protocol, and the fixed
-	 * boot layout stays the fallback for everything else (and for a
-	 * device that refuses the protocol switch). */
+	 * field for it.  USB devices default to report protocol, and the
+	 * receiver keeps sending its report-protocol mouse data even when the
+	 * SET_PROTOCOL request is refused, so the descriptor layout is used
+	 * regardless; the fixed boot report stays the runtime fallback. */
 	if (kind == KIND_MOUSE && layout_ok && layout.wheel_size) {
-		if (in->subcls != 0x01u ||
-		    usb_control_out(in->ctrl, in->addr, in->mps, in->low_speed,
-				    RT_HOST2DEV_CLS, REQ_SET_PROTOCOL, 1,
-				    in->iface_num) == 0)
-			d->report_mode = 1;
-		else
+		if (in->subcls == 0x01u)
 			usb_control_out(in->ctrl, in->addr, in->mps,
 					in->low_speed, RT_HOST2DEV_CLS,
-					REQ_SET_PROTOCOL, 0, in->iface_num);
+					REQ_SET_PROTOCOL, 1,
+					in->iface_num);
+		d->report_mode = 1;
 	} else if (in->subcls == 0x01u) {
 		/* Boot protocol for boot-class devices; a stall is tolerated. */
 		usb_control_out(in->ctrl, in->addr, in->mps, in->low_speed,
@@ -340,6 +402,8 @@ static int hid_probe(const struct usb_iface_info *in)
 	d->kind = kind;
 	d->ctrl = in->ctrl;
 	d->addr = in->addr;
+	d->mps0 = in->mps;
+	d->iface = in->iface_num;
 	d->ep = in->ep_addr & 0x0Fu;
 	d->mps = in->ep_mps ? in->ep_mps : 8;
 	d->xfer = kind == KIND_DJ ? USB_INT_MAX :
@@ -349,10 +413,44 @@ static int hid_probe(const struct usb_iface_info *in)
 	d->port = in->port;
 	d->low = in->low_speed;
 	d->interval = in->ep_interval ? in->ep_interval : 1;
-	if (layout_ok)
-		d->layout = layout;
+	d->layout = layout;
 	d->claimed = 1;
 	return 1;
+}
+
+/* Put a Logitech Unifying receiver into DJ mode.  Linux's hid-logitech-dj
+ * sends the same HID++ command: output report 0x20 (receiver index 0xff,
+ * command 0x80, device bitfield 0x3f, zero keepalive timeout), then the
+ * short 0x10 report that enables connection notifications after the
+ * receiver has settled.  The SET_REPORT data stage excludes the report ID;
+ * the ID travels in wValue (0x0220 / 0x0210). */
+static int logi_dj_switch(struct hid_dev *d)
+{
+	unsigned char dj[14] = { 0xff, 0x80, 0x3f, 0x00 };
+	unsigned char hp[6] = { 0xff, 0x80, 0x00, 0x00, 0x09, 0x00 };
+	int ok;
+
+	/* Keep the controllers across both commands and the settle delay so
+	 * another context cannot put its own report between them. */
+	if (usb_bus_claim() != 0)
+		return 0;
+	ok = usb_control_out_data(d->ctrl, d->addr, d->mps0, d->low,
+				  RT_HOST2DEV_CLS, REQ_SET_REPORT,
+				  (unsigned short)(0x0200u | 0x20u),
+				  (unsigned short)d->iface, dj,
+				  sizeof(dj)) >= 0;
+	if (ok) {
+		usb_delay_ms(50);
+		/* Notifications are not used here; a refused enable does not
+		 * stop input reports. */
+		usb_control_out_data(d->ctrl, d->addr, d->mps0, d->low,
+				     RT_HOST2DEV_CLS, REQ_SET_REPORT,
+				     (unsigned short)(0x0200u | 0x10u),
+				     (unsigned short)d->iface, hp,
+				     sizeof(hp));
+	}
+	usb_bus_release();
+	return ok;
 }
 
 static void dev_attach(struct hid_dev *d, unsigned int slot)
@@ -365,9 +463,18 @@ static void dev_attach(struct hid_dev *d, unsigned int slot)
 	d->err = 0;
 	d->disc = 0;
 	d->present = 1;
+	d->dj_ready = 0;
+	d->dj_seen = 0;
+	d->dj_kbd = 0;
 	d->prev_mod = 0;
 	for (i = 0; i < 6; i++)
 		d->prev[i] = 0;
+
+	if (d->kind == KIND_DJ && (c52b_desc_failed || !d->configured))
+		serial_puts(SERIAL_COM1,
+			    "usbhid: DJ switch skipped (control endpoint unreliable)\n");
+	else if (d->kind == KIND_DJ && logi_dj_switch(d))
+		d->dj_ready = 1;
 
 	if (d->kind == KIND_DJ)
 		serial_puts(SERIAL_COM1, "usbhid: Logitech DJ receiver attached (");
@@ -384,7 +491,9 @@ static void dev_attach(struct hid_dev *d, unsigned int slot)
 	serial_putdec(SERIAL_COM1, 0x80u | d->ep);
 	serial_puts(SERIAL_COM1, " port ");
 	serial_putdec(SERIAL_COM1, d->port);
-	if (d->report_mode)
+	if (d->kind == KIND_DJ && d->dj_ready)
+		serial_puts(SERIAL_COM1, ", HID++ DJ mode");
+	else if (d->report_mode)
 		serial_puts(SERIAL_COM1, ", report protocol + wheel");
 	serial_puts(SERIAL_COM1, ")\n");
 }
@@ -434,6 +543,8 @@ static void hid_scan(void)
 			devs[i].claimed = 0;
 		}
 	}
+	cfg_valid = 0;
+	c52b_desc_failed = 0;
 
 	if (usb_scan(hid_probe) != 0)
 		return;   /* busy: retried from the watcher */
@@ -446,7 +557,11 @@ void usbhid_init(void)
 {
 	/* usb_scan() brings the controllers up itself, under the scan claim;
 	 * hcd_ok stays 0 until it returns, so usbhid_poll() keeps out. */
-	int r = usb_scan(hid_probe);
+	int r;
+
+	cfg_valid = 0;
+	c52b_desc_failed = 0;
+	r = usb_scan(hid_probe);
 
 	if (r == -1) {
 		serial_puts(SERIAL_COM1, "usbhid: no USB host controller\n");
@@ -497,40 +612,69 @@ static int dev_poll(struct hid_dev *d, unsigned int slot, unsigned char *buf,
 	return n;
 }
 
-static int dj_seen;
 static int mouse_seen;
 
-static void dj_decode(const unsigned char *r, unsigned int n,
-		      unsigned int *buttons, int *dx, int *dy,
+/* Fixed three-byte boot mouse report.  A boot-capable device that also
+ * carries a wheel may append it as byte 3 (the IntelliMouse extension), so
+ * that byte is decoded when the descriptor advertised a wheel. */
+static void boot_mouse_decode(struct hid_dev *d, const unsigned char *buf,
+			      unsigned int n, unsigned int *buttons, int *dx,
+			      int *dy, int *scroll, int *got)
+{
+	int wheel = 0;
+
+	*buttons |= buf[0] & 0x07u;
+	*dx += (int)(signed char)buf[1];
+	/* HID: +y is down; mouse.c expects +y = up. */
+	*dy -= (int)(signed char)buf[2];
+	if (n >= 4 && (d->layout.flags & HID_ML_VALID) &&
+	    d->layout.wheel_size)
+		wheel = (int)(signed char)buf[3];
+	if (scroll)
+		*scroll -= wheel * USB_WHEEL_PX;
+	*got = 1;
+	if (!mouse_seen) {
+		mouse_seen = 1;
+		serial_puts(SERIAL_COM1, "usbhid: first boot mouse report\n");
+	}
+}
+
+static void dj_decode(struct hid_dev *d, const unsigned char *r,
+		      unsigned int n, unsigned int *buttons, int *dx, int *dy,
 		      int *scroll, int *got)
 {
-	const unsigned char *p;
-	unsigned int btn;
-	int x, y;
+	struct hid_mouse_frame f;
 
-	if (n < 10 || (r[0] != 0x20u && r[0] != 0x21u))
+	if (n < 3 || (r[0] != HID_DJ_REPORT_SHORT &&
+		      r[0] != HID_DJ_REPORT_LONG))
 		return;
-	/* Device index 1..7, standard mouse report type.  The receiver's
-	 * connection/notification reports (0x40/0x41/0x42) and other device
-	 * types are ignored. */
-	if (r[1] < 1 || r[1] > 7 || r[2] != 0x02u)
+	/* Device index 1..7.  The receiver's connection/notification
+	 * reports (0x40/0x41/0x42) and other device types are ignored. */
+	if (r[1] < 1 || r[1] > 7)
 		return;
-	p = r + 3;
-	btn = p[0] | ((unsigned int)p[1] << 8);
-	x = p[2] | ((p[3] & 0x0Fu) << 8);
-	y = (p[3] >> 4) | (p[4] << 4);
-	if (x & 0x800)
-		x -= 0x1000;       /* 12-bit signed relative X */
-	if (y & 0x800)
-		y -= 0x1000;
-	*buttons |= btn & 0x07u;
-	*dx += x;
-	*dy -= y;                  /* HID +y down; mouse.c expects +y up */
+	if (r[2] == HID_DJ_TYPE_KEYBOARD) {
+		if (n < 11)
+			return;
+		kbd_decode(d, r + 3);
+		if (!d->dj_kbd) {
+			d->dj_kbd = 1;
+			d->dj_ready = 1;
+			serial_puts(SERIAL_COM1,
+				    "usbhid: first DJ keyboard report\n");
+		}
+		return;
+	}
+	if (!hid_dj_mouse_decode(r, n, &f))
+		return;
+	*buttons |= f.buttons & 0x07u;
+	*dx += f.dx;
+	*dy -= f.dy;                  /* HID +y down; mouse.c expects +y up */
 	if (scroll)
-		*scroll -= (int)(signed char)p[5] * USB_WHEEL_PX;
+		*scroll -= f.wheel * USB_WHEEL_PX;
 	*got = 1;
-	if (!dj_seen) {
-		dj_seen = 1;
+	if (!d->dj_seen) {
+		d->dj_seen = 1;
+		d->dj_ready = 1;
 		serial_puts(SERIAL_COM1, "usbhid: first DJ mouse report\n");
 	}
 }
@@ -574,6 +718,8 @@ int usbhid_poll(unsigned int *buttons, int *dx, int *dy, int *scroll)
 		} else if (!all_busy) {
 			for (i = 0; i < USB_HCD_INT_SLOTS; i++)
 				devs[i].claimed = 0;
+			cfg_valid = 0;
+			c52b_desc_failed = 0;
 			if (usb_hotplug_poll(hid_probe) > 0)
 				arm_claimed();
 		}
@@ -604,21 +750,19 @@ int usbhid_poll(unsigned int *buttons, int *dx, int *dy, int *scroll)
 						serial_puts(SERIAL_COM1,
 						    "usbhid: first report-protocol mouse report\n");
 					}
+				} else if (n <= 4) {
+					/* The device refused the protocol
+					 * switch and really is in boot mode. */
+					boot_mouse_decode(d, buf, (unsigned int)n,
+							  &b, &x, &y, scroll,
+							  &got);
 				}
 			} else {
-				b |= buf[0] & 0x07u;
-				x += (int)(signed char)buf[1];
-				/* HID: +y is down; mouse.c expects +y = up. */
-				y -= (int)(signed char)buf[2];
-				got = 1;
-				if (!mouse_seen) {
-					mouse_seen = 1;
-					serial_puts(SERIAL_COM1,
-					    "usbhid: first boot mouse report\n");
-				}
+				boot_mouse_decode(d, buf, (unsigned int)n,
+						  &b, &x, &y, scroll, &got);
 			}
-		} else if (d->kind == KIND_DJ && n >= 10) {
-			dj_decode(buf, (unsigned int)n, &b, &x, &y,
+		} else if (d->kind == KIND_DJ && n >= 3) {
+			dj_decode(d, buf, (unsigned int)n, &b, &x, &y,
 				  scroll, &got);
 		} else if (n >= 8 && d->kind == KIND_KBD) {
 			kbd_decode(d, buf);
@@ -650,7 +794,9 @@ int usbhid_keyboard_attached(void)
 	unsigned int i;
 
 	for (i = 0; i < USB_HCD_INT_SLOTS; i++) {
-		if (devs[i].kind == KIND_KBD && devs[i].present)
+		if ((devs[i].kind == KIND_KBD ||
+		     (devs[i].kind == KIND_DJ && devs[i].dj_kbd)) &&
+		    devs[i].present)
 			return 1;
 	}
 	return 0;
@@ -660,31 +806,47 @@ void usbhid_get_info(unsigned int *ctrl, unsigned int *addr,
 		     unsigned int *ep, unsigned int *mps, int *low,
 		     int *report_mode, int *wheel)
 {
+	struct hid_dev *pick = 0;
 	unsigned int i;
 
+	/* Report the path that is actually carrying input: a DJ receiver
+	 * after its first mouse report, else a normal mouse, else a DJ
+	 * interface that has not delivered one yet. */
 	for (i = 0; i < USB_HCD_INT_SLOTS; i++) {
 		struct hid_dev *d = &devs[i];
 
-		if (d->kind == KIND_MOUSE || d->kind == KIND_DJ) {
-			if (!d->present)
-				continue;
-			*ctrl = d->ctrl;
-			*addr = d->addr;
-			*ep = d->ep;
-			*mps = d->mps;
-			*low = d->low;
-			*report_mode = d->kind == KIND_DJ ? 2 :
-				       (int)d->report_mode;
-			*wheel = d->kind == KIND_DJ ||
-				 (d->report_mode && d->layout.wheel_size);
-			return;
+		if (!d->present)
+			continue;
+		if (d->kind == KIND_DJ && d->dj_seen) {
+			pick = d;
+			break;
 		}
+		if (d->kind == KIND_MOUSE &&
+		    (!pick || pick->kind == KIND_DJ))
+			pick = d;
+		else if (d->kind == KIND_DJ && !pick)
+			pick = d;
 	}
-	*ctrl = 0;
-	*addr = 0;
-	*ep = 0;
-	*mps = 0;
-	*low = 0;
-	*report_mode = 0;
-	*wheel = 0;
+	if (!pick) {
+		*ctrl = 0;
+		*addr = 0;
+		*ep = 0;
+		*mps = 0;
+		*low = 0;
+		*report_mode = 0;
+		*wheel = 0;
+		return;
+	}
+	*ctrl = pick->ctrl;
+	*addr = pick->addr;
+	*ep = pick->ep;
+	*mps = pick->mps;
+	*low = pick->low;
+	*report_mode = pick->kind == KIND_DJ ? 2 : (int)pick->report_mode;
+	/* A boot mouse whose descriptor advertised a wheel can carry it in
+	 * byte 3, so the layout is enough even without report protocol. */
+	*wheel = pick->kind == KIND_DJ ?
+		 (pick->dj_seen || pick->dj_ready) :
+		 ((pick->layout.flags & HID_ML_VALID) &&
+		  pick->layout.wheel_size);
 }

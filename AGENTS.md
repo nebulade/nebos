@@ -367,9 +367,10 @@ and `make net-dev`/`kernel-net-dev` reload over the network.  `bootlog save
    clamped to the top-left 1920x1080 at its native stride), converts
    `GetMemoryMap` into the E820 map at `0x1000`
    (all RAM below 4 GB, at most 32 runs),
-   stages `kernel.bin` below 4 GB, allocates a loader-data buffer below the
-   1 GB identity window (above the low 1 MB) for the embedded gz rootfs
-   and copies it there, fills
+   stages `kernel.bin` below 4 GB (the flat image is bounded by the
+   0x80000-byte P1 partition, `KERNEL_MAX`), allocates a loader-data buffer
+   below the 1 GB identity window (above the low 1 MB) for the embedded gz
+   rootfs and copies it there, fills
    `0x500` (boot info) and `0x600` (framebuffer), calls `ExitBootServices`,
    copies a 192-byte trampoline to `0x800`,
    leaves IA-32e mode (`CR0.PG`, `EFER.LME`, `CR4.PAE/PGE/PCIDE/SMEP/SMAP/
@@ -2243,14 +2244,18 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   device (the Synaptics identify knock returns no 0x47; it answers like an ALPS
   GlidePoint), so two-finger detection is impossible there.
   `usbhid.c/h` — USB HID devices: find
-  + configure a mouse and/or keyboard, arm their interrupt endpoints, decode
-  mouse reports and inject keyboard scancodes, watch for plug/unplug.
+  + configure a mouse and/or keyboard, put a Logitech Unifying receiver
+  into HID++/DJ mode, arm their interrupt endpoints, decode mouse reports
+  and inject keyboard scancodes, watch for plug/unplug.
   `hid_report.c/h` parses a mouse's report descriptor: a report with X/Y and
   a wheel (Generic Desktop usage 0x38) runs in report protocol — boot
   protocol has no wheel field — with the descriptor's report ID, button bit
   offsets and X/Y/wheel field offsets/sizes; a wheel-less mouse, a descriptor
   it cannot use, or a refused protocol switch keeps the fixed 3-byte boot
-  decode.
+  decode, and such a mouse whose descriptor advertised a wheel also reads
+  byte 3 of the boot report as the wheel.  `hid_dj_mouse_decode()` decodes
+  the Logitech DJ mouse report (report type 2, 16 buttons, 12-bit X/Y,
+  wheel).
 - **I2C touchpad**: `i2c.c/h` — polled Synopsys DesignWare APB I2C master
   for the LPSS blocks (fast mode, component-type probe, explicit LPSS
   reset-release so the FIFO drains); `touchpad.c/h` — Elan HID-over-I2C
@@ -4374,15 +4379,26 @@ briefly reporting disconnected.
   (500 ms delay, 33 ms rate) for the last make code; real PS/2 hardware
   repeat keeps resetting the same timer.
   A Logitech Unifying receiver (`046d:c52b`) is handled specially on its
-  DJ interface (2): the probe claims it and decodes the paired device's DJ
-  mouse reports (`report_type 2`, 12-bit X/Y, wheel) as a normal mouse.
-  Unlike Linux's `hid-logitech-dj`, it does not send the HID++ switch
-  command: a receiver left in boot mode uses the boot mouse interface (1),
-  while a receiver already in DJ mode (the usual warm-reboot case after
-  Linux has used it) sends DJ reports directly.  The interrupt slots take a
-  report length separate from the endpoint's max packet size (`USB_INT_MAX`
-  32), because the receiver's endpoint is 32 bytes; boot HID devices keep
-  8-byte reports.
+  DJ interface (2): the probe claims it, sends the HID++ switch-to-DJ
+  command on attach (output report 0x20 `ff 80 3f 00`, then the short 0x10
+  notification-enable report after 50 ms), and decodes the paired device's
+  DJ reports (`report_type 2`, 12-bit X/Y, wheel) as a normal mouse.
+  `report_type 1` is decoded as the eight-byte boot keyboard layout, so a
+  paired Unifying keyboard keeps working after the switch.  A failed switch
+  leaves the receiver in boot mode and the boot mouse interface (1) in use;
+  that interface is decoded with its known high-resolution layout (report
+  ID 2, 16 buttons, 12-bit X/Y, wheel) even when its report-descriptor
+  request fails, and runs in report protocol regardless of a refused
+  `SET_PROTOCOL`, so a receiver whose control endpoint is wedged on a UHCI
+  companion still moves and scrolls.  The HID descriptor's
+  `wDescriptorLength` is used for the report-descriptor request, so a short
+  descriptor does not overrun a UHCI control-IN chain, and the optional DJ
+  switch is skipped when that request or `SET_CONFIGURATION` failed, so a
+  wedged control endpoint is not poked again.  Unlike Linux's
+  `hid-logitech-dj` there is no HID++ notification or keepalive handling.
+  The interrupt slots take a report length separate from the endpoint's max
+  packet size (`USB_INT_MAX` 32), because the receiver's endpoint is 32
+  bytes; boot HID devices keep 8-byte reports.
   `usbhid_poll()` (from `mouse_poll_update()`) also runs the hotplug
   watcher: root-port connect changes are enumerated (throttled to 250 ms).
   A port read must report disconnected three times in a row before the
@@ -4411,7 +4427,9 @@ briefly reporting disconnected.
   `--hub` (a USB2 hub with the mouse on its downstream port) and both take
   `--hotplug`, `--xhci` and `--ehci`.  `make test-hid` feeds synthetic
   report descriptors (padded 8-bit, 12-bit and 16-bit axes, report IDs,
-  buttons, wheel) to `hid_report.c` and checks the decoded frames.
+  buttons, wheel) to `hid_report.c` and checks the decoded frames, plus the
+  Logitech DJ mouse report (short/long report, device index, 16 buttons,
+  12-bit X/Y, wheel).
 - **Limits**: EHCI drives high-speed root-port devices only (no TT/split
   transactions for low/full-speed devices behind a high-speed hub), hotplug
   watches root ports only (a device behind a hub is only enumerated when a
@@ -4421,10 +4439,14 @@ briefly reporting disconnected.
   boot layout, so a device with an unusual report ID there decodes as
   garbage; a mouse whose descriptor is longer than the 240-byte read window
   and has its wheel beyond it falls back to the boot layout (no wheel).  The
-  Logitech Unifying DJ receiver is decoded explicitly, absolute
+  Logitech Unifying DJ receiver is decoded explicitly (the HID++ switch is
+  sent on attach, DJ keyboard reports are decoded, and a boot-protocol mouse
+  whose descriptor advertised a wheel reads byte 3 as the wheel), absolute
   pointers/tablets are ignored, and no USB keyboard means no keyboard at all
   if the BIOS legacy emulation was the only other source (`make net-dev`
-  still reloads the kernel).
+  still reloads the kernel).  Only vertical wheel notches are used: the DJ
+  AC Pan and the M705's tilt wheel are ignored, and HID++ high-resolution
+  wheel multipliers are not implemented (one notch is 48 px).
 
 ## Serial debug monitor (`dbg`)
 

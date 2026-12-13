@@ -10,6 +10,10 @@
  * Only the Input items a mouse needs are interpreted (buttons, X, Y, Wheel);
  * the rest of the descriptor is skipped by its item size.  The parser is
  * freestanding and has a host test (make test-hid).
+ *
+ * The Logitech Unifying receiver's DJ interface carries a fixed mouse report
+ * instead of a report descriptor layout; hid_dj_mouse_decode() decodes that
+ * transport (short/long DJ report, device index, report type 2).
  */
 #ifndef HID_REPORT_H
 #define HID_REPORT_H
@@ -40,6 +44,14 @@ struct hid_mouse_frame {
 	int wheel;              /* notches, +1 = away from the user */
 };
 
+/* Logitech Unifying receiver DJ transport.  Report type 2 carries the
+ * 16-button, 12-bit X/Y, wheel and AC Pan mouse report. */
+#define HID_DJ_REPORT_SHORT  0x20u
+#define HID_DJ_REPORT_LONG   0x21u
+#define HID_DJ_TYPE_KEYBOARD 0x01u
+#define HID_DJ_TYPE_MOUSE    0x02u
+#define HID_DJ_MOUSE_MIN_LEN 10u
+
 /* Parse a report descriptor.  Returns 1 and fills `out` when a mouse report
  * with X and Y was found; a layout with wheel_size != 0 also has a wheel.
  * Returns 0 for a descriptor that is not a usable mouse layout. */
@@ -52,5 +64,18 @@ int hid_parse_mouse(const unsigned char *desc, unsigned int len,
 int hid_mouse_decode(const struct hid_mouse_layout *layout,
 		     const unsigned char *rep, unsigned int len,
 		     struct hid_mouse_frame *out);
+
+/* Decode one Logitech DJ mouse report (report ID 0x20/0x21, device index
+ * 1..7, report type 2).  Returns 1 and fills `out` when the report is a
+ * mouse report, 0 otherwise.  `out` uses the hid_mouse_decode() convention
+ * (HID +y is down). */
+int hid_dj_mouse_decode(const unsigned char *rep, unsigned int len,
+			struct hid_mouse_frame *out);
+
+/* The Unifying receiver's boot mouse interface (1) high-resolution layout:
+ * report ID 2, 16 buttons, 12-bit X/Y, wheel and AC Pan.  usbhid.c uses it
+ * when the receiver's report-descriptor request fails, so the pointer and
+ * wheel still decode instead of being read as a 3-byte boot report. */
+void hid_c52b_mouse_layout(struct hid_mouse_layout *out);
 
 #endif

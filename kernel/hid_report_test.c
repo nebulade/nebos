@@ -1,4 +1,5 @@
-/* Host-side checks for the HID mouse report-descriptor parser. */
+/* Host-side checks for the HID mouse report-descriptor parser and the
+ * Logitech DJ mouse report decoder. */
 #include <stdio.h>
 #include <string.h>
 
@@ -169,6 +170,69 @@ static void test_12bit(void)
 	      f.wheel == 1);
 }
 
+/* Logitech Unifying receiver DJ mouse report (the M705 shape): short DJ
+ * report, device 1, report type 2, 16 buttons, 12-bit X/Y, wheel, AC Pan. */
+static void test_dj(void)
+{
+	struct hid_mouse_frame f;
+	unsigned char rep[15] = {
+		0x20, 0x01, 0x02,       /* short DJ report, device 1, mouse */
+		0x03, 0x00,             /* left + right */
+		0xFB, 0x4F, 0x06,       /* X = -5, Y = 100 */
+		0xFF,                   /* wheel -1 */
+		0x00                    /* AC Pan */
+	};
+
+	check("dj: decodes", hid_dj_mouse_decode(rep, sizeof(rep), &f));
+	check("dj: frame",
+	      f.buttons == 0x03 && f.dx == -5 && f.dy == 100 &&
+	      f.wheel == -1);
+
+	rep[0] = 0x21;                  /* long DJ report, same layout */
+	check("dj: long report", hid_dj_mouse_decode(rep, sizeof(rep), &f));
+	rep[0] = 0x10;                  /* HID++ short report */
+	check("dj: non-DJ report rejected",
+	      !hid_dj_mouse_decode(rep, sizeof(rep), &f));
+	rep[0] = 0x20;
+	rep[1] = 0;                     /* receiver itself, not a device */
+	check("dj: receiver index rejected",
+	      !hid_dj_mouse_decode(rep, sizeof(rep), &f));
+	rep[1] = 1;
+	rep[2] = HID_DJ_TYPE_KEYBOARD;
+	check("dj: keyboard report rejected",
+	      !hid_dj_mouse_decode(rep, sizeof(rep), &f));
+	rep[2] = HID_DJ_TYPE_MOUSE;
+	check("dj: short report rejected",
+	      !hid_dj_mouse_decode(rep, HID_DJ_MOUSE_MIN_LEN - 1, &f));
+}
+
+static void test_c52b_layout(void)
+{
+	struct hid_mouse_layout l;
+	struct hid_mouse_frame f;
+	unsigned char rep[8] = {
+		0x02,                   /* report ID */
+		0x03, 0x00,             /* left + right */
+		0xFB, 0x4F, 0x06,       /* X = -5, Y = 100 */
+		0xFF,                   /* wheel -1 */
+		0x00                    /* AC Pan */
+	};
+
+	hid_c52b_mouse_layout(&l);
+	check("c52b: flags", (l.flags & (HID_ML_VALID | HID_ML_HAS_ID)) ==
+	      (HID_ML_VALID | HID_ML_HAS_ID));
+	check("c52b: field offsets",
+	      l.x_off == 16 && l.y_off == 28 && l.wheel_off == 40);
+	check("c52b: field sizes",
+	      l.x_size == 12 && l.y_size == 12 && l.wheel_size == 8);
+	check("c52b: report is 8 bytes", l.report_bytes == 8);
+	check("c52b: decodes",
+	      hid_mouse_decode(&l, rep, sizeof(rep), &f));
+	check("c52b: frame",
+	      f.buttons == 0x03 && f.dx == -5 && f.dy == 100 &&
+	      f.wheel == -1);
+}
+
 static void test_no_wheel(void)
 {
 	struct hid_mouse_layout l;
@@ -213,6 +277,8 @@ int main(void)
 	test_std();
 	test_report_id();
 	test_12bit();
+	test_dj();
+	test_c52b_layout();
 	test_no_wheel();
 	test_invalid();
 
