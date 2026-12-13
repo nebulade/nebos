@@ -63,9 +63,10 @@ static unsigned int decode_arena_size;
 #define BR_CSS_MAX      (832u * 1024u)
 #define BR_CSS_COMP_MAX (192u * 1024u)
 /* Scripts and ES modules: Vite bundles reach ~1.7 MB (the Cloudron
- * dashboard's main chunk), and Tidal's entry chunk is 2.17 MB; the fetch
- * helper's own FETCH_MAX is 16 MB, so only this browser-side cap applies. */
-#define BR_SCRIPT_MAX   (4u * 1024u * 1024u)
+ * dashboard's main chunk), Tidal's entry chunk is 2.17 MB and Cubby's is
+ * 5.5 MB; the fetch helper's own FETCH_MAX is 16 MB, so only this
+ * browser-side cap applies. */
+#define BR_SCRIPT_MAX   (8u * 1024u * 1024u)
 #define FETCH_ABORT     (-2)
 /* Session cache for remote stylesheets (per launch; cleared at startup). */
 #define CSS_CACHE_MAX      16
@@ -11910,7 +11911,13 @@ static int intrinsic_width(struct ngui *ui, unsigned int node,
 {
 	unsigned int c;
 	int line_w = 0, max_w = 0;
-	int flex_row = pst->display == BR_DISPLAY_FLEX && !pst->flex_col;
+	int flex_items = pst->display == BR_DISPLAY_FLEX;
+	int flex_row = flex_items && !pst->flex_col;
+
+#define IW_FLUSH(w) do { int iw_f_ = (w); \
+	if (line_w > max_w) max_w = line_w; \
+	line_w = 0; \
+	if (iw_f_ > max_w) max_w = iw_f_; } while (0)
 
 	if (depth > 32)
 		return 0;
@@ -12009,9 +12016,15 @@ static int intrinsic_width(struct ngui *ui, unsigned int node,
 
 				IW_ADD(hh > 0 ? iw * hh / ih : iw);
 			} else if (iw) {
-				IW_ADD(iw);
+				if (flex_items && !flex_row)
+					IW_FLUSH(iw);
+				else
+					IW_ADD(iw);
 			} else {
-				IW_ADD(64);
+				if (flex_items && !flex_row)
+					IW_FLUSH(64);
+				else
+					IW_ADD(64);
 			}
 			continue;
 		}
@@ -12026,9 +12039,14 @@ static int intrinsic_width(struct ngui *ui, unsigned int node,
 			if (s_eq(br_type(&doc, c), "checkbox") ||
 			    s_eq(br_type(&doc, c), "radio"))
 				fw = 16;
-			IW_ADD((fw > 0 ? fw : 120) +
-				  mp_px(&cs, 3, base) + mp_px(&cs, 1, base) +
-				  mp_px(&cs, 7, base) + mp_px(&cs, 5, base));
+			if (flex_items && !flex_row)
+				IW_FLUSH((fw > 0 ? fw : 120) +
+					 mp_px(&cs, 3, base) + mp_px(&cs, 1, base) +
+					 mp_px(&cs, 7, base) + mp_px(&cs, 5, base));
+			else
+				IW_ADD((fw > 0 ? fw : 120) +
+					  mp_px(&cs, 3, base) + mp_px(&cs, 1, base) +
+					  mp_px(&cs, 7, base) + mp_px(&cs, 5, base));
 			continue;
 		}
 		if (nd->tag == BR_TAG_SVG) {
@@ -12039,8 +12057,11 @@ static int intrinsic_width(struct ngui *ui, unsigned int node,
 
 			svg_size(c, &cs, sb > 8 ? sb : 8, &sw, &sh);
 			sw += mp_px(&cs, 3, base) + mp_px(&cs, 1, base);
-			if (flex_row || cs.display == BR_DISPLAY_INLINE ||
-			    cs.display == BR_DISPLAY_INLINE_BLOCK) {
+			if (flex_items && !flex_row) {
+				IW_FLUSH(sw);
+			} else if (flex_row ||
+				   cs.display == BR_DISPLAY_INLINE ||
+				   cs.display == BR_DISPLAY_INLINE_BLOCK) {
 				IW_ADD(sw);
 			} else {
 				if (line_w > max_w)
@@ -12079,10 +12100,24 @@ static int intrinsic_width(struct ngui *ui, unsigned int node,
 			    cs.display == BR_DISPLAY_INLINE_BLOCK &&
 			    !inline_block_flows(c, &cs, 0))
 				cw += 8 + (line_w > 0 ? 4 : 0);
-			if (flex_row || cs.float_left ||
-			    cs.display == BR_DISPLAY_INLINE ||
-			    cs.display == BR_DISPLAY_INLINE_BLOCK) {
+
+			if (flex_items && flex_row) {
 				IW_ADD(cw);
+			} else if (flex_items || cs.float_left ||
+				   cs.display == BR_DISPLAY_INLINE ||
+				   cs.display == BR_DISPLAY_INLINE_BLOCK) {
+				/* A flex column's children are blockified
+				 * flex items: each starts its own line.  So
+				 * does a non-inline child in normal flow. */
+				if (!flex_items) {
+					IW_ADD(cw);
+				} else {
+					if (line_w > max_w)
+						max_w = line_w;
+					line_w = 0;
+					if (cw > max_w)
+						max_w = cw;
+				}
 			} else {
 				if (line_w > max_w)
 					max_w = line_w;
@@ -12094,6 +12129,7 @@ static int intrinsic_width(struct ngui *ui, unsigned int node,
 		if (line_w > 4096 || max_w > 4096)
 			break;
 	}
+#undef IW_FLUSH
 	return line_w > max_w ? line_w : max_w;
 }
 
@@ -12801,6 +12837,56 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 			it[idx].w = avail;
 		if (it[idx].w < 8)
 			it[idx].w = 8;
+	}
+	/* flex-shrink: with nowrap, items whose sum exceeds the line give
+	 * space back in proportion to their size (Cubby's 280px sidebar next
+	 * to a width:100% content column).  min-width/max-width are the floor,
+	 * so the sidebar keeps its 280px and the content takes the rest. */
+	if (pst->flex_wrap != 1) {
+		int total = 0, excess, guard;
+
+		for (idx = 0; idx < nitem; idx++)
+			total += it[idx].w + (idx ? gap : 0);
+		excess = total - avail;
+		for (guard = 0; guard < 8 && excess > 0; guard++) {
+			long weight = 0;
+			int changed = 0;
+
+			for (idx = 0; idx < nitem; idx++) {
+				struct br_style cs;
+				int mn;
+
+				br_style_for(&doc, it[idx].node, pst, &cs);
+				mn = flex_limit_w(&cs, 0, avail);
+				if (mn < 0)
+					mn = 0;
+				if (it[idx].w > mn)
+					weight += it[idx].w;
+			}
+			if (!weight)
+				break;
+			for (idx = 0; idx < nitem; idx++) {
+				struct br_style cs;
+				int mn, d;
+
+				br_style_for(&doc, it[idx].node, pst, &cs);
+				mn = flex_limit_w(&cs, 0, avail);
+				if (mn < 0)
+					mn = 0;
+				if (it[idx].w <= mn)
+					continue;
+				d = (int)((long)excess * it[idx].w / weight);
+				if (d < 1)
+					d = 1;
+				if (it[idx].w - d < mn)
+					d = it[idx].w - mn;
+				it[idx].w -= d;
+				excess -= d;
+				changed = 1;
+			}
+			if (!changed)
+				break;
+		}
 	}
 
 	row_top = l->y;
@@ -16880,6 +16966,7 @@ static void draw(unsigned int *action)
 {
 	struct ngui_rect r = {0, 0, ui.w, ui.h};
 	struct ngui_rect toolbar, status, page;
+
 
 	toolbar = ngui_cut_top(&r, BR_TOOLBAR_H);
 	status = ngui_cut_bottom(&r, BR_STATUS_H);
