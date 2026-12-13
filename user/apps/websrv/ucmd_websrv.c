@@ -12,8 +12,10 @@
  * Methods: OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, PROPFIND, PROPPATCH,
  * MOVE, LOCK, UNLOCK.  No authentication: this is a trusted-LAN service.
  *
- * A file body is buffered whole (4 MB, or 1 MB when the heap is small)
- * because the VFS has no open/read/write-at interface.
+ * A file body is buffered whole because the VFS has no open/read/write-at
+ * interface.  The buffer is allocated from the request's own size (up to
+ * BODY_MAX, 64 MB) instead of being one fixed allocation, so a small
+ * request stays cheap while a multi-megabyte upload still fits.
  */
 
 #include <stdlib.h>
@@ -21,8 +23,8 @@
 #include "ucmd_lib.h"
 
 #define REQ_MAX       4096u
-#define BODY_MAX      (4u * 1024u * 1024u)
-#define BODY_FALLBACK (1024u * 1024u)
+#define BODY_MAX      (64u * 1024u * 1024u)  /* per-request upload/GET cap */
+#define BODY_INIT     (64u * 1024u)          /* first buffer chunk */
 #define PATH_MAX      256u
 #define XML_MAX       3072u
 #define CHUNK_MAX     8224u
@@ -35,7 +37,7 @@ static char hdr[REQ_MAX];
 static unsigned int hdr_len;
 static char rbuf[REQ_MAX];
 static unsigned char *body;
-static unsigned int body_max;
+static unsigned int body_cap;   /* bytes allocated at `body`, 0 = none */
 static char resp[1024];
 static unsigned int resp_len;
 static char xml[XML_MAX];
@@ -455,6 +457,9 @@ static int rb_read(unsigned char *dst, unsigned int n)
 
 			if (r <= 0)
 				return -1;
+			/* Progress restarts the clock: the timeout is an idle
+			 * timeout, so a large upload is not capped by it. */
+			req_start = u_ticks_ms();
 			rptr = (unsigned char *)rbuf;
 			rlen = (unsigned int)r;
 			rpos = 0;
@@ -771,10 +776,51 @@ static int read_request(void)
 
 /* ---- body reader ---- */
 
-/* 0 ok, -1 I/O/timeout, -2 larger than max.  Handles Content-Length and
- * chunked transfer encoding. */
-static int read_content(unsigned char *dst, unsigned int max,
-			unsigned int *out_len)
+/* Read and discard n bytes (a refused Content-Length body, or a body a
+ * method has no use for).  Responding 413 while the client is still writing
+ * would make it see a reset, which some gvfs versions treat as a dead
+ * mount. */
+static void discard_body(unsigned int n)
+{
+	unsigned char tmp[512];
+
+	while (n) {
+		unsigned int k = n > sizeof(tmp) ? sizeof(tmp) : n;
+
+		if (rb_read(tmp, k) != 0)
+			return;
+		n -= k;
+	}
+}
+
+/* Grow the request buffer to hold at least n bytes, reusing the current
+ * allocation (so a series of small requests never reallocates).  Returns 0
+ * on success, -1 when n is over BODY_MAX or the heap cannot provide it. */
+static int body_reserve(unsigned int n)
+{
+	unsigned char *p;
+	unsigned int want;
+
+	if (n <= body_cap)
+		return 0;
+	if (n > BODY_MAX)
+		return -1;
+	want = body_cap ? body_cap : BODY_INIT;
+	while (want < n)
+		want = (want > BODY_MAX / 2) ? BODY_MAX : want * 2;
+	p = (unsigned char *)malloc(want);
+	if (!p)
+		return -1;
+	free(body);
+	body = p;
+	body_cap = want;
+	return 0;
+}
+
+/* 0 ok, -1 I/O/timeout, -2 larger than max, -3 out of memory.  Handles
+ * Content-Length and chunked transfer encoding.  With keep == 0 the body is
+ * read and discarded instead of landing in `body`. */
+static int read_content(unsigned int max, int keep, unsigned int *out_len)
 {
 	unsigned int off = 0;
 
@@ -810,8 +856,14 @@ static int read_content(unsigned char *dst, unsigned int max,
 			}
 			if (off > max || sz > max - off)
 				return -2;
-			if (rb_read(dst + off, sz) != 0)
-				return -1;
+			if (keep) {
+				if (body_reserve(off + sz) != 0)
+					return -3;
+				if (rb_read(body + off, sz) != 0)
+					return -1;
+			} else {
+				discard_body(sz);
+			}
 			off += sz;
 			{
 				unsigned char crlf[2];
@@ -825,42 +877,37 @@ static int read_content(unsigned char *dst, unsigned int max,
 	} else if (rq.have_len) {
 		if (rq.content_len > max)
 			return -2;
-		if (rq.content_len && rb_read(dst, rq.content_len) != 0)
-			return -1;
+		if (rq.content_len) {
+			if (keep) {
+				if (body_reserve(rq.content_len) != 0)
+					return -3;
+				if (rb_read(body, rq.content_len) != 0)
+					return -1;
+			} else {
+				discard_body(rq.content_len);
+			}
+		}
 		off = rq.content_len;
 	}
 	*out_len = off;
 	return 0;
 }
 
-/* Read and discard a (small) request body so the response does not leave
- * unread data behind on the connection. */
+/* Read and discard a request body so the response does not leave unread
+ * data behind on the connection.  The same cap as a real body bounds a
+ * client that sends a huge one. */
 static int drain_body(void)
 {
 	unsigned int n;
-	int r = read_content(body, body_max < 65536u ? body_max : 65536u, &n);
+	int r = read_content(BODY_MAX, 0, &n);
 
 	if (r == -2)
 		return send_error(413), -1;
+	if (r == -3)
+		return send_error(507), -1;
 	if (r != 0)
 		return send_error(400), -1;
 	return 0;
-}
-
-/* Read and discard n bytes (a refused Content-Length body).  Responding 413
- * while the client is still writing would make it see a reset, which some
- * gvfs versions treat as a dead mount. */
-static void discard_body(unsigned int n)
-{
-	unsigned char tmp[512];
-
-	while (n) {
-		unsigned int k = n > sizeof(tmp) ? sizeof(tmp) : n;
-
-		if (rb_read(tmp, k) != 0)
-			return;
-		n -= k;
-	}
 }
 
 /* ---- mounts and paths ---- */
@@ -1198,13 +1245,17 @@ static void do_get(int head)
 		send_error(405);
 		return;
 	}
-	if (st.size > body_max) {
+	if (st.size > BODY_MAX) {
 		send_error(413);
+		return;
+	}
+	if (body_reserve(st.size ? st.size : 1) != 0) {
+		send_error(507);
 		return;
 	}
 	{
 		int n = u_syscall3(SYS_READ_FILE, (int)rq.path, (int)body,
-				   (int)body_max);
+				   (int)body_cap);
 
 		if (n < 0) {
 			send_error(http_from_vfs(n));
@@ -1242,13 +1293,14 @@ static void do_put(void)
 		send_error(411);
 		return;
 	}
-	if (rq.have_len && rq.content_len > body_max) {
+	if (rq.have_len && rq.content_len > BODY_MAX) {
 		/* Drain a body that is already on the wire (not when the client
-		 * is still waiting for 100 Continue), then refuse cleanly. */
+		 * is still waiting for 100 Continue), then refuse cleanly: a
+		 * reset in the middle of an upload can wedge a gvfs mount. */
 		if (!rq.expect_continue &&
-		    rq.content_len <= 64u * 1024u * 1024u)
+		    rq.content_len <= 4u * BODY_MAX)
 			discard_body(rq.content_len);
-		send_error(413);
+		send_refuse(413, "PUT body is over the 64 MB cap");
 		return;
 	}
 	if (path_ro(rq.path)) {
@@ -1278,9 +1330,13 @@ static void do_put(void)
 	if (rq.expect_continue && rq.http11)
 		u_tcp_srv_send("HTTP/1.1 100 Continue\r\n\r\n", 25);
 
-	r = read_content(body, body_max, &len);
+	r = read_content(BODY_MAX, 1, &len);
 	if (r == -2) {
 		send_error(413);
+		return;
+	}
+	if (r == -3) {
+		send_error(507);
 		return;
 	}
 	if (r != 0) {
@@ -1411,8 +1467,12 @@ static void do_move(void)
 		send_error(501);   /* directory renames are not supported */
 		return;
 	}
-	if (st.size > body_max) {
+	if (st.size > BODY_MAX) {
 		send_error(413);
+		return;
+	}
+	if (body_reserve(st.size ? st.size : 1) != 0) {
+		send_error(507);
 		return;
 	}
 	{
@@ -1437,7 +1497,7 @@ static void do_move(void)
 		existed = 1;
 	}
 	r = u_syscall3(SYS_READ_FILE, (int)rq.path, (int)body,
-		       (int)body_max);
+		       (int)body_cap);
 	if (r < 0) {
 		send_error(http_from_vfs(r));
 		return;
@@ -1653,16 +1713,9 @@ void _start(const char *arg)
 	if (!port)
 		port = 8080;
 
-	body = (unsigned char *)malloc(BODY_MAX);
-	body_max = BODY_MAX;
-	if (!body) {
-		body = (unsigned char *)malloc(BODY_FALLBACK);
-		body_max = BODY_FALLBACK;
-	}
-	if (!body) {
-		u_puts("websrv: no memory for the transfer buffer\n");
-		u_exit(1);
-	}
+	/* The transfer buffer is allocated on first use and grown to the
+	 * request's own size (body_reserve), so a small request never pays for
+	 * the 64 MB cap. */
 
 	load_mounts();
 
@@ -1674,9 +1727,9 @@ void _start(const char *arg)
 		u_sleep_ms(500);
 
 	u_syscall1(SYS_NET_GET_IP, (int)ip);
-	u_puts("websrv: transfer buffer ");
-	u_putdec(body_max / 1024u);
-	u_puts(" KB\n");
+	u_puts("websrv: upload cap ");
+	u_putdec(BODY_MAX / (1024u * 1024u));
+	u_puts(" MB\n");
 
 	u_puts("websrv: serving http://");
 	u_put_ip(ip);
