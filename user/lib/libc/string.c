@@ -173,3 +173,46 @@ char *strstr(const char *haystack, const char *needle)
 	}
 	return 0;
 }
+
+size_t strnlen(const char *s, size_t max)
+{
+	size_t n = 0;
+
+	while (n < max && s[n])
+		n++;
+	return n;
+}
+
+/* Copy `src` into `dst`, always NUL-terminating when size > 0.  Returns
+ * strlen(src), so a caller can detect truncation (ret >= size). */
+size_t strlcpy(char *dst, const char *src, size_t size)
+{
+	size_t n = strlen(src);
+
+	if (size) {
+		size_t c = (n < size - 1) ? n : size - 1;
+
+		memcpy(dst, src, c);
+		dst[c] = '\0';
+	}
+	return n;
+}
+
+/* Append `src` to the NUL-terminated `dst` within `size`.  Returns the length
+ * the result would have had, so truncation is visible (ret >= size).  A dst
+ * with no terminator inside `size` is left untouched. */
+size_t strlcat(char *dst, const char *src, size_t size)
+{
+	size_t dl = strnlen(dst, size);
+	size_t sl = strlen(src);
+
+	if (dl == size)
+		return size + sl;
+	if (sl < size - dl) {
+		memcpy(dst + dl, src, sl + 1);
+	} else {
+		memcpy(dst + dl, src, size - dl - 1);
+		dst[size - 1] = '\0';
+	}
+	return dl + sl;
+}

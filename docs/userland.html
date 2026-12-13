@@ -249,8 +249,10 @@
 			is a fixed offset plus one recurring POSIX DST rule, and there is no
 			<code>long double</code>/<code>%a</code> support.</li>
 			<li><strong>Tests.</strong> <code>make test-libc</code> covers the
-			malloc arena, format/dtoa, math, 64-bit division helpers and
-			<code>setjmp</code>/<code>longjmp</code> on the host.</li>
+			malloc arena, format/dtoa, math, 64-bit division helpers,
+			<code>setjmp</code>/<code>longjmp</code> and the bounded
+			<code>strlcpy</code>/<code>strlcat</code>/<code>strnlen</code>
+			string helpers on the host.</li>
 		</ul>
 	</section>
 
@@ -267,11 +269,11 @@
 
 				<rect class="svg-box blue" x="216" y="24" width="160" height="58" rx="9"/>
 				<text class="svg-text" x="234" y="49">builtins</text>
-				<text class="svg-sub" x="234" y="69">cd · path · help · clear</text>
+				<text class="svg-sub" x="234" y="69">cd · pwd · path · help · clear</text>
 
 				<rect class="svg-box accent" x="412" y="24" width="180" height="58" rx="9"/>
 				<text class="svg-text" x="430" y="49">PATH lookup</text>
-				<text class="svg-sub" x="430" y="69">/ramfs/bin by default</text>
+				<text class="svg-sub" x="430" y="69">/ramfs/bin:/share/bin</text>
 
 				<rect class="svg-box" x="628" y="24" width="270" height="58" rx="9"/>
 				<text class="svg-text" x="646" y="49">kernel registry</text>
@@ -367,19 +369,24 @@
 	<section id="shell">
 		<h2>Shell &amp; PATH</h2>
 		<p>
-			The windowed shell is <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/term/ucmd_term.c" target="_blank" rel="noopener">ucmd_term.c</a>; the
+			The shell core is <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/shell/ushell.c" target="_blank" rel="noopener">user/lib/shell/ushell.c</a>,
+			shared by the windowed terminal (<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/term/ucmd_term.c" target="_blank" rel="noopener">ucmd_term.c</a>) and the
+			telnet server; each host supplies keys and an output sink. The
 			kernel-side <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/terminal.c" target="_blank" rel="noopener">terminal.c</a> holds the privileged
 			command registry used through <code>SYS_SPAWN_KCMD</code>. There is
 			no kernel terminal fallback; the WM spawns the <code>bootscan</code>
 			log window first and the first terminal after it (the newest
 			window, so it keeps the keyboard focus). Each terminal has a
 			current working directory and a PATH (default
-			<code>/ramfs/bin</code>). Pressing Tab completes builtin and PATH
-			names; <code>help</code> lists both.
+			<code>/ramfs/bin:/share/bin</code>). Typing edits at the caret
+			(arrows, Home/End, Delete, <code>^U</code>), Up/Down walks a
+			16-entry history, and Tab completes builtin and PATH names —
+			a unique match is appended, an ambiguous prefix lists the
+			candidates; <code>help</code> lists both.
 		</p>
 		<ul>
 			<li><strong>Dispatch order.</strong> Builtins → PATH file → kernel command. A PATH hit loads the ELF through the VFS and spawns it as ring 3.</li>
-			<li><strong>Builtins.</strong> <code>cd</code>, <code>path</code>, <code>help</code>, <code>clear</code>; the ring-3 shell also handles <code>ps</code> and <code>kill</code> inline. <code>bootlog</code> is a kernel command that dumps the early boot console; <code>bootscan</code> is the ring-3 live boot-log window (Boot/Serial/Scan tabs).</li>
+			<li><strong>Builtins.</strong> <code>cd</code>, <code>pwd</code>, <code>path</code>, <code>help</code>, <code>clear</code>, <code>ps</code>, <code>kill</code> and <code>exit</code> (which closes the terminal or ends a telnet session). <code>bootlog</code> is a kernel command that dumps the early boot console; <code>bootscan</code> is the ring-3 live boot-log window (Boot/Serial/Scan tabs).</li>
 			<li><strong>Arguments.</strong> The raw remainder of the line is passed verbatim; commands parse their own flags.</li>
 			<li><strong>Working directory.</strong> The prompt shows <code>[dir] &gt;</code>; <code>cd</code> changes only the current terminal's cwd, and spawned commands inherit it.</li>
 			<li><strong>Windows.</strong> A window receives keys through its window key queue (<code>SYS_WIN_KEY_WAIT</code>) or the generic <code>SYS_KEY_POLL</code>; closing the window kills its owner process.</li>
@@ -433,8 +440,8 @@
 			(one <code>user/apps/&lt;name&gt;/</code> directory each) as
 			<code>bin/&lt;name&gt;</code>, plus <code>hello</code> and the real
 			<code>browser.app</code> (full pack only) and <code>gallery.app</code>. It is mounted
-			read-only at <code>/ramfs</code>; the shell's default PATH points at
-			<code>/ramfs/bin</code>.
+			read-only at <code>/ramfs</code>; the shell's default PATH is
+			<code>/ramfs/bin:/share/bin</code>.
 		</p>
 		<div class="grid">
 			<div class="card">
@@ -575,7 +582,8 @@
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/elf.c" target="_blank" rel="noopener">kernel/elf.c</a></code> — ELF parser</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/init/ucmd_init.c" target="_blank" rel="noopener">user/apps/init/ucmd_init.c</a></code> — init service manager, WM supervisor, logs/state and control tty</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/service/ucmd_service.c" target="_blank" rel="noopener">user/apps/service/ucmd_service.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/service/service_proto.c" target="_blank" rel="noopener">service_proto.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/service/service_defs.c" target="_blank" rel="noopener">service_defs.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/service_proto.h" target="_blank" rel="noopener">user/service_proto.h</a></code> — <code>service</code> CLI/GUI, shared units and the init protocol</li>
-			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/term/ucmd_term.c" target="_blank" rel="noopener">user/apps/term/ucmd_term.c</a></code> — windowed shell, scrollback, PATH</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/shell/ushell.c" target="_blank" rel="noopener">user/lib/shell/ushell.c</a></code> — shell core shared by <code>term</code> and <code>telnetd</code> (editor, history, completion, builtins, execution)</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/term/ucmd_term.c" target="_blank" rel="noopener">user/apps/term/ucmd_term.c</a></code> — windowed terminal: canvas rows, scrollback, reflow and the shell host</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/terminal.c" target="_blank" rel="noopener">kernel/terminal.c</a></code> — privileged kernel command registry</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/install.c" target="_blank" rel="noopener">kernel/install.c</a></code> — privileged clone, self/fresh-layout and net installer</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/ucmd_lib.h" target="_blank" rel="noopener">user/ucmd_lib.h</a></code> — user shim</li>

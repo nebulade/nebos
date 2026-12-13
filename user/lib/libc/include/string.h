@@ -22,4 +22,8 @@ char *strstr(const char *haystack, const char *needle);
 char *strdup(const char *s);
 const char *strerror(int errnum);
 
+size_t strnlen(const char *s, size_t max);
+size_t strlcpy(char *dst, const char *src, size_t size);
+size_t strlcat(char *dst, const char *src, size_t size);
+
 #endif

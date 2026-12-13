@@ -16,9 +16,12 @@
  * One command per line and output converted from LF to CRLF; IAC sequences
  * are filtered so they never reach the line editor.
  *
- * A command runs on a private tty: the shell spawns it from /ramfs/bin,
- * /share/bin or a path (else the kernel command registry) and streams the
- * tty ring to the socket.  Ctrl-C (0x03) while it runs kills its subtree.
+ * The editor is the shared shell core (user/lib/shell/ushell.c, see
+ * ushell.h): telnetd supplies the socket/IAC/CRLF layer, the deny lists and a
+ * private tty per command, and the shell supplies Tab completion, history,
+ * caret editing, the builtins and PATH dispatch.  ESC sequences are decoded
+ * here into the shell's key codes.  A command's output is streamed from its
+ * tty ring to the socket; Ctrl-C (0x03) while it runs kills its subtree.
  * There is no stdin (NebOS ttys are output-only), so interactive full-screen
  * commands and GUI apps are refused; this is a command shell.
  *
@@ -27,16 +30,13 @@
  */
 
 #include "ucmd_lib.h"
+#include "ushell.h"
+
+#include <string.h>
 
 #define PORT_DEFAULT   23u
-#define LINE_MAX       512u
-#define NAME_MAX       64u
-#define PATH_MAX       256u
 #define IO_CHUNK       1024u
-#define RECV_MS        20u
 #define ACCEPT_SLEEP   25u
-#define CHILD_SLEEP    2u
-#define IDLE_TIMEOUT_MS (15u * 60u * 1000u)
 
 /* Input bytes stealed ahead (typed while a command ran, or a burst the
  * client sent in one segment). */
@@ -46,17 +46,22 @@ static unsigned int in_len, in_pos;
  * read must be swallowed instead of producing an empty command. */
 static int swallow_lf;
 
-static char cmd_line[LINE_MAX];
-static char cmd_name[NAME_MAX];
-static char cmd_args[PATH_MAX];
-static char pathbuf[PATH_MAX];
-static char cwd[PATH_MAX];
 static unsigned char outbuf[2 * IO_CHUNK];
 static unsigned int out_len;
 static int last_was_cr;
 static int last_was_nl;
 /* telnetd 23 raw: no IAC WILL ECHO, so nc/scripts see no protocol bytes. */
 static int raw_mode;
+
+struct tn_ctx {
+	char cwd[USHELL_PATH_MAX];
+	unsigned int last_input;    /* u_ticks_ms() of the last input byte */
+	unsigned int last_len, last_cur;
+	int busy;                   /* a command runs: no idle timeout */
+};
+
+#define TN_IDLE_MS (15u * 60u * 1000u)
+#define TN_WIDTH   80u
 
 /* Commands that would open a window on the physical screen or block on the
  * local keyboard/serial.  Everything else is reachable. */
@@ -78,35 +83,6 @@ static const char *const denied_net[] = {
 	"websrv", "netreset", "dhcp",
 	0
 };
-
-/* ---- string helpers ---- */
-
-static unsigned int s_len(const char *s)
-{
-	unsigned int n = 0;
-
-	while (s[n])
-		n++;
-	return n;
-}
-
-static int s_eq(const char *a, const char *b)
-{
-	unsigned int i = 0;
-
-	while (a[i] && b[i] && a[i] == b[i])
-		i++;
-	return a[i] == '\0' && b[i] == '\0';
-}
-
-static void s_copy(char *dst, unsigned int max, const char *src)
-{
-	unsigned int i;
-
-	for (i = 0; src[i] && i + 1 < max; i++)
-		dst[i] = src[i];
-	dst[i] = '\0';
-}
 
 /* ---- output ---- */
 
@@ -149,7 +125,7 @@ static int send_text(const char *p, unsigned int n)
 
 static int send_str(const char *s)
 {
-	return send_text(s, s_len(s));
+	return send_text(s, (unsigned int)strlen(s));
 }
 
 /* ---- input ---- */
@@ -220,7 +196,7 @@ static int raw_byte(int timeout_ms)
 
 /* One application byte: IAC commands/subnegotiations are consumed (and the
  * client's option offers answered), never returned. */
-static int get_byte(int timeout_ms)
+static int tn_app_byte(int timeout_ms)
 {
 	for (;;) {
 		int c = raw_byte(timeout_ms);
@@ -297,116 +273,6 @@ static int get_byte(int timeout_ms)
 	}
 }
 
-/* Look at the next byte without consuming it (-1 none yet, -2 closed, -4
- * the listener was taken over). */
-static int peek_byte(void)
-{
-	int r;
-
-	if (in_pos < in_len)
-		return inbuf[in_pos];
-	r = u_tcp_srv_recv(inbuf, sizeof(inbuf) - 1, 0);
-	if (r == -1)
-		return -1;
-	if (r == 0)
-		return -2;
-	if (r < 0)
-		return r;
-	in_len = (unsigned int)r;
-	in_pos = 0;
-	return inbuf[in_pos];
-}
-
-static void drop_byte(void)
-{
-	if (in_pos < in_len)
-		in_pos++;
-}
-
-static void print_prompt(void)
-{
-	send_str("[");
-	send_str(cwd);
-	send_str("]> ");
-}
-
-/* Echo one accepted input byte when the client accepted our IAC WILL ECHO. */
-static void echo_input(int c, int had_text)
-{
-	if (!server_echo)
-		return;
-	if (c == '\r' || c == '\n') {
-		send_bytes("\r\n", 2);
-	} else if (c == 0x08 || c == 0x7f) {
-		if (had_text)
-			send_bytes("\b \b", 3);
-	} else if (c == 0x15) {
-		send_bytes("\r\x1b[K", 4);
-		print_prompt();
-	} else if (c >= 0x20) {
-		char b = (char)c;
-
-		send_bytes(&b, 1);
-	}
-}
-
-/* Read one line into cmd_line.  Returns the length, or -1 when the session
- * ended (peer closed, reset or idle timeout).  ^C at the prompt cancels the
- * line; ^D ends the session. */
-static int read_line(void)
-{
-	unsigned int n = 0;
-	unsigned int deadline = u_ticks_ms() + IDLE_TIMEOUT_MS;
-
-	for (;;) {
-		int c = get_byte((int)RECV_MS);
-
-		if (c == -1) {
-			if ((int)(u_ticks_ms() - deadline) >= 0) {
-				send_str("\r\nidle timeout\r\n");
-				return -1;
-			}
-			continue;
-		}
-		if (c < 0)
-			return -1;
-		deadline = u_ticks_ms() + IDLE_TIMEOUT_MS;
-		if (c == '\n' && swallow_lf) {
-			swallow_lf = 0;
-			continue;
-		}
-		if (c == '\r' || c == '\n') {
-			swallow_lf = (c == '\r');
-			echo_input(c, 0);
-			cmd_line[n] = '\0';
-			return (int)n;
-		}
-		if (c == 0x08 || c == 0x7f) {
-			if (n) {
-				n--;
-				echo_input(c, 1);
-			}
-			continue;
-		}
-		if (c == 0x15) {          /* ^U */
-			n = 0;
-			echo_input(0x15, 0);
-			continue;
-		}
-		if (c == 0x03) {          /* ^C */
-			send_str("^C\r\n");
-			cmd_line[0] = '\0';
-			return 0;
-		}
-		if (c == 0x04)            /* ^D */
-			return -1;
-		if (c >= 0x20 && n + 1 < LINE_MAX) {
-			cmd_line[n++] = (char)c;
-			echo_input(c, 0);
-		}
-	}
-}
-
 /* ---- command execution ---- */
 
 static int in_list(const char *name, const char *const *list)
@@ -414,37 +280,158 @@ static int in_list(const char *name, const char *const *list)
 	unsigned int i;
 
 	for (i = 0; list[i]; i++)
-		if (s_eq(name, list[i]))
+		if (strcmp(name, list[i]) == 0)
 			return 1;
 	return 0;
 }
 
-static int stat_file(const char *path)
-{
-	struct sys_stat st;
+/* ---- session ---- */
 
-	return u_stat(path, &st) == 0 && !st.is_dir;
+/* ---- Shared shell host ---- */
+
+/* One key: telnet IAC bytes are consumed by tn_app_byte, CRLF is normalised,
+ * and ESC [ / ESC O sequences are mapped to the shell's key codes. */
+static int tn_esc(void)
+{
+	int c = raw_byte(40);
+	int num = 0;
+
+	if (c != '[' && c != 'O')
+		return 0;
+	for (;;) {
+		c = raw_byte(40);
+		if (c < 0)
+			return 0;
+		if (c >= '0' && c <= '9') {
+			num = num * 10 + (c - '0');
+			continue;
+		}
+		if (c == ';') {
+			num = 0;
+			continue;
+		}
+		break;
+	}
+	switch (c) {
+	case 'A': return USHELL_KEY_UP;
+	case 'B': return USHELL_KEY_DOWN;
+	case 'C': return USHELL_KEY_RIGHT;
+	case 'D': return USHELL_KEY_LEFT;
+	case 'H': return USHELL_KEY_HOME;
+	case 'F': return USHELL_KEY_END;
+	case '~':
+		switch (num) {
+		case 1:
+		case 7:
+			return USHELL_KEY_HOME;
+		case 4:
+		case 8:
+			return USHELL_KEY_END;
+		case 3:
+			return USHELL_KEY_DELETE;
+		}
+		return 0;
+	}
+	return 0;
 }
 
-static void usage(void)
+static int tn_getkey(void *ctx, unsigned int timeout_ms)
 {
-	send_str("builtins: cd [dir], pwd, clear, help, exit\r\n");
-	send_str("commands run from /ramfs/bin and /share/bin, then the kernel\r\n");
-	send_str("command registry (format and install need -y: their prompt\r\n");
-	send_str("reads the local keyboard).  Ctrl-C stops a running command.\r\n");
-	send_str("Windows (files, textedit, browser, ...) are not available here.\r\n");
-	send_str("Packet-level net commands (ping, host, dhcp) need the\r\n");
-	send_str("NIC exclusively: run them from the local terminal.\r\n");
+	struct tn_ctx *c = ctx;
+
+	for (;;) {
+		int b = tn_app_byte((int)timeout_ms);
+
+		if (b == -1) {
+			if (!c->busy &&
+			    (unsigned int)(u_ticks_ms() - c->last_input) >=
+				    TN_IDLE_MS) {
+				send_str("\r\nidle timeout\r\n");
+				return -1;
+			}
+			return 0;
+		}
+		if (b < 0)
+			return -1;
+		c->last_input = u_ticks_ms();
+		if (b == '\n' && swallow_lf) {
+			swallow_lf = 0;
+			continue;
+		}
+		if (b == '\r' || b == '\n') {
+			swallow_lf = (b == '\r');
+			return '\n';
+		}
+		if (b == 0x1b)
+			return tn_esc();
+		if (b == 0x7f || b == 0x08)
+			return 0x7f;
+		return b;
+	}
 }
 
-/* Stream a child's output until it exits.  Returns 0 done, -1 the session is
- * gone (the child is killed so a blocked tty writer cannot linger), -2 a raw
- * command took the NIC (the child is left running: it owns the receiver now
- * and its output cannot be delivered). */
-static int pump_child(int pid, int tty)
+static void tn_putc(void *ctx, char ch)
 {
+	(void)ctx;
+	send_text(&ch, 1);
+}
+
+static void tn_puts(void *ctx, const char *s)
+{
+	(void)ctx;
+	send_str(s);
+}
+
+static void tn_prompt(void *ctx, const char *cwd)
+{
+	struct tn_ctx *c = ctx;
+
+	strlcpy(c->cwd, cwd, sizeof(c->cwd));
+	c->busy = 0;
+	c->last_len = 0;
+	c->last_cur = 0;
+	send_str("[");
+	send_str(cwd);
+	send_str("]> ");
+}
+
+static void tn_show_line(void *ctx, const char *b, unsigned int n,
+			 unsigned int cur)
+{
+	struct tn_ctx *c = ctx;
+
+	/* The client echoes for itself (or has no local echo, like nc). */
+	if (!server_echo)
+		return;
+	if (n == c->last_len + 1 && cur == n && c->last_cur == c->last_len) {
+		char ch = b[n - 1];
+
+		send_bytes(&ch, 1);
+	} else {
+		send_str("\r[");
+		send_str(c->cwd);
+		send_str("]> ");
+		send_text(b, n);
+		send_str("\x1b[K");
+	}
+	c->last_len = n;
+	c->last_cur = cur;
+}
+
+static void tn_clear(void *ctx)
+{
+	(void)ctx;
+	send_str("\x1b[2J\x1b[H");
+}
+
+static int tn_pump(void *ctx, int pid, int tty)
+{
+	struct tn_ctx *c = ctx;
 	unsigned char buf[IO_CHUNK];
 
+	c->busy = pid > 0;
+	if (tty <= 0)
+		return 0;
 	for (;;) {
 		int n = u_tty_read(tty, (char *)buf, sizeof(buf));
 
@@ -453,191 +440,107 @@ static int pump_child(int pid, int tty)
 
 			if (e == -4)
 				return -2;
-			if (e < 0) {
-				u_kill(pid);
+			if (e < 0)
 				return -1;
-			}
 			continue;
 		}
-		if (!u_alive(pid)) {
-			/* Drain what the command wrote before it exited. */
+		if (!u_alive((unsigned int)pid)) {
 			while ((n = u_tty_read(tty, (char *)buf,
 					       sizeof(buf))) > 0)
 				if (send_text((char *)buf,
 					      (unsigned int)n) < 0)
-					break;
-			break;
+					return -1;
 		}
-
-		/* Typed-ahead input: only Ctrl-C acts now, everything else
-		 * stays queued for the next prompt. */
-		{
-			int c = peek_byte();
-
-			if (c == -4)
-				return -2;
-			if (c == -2) {
-				u_kill(pid);
-				return -1;
-			}
-			if (c == 0x03) {
-				drop_byte();
-				u_kill(pid);
-				send_str("^C\r\n");
-			}
-		}
-		u_sleep_ms(CHILD_SLEEP);
+		break;
 	}
 	return 0;
 }
 
-/* Run one command.  Returns 1 to keep the session, 0 to end it. */
-static int run_command(const char *line)
+static void tn_busy_key(void *ctx, int k)
 {
-	const char *p = line;
-	unsigned int i;
-	int pid, tty;
-
-	while (*p == ' ' || *p == '\t')
-		p++;
-	if (!*p)
-		return 1;
-
-	for (i = 0; i + 1 < NAME_MAX && p[i] && p[i] != ' ' && p[i] != '\t'; i++)
-		cmd_name[i] = p[i];
-	cmd_name[i] = '\0';
-	while (p[i] == ' ' || p[i] == '\t')
-		i++;
-	s_copy(cmd_args, sizeof(cmd_args), p + i);
-
-	/* Builtins handled in the session itself. */
-	if (s_eq(cmd_name, "exit") || s_eq(cmd_name, "logout") ||
-	    s_eq(cmd_name, "quit")) {
-		send_str("bye\r\n");
-		return 0;
-	}
-	if (s_eq(cmd_name, "help") || s_eq(cmd_name, "?")) {
-		usage();
-		return 1;
-	}
-	if (s_eq(cmd_name, "pwd")) {
-		send_str(cwd);
-		send_str("\r\n");
-		return 1;
-	}
-	if (s_eq(cmd_name, "clear")) {
-		send_str("\x1b[2J\x1b[H");
-		return 1;
-	}
-	if (s_eq(cmd_name, "cd")) {
-		const char *dir = cmd_args[0] ? cmd_args : "/";
-
-		if (u_chdir(dir) != 0) {
-			send_str("cd: no such directory\r\n");
-			return 1;
-		}
-		if (u_getcwd(cwd, sizeof(cwd)) < 0)
-			s_copy(cwd, sizeof(cwd), "/");
-		return 1;
-	}
-
-	if (in_list(cmd_name, denied_ui)) {
-		send_str("telnetd: not available here (it needs the local\r\n");
-		send_str("screen or keyboard)\r\n");
-		return 1;
-	}
-	if (in_list(cmd_name, denied_net)) {
-		send_str("telnetd: not available here (it takes the NIC\r\n");
-		send_str("exclusively; use the local terminal)\r\n");
-		return 1;
-	}
-
-	/* A command with a slash is a path; otherwise look in the PATH dirs
-	 * first so a packed command shadows a kernel one, like the local
-	 * terminal. */
-	pathbuf[0] = '\0';
-	if (cmd_name[0] == '/' || (cmd_name[0] == '.' && cmd_name[1] == '/')) {
-		if (stat_file(cmd_name))
-			s_copy(pathbuf, sizeof(pathbuf), cmd_name);
-	} else {
-		s_copy(pathbuf, sizeof(pathbuf), "/ramfs/bin/");
-		s_copy(pathbuf + s_len(pathbuf), sizeof(pathbuf) - s_len(pathbuf),
-		       cmd_name);
-		if (!stat_file(pathbuf)) {
-			s_copy(pathbuf, sizeof(pathbuf), "/share/bin/");
-			s_copy(pathbuf + s_len(pathbuf),
-			       sizeof(pathbuf) - s_len(pathbuf), cmd_name);
-			if (!stat_file(pathbuf))
-				pathbuf[0] = '\0';
-		}
-	}
-
-	tty = u_tty_alloc();
-	if (tty <= 0) {
-		send_str("telnetd: no tty available\r\n");
-		return 1;
-	}
-
-	if (pathbuf[0]) {
-		pid = u_spawn(pathbuf, cmd_args[0] ? cmd_args : "", tty, cwd);
-		if (pid < 0) {
-			u_tty_close(tty);
-			send_str("telnetd: cannot start ");
-			send_str(pathbuf);
-			send_str("\r\n");
-			return 1;
-		}
-	} else {
-		pid = u_spawn_kcmd(cmd_name, cmd_args, tty);
-		if (pid < 0) {
-			u_tty_close(tty);
-			send_str("telnetd: command not found: ");
-			send_str(cmd_name);
-			send_str("\r\n");
-			return 1;
-		}
-	}
-
-	{
-		int r = pump_child(pid, tty);
-
-		/* A child left running after a raw-command takeover keeps its
-		 * tty: closing it here could hand the id to the next command
-		 * while the old child still writes to it. */
-		if (r != -2)
-			u_tty_close(tty);
-		if (!last_was_nl)
-			send_str("\r\n");
-		return r == 0;
-	}
+	(void)ctx;
+	(void)k;
 }
 
-/* ---- session ---- */
+static const char *tn_denied(void *ctx, const char *name)
+{
+	(void)ctx;
+	if (in_list(name, denied_ui))
+		return "telnetd: not available here (it needs the local "
+		       "screen or keyboard)";
+	if (in_list(name, denied_net))
+		return "telnetd: not available here (it takes the NIC "
+		       "exclusively; use the local terminal)";
+	return 0;
+}
+
+static const char *tn_help_extra(void *ctx)
+{
+	(void)ctx;
+	return "builtins: cd pwd path help clear ps kill exit\r\n"
+	       "commands run from the PATH (/ramfs/bin:/share/bin), then the\r\n"
+	       "kernel command registry (format and install need -y: their\r\n"
+	       "prompt reads the local keyboard).\r\n"
+	       "Windows (files, textedit, browser, ...) are not available here.\r\n"
+	       "Packet-level net commands (ping, host, dhcp) need the NIC\r\n"
+	       "exclusively: run them from the local terminal.\r\n";
+}
+
+static int tn_tty_open(void *ctx)
+{
+	(void)ctx;
+	return u_tty_alloc();
+}
+
+static void tn_tty_close(void *ctx, int tty)
+{
+	(void)ctx;
+	u_tty_close(tty);
+}
+
+static unsigned int tn_width(void *ctx)
+{
+	(void)ctx;
+	return TN_WIDTH;
+}
+
+static const struct ushell_io tn_io = {
+	.getkey = tn_getkey,
+	.putc = tn_putc,
+	.puts = tn_puts,
+	.show_line = tn_show_line,
+	.prompt = tn_prompt,
+	.clear = tn_clear,
+	.pump = tn_pump,
+	.busy_key = tn_busy_key,
+	.denied = tn_denied,
+	.help_extra = tn_help_extra,
+	.tty_open = tn_tty_open,
+	.tty_close = tn_tty_close,
+	.width = tn_width,
+	.ctrl_d_eof = 1,
+};
 
 static int session(void)
 {
+	static struct ushell sh;
+	static struct tn_ctx ctx;
+	int r;
+
 	in_len = in_pos = 0;
 	swallow_lf = 0;
 	iac_state = 0;
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.last_input = u_ticks_ms();
 	if (!raw_mode)
 		negotiate_start();
 	send_str("\r\nNebOS telnetd\r\n");
 	send_str("No authentication; one session at a time.  Type 'help'.\r\n\r\n");
-	if (u_getcwd(cwd, sizeof(cwd)) < 0)
-		s_copy(cwd, sizeof(cwd), "/");
-
-	for (;;) {
-		int n;
-
-		print_prompt();
-		n = read_line();
-		if (n < 0)
-			return 0;
-		if (n == 0)
-			continue;
-		if (!run_command(cmd_line))
-			return 0;
-	}
+	ushell_init(&sh, &tn_io, &ctx);
+	r = ushell_run(&sh);
+	if (r == 0)
+		send_str("bye\r\n");
+	return 0;
 }
 
 /* ---- listener ---- */

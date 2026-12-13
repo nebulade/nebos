@@ -485,6 +485,12 @@ IMGLIB_OBJS = $(addprefix $(UL)/img/,img.o img_mem.o img_blit.o img_png.o \
 IMG_DECODE_OBJS = $(addprefix $(UL)/img/,img.o img_mem.o img_blit.o img_png.o \
                   img_bmp.o img_gif.o img_jpeg.o img_tga.o img_pnm.o img_ico.o \
                   img_pam.o)
+# Shared shell core (term and telnetd): line editor, history, completion,
+# builtins and command execution.  Both hosts link the same object.
+USHELL = $(UL)/shell/ushell.o
+$(USHELL): OPT = -Oz
+$(USHELL): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
+
 $(IMGLIB_OBJS): XFLAGS = $(SECTION_CFLAGS)
 # The integer IDCT deliberately relies on 32-bit wrap-around.
 $(UL)/img/img_jpeg.o: XFLAGS = $(SECTION_CFLAGS) -fwrapv
@@ -520,13 +526,13 @@ $(UL)/wifi/wpa.o: XFLAGS = $(SECTION_CFLAGS)
 # explicit .elf rule below.
 UCMDS = cpuinfo ls cat save rm mkdir rmdir \
         meminfo mouseinfo storage top process bootscan \
-        clock colors edit textedit wm term spin \
+        clock colors edit textedit wm term telnetd spin \
         netinfo netip netdns host dhcp \
         netsend netrecv ping pong netlog \
         netconsole netregs netloop netreset net100 netmac curl \
         files view sensors powerinfo mines solitaire \
         settime date tz gallery websrv browser chat \
-        wifi netmenu settings disks membench init service telnetd
+        wifi netmenu settings disks membench init service
 
 app = $(U)/apps/$(1)/ucmd_$(1)
 UCMD_ELFS = $(foreach a,$(UCMDS),$(call app,$(a)).elf)
@@ -568,14 +574,20 @@ $(call app,edit).elf: $(call app,edit).o $(FONT16) $(UCMD_LD)
 	$(LD) -T $(UCMD_LD) -z max-page-size=0x100 -nostdlib -m elf_i386 -o $@ $(filter %.o,$^)
 	$(OBJCOPY) --strip-all $@ $@
 
-# The ring-3 WM draws its own chrome; term renders its own cells.  term also
-# reads the kernel's key codes (io.h) and VFS_PATH_MAX (vfs.h).
-$(call app,term).o: XFLAGS = $(LIBC_INC) -Ikernel
+# The ring-3 WM draws its own chrome; term renders its own cells and hosts the
+# shared shell core (user/lib/shell/ushell.c).
+$(call app,term).o: XFLAGS = $(LIBC_INC) $(SECTION_CFLAGS)
 
 $(call app,wm).elf: $(call app,wm).o $(UWM) $(UWM_BLIT) $(FONT16) $(UFONT_OBJS) $(UCMD_LD) $(LIBC_A)
 	$(ULINK)
 
-$(call app,term).elf: $(call app,term).o $(UWM) $(UWM_BLIT) $(FONT16) $(UFONT_OBJS) $(UCMD_LD) $(LIBC_A)
+$(call app,term).elf: $(call app,term).o $(USHELL) $(UWM) $(UWM_BLIT) $(FONT16) $(UFONT_OBJS) $(UCMD_LD) $(LIBC_A)
+	$(ULINK)
+
+# telnetd: listener, IAC/CRLF layer and the shared shell host.
+$(call app,telnetd).o: OPT = -Oz
+$(call app,telnetd).o: XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
+$(call app,telnetd).elf: $(call app,telnetd).o $(USHELL) $(UCMD_LD) $(LIBC_A)
 	$(ULINK)
 
 # ngui canvas apps.
@@ -946,13 +958,32 @@ format_test: $(LSRC)/test_format.c $(LT)/stdio_host.o $(LT)/dtoa_host.o
 math_test: $(LSRC)/test_math.c $(LT)/math_host.o
 	gcc -O2 -Wall -Wextra -o $@ $^ -lm
 
+# string.c defines the host libc's memset/strlen/... symbols; rename every
+# global it defines so the host libc keeps working.
+HOST_STRING_DEFS = -Dmemcpy=libc_memcpy -Dmemmove=libc_memmove \
+                   -Dmemset=libc_memset -Dmemcmp=libc_memcmp \
+                   -Dmemchr=libc_memchr -Dstrlen=libc_strlen \
+                   -Dstrcpy=libc_strcpy -Dstrncpy=libc_strncpy \
+                   -Dstrcat=libc_strcat -Dstrcmp=libc_strcmp \
+                   -Dstrncmp=libc_strncmp -Dstrchr=libc_strchr \
+                   -Dstrrchr=libc_strrchr -Dstrstr=libc_strstr \
+                   -Dstrnlen=libc_strnlen -Dstrlcpy=libc_strlcpy \
+                   -Dstrlcat=libc_strlcat
+
+$(LT)/string_host.o: $(LSRC)/string.c
+	@mkdir -p $(@D)
+	gcc -O2 -Wall -Wextra $(LIBC_INC) -fno-builtin $(HOST_STRING_DEFS) $(DEPFLAGS) -c -o $@ $<
+
+string_test: $(LSRC)/test_string.c $(LT)/string_host.o
+	gcc -O2 -Wall -Wextra -o $@ $^
+
 div64_test: $(LSRC)/test_div64.c $(LT)/div64_host.o
 	gcc -O2 -Wall -Wextra -o $@ $^
 
 setjmp_test: $(LSRC)/test_setjmp.c $(UL)/libc/setjmp.o
 	gcc -m32 -O2 -Wall -Wextra $(LIBC_INC) -o $@ $^
 
-test-libc: malloc_test format_test math_test div64_test setjmp_test
+test-libc: malloc_test format_test math_test div64_test setjmp_test string_test
 	./malloc_test
 	./format_test
 	./math_test
@@ -983,6 +1014,7 @@ mkpack: tools/mkpack.c
 
 mkrootfs: tools/mkrootfs.c include/rootfs.h
 	gcc -O2 -Iinclude -o $@ $<
+	./string_test
 
 mkrtwtbl: tools/mkrtwtbl.c include/rtl8821a_tbl.h third_party/rtw88/rtw8821a_table.inc
 	gcc -O2 -Wall -Wextra -I. -Iinclude -o $@ $<

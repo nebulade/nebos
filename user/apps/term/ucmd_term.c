@@ -12,14 +12,11 @@
 
 #include "ucmd_lib.h"
 #include "uwm_lib.h"
-#include "io.h"
-#include "vfs.h"
+#include "ushell.h"
 
 #define MAX_COLS 160
 #define MAX_ROWS 64
 #define BUF_MAX 256
-#define LINE_MAX 384
-#define HIST_MAX 16
 
 /* Scrollbar on the right edge of the canvas.  The text area is narrowed by
  * SB_W so the bar never covers a glyph; the bottom SB_BOTTOM pixels stay
@@ -66,15 +63,8 @@ static unsigned int view;         /* rows scrolled back from the bottom */
 static int wheel_acc;             /* sub-row pixel scroll */
 static unsigned int cols = 64, rows = 32;
 static unsigned int cx, cy;
-static char line[LINE_MAX];
-static unsigned int line_len;
 static unsigned int line_abs, line_col;
-static int hist_browse;
-static char cwd[VFS_PATH_MAX];
-static char path[VFS_PATH_MAX];
-static char hist[HIST_MAX][LINE_MAX];
-static unsigned int hist_count, hist_next;
-static int fg_pid = -1;
+static struct ushell sh;
 static int dirty = 1;
 static int dirty_full = 1;   /* the whole canvas changed */
 static int dmg_valid;
@@ -593,10 +583,10 @@ static void render(void)
 	dmg_valid = 0;
 }
 
-static void line_show(void)
+static void line_show(const char *buf, unsigned int len, unsigned int cur)
 {
-	unsigned int i, x, base, k;
 	struct trow *r;
+	unsigned int i, x, base, k, ccx = 0, ccy = 0;
 
 	mark_row(cy);
 	if (view) {
@@ -626,11 +616,23 @@ static void line_show(void)
 	wrap_pending = 0;
 	if (cx >= cols)
 		term_wrap();   /* the prompt filled the row exactly */
-	for (i = 0; i < line_len; i++)
-		term_putc(line[i]);
+	if (cur == 0) {
+		ccx = cx;
+		ccy = cy;
+	}
+	for (i = 0; i < len; i++) {
+		term_putc(buf[i]);
+		if (i + 1 == cur) {
+			ccx = cx;
+			ccy = cy;
+		}
+	}
 	for (x = cx; x < cols; x++)
 		cell_put(x, cy, ' ');
 	mark_row(cy);
+	cx = ccx;
+	cy = ccy;
+	wrap_pending = 0;
 }
 
 /* ---- Reflow ---- */
@@ -840,561 +842,151 @@ static void handle_resize(void)
 	finish_resize(new_rows, &cpos, &lpos);
 }
 
-static void line_set(const char *s)
-{
-	unsigned int i = 0;
+/* ---- Shared shell host ---- */
 
-	while (s[i] && i + 1 < LINE_MAX) {
-		line[i] = s[i];
-		i++;
+static void term_blink(void)
+{
+	unsigned int now = u_ticks_ms();
+
+	if (now - last_blink >= 500) {
+		last_blink = now;
+		cursor_on = !cursor_on;
+		if (view == 0)
+			mark_row(cy);
 	}
-	line[i] = '\0';
-	line_len = i;
-	line_show();
 }
 
-static void history_load(int n)
+static void view_follow(void)
 {
-	unsigned int idx;
-
-	if (n <= 0 || n > (int)hist_count)
-		return;
-	idx = (hist_next + HIST_MAX - (unsigned int)n) % HIST_MAX;
-	line_set(hist[idx]);
-}
-
-static void prompt(void)
-{
-	term_putc('[');
-	term_puts(cwd);
-	term_puts("] > ");
-	line_len = 0;
-	line[0] = '\0';
-	line_abs = origin_row() + cy;
-	line_col = cx;
-	hist_browse = 0;
-	mark_row(cy);
-}
-
-static void print_num(unsigned int n)
-{
-	char b[12];
-	unsigned int i = 0;
-
-	if (!n) {
-		term_putc('0');
-		return;
-	}
-	while (n) {
-		b[i++] = (char)('0' + n % 10);
-		n /= 10;
-	}
-	while (i)
-		term_putc(b[--i]);
-}
-
-static unsigned int parse_num(const char *s)
-{
-	unsigned int n = 0;
-
-	while (*s == ' ')
-		s++;
-	while (*s >= '0' && *s <= '9')
-		n = n * 10 + (unsigned int)(*s++ - '0');
-	return n;
-}
-
-static void split_line(char *word, unsigned int wsz, char *args,
-		       unsigned int asz)
-{
-	unsigned int i = 0, n = 0;
-
-	while (line[i] == ' ')
-		i++;
-	while (line[i] && line[i] != ' ' && n + 1 < wsz)
-		word[n++] = line[i++];
-	word[n] = '\0';
-	while (line[i] == ' ')
-		i++;
-	n = 0;
-	while (line[i] && n + 1 < asz)
-		args[n++] = line[i++];
-	while (n && args[n - 1] == ' ')
-		n--;
-	args[n] = '\0';
-}
-
-static int make_path(const char *dir, const char *word, char *out,
-		     unsigned int max)
-{
-	unsigned int i = 0, j;
-
-	if (word[0] == '/') {
-		for (j = 0; word[j] && j + 1 < max; j++)
-			out[j] = word[j];
-		out[j] = '\0';
-		return 0;
-	}
-	while (dir[i] && i + 1 < max)
-		out[i] = dir[i], i++;
-	if (i && out[i - 1] != '/' && i + 1 < max)
-		out[i++] = '/';
-	for (j = 0; word[j] && i + 1 < max; j++)
-		out[i++] = word[j];
-	out[i] = '\0';
-	return 0;
-}
-
-static int try_spawn(const char *word, const char *args, char *used_path,
-		     unsigned int used_size)
-{
-	char p[VFS_PATH_MAX];
-	int pid;
-
-	if (word[0] == '/') {
-		for (unsigned int i = 0; word[i] && i + 1 < used_size; i++)
-			used_path[i] = word[i];
-		return u_spawn(word, args, tty, cwd);
-	}
-	/* Try each PATH component. */
-	{
-		unsigned int i = 0, start = 0;
-
-		while (1) {
-			unsigned int n = 0;
-			char dir[VFS_PATH_MAX];
-
-			while (path[i] && path[i] != ':') {
-				if (n + 1 < sizeof(dir))
-					dir[n++] = path[i];
-				i++;
-			}
-			dir[n] = '\0';
-			if (dir[0]) {
-				make_path(dir, word, p, sizeof(p));
-				pid = u_spawn(p, args, tty, cwd);
-				if (pid >= 0) {
-					for (n = 0; p[n] && n + 1 < used_size; n++)
-						used_path[n] = p[n];
-					used_path[n] = '\0';
-					return pid;
-				}
-				if (pid == -2)
-					return -2;
-			}
-			if (!path[i])
-				break;
-			i++;
-			start = i;
-			(void)start;
-		}
-	}
-	return -1;
-}
-
-static void run_line(void)
-{
-	char word[LINE_MAX], args[LINE_MAX];
-	char used[VFS_PATH_MAX];
-	int pid;
-
-	split_line(word, sizeof(word), args, sizeof(args));
-	if (!word[0]) {
-		prompt();
-		return;
-	}
-	if (word[0] == 'c' && word[1] == 'd' && !word[2]) {
-		if (u_chdir(args[0] ? args : "/") != 0)
-			term_puts("cd: no such directory\n");
-		u_getcwd(cwd, sizeof(cwd));
-		prompt();
-		return;
-	}
-	if (word[0] == 'p' && word[1] == 'a' && word[2] == 't' && !word[3]) {
-		unsigned int i;
-
-		if (!args[0]) {
-			term_puts(path);
-			term_putc('\n');
-		} else {
-			for (i = 0; args[i] && i + 1 < sizeof(path); i++)
-				path[i] = args[i];
-			path[i] = '\0';
-		}
-		prompt();
-		return;
-	}
-	if (word[0] == 'h' && word[1] == 'e' && word[2] == 'l' &&
-	    word[3] == 'p' && !word[4]) {
-		pid = u_spawn_kcmd("help", "", tty);
-		if (pid > 0) {
-			fg_pid = pid;
-			return;
-		}
-		term_puts("builtins: cd path help clear ps kill\n");
-		term_puts("commands: files in ");
-		term_puts(path);
-		term_putc('\n');
-		prompt();
-		return;
-	}
-	if (word[0] == 'c' && word[1] == 'l' && word[2] == 'e' &&
-	    word[3] == 'a' && word[4] == 'r' && !word[5]) {
-		term_reset();
-		prompt();
-		return;
-	}
-	if (word[0] == 'p' && word[1] == 's' && !word[2]) {
-		struct sys_procinfo pi;
-		unsigned int i = 0;
-
-		term_puts("PID  STATE  W CPU NAME\n");
-		while (u_syscall2(SYS_PROCINFO, (int)i, (int)&pi) == 1) {
-			print_num(pi.pid);
-			term_puts("  ");
-			if (pi.state == 1) term_puts("ready");
-			else if (pi.state == 2) term_puts("run  ");
-			else if (pi.state == 4) term_puts("sleep");
-			else if (pi.state == 5) term_puts("block");
-			else term_puts("?    ");
-			term_puts("  ");
-			print_num(pi.weight);
-			term_puts("   ");
-			if (pi.cpu != 0xFFFFFFFFu)
-				print_num(pi.cpu);
-			else
-				term_putc('-');
-			term_puts("   ");
-			term_puts(pi.name);
-			term_putc('\n');
-			i++;
-		}
-		prompt();
-		return;
-	}
-	if (word[0] == 'k' && word[1] == 'i' && word[2] == 'l' &&
-	    word[3] == 'l' && !word[4]) {
-		unsigned int pid = parse_num(args);
-		int r = pid ? u_kill(pid) : -1;
-
-		if (r == -2)
-			term_puts("kill: init is protected\n");
-		else if (r != 0)
-			term_puts("kill: no such process\n");
-		prompt();
-		return;
-	}
-
-	pid = try_spawn(word, args, used, sizeof(used));
-	if (pid == -2)
-		term_puts("not an executable\n");
-	else if (pid < 0) {
-		pid = u_spawn_kcmd(word, args, tty);
-		if (pid < 0)
-			term_puts("command not found\n");
-	}
-	if (pid > 0)
-		fg_pid = pid;
-	else
-		prompt();
-}
-
-static void submit_line(void)
-{
-	term_putc('\n');
-	if (line_len) {
-		unsigned int i;
-
-		for (i = 0; line[i] && i < sizeof(hist[hist_next]) - 1; i++)
-			hist[hist_next][i] = line[i];
-		hist[hist_next][i] = '\0';
-		hist_next = (hist_next + 1) % HIST_MAX;
-		if (hist_count < HIST_MAX)
-			hist_count++;
-	}
-	hist_browse = 0;
-	run_line();
-}
-
-static unsigned int name_len(const char *s, unsigned int max)
-{
-	unsigned int n = 0;
-
-	while (n < max && s[n])
-		n++;
-	while (n && s[n - 1] == ' ')
-		n--;
-	return n;
-}
-
-static int prefix_is(const char *word, unsigned int wl, const char *name,
-		     unsigned int nl)
-{
-	unsigned int i;
-
-	if (wl > nl)
-		return 0;
-	for (i = 0; i < wl; i++)
-		if (word[i] != name[i])
-			return 0;
-	return 1;
-}
-
-/* Complete the token at the end of the line.  A token after the command word
- * (or any token containing '/') is a path; the first token is a command. */
-static void complete_line(void)
-{
-	unsigned int start = line_len;
-	unsigned int tlen, slash = 0, i, n, bl, cl, matches = 0;
-	char token[LINE_MAX], dir[VFS_PATH_MAX], base[LINE_MAX];
-	char cand[LINE_MAX];
-	int has_slash = 0, cand_dir = 0;
-
-	while (start > 0 && line[start - 1] != ' ')
-		start--;
-	tlen = line_len - start;
-	if (!tlen)
-		return;
-	for (i = 0; i < tlen && i + 1 < sizeof(token); i++)
-		token[i] = line[start + i];
-	token[i] = '\0';
-	for (i = 0; i < tlen; i++)
-		if (token[i] == '/') {
-			has_slash = 1;
-			slash = i;
-		}
-
-	if (has_slash || start > 0) {
-		/* Path token: split into directory + basename prefix. */
-		if (!has_slash) {
-			dir[0] = '.';
-			dir[1] = '\0';
-			for (i = 0; i < tlen && i + 1 < sizeof(base); i++)
-				base[i] = token[i];
-			base[i] = '\0';
-			bl = i;
-		} else if (slash == 0) {
-			dir[0] = '/';
-			dir[1] = '\0';
-			for (i = 0; i + 1 < tlen && i + 1 < sizeof(base); i++)
-				base[i] = token[i + 1];
-			base[i] = '\0';
-			bl = i;
-		} else {
-			if (slash >= sizeof(dir))
-				return;
-			for (i = 0; i < slash; i++)
-				dir[i] = token[i];
-			dir[i] = '\0';
-			for (i = 0; slash + 1 + i < tlen &&
-				    i + 1 < sizeof(base); i++)
-				base[i] = token[slash + 1 + i];
-			base[i] = '\0';
-			bl = i;
-		}
-
-		if (dir[0] == '/' && dir[1] == '\0') {
-			struct sys_mount m;
-
-			for (i = 0;; i++) {
-				if (u_syscall2(SYS_LIST_MOUNTS, (int)i,
-					       (int)&m) != 1)
-					break;
-				n = name_len(m.name, sizeof(m.name));
-				if (!prefix_is(base, bl, m.name, n))
-					continue;
-				matches++;
-				if (matches == 1) {
-					cl = 0;
-					cand[cl++] = '/';
-					for (n = 0; m.name[n] && cl + 1 < sizeof(cand); n++)
-						cand[cl++] = m.name[n];
-					cand[cl] = '\0';
-					cand_dir = 1;
-				}
-			}
-		} else {
-			struct sys_dirent d;
-
-			for (i = 0;; i++) {
-				char disp[VFS_PATH_MAX];
-				unsigned int dl;
-
-				if (u_syscall3(SYS_LIST_DIR, (int)dir, (int)i,
-					       (int)&d) != 1)
-					break;
-				if (d.raw_83)
-					u_fat_name(d.name, disp, sizeof(disp));
-				else {
-					for (dl = 0; dl + 1 < sizeof(disp) &&
-						      d.name[dl]; dl++)
-						disp[dl] = d.name[dl];
-					disp[dl] = '\0';
-				}
-				n = name_len(disp, sizeof(disp));
-				if (n == 0 ||
-				    (n == 1 && disp[0] == '.') ||
-				    (n == 2 && disp[0] == '.' && disp[1] == '.'))
-					continue;
-				if (!prefix_is(base, bl, disp, n))
-					continue;
-				matches++;
-				if (matches == 1) {
-					cl = 0;
-					if (slash > 0) {
-						unsigned int k;
-
-						for (k = 0; k < slash &&
-							    cl + 1 < sizeof(cand); k++)
-							cand[cl++] = token[k];
-						if (cl && cand[cl - 1] != '/' &&
-						    cl + 1 < sizeof(cand))
-							cand[cl++] = '/';
-					}
-					for (n = 0; disp[n] &&
-						    n < sizeof(disp) &&
-						    cl + 1 < sizeof(cand); n++)
-						cand[cl++] = disp[n];
-					cand[cl] = '\0';
-					cand_dir = d.is_dir ? 1 : 0;
-				}
-			}
-		}
-	} else {
-		/* Command-name completion: builtins + /ramfs/bin. */
-		static const char * const builtins[] = {
-			"cd", "path", "help", "clear", "bootlog", "ps", "kill"
-		};
-		struct sys_dirent d;
-
-		for (i = 0; i < sizeof(builtins) / sizeof(builtins[0]); i++) {
-			n = name_len(builtins[i], 16);
-			if (!prefix_is(token, tlen, builtins[i], n))
-				continue;
-			matches++;
-			if (matches == 1) {
-				for (n = 0; builtins[i][n] && n + 1 < sizeof(cand); n++)
-					cand[n] = builtins[i][n];
-				cand[n] = '\0';
-			}
-		}
-		for (i = 0;; i++) {
-			if (u_syscall3(SYS_LIST_DIR, (int)"/ramfs/bin", (int)i,
-				       (int)&d) != 1)
-				break;
-			n = name_len(d.name, sizeof(d.name));
-			if (!prefix_is(token, tlen, d.name, n))
-				continue;
-			matches++;
-			if (matches == 1) {
-				for (n = 0; d.name[n] && n < sizeof(d.name) &&
-					    n + 1 < sizeof(cand); n++)
-					cand[n] = d.name[n];
-				cand[n] = '\0';
-			}
-		}
-		cand_dir = 0;
-	}
-
-	if (matches != 1)
-		return;
-
-	line_len = start;
-	for (i = 0; cand[i] && line_len + 1 < LINE_MAX; i++)
-		line[line_len++] = cand[i];
-	if (cand_dir && line_len + 1 < LINE_MAX)
-		line[line_len++] = '/';
-	else if (line_len + 1 < LINE_MAX)
-		line[line_len++] = ' ';
-	line[line_len] = '\0';
-	line_show();
-}
-
-static int is_page_key(int k)
-{
-	return k == IO_KEY_PAGE_UP || k == IO_KEY_PAGE_DOWN ||
-	       k == IO_KEY_HOME || k == IO_KEY_END;
-}
-
-static void handle_key(int k)
-{
-	if (k == IO_KEY_PAGE_UP) {
-		scroll_by((int)rows - 1);
-		return;
-	}
-	if (k == IO_KEY_PAGE_DOWN) {
-		scroll_by(-((int)rows - 1));
-		return;
-	}
-	if (k == IO_KEY_HOME) {
-		scroll_by((int)row_count);
-		return;
-	}
-	if (k == IO_KEY_END) {
-		scroll_by(-(int)row_count);
-		return;
-	}
 	if (view) {
-		/* Typing always means the prompt: jump back to the tail. */
 		view = 0;
 		mark_full();
 	}
-	if (k == 0x03) {
-		if (fg_pid > 0) {
-			u_kill((unsigned int)fg_pid);
-			fg_pid = -1;
-			term_puts("^C\n");
-			prompt();
-		} else {
-			line_len = 0;
-			line[0] = '\0';
-			term_puts("^C\n");
-			prompt();
-		}
-		return;
-	}
-	if (k == '\n' || k == '\r') {
-		submit_line();
-		return;
-	}
-	if (k == '\b') {
-		if (line_len) {
-			line_len--;
-			line[line_len] = '\0';
-			line_show();
-		}
-		return;
-	}
-	if (k == IO_KEY_UP) {
-		if ((int)hist_browse < (int)hist_count) {
-			hist_browse++;
-			history_load(hist_browse);
-		}
-		return;
-	}
-	if (k == IO_KEY_DOWN) {
-		if (hist_browse > 0) {
-			hist_browse--;
-			if (hist_browse == 0)
-				line_set("");
-			else
-				history_load(hist_browse);
-		}
-		return;
-	}
-	if (k == '\t') {
-		complete_line();
-		return;
-	}
-	if (k < 0x20 || k > 0x7E)
-		return;
-	if (line_len + 1 < LINE_MAX) {
-		hist_browse = 0;
-		line[line_len++] = (char)k;
-		line[line_len] = '\0';
-		term_putc((char)k);
-	}
 }
+
+static int host_getkey(void *ctx, unsigned int timeout_ms)
+{
+	int k;
+
+	(void)ctx;
+	handle_resize();
+	drain_tty();
+	handle_pointer();
+	render();
+	term_blink();
+	k = timeout_ms ? u_win_key_wait(sb_drag ? 10u : timeout_ms)
+		       : u_key_poll();
+	if (!k)
+		return 0;
+	if (k == USHELL_KEY_PAGE_UP || k == USHELL_KEY_PAGE_DOWN ||
+	    k == USHELL_KEY_HOME || k == USHELL_KEY_END)
+		return k;
+	view_follow();
+	return k;
+}
+
+static void host_putc(void *ctx, char c)
+{
+	(void)ctx;
+	term_putc(c);
+}
+
+static void host_puts(void *ctx, const char *s)
+{
+	(void)ctx;
+	term_puts(s);
+}
+
+static void host_show_line(void *ctx, const char *buf, unsigned int len,
+			   unsigned int cur)
+{
+	(void)ctx;
+	line_show(buf, len, cur);
+}
+
+static void host_prompt(void *ctx, const char *cwd)
+{
+	(void)ctx;
+	term_putc('[');
+	term_puts(cwd);
+	term_puts("] > ");
+	line_abs = origin_row() + cy;
+	line_col = cx;
+	mark_row(cy);
+}
+
+static void host_clear(void *ctx)
+{
+	(void)ctx;
+	term_reset();
+}
+
+static int host_pump(void *ctx, int pid, int tty_id)
+{
+	(void)ctx;
+	(void)pid;
+	if (tty_id > 0)
+		drain_tty();
+	handle_pointer();
+	render();
+	term_blink();
+	return 0;
+}
+
+static void host_busy_key(void *ctx, int k)
+{
+	(void)ctx;
+	if (k == USHELL_KEY_PAGE_UP)
+		scroll_by((int)rows - 1);
+	else if (k == USHELL_KEY_PAGE_DOWN)
+		scroll_by(-((int)rows - 1));
+	else if (k == USHELL_KEY_HOME)
+		scroll_by((int)row_count);
+	else if (k == USHELL_KEY_END)
+		scroll_by(-(int)row_count);
+}
+
+static const char *host_denied(void *ctx, const char *name)
+{
+	(void)ctx;
+	(void)name;
+	return 0;
+}
+
+static int host_tty_open(void *ctx)
+{
+	(void)ctx;
+	return tty;
+}
+
+static void host_tty_close(void *ctx, int id)
+{
+	(void)ctx;
+	(void)id;
+}
+
+static unsigned int host_width(void *ctx)
+{
+	(void)ctx;
+	return cols;
+}
+
+static const struct ushell_io term_io = {
+	.getkey = host_getkey,
+	.putc = host_putc,
+	.puts = host_puts,
+	.show_line = host_show_line,
+	.prompt = host_prompt,
+	.clear = host_clear,
+	.pump = host_pump,
+	.busy_key = host_busy_key,
+	.denied = host_denied,
+	.help_extra = 0,
+	.tty_open = host_tty_open,
+	.tty_close = host_tty_close,
+	.width = host_width,
+	.ctrl_d_eof = 0,
+};
 
 static void term_alloc_rows(void)
 {
@@ -1419,8 +1011,6 @@ static void term_alloc_rows(void)
 
 void _start(const char *arg)
 {
-	unsigned int now;
-
 	(void)arg;
 	tty = u_tty_create();
 	if (tty <= 0)
@@ -1444,57 +1034,7 @@ void _start(const char *arg)
 	if (rows > row_cap)
 		rows = row_cap;
 	term_reset();
-	u_getcwd(cwd, sizeof(cwd));
-	{
-		const char *def = "/ramfs/bin";
-		unsigned int i;
-
-		for (i = 0; def[i] && i + 1 < sizeof(path); i++)
-			path[i] = def[i];
-		path[i] = '\0';
-	}
-	prompt();
-	render();
-
-	for (;;) {
-		int got = 0;
-
-		handle_resize();
-		drain_tty();
-		if (fg_pid > 0) {
-			if (!u_alive((unsigned int)fg_pid)) {
-				fg_pid = -1;
-				drain_tty();
-				prompt();
-			} else {
-				int k = u_key_poll();
-
-				while (k) {
-					if (k == 0x03 || is_page_key(k))
-						handle_key(k);
-					k = u_key_poll();
-				}
-			}
-		} else {
-			int k = u_win_key_wait(sb_drag ? 10 : 100);
-
-			if (k < 0)
-				u_exit(1);
-			while (k) {
-				handle_key(k);
-				got = 1;
-				k = u_key_poll();
-			}
-		}
-		handle_pointer();
-		now = u_ticks_ms();
-		if (now - last_blink >= 500) {
-			last_blink = now;
-			cursor_on = !cursor_on;
-			if (view == 0)
-				mark_row(cy);
-		}
-		render();
-		u_sleep_ms((got || sb_drag) ? 1 : 10);
-	}
+	ushell_init(&sh, &term_io, 0);
+	(void)ushell_run(&sh);
+	u_exit(0);
 }

@@ -25,7 +25,7 @@ the GPL.
 | `include/` | ABI headers shared by boot, kernel, userland and host tools: `syscall.h`, `wm_abi.h`, `version.h`, `bootinfo.h`, `phys.h`, `rootfs.h`, `wifi_cfg.h`, `rtl8821a_tbl.h`, `cursor_abi.h`, `icon_abi.h`, `app_icon_abi.h`, `devid_abi.h` |
 | `user/` | `ucmd_lib.h` (the ring-3 syscall wrappers), `service_proto.h` (the init/service protocol and unit table) and `ucmd.ld` |
 | `user/apps/<name>/` | One ring-3 program per directory: entry file `ucmd_<name>.c` plus private modules (`browser/` holds `browser.c`, `browser_html.c`, `js_*.c`, `svg_raster.c`; `chat/` holds `chat_login.c`; `gallery/` holds the real `gallery.c` behind the `ucmd_gallery.c` launcher; `init/` is the PID-1 service manager; `service/` holds the CLI/GUI client and its shared `service_defs.c`/`service_proto.c`; `hello/` has its own `hello.ld`) |
-| `user/lib/<lib>/` | Ring-3 libraries: `libc`, `ngui`, `ufont`, `img`, `tls` (crypto incl. `wpa_crypto.c`), `uhttp`, `ujson`, `uwm` (`uwm_lib.c`), `wifi` (`wifi_store.c`, `wpa.c`); host tests live next to their library |
+| `user/lib/<lib>/` | Ring-3 libraries: `libc`, `ngui`, `ufont`, `img`, `tls` (crypto incl. `wpa_crypto.c`), `uhttp`, `ujson`, `uwm` (`uwm_lib.c`), `wifi` (`wifi_store.c`, `wpa.c`) and `shell` (`ushell.c/h`, the shell core shared by `term` and `telnetd`); host tests live next to their library |
 | `tools/` | Host tools (`mkpack.c`, `mkrootfs.c`, `mkrtwtbl.c`, `mkcursors.c`, `mkicons.c`, `mkappicons.c`, `mkdevids.c`, `jsstrip.c`, `mkwoff.py`, `kexec_send.c`, `netkexec_send.c`, `netmonitor.c`, `flash.sh`, `xcursor_trim.py`), the QMP test scripts and the host tests (`cursor_test.c`, `devids_test.c`, ...) |
 | `assets/` | Imported assets: `assets/cursors/adwaita/` (the Adwaita 24 px Xcursor files), `assets/icons/adwaita/` (the Adwaita symbolic SVGs used as UI icons) and `assets/icons/apps/` (the full-colour GNOME app and file-manager SVG icons and their 96 px PNG renders), with README, source commits and licences |
 | `linux/` | Linux SDL3 browser harness |
@@ -39,8 +39,8 @@ the files the workflows use (`kernel.elf`, `kernel.bin`, `boot.bin`,
 Include paths: the kernel sees `include/`, `common/`, `kernel/`; ring-3 code
 sees `include/`, `common/`, `user/` and every `user/lib/*` (plus the libc
 headers unless an object clears `XFLAGS`).  The kernel never includes a
-userland header; `user/apps/term/ucmd_term.c` is the one ring-3 file that
-uses kernel headers (`IO_KEY_*`, `VFS_PATH_MAX`) and gets `-Ikernel`.
+userland header, and no ring-3 file includes a kernel header: the terminal's
+key codes are mirrored in `user/lib/shell/ushell.h`.
 Per-object flags (`OPT`, `XFLAGS`) are target-specific variables on the
 `.o`; make does not track flag changes, so delete the object (or
 `make clean`) after editing one.  The kernel link order is
@@ -1374,12 +1374,23 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   (`ufont_draw.c`, `ngui.c`, `uwm_lib.c`, `img_blit.c`); the -Os build
   otherwise emits a hardware DIV for the constant divisor, three per
   antialiased pixel.
-- **Shell**: `ucmd_term.c` is the windowed shell (rows, scrollback, Tab,
-  builtins `cd`, `path`, `help`, `clear`).  `terminal.c` keeps the privileged
-  kernel command registry and `term_kcmd_spawn()` used through `SYS_SPAWN_KCMD`;
-  commands are files on the terminal PATH (`/ramfs/bin` by default), so a
-  packed command can shadow a kernel one.  The in-kernel terminal entry point
-  (`term_entry()`, `term_run()`) is gone.
+- **Shell**: the shell core is `user/lib/shell/ushell.c/h`, shared by the
+  windowed terminal (`user/apps/term/ucmd_term.c`) and the telnet server
+  (`user/apps/telnetd/ucmd_telnetd.c`).  It owns the input line and caret,
+  a 16-entry history, Tab completion (builtins and every PATH directory,
+  listing the candidates on an ambiguous prefix), the builtins `cd`, `pwd`,
+  `path`, `help`, `clear`, `ps`, `kill`, `exit`, PATH resolution and command
+  execution; a host supplies keys and an output sink through
+  `struct ushell_io`.  `term` keeps the row log, scrollback, reflow and
+  rendering; `telnetd` keeps the listener, IAC/CRLF layer and its deny lists,
+  and decodes `ESC [ A/B/C/D/H/F`/`3~`/`1~`/`4~/7~/8~` into shell keys.  The
+  default PATH is `/ramfs/bin:/share/bin` in both, `exit` closes the terminal
+  window or ends the telnet session, and a command runs on the host's tty
+  (`term`: its own, telnetd: a private `SYS_TTY_ALLOC`).  `terminal.c` keeps
+  the privileged kernel command registry and `term_kcmd_spawn()` used through
+  `SYS_SPAWN_KCMD`; commands are files on the PATH, so a packed command can
+  shadow a kernel one.  The in-kernel terminal entry point (`term_entry()`,
+  `term_run()`) is gone.
 - **Fatal exception screen**: `panic.c/h`, `timer.S` — on a ring-0 fault,
   dumps vector/error code, GPRs, CRs, EIP instruction bytes and stack
   return-address candidates straight into the LFB (and COM1) before halting;
@@ -2599,7 +2610,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `memchr`/`malloc_usable_size`).  The archive plus
   `-ffunction-sections`/`--gc-sections` keeps unused code out of the legacy
   pack.  Host tests: `make test-libc` (malloc, format/dtoa, math, div64,
-  setjmp).
+  setjmp, the bounded `strlcpy`/`strlcat`/`strnlen` helpers).
 - **Ring-3 commands**: `ucmd_*.c`, `ucmd_lib.h`, `ucmd.ld`, `mkpack.c`,
   `rootfs.h`, `mkrootfs.c`, `ramfs.c/h` — static ELFs linked at
   `USER_BASE` (`0x40000000`), packed by `mkpack` into `cmds.pack` (as
@@ -5580,8 +5591,14 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     is a line-oriented command shell: no stdin, termios, window size, job
     control or exit status, Ctrl-C only kills the running command's subtree,
     and full-screen/GUI commands plus the packet-level net commands are
-    refused.  `format`/`install` need `-y` (their prompt reads the local
-    keyboard).  One session at a time: a second client waits in the backlog
+    refused.  The editor is the shared shell core (`user/lib/shell/ushell.c`,
+    the same one the terminal uses), so Tab completion, Up/Down history,
+    Left/Right/Home/End/Delete and ^U work remotely, the PATH defaults to
+    `/ramfs/bin:/share/bin`, and `ps`/`kill` are builtins like in `term`.
+    Only eight keys typed while a command runs are queued for the next
+    prompt; the rest are dropped (scroll keys do not exist here).
+    `format`/`install` need `-y` (their prompt reads the local keyboard).
+    One session at a time: a second client waits in the backlog
     with a closed window, and each running command holds one tty.  A session
     left idle for 15 minutes is closed; a client that vanishes without a FIN
     (or a stalled link that never delivers one) therefore holds the only

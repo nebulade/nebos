@@ -49,6 +49,10 @@ def open_telnet(deadline):
             banner += d
             if b"NebOS telnetd" in banner:
                 s.settimeout(4.0)
+                # A stock telnet client accepts our IAC WILL ECHO; the shared
+                # shell then echoes the line editing (Tab, history, ^U).
+                s.sendall(b"\xff\xfd\x01")
+                time.sleep(0.2)
                 return s
         s.close()
         time.sleep(0.5)
@@ -138,6 +142,39 @@ def main():
         if b"builtins:" not in telnet_read(tel, b"builtins:"):
             print("FAIL: telnet help after HTTP")
             return 1
+
+        # The shared shell core: Tab completion, history and the deny lists.
+        # Drain to the prompt after each command so a stale "vendor " from the
+        # previous output cannot satisfy the next check.
+        tel.sendall(b"cpuinf\t")
+        reply = telnet_read(tel, b"cpuinfo")
+        if b"cpuinfo" not in reply:
+            print("FAIL: tab completion: %r" % reply[-80:])
+            return 1
+        tel.sendall(b"\r")
+        reply = telnet_read(tel, b"vendor ")
+        if b"vendor " not in reply:
+            print("FAIL: completion ran cpuinfo: %r" % reply[-80:])
+            return 1
+        telnet_read(tel, b"]> ")
+        tel.sendall(b"\x1b[A\r")
+        reply = telnet_read(tel, b"vendor ")
+        if b"vendor " not in reply:
+            print("FAIL: history recall: %r" % reply[-80:])
+            return 1
+        telnet_read(tel, b"]> ")
+        tel.sendall(b"path\r")
+        reply = telnet_read(tel, b"/share/bin")
+        if b"/share/bin" not in reply:
+            print("FAIL: shared PATH: %r" % reply[-80:])
+            return 1
+        telnet_read(tel, b"]> ")
+        tel.sendall(b"files\r")
+        reply = telnet_read(tel, b"needs the local")
+        if b"needs the local" not in reply:
+            print("FAIL: deny list: %r" % reply[-80:])
+            return 1
+        telnet_read(tel, b"]> ")
 
         _, wlog = http_get("/share/svc-websrv.log")
         _, tlog = http_get("/share/svc-telnetd.log")
