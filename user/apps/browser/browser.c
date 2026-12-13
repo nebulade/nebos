@@ -7512,7 +7512,7 @@ static void load_home(int push)
 			"<li><a href=\"https://example.com/\">"
 			"https://example.com/</a> (TLS, not verified)</li>"
 			"</ul></div>"
-			"<p>Type a URL in the bar above.  Esc closes the "
+			"<p>Type a URL or a search term in the bar above.  Esc closes the "
 			"window, Ctrl+L selects the address bar.</p>"
 			"<pre>javascript: inline + external scripts (limited DOM)\nforms: not supported"
 			"\nimages: PNG JPEG GIF BMP TGA PNM ICO</pre>"
@@ -7615,6 +7615,43 @@ static void load_remote(const char *url, int push)
 	load_page(canon, 0, push);
 }
 
+/* Address-bar input that is not a URL, a local file or a host is a search
+ * term.  Marginalia Search answers a plain GET with server-rendered results
+ * (no JavaScript, no account, an independent index); the big engines either
+ * need a script to fetch their results or answer a server with a CAPTCHA.
+ * form_url_append() (a form helper below) is the query encoder. */
+#define BR_SEARCH_PREFIX "https://marginalia-search.com/search?query="
+
+static void form_url_append(char *dst, unsigned int *n, unsigned int cap,
+			    const char *s);
+
+/* A phrase is always a search term: no host name can contain a space.  A
+ * single word is one too unless it is a dotted host (cloudron.io) or a
+ * host:port pair (localhost:8080), which stay navigation targets. */
+static int looks_like_search(const char *s)
+{
+	unsigned int i;
+	int colon = 0;
+
+	for (i = 0; s[i]; i++) {
+		if (s[i] == ' ' || s[i] == '\t')
+			return 1;
+		if (s[i] == ':')
+			colon = 1;
+	}
+	return !colon && !looks_like_host(s);
+}
+
+static void search_for(const char *q, int push)
+{
+	char url[BR_URL_MAX];
+	unsigned int n = 0;
+
+	s_append(url, &n, BR_SEARCH_PREFIX, sizeof(url));
+	form_url_append(url, &n, sizeof(url), q);
+	load_remote(url, push);
+}
+
 static void navigate(const char *input, int push)
 {
 	char target[BR_URL_MAX];
@@ -7652,6 +7689,10 @@ static void navigate(const char *input, int push)
 		if (u_stat(t, &st) == 0 && !st.is_dir) {
 			make_abs_local(t, target, sizeof(target));
 			load_page(target, 1, push);
+			return;
+		}
+		if (looks_like_search(t)) {
+			search_for(t, push);
 			return;
 		}
 	}

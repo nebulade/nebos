@@ -3096,7 +3096,16 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   it is tried as `https://` first (skipping the usual http -> https redirect
   connection) and retried once over `http://` when the https connection is
   refused, reset, times out or fails the TLS handshake (the history entry is
-  replaced, not duplicated).  `uhttp` drops a connection it redirects away
+  replaced, not duplicated).  Address-bar input that is none of those (a
+  phrase, or a single word without a dot) is a search term and goes to
+  `https://marginalia-search.com/search?query=` (Marginalia Search: an
+  independent index with a server-rendered results page, so no JavaScript
+  is needed and there is no account; DuckDuckGo's `/html/` page answers
+  well from home connections but its bot check CAPTCHAs shared addresses,
+  and `duckduckgo.com/?q=` only fetches its results with JavaScript).  The
+  query is percent-encoded by `form_url_append()`.  A
+  local file name still wins over the search, and a `host:port` pair such as
+  `localhost:8080` still navigates.  `uhttp` drops a connection it redirects away
   from without a TLS close_notify, and keeps it for a same-origin redirect
   with a small length-delimited body.
   Origin-level redirects are remembered per process and in `/share/borigins`,
