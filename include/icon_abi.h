@@ -42,7 +42,11 @@
 	X(NEW_FOLDER,    "new-folder", "folder-new-symbolic")        \
 	X(NEW_FILE,      "new-file", "document-new-symbolic")        \
 	X(VIEW_GRID,     "grid",    "view-grid-symbolic")            \
-	X(VIEW_LIST,     "list",    "view-list-symbolic")
+	X(VIEW_LIST,     "list",    "view-list-symbolic")            \
+	X(PLAY,          "play",    "media-playback-start-symbolic")  \
+	X(PAUSE,         "pause",   "media-playback-pause-symbolic")  \
+	X(MEDIA_STOP,    "media-stop", "media-playback-stop-symbolic") \
+	X(VOLUME,        "volume",  "audio-volume-high-symbolic")
 
 /* The NBICO1 bundle, read by ngui and the WM's uwm_lib. */
 #define ICON_BUNDLE_PATH "/ramfs/icons/adwaita16.icn"

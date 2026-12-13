@@ -2158,8 +2158,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   ngui) uses the same ids for the bar's network and battery icons.
   `tools/mkicons.c` rasterizes
   each SVG with the browser's `svg_raster.c` into a 16x16 8-bit coverage
-  mask and writes one `NBICO1` bundle (16-byte header + masks, 31 icons,
-  ~8 KB, ~1.7 KB gzip) packed as `icons/adwaita16.icn` in **both** packs.
+  mask and writes one `NBICO1` bundle (16-byte header + masks, 35 icons,
+  ~9 KB, ~1.8 KB gzip) packed as `icons/adwaita16.icn` in **both** packs.
   Its XML reader handles only what symbolic icons use (`<svg viewBox>`,
   `<g>`, `<path>`, `<rect>`, `<circle>`, `<ellipse>`,
   fill/fill-rule/opacity) and
@@ -2762,9 +2762,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   old `edit` command remains the 8x16 terminal-canvas editor for shell-only
   use.
 - **Player**: `ucmd_player.c` (`player`, full pack only) is the GUI audio
-  player: a canvas window with Open (`ngui_file_dialog`), Play/Pause, Stop, a
-  seek slider, a Volume slider (only when `SYS_AUDIO_CTL INFO` reports
-  `SYS_AUDIO_CAP_PCM16`) and `m:ss / m:ss`.  It decodes through the shared
+  player: a canvas window with an Open button, icon buttons (the Adwaita
+  `media-playback-start`/`pause`/`stop` glyphs for transport and the
+  `go-previous`/`go-next` chevrons for -5/+5 s, added to `ICON_LIST`), a seek
+  slider, a Volume slider with the `audio-volume-high` speaker icon (only
+  when `SYS_AUDIO_CTL INFO` reports `SYS_AUDIO_CAP_PCM16`) and
+  `m:ss / m:ss`.  It decodes through the shared
   `user/lib/audio/afile.c` (WAV PCM 8/16-bit mono/stereo and MP3 via minimp3,
   with the MP3 frame index) and feeds the kernel ring from the main loop in
   bounded chunks so the window keeps redrawing; a seek flushes the ring

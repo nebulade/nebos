@@ -21,11 +21,13 @@
 #define PLAYER_W 560
 #define PLAYER_H 300
 
-#define ID_OPEN  101
-#define ID_PLAY  102
-#define ID_STOP  103
-#define ID_SEEK  104
-#define ID_VOL   105
+#define ID_OPEN      101
+#define ID_PLAY      102
+#define ID_STOP      103
+#define ID_SEEK      104
+#define ID_VOL       105
+#define ID_SEEK_BACK 106
+#define ID_SEEK_FWD  107
 
 #define FILE_MAX (64u * 1024u * 1024u)
 #define CHUNK    AFILE_MAX_FRAME  /* frames decoded per feed */
@@ -256,7 +258,19 @@ static void do_seek(unsigned int sec)
 	u_syscall3(SYS_AUDIO_CTL, SYS_AUDIO_STOP, 0, 0);
 	afile_seek(&af, sec * af.rate);
 	pos = sec * af.rate;
+	seek_set = 0;
 	ngui_invalidate(&ui);
+}
+
+static void do_seek(unsigned int sec);
+
+static void seek_rel(int delta)
+{
+	unsigned int at = have_file && af.rate ?
+			  played_frames() / af.rate : 0;
+	int t = (int)at + delta;
+
+	do_seek(t < 0 ? 0 : (unsigned int)t);
 }
 
 static void toggle_play(void)
@@ -423,12 +437,21 @@ static void draw(void)
 		ngui_file_dialog_open(&fd, NGUI_FILE_OPEN,
 				      have_file ? path : "/data", "", 0x4000);
 	r.x += 98;
-	r.w = 96;
-	if (ngui_button(&ui, ID_PLAY, r, playing ? "Pause" : "Play"))
+	r.w = 36;
+	if (ngui_icon_button(&ui, ID_SEEK_BACK, r, NGUI_ICON_CHEVRON_LEFT))
+		seek_rel(-5);
+	r.x += 42;
+	r.w = 46;
+	if (ngui_icon_button(&ui, ID_PLAY, r,
+			     playing ? NGUI_ICON_PAUSE : NGUI_ICON_PLAY))
 		toggle_play();
-	r.x += 104;
-	r.w = 80;
-	if (ngui_button(&ui, ID_STOP, r, "Stop"))
+	r.x += 52;
+	r.w = 36;
+	if (ngui_icon_button(&ui, ID_SEEK_FWD, r, NGUI_ICON_CHEVRON_RIGHT))
+		seek_rel(5);
+	r.x += 42;
+	r.w = 36;
+	if (ngui_icon_button(&ui, ID_STOP, r, NGUI_ICON_MEDIA_STOP))
 		stop_play();
 	y += 40;
 
@@ -459,7 +482,10 @@ static void draw(void)
 	if (volume_ok) {
 		int v = volume;
 
-		ngui_text_px(&ui, x, y, "Volume", 6, ui.theme.text, 13, 0, 0, 0);
+		ngui_icon(&ui, (struct ngui_rect){ x, y, 16, 16 },
+			  NGUI_ICON_VOLUME, ui.theme.text);
+		ngui_text_px(&ui, x + 22, y, "Volume", 6, ui.theme.text, 13, 0,
+			     0, 0);
 		{
 			char vb[8], *p = vb;
 
@@ -553,12 +579,7 @@ void _start(const char *arg)
 			} else if (k == 's' || k == 'S') {
 				stop_play();
 			} else if (k == NGUI_KEY_LEFT || k == NGUI_KEY_RIGHT) {
-				unsigned int at = played_frames() / (af.rate ? af.rate : 1);
-
-				if (k == NGUI_KEY_LEFT)
-					do_seek(at > 5 ? at - 5 : 0);
-				else
-					do_seek(at + 5);
+				seek_rel(k == NGUI_KEY_LEFT ? -5 : 5);
 			} else if (k == NGUI_KEY_UP || k == NGUI_KEY_DOWN) {
 				int v = volume + (k == NGUI_KEY_UP ? 5 : -5);
 
