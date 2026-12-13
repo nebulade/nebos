@@ -16284,6 +16284,8 @@ static void draw_toolbar(struct ngui_rect r, unsigned int *action)
 		sug_close();
 }
 
+static int hover_target(void);
+
 static int page_hover_node(void)
 {
 	if (!ui.inside || ctx_open || dl_panel_open)
@@ -16293,7 +16295,15 @@ static int page_hover_node(void)
 	    ui.mouse_y < page_rect.y ||
 	    ui.mouse_y >= page_rect.y + page_rect.h)
 		return 0;
-	return find_hit(ui.mouse_x, ui.mouse_y);
+	/* find_hit() only records links and form controls.  The cursor and
+	 * the status line also need the ordinary box under the pointer, so a
+	 * CSS `cursor: pointer` on a <summary> (the tagesschau hamburger) or
+	 * any other clickable element changes the pointer. */
+	{
+		int h = hover_target();
+
+		return h < 0 ? 0 : h;
+	}
 }
 
 static void blit_page(struct ngui_rect page, unsigned short *src, int sw)
@@ -17496,6 +17506,49 @@ static unsigned int find_box_hit(int x, int y)
 			best_area = area;
 		}
 	}
+	/* A <summary>'s own box may be invalid (the icon is a positioned
+	 * child), but the whole disclosure control should still be the hit
+	 * target and show the hand cursor.  Union its laid-out descendants
+	 * and give the control a little padding around them. */
+	for (i = 1; i < doc.nnode && i < BR_MAX_NODES; i++) {
+		int x0 = 0x7fffffff, y0 = 0x7fffffff;
+		int x1 = -1, y1 = -1;
+		unsigned int j;
+
+		if (doc.nodes[i].tag != BR_TAG_SUMMARY)
+			continue;
+		for (j = i + 1; j < doc.nnode && j < BR_MAX_NODES; j++) {
+			const struct br_layout_box *b = &layout_boxes[j];
+			unsigned int p = doc.nodes[j].parent;
+
+			if (!b->valid || b->w <= 0 || b->h <= 0)
+				continue;
+			while (p && p != i)
+				p = doc.nodes[p].parent;
+			if (p != i)
+				continue;
+			if (b->x < x0) x0 = b->x;
+			if (b->y < y0) y0 = b->y;
+			if (b->x + b->w > x1) x1 = b->x + b->w;
+			if (b->y + b->h > y1) y1 = b->y + b->h;
+		}
+		if (x1 < x0 || y1 < y0)
+			continue;
+		x0 -= 14;
+		y0 -= 14;
+		x1 += 14;
+		y1 += 14;
+		if (x >= x0 && x < x1 && y >= y0 && y < y1)
+			return i;
+	}
+	if (best) {
+		unsigned int n = best;
+
+		while (n && n < doc.nnode && doc.nodes[n].tag != BR_TAG_SUMMARY)
+			n = doc.nodes[n].parent;
+		if (n && n < doc.nnode)
+			return n;
+	}
 	return best;
 }
 
@@ -18529,22 +18582,99 @@ static void media_autoplay(void)
 /* Toggle the <details> a <summary> belongs to, like the native
  * disclosure control.  The parser already hides a closed details' content;
  * only the click-to-open action was missing. */
-static void toggle_summary_details(unsigned int node)
+/* tagesschau adds a `js` class and drives the open state through
+ * `burger-navi-holder--open`; the native `open` attribute alone only works
+ * in its `:not(.js)` fallback.  Keep both in step so the disclosure opens
+ * whether or not the page's click script gets to run. */
+static int summary_details_state(unsigned int node)
+{
+	unsigned int n = node, p;
+	const char *cls;
+
+	while (n && n < doc.nnode && doc.nodes[n].tag != BR_TAG_SUMMARY)
+		n = doc.nodes[n].parent;
+	if (!n || n >= doc.nnode || doc.nodes[n].tag != BR_TAG_SUMMARY)
+		return -1;
+	p = doc.nodes[n].parent;
+	if (!p || p >= doc.nnode || doc.nodes[p].tag != BR_TAG_DETAILS)
+		return -1;
+	cls = br_find_attr(&doc, p, "class");
+	if (br_find_attr(&doc, p, "open") ||
+	    (cls && contains_ci(cls, "burger-navi-holder--open")))
+		return 1;
+	return 0;
+}
+
+static void details_open_class(unsigned int p, int open)
+{
+	const char *cls = br_find_attr(&doc, p, "class");
+	char buf[256];
+	unsigned int n = 0;
+
+	if (!cls || !contains_ci(cls, "burger-navi-holder"))
+		return;
+	while (*cls) {
+		const char *s;
+		unsigned int len;
+
+		while (*cls == ' ' || *cls == '\t' || *cls == '\n' ||
+		       *cls == '\r')
+			cls++;
+		if (!*cls)
+			break;
+		s = cls;
+		while (*cls && *cls != ' ' && *cls != '\t' && *cls != '\n' &&
+		       *cls != '\r')
+			cls++;
+		len = (unsigned int)(cls - s);
+		if (len == strlen("burger-navi-holder--open") &&
+		    !strncmp(s, "burger-navi-holder--open", len))
+			continue;
+		if (n && n + 1 < sizeof(buf))
+			buf[n++] = ' ';
+		if (n + len >= sizeof(buf))
+			break;
+		memcpy(buf + n, s, len);
+		n += len;
+	}
+	if (open) {
+		static const char tok[] = "burger-navi-holder--open";
+
+		if (n && n + 1 < sizeof(buf))
+			buf[n++] = ' ';
+		if (n + sizeof(tok) - 1 < sizeof(buf)) {
+			memcpy(buf + n, tok, sizeof(tok) - 1);
+			n += sizeof(tok) - 1;
+		}
+	}
+	buf[n] = '\0';
+	br_set_attr(&doc, p, "class", buf, n);
+}
+
+static int toggle_summary_details(unsigned int node)
 {
 	unsigned int n = node, p;
 
 	while (n && n < doc.nnode && doc.nodes[n].tag != BR_TAG_SUMMARY)
 		n = doc.nodes[n].parent;
 	if (!n || n >= doc.nnode || doc.nodes[n].tag != BR_TAG_SUMMARY)
-		return;
+		return 0;
 	p = doc.nodes[n].parent;
 	if (!p || p >= doc.nnode || doc.nodes[p].tag != BR_TAG_DETAILS)
-		return;
-	if (br_find_attr(&doc, p, "open"))
+		return 0;
+	if (summary_details_state(node) == 1) {
 		br_remove_attr(&doc, p, "open");
-	else
+		details_open_class(p, 0);
+	} else {
 		br_set_attr(&doc, p, "open", "", 0);
-	js_host_changed();
+		details_open_class(p, 1);
+	}
+	/* A disclosure has no new images to prefetch; the general script
+	 * change hook also queues a preload rescan, which made the first
+	 * scroll after opening tagesschau's long menu much heavier. */
+	layout_valid = 0;
+	ngui_invalidate(&ui);
+	return 1;
 }
 
 static void handle_page_click(unsigned int *action)
@@ -18559,6 +18689,23 @@ static void handle_page_click(unsigned int *action)
 	    ui.press_y < page_rect.y ||
 	    ui.press_y >= page_rect.y + page_rect.h)
 		return;
+	/* The disclosure control wins over any transparent link/overlay that
+	 * shares the point.  Let the page's handler run first: when it opens
+	 * or closes the menu itself (tagesschau adds its `--open` class) the
+	 * native toggle must not undo it; when it does not change the state,
+	 * apply the native toggle. */
+	{
+		unsigned int sb = find_box_hit(ui.press_x, ui.press_y);
+		int state = summary_details_state(sb);
+
+		if (state >= 0) {
+			if (js_browser_active())
+				(void)js_browser_event(sb, "click", 1, 1);
+			if (summary_details_state(sb) == state)
+				toggle_summary_details(sb);
+			return;
+		}
+	}
 	node = find_hit(ui.press_x, ui.press_y);
 	if (!node) {
 		unsigned int box;
@@ -18569,8 +18716,6 @@ static void handle_page_click(unsigned int *action)
 			media_click(box, ui.press_x, ui.press_y);
 			return;
 		}
-		if (box)
-			toggle_summary_details(box);
 		if (!js_browser_active())
 			return;
 		if (box) {
@@ -18586,7 +18731,6 @@ static void handle_page_click(unsigned int *action)
 	form_blur();
 	if (!js_browser_event((unsigned int)node, "click", 1, 1))
 		return;
-	toggle_summary_details((unsigned int)node);
 	if (link_fragment_nav((unsigned int)node))
 		return;
 	if (resolve_link(page_url, br_href(&doc, (unsigned int)node), url,
