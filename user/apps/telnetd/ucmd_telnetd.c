@@ -72,7 +72,7 @@ static const char *const denied_ui[] = {
 	"dbg", "keytest", "edit", "top",
 	"files", "textedit", "browser", "gallery", "view", "chat",
 	"settings", "netmenu", "disks", "process", "bootscan",
-	"clock", "colors", "settime", "wm", "term",
+	"clock", "colors", "wm", "term",
 	0
 };
 

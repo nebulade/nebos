@@ -257,6 +257,7 @@ static unsigned int stat_dock_px;
 #define SM_ACT_SPAWN    0
 #define SM_ACT_TERM     1
 #define SM_ACT_SETTINGS 2
+#define SM_ACT_DATETIME 3
 
 struct sm_app {
 	const char *label;
@@ -269,8 +270,9 @@ struct sm_app {
 	const char *win_title;     /* exact canvas title for running/focus */
 };
 
-/* Every self-contained GUI application in the pack.  Terminal and Settings
- * are WM actions (a new terminal canvas and the Settings window); Textedit
+/* Every GUI application in the pack.  Terminal and Settings are WM actions
+ * (a new terminal canvas and the Settings window), and Date & Time opens the
+ * Settings window on its clock page; Textedit
  * starts with an empty Untitled buffer and prompts for a path when saved. */
 static const struct sm_app sm_apps[] = {
 	{ "Terminal",    "",                    "",                     0x3C8CD2u, 'T', SM_ACT_TERM,     APP_ICON_TERMINAL, "term" },
@@ -287,7 +289,7 @@ static const struct sm_app sm_apps[] = {
 	{ "Tasks",       "/ramfs/bin/process",  "",                     0xE0B040u, 'P', SM_ACT_SPAWN,    APP_ICON_TASKS,    "Processes" },
 	{ "Services",    "/ramfs/bin/service",  "--gui",                0x9A6AC8u, 'V', SM_ACT_SPAWN,    APP_ICON_SERVICES, "Services" },
 	{ "Settings",    "",                    "",                     0x7A7A9Au, 'S', SM_ACT_SETTINGS, APP_ICON_SETTINGS, "Settings" },
-	{ "Date & Time", "/ramfs/bin/settime",  "",                     0x5AA0A0u, 'D', SM_ACT_SPAWN,    APP_ICON_DATETIME, "Date & Time" },
+	{ "Date & Time", "",                    "",                     0x5AA0A0u, 'D', SM_ACT_DATETIME, APP_ICON_DATETIME, "Settings" },
 };
 #define SM_NAPP ((int)(sizeof(sm_apps) / sizeof(sm_apps[0])))
 
@@ -3481,6 +3483,8 @@ static void sm_launch(int idx)
 		}
 	} else if (a->action == SM_ACT_SETTINGS) {
 		open_settings(WM_SETTINGS_NETWORK);
+	} else if (a->action == SM_ACT_DATETIME) {
+		open_settings(WM_SETTINGS_DATETIME);
 	} else {
 		spawn_app_arg_checked(a->path, a->arg);
 	}

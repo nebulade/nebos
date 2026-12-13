@@ -244,7 +244,8 @@
 			application in the pack gets a row with its full-colour GNOME app
 			icon (the coloured letter tile remains only as a fallback) —
 			Terminal, Files, Web, Gallery, Chat, Clock, Textedit, Colors,
-			Mines, Cards, Disks, Tasks, Services, Settings and Date &amp; Time — the
+			Mines, Cards, Disks, Tasks, Services, Settings and Date &amp; Time (a
+			launcher for the Settings page) — the
 			pointer highlights the hovered row, and an outside press dismisses
 			the panel. Row height shrinks to keep the whole list inside the
 			work area on short panels. The bar notice and the
@@ -258,7 +259,7 @@
 			is Terminal, Files, Web, Chat, Textedit, Gallery, Clock,
 			Colors, Mines, Cards, Disks, Tasks, Services and Settings
 			(after a thin separator); Date &amp; Time stays in the
-			start menu.
+			start menu and opens the Settings <em>Date &amp; Time</em> page.
 			Icons use a 48&nbsp;px base, shrinking to 24&nbsp;px on narrow
 			screens, and the panel is a translucent rounded surface with a
 			1&nbsp;px rim.  The pointer's horizontal distance to each base
@@ -827,8 +828,8 @@
 				<p>The top-bar quick-settings popover: battery/AC and clock summary, a brightness slider, six Settings tiles (the Network tile shows the acquired IP address), and a right-aligned text-only Reboot / Shut down row.</p>
 			</div>
 			<div class="card">
-				<h3>clock / colors / settime</h3>
-				<p>Small canvas demos: an analog clock, a colour test window, and the standalone Date &amp; Time editor (<code>settime</code>). The Settings app's Date &amp; Time page has the same editor, which shows and edits local time (its <em>Current</em> line carries the zone abbreviation and UTC offset), writes through <code>SYS_RTC_SET_LOCAL</code> and can fetch UTC from an SNTP server.</p>
+				<h3>clock / colors</h3>
+				<p>Small canvas demos: an analog clock and a colour test window. The Date &amp; Time editor lives on the Settings app's <em>Date &amp; Time</em> page: it shows and edits local time (its <em>Current</em> line carries the zone abbreviation and UTC offset), writes through <code>SYS_RTC_SET_LOCAL</code> and can fetch UTC from an SNTP server.</p>
 			</div>
 			<div class="card">
 				<h3>browser</h3>
@@ -980,7 +981,7 @@
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/wm/ucmd_wm.c" target="_blank" rel="noopener">user/apps/wm/ucmd_wm.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/uwm/uwm_lib.c" target="_blank" rel="noopener">user/lib/uwm/uwm_lib.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/uwm/uwm_blit.c" target="_blank" rel="noopener">user/lib/uwm/uwm_blit.c</a></code> — ring-3 WM</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/netmenu/ucmd_netmenu.c" target="_blank" rel="noopener">user/apps/netmenu/ucmd_netmenu.c</a></code> — top-bar quick-settings popover (summary, brightness and the Settings section pills)</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/settings/ucmd_settings.c" target="_blank" rel="noopener">user/apps/settings/ucmd_settings.c</a></code> — titled Settings window: Network, Power, Date &amp; Time, Appearance (wallpaper picker), Windows preferences and About</li>
-			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/settime/ucmd_settime.c" target="_blank" rel="noopener">user/apps/settime/ucmd_settime.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rtc.c" target="_blank" rel="noopener">kernel/rtc.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ntp.c" target="_blank" rel="noopener">kernel/ntp.c</a></code> — Date &amp; Time editor, RTC access and SNTP sync</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/rtc.c" target="_blank" rel="noopener">kernel/rtc.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ntp.c" target="_blank" rel="noopener">kernel/ntp.c</a></code> — RTC access and SNTP sync behind the Settings Date &amp; Time page</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/gfx.c" target="_blank" rel="noopener">kernel/gfx.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/gfx.h" target="_blank" rel="noopener">kernel/gfx.h</a></code> — RGB565 window canvases</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sys_wm.c" target="_blank" rel="noopener">kernel/sys_wm.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sys_wm.h" target="_blank" rel="noopener">kernel/sys_wm.h</a></code> — WM/window ABI</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/browser/browser.c" target="_blank" rel="noopener">user/apps/browser/browser.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/browser/browser_html.c" target="_blank" rel="noopener">user/apps/browser/browser_html.c</a></code> — HTML/CSS renderer and inline SVG</li>

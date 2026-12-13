@@ -823,9 +823,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   WM (not a window, so it does not consume a `WM_MAX_WINDOWS` slot).  It is
   styled like the netmenu popover: a borderless `theme.bg` surface whose
   first row is the dim `Applications` caption and `theme.panel_alt` hover
-  rows.  It lists every self-contained GUI app in the
+  rows.  It lists every GUI app in the
   pack -- Terminal, Files, Web, Gallery, Chat, Clock, Textedit, Colors,
-  Mines, Cards, Disks, Tasks, Services, Settings and Date & Time -- with its
+  Mines, Cards, Disks, Tasks, Services, Settings and Date & Time (the last
+  opens the Settings Date & Time page) -- with its
   full-colour GNOME app icon and a hover highlight (the coloured letter tile
   is only the fallback when the icon bundle is absent), shrinks its row
   height to fit short panels, and closes on an outside press.  The menu
@@ -837,7 +838,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   as an overlay (not a work-area reservation).  Its 14 pinned slots are
   Terminal, Files, Web, Chat, Textedit, Gallery, Clock, Colors, Mines,
   Cards, Disks, Tasks, Services and Settings, with a thin separator before
-  Settings; Date & Time stays in the start menu.  Icons use a 48 px base
+  Settings; Date & Time stays in the start menu and opens the Settings
+  Date & Time page.  Icons use a 48 px base
   (24 px on very narrow screens) on a translucent rounded panel.  The
   pointer's distance to each fixed base slot drives a squared 1.0..1.75x
   scale (8.8 fixed point) over about 2.5 slots, but the wave only engages
@@ -1025,7 +1027,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   of the owner's windows, so an app parked in `SYS_WIN_KEY_WAIT` on one
   window wakes for another.  `WM_MAX_WINDOWS` is 12 and the kernel window
   table is page-allocated by `wm_tables_init()` right after `paging_init()`
-  (it was 3 KB of BSS).  `clock`, `colors`, `settime`,
+  (it was 3 KB of BSS).  `clock`, `colors`,
   `term`, `files`, `textedit` and the other apps are canvas clients.  The old
   `SYS_GFX_BEGIN/PRESENT/END` terminal-takeover service and the kernel
   text-canvas renderer are removed.  Pointer input: `SYS_WIN_POINTER` reports
@@ -1337,8 +1339,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   (append-only X-macro: label + POSIX rule).  The WM top-bar date/time is a
   click target for the quick-settings popover; the Settings app's Date &
   Time page has the local-time editor, a time-zone list and a fixed-offset
-  field (the start menu's Date & Time entry still spawns
-  `/ramfs/bin/settime`, whose "Sync NTP" button fetches UTC through
+  field (the start menu's Date & Time entry opens that page, whose "Sync NTP"
+  button fetches UTC through
   `SYS_NTP_SYNC` and writes it with `SYS_RTC_SET`).  The `date` command prints
   the local classic `date` line (`-u` for UTC) and a small `+FORMAT` subset
   with `%z`/`%Z`; `tz` shows/sets the zone (`tz list`, `tz Europe/Berlin`,
@@ -1851,7 +1853,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `host <name>` resolves).  `ntp.c/h` — a minimal SNTP client (RFC 4330): one 48-byte
   request to UDP port 123, three one-second tries, origin-timestamp
   validation and the reply's transmit timestamp converted from the 1900
-  epoch to UTC.  `SYS_NTP_SYNC` exposes it to the Date & Time app; the
+  epoch to UTC.  `SYS_NTP_SYNC` exposes it to the Settings Date & Time page; the
   default server is `pool.ntp.org`, the service takes the raw NIC receiver for
   the duration and is refused with `SYS_NTP_EBUSY` while another raw command
   or a TCP client is active.  `tcp.c/h` — a minimal TCP *client table*
@@ -3914,7 +3916,7 @@ nested). `/` is the read-only VFS root listing the mounted filesystems (the
 filesystem commands operate inside a mount, e.g. `cat /floppy1/HELLO.TXT`).
 
 `cpuinfo`, `ls`, `cat`, `save`, `rm`, `mkdir`, `rmdir`, `meminfo`, `top`, `process`, `play`, `spin`,
-`clock`, `colors`, `settime`, `date`, `tz`, `files`, `textedit`, `disks`, `gallery`, `chat`, `view`, `sensors`, `powerinfo`, `mouseinfo`, `storage`, `netinfo`, `netip`, `netdns`, `host`, `dhcp`, `ping`,
+`clock`, `colors`, `date`, `tz`, `files`, `textedit`, `disks`, `gallery`, `chat`, `view`, `sensors`, `powerinfo`, `mouseinfo`, `storage`, `netinfo`, `netip`, `netdns`, `host`, `dhcp`, `ping`,
 `pong`, `netsend`, `netrecv`, `netlog`, `netconsole`, `netregs`, `netloop`,
 `netreset`, `websrv`, `curl`, `wifi`, `netmenu`, `settings`, `solitaire` and `hello` are files in `/ramfs/bin`
 (packed by the Makefile), found through the shell's PATH; the rest are kernel

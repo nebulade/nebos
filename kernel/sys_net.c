@@ -439,8 +439,9 @@ int sys_dns_resolve(const char *name, unsigned char ip[4])
 }
 
 /* SNTP sync for ring-3 callers.  The service owns the receiver for the
- * duration (unless the caller already does), so settime does not have to
- * take SYS_NET_ACQUIRE itself.  A second network user gets SYS_NTP_EBUSY. */
+ * duration (unless the caller already does), so the Settings Date & Time
+ * page does not have to take SYS_NET_ACQUIRE itself.  A second network user
+ * gets SYS_NTP_EBUSY. */
 int sys_ntp_sync(const char *server, unsigned int timeout_ms,
 		 struct sys_datetime *out)
 {
