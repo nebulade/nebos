@@ -3760,11 +3760,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   is the writable target).  While listening, `SYS_TCP_ACCEPT` also answers
   ARP/ICMP and captures a KXN2/KXNP header through `net_pump()`, so
   `make net-dev`/`make net-cmds` interrupts the server cleanly instead of
-  waiting for header retries.  The body is buffered whole (4 MB, or 1 MB when
-  the heap alloc fails) from the per-process arena; the TCP receive path sends
-  a window update whenever the application drains the queue (otherwise a full
-  receive queue deadlocks until the peer's zero-window probe).  No auth: it is
-  a trusted-LAN service, and `/share` is writable by anyone who can reach it.
+  waiting for header retries.  The body is buffered whole from the
+  per-process arena, in a buffer sized from the request and grown in 64 KB
+  steps up to 64 MB (a larger PUT gets 413, an allocation failure 507); the
+  TCP receive path sends a window update whenever the application drains the
+  queue (otherwise a full receive queue deadlocks until the peer's
+  zero-window probe).  No auth: it is a trusted-LAN service, and `/share` is
+  writable by anyone who can reach it.
   Responses go out in up to four-segment bursts with a cumulative ACK
   (`TCP_RETRY_MS` 500 ms) rather than one segment per ACK, and PROPFIND XML
   is batched into 8 KB chunks instead of one chunk per entry.  Keep-alive is
@@ -4741,10 +4743,14 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     it to completion before accepting the next; up to 8 listeners / 16
     connections system-wide, four-slot backlog per listener, each queued
     connection holding its first 1 KB with a zero window),
-    files are buffered whole (4 MB cap; a larger PUT gets 413), directory
+    files are buffered whole (the buffer is sized from the request and grown
+    in 64 KB steps, capped at 64 MB; a larger PUT gets 413, an allocation
+    failure 507), directory
     `MOVE` is 501, `PROPPATCH` is answered 200 without persisting, and there
     is no authentication.  Sends use a four-segment window, and keep-alive is
-    off, so parallel gvfs clients serialize but do not wedge.
+    off, so parallel gvfs clients serialize but do not wedge.  The body read
+    timeout is an idle timeout (progress restarts it), so uploading a large
+    file is bounded by the link speed rather than a fixed total time.
 18. FAT mounts are writable over WebDAV only for names that
     `fat_name_to_8_3()` can represent exactly; anything longer is refused
     with 409 instead of silently truncating (two long names could otherwise
