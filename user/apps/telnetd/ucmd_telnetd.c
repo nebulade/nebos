@@ -10,11 +10,13 @@
  * 8080, so it stays refused.
  *
  * The protocol is raw lines with minimal telnet IAC handling: telnetd offers
- * IAC WILL ECHO at connect and echoes the accepted input itself, so a stock
+ * IAC WILL ECHO at connect and redraws the edited line itself, so a stock
  * telnet client turns off its own tty echo (which printed a literal ^M for
- * the CR of an empty line).  `telnetd 23 raw` skips the offer for nc/scripts.
- * One command per line and output converted from LF to CRLF; IAC sequences
- * are filtered so they never reach the line editor.
+ * the CR of an empty line).  `telnetd 23 raw` skips the offer for nc/scripts,
+ * but the line is still echoed and the caret placed (IAC SB NAWS supplies the
+ * width when the client sends it).  One command per line and output converted
+ * from LF to CRLF; IAC sequences are filtered so they never reach the line
+ * editor.
  *
  * The editor is the shared shell core (user/lib/shell/ushell.c, see
  * ushell.h): telnetd supplies the socket/IAC/CRLF layer, the deny lists and a
@@ -58,6 +60,7 @@ struct tn_ctx {
 	unsigned int last_input;    /* u_ticks_ms() of the last input byte */
 	unsigned int last_len, last_cur;
 	int busy;                   /* a command runs: no idle timeout */
+	int fresh;                  /* the prompt was just written */
 };
 
 #define TN_IDLE_MS (15u * 60u * 1000u)
@@ -133,11 +136,12 @@ static int send_str(const char *s)
 /* Telnet option bytes.  At connect we offer to echo (IAC WILL ECHO): a stock
  * telnet client then turns off its own tty echo, which is what printed the
  * literal "^M" when the terminal echoed the CR of an empty line.  We echo the
- * accepted bytes ourselves.  A client that refuses keeps local echo, and
- * `telnetd 23 raw` skips the offer for `nc`/script use (the 3-byte IAC
- * prefixes otherwise appear in nc's output).  Incoming option sequences are
- * always filtered so they never reach the line editor (IAC DO
- * SUPPRESS-GO-AHEAD contains 0x03, which looks like Ctrl-C). */
+ * edited line ourselves in every mode, so `nc`/`raw` sessions see the line
+ * and the caret as well; a client that keeps its local echo just gets its
+ * character overdrawn by the next redraw of the whole line.  IAC DO NAWS
+ * asks for the window width, which the caret placement uses.  Incoming
+ * option sequences are always filtered so they never reach the line editor
+ * (IAC DO SUPPRESS-GO-AHEAD contains 0x03, which looks like Ctrl-C). */
 #define IAC       0xFF
 #define IAC_SE    0xF0
 #define IAC_SB    0xFA
@@ -146,12 +150,19 @@ static int send_str(const char *s)
 #define IAC_DO    0xFD
 #define IAC_ECHO  0x01
 #define IAC_SGA   0x03
+#define IAC_NAWS  0x1F
 #define IAC_DONT  0xFE
 
 static int iac_state;
 static unsigned char iac_verb;
-/* 1 when the client accepted our IAC WILL ECHO and this side must echo. */
+/* 1 when the client accepted our IAC WILL ECHO (incremental echo then). */
 static int server_echo;
+/* Client window width from IAC SB NAWS, 80 until the client says otherwise. */
+static unsigned int client_cols = 80;
+/* SB option and its first data bytes (NAWS is four: width and height). */
+static unsigned char sb_opt;
+static unsigned char sb_data[4];
+static unsigned int sb_len;
 
 static void send_iac(unsigned char verb, unsigned char option)
 {
@@ -168,9 +179,11 @@ static void send_iac(unsigned char verb, unsigned char option)
 static void negotiate_start(void)
 {
 	server_echo = 0;
+	client_cols = 80;
 	send_iac(IAC_WILL, IAC_ECHO);
 	send_iac(IAC_WILL, IAC_SGA);
 	send_iac(IAC_DO, IAC_SGA);
+	send_iac(IAC_DO, IAC_NAWS);
 }
 
 /* One raw byte, waiting up to `timeout_ms` for it.  Returns the byte, -1 on
@@ -227,6 +240,8 @@ static int tn_app_byte(int timeout_ms)
 			}
 			if (c == IAC_SB) {
 				iac_state = 3;
+				sb_opt = 0;
+				sb_len = 0;
 				continue;
 			}
 			iac_state = 0;      /* NOP, GA, DM, AYT, SE, ... */
@@ -260,9 +275,21 @@ static int tn_app_byte(int timeout_ms)
 				iac_state = 4;
 				continue;
 			}
+			if (!sb_len)
+				sb_opt = (unsigned char)c;
+			else if (sb_opt == IAC_NAWS && sb_len - 1 < sizeof(sb_data))
+				sb_data[sb_len - 1] = (unsigned char)c;
+			sb_len++;
 			continue;
 		case 4:                 /* after IAC inside SB */
 			if (c == IAC_SE) {
+				if (sb_opt == IAC_NAWS && sb_len >= 3) {
+					unsigned int w = ((unsigned int)sb_data[0] << 8) |
+							 sb_data[1];
+
+					if (w >= 20 && w <= 500)
+						client_cols = w;
+				}
 				iac_state = 0;
 				continue;
 			}
@@ -390,9 +417,55 @@ static void tn_prompt(void *ctx, const char *cwd)
 	c->busy = 0;
 	c->last_len = 0;
 	c->last_cur = 0;
+	c->fresh = 1;
 	send_str("[");
 	send_str(cwd);
 	send_str("]> ");
+}
+
+/* One unsigned decimal, for the escape sequences below (no stdio here). */
+static void tn_send_num(unsigned int n)
+{
+	char b[8];
+	unsigned int i = 0;
+
+	if (!n) {
+		send_bytes("0", 1);
+		return;
+	}
+	while (n) {
+		b[i++] = (char)('0' + n % 10);
+		n /= 10;
+	}
+	while (i)
+		send_bytes(&b[--i], 1);
+}
+
+/* Move the client's cursor from the end of the written line back to the
+ * caret.  It assumes the line wraps at the NAWS width (80 without it).  After
+ * writing the text the cursor sits on the last character's cell, so the row
+ * is that character's row, not the next one (terminals defer the wrap). */
+static void tn_cursor_to(const struct tn_ctx *c, unsigned int cur,
+			 unsigned int n)
+{
+	unsigned int w = client_cols ? client_cols : TN_WIDTH;
+	unsigned int plen = (unsigned int)strlen(c->cwd) + 4; /* "[" cwd "]> " */
+	unsigned int er = n ? (plen + n - 1) / w : 0;
+	unsigned int tr = (plen + cur) / w;
+	unsigned int tc = (plen + cur) % w;
+
+	if (er > tr) {
+		send_str("\x1b[");
+		tn_send_num(er - tr);
+		send_bytes("A", 1);
+	}
+	if (tc) {
+		send_str("\x1b[");
+		tn_send_num(tc + 1);
+		send_bytes("G", 1);
+	} else {
+		send_bytes("\r", 1);
+	}
 }
 
 static void tn_show_line(void *ctx, const char *b, unsigned int n,
@@ -400,10 +473,17 @@ static void tn_show_line(void *ctx, const char *b, unsigned int n,
 {
 	struct tn_ctx *c = ctx;
 
-	/* The client echoes for itself (or has no local echo, like nc). */
-	if (!server_echo)
+	/* The shell clears the line right after the prompt was written. */
+	if (c->fresh && n == 0) {
+		c->fresh = 0;
 		return;
-	if (n == c->last_len + 1 && cur == n && c->last_cur == c->last_len) {
+	}
+	c->fresh = 0;
+	/* The line is echoed in every mode: `nc` and `raw` clients see it too.
+	 * A client that accepted WILL ECHO gets only the appended character;
+	 * one that kept its local echo is overdrawn by the full redraw. */
+	if (server_echo && n == c->last_len + 1 && cur == n &&
+	    c->last_cur == c->last_len) {
 		char ch = b[n - 1];
 
 		send_bytes(&ch, 1);
@@ -412,10 +492,12 @@ static void tn_show_line(void *ctx, const char *b, unsigned int n,
 		send_str(c->cwd);
 		send_str("]> ");
 		send_text(b, n);
-		send_str("\x1b[K");
+		send_str("\x1b[J");
 	}
 	c->last_len = n;
 	c->last_cur = cur;
+	if (cur < n)
+		tn_cursor_to(c, cur, n);
 }
 
 static void tn_clear(void *ctx)
@@ -530,6 +612,8 @@ static int session(void)
 	in_len = in_pos = 0;
 	swallow_lf = 0;
 	iac_state = 0;
+	sb_len = 0;
+	client_cols = TN_WIDTH;
 	memset(&ctx, 0, sizeof(ctx));
 	ctx.last_input = u_ticks_ms();
 	if (!raw_mode)

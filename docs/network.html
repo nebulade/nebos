@@ -452,9 +452,15 @@
 			completion, Up/Down history, Left/Right/Home/End/Delete and <code>^U</code>
 			work here too.  ESC sequences are decoded into those keys, so an
 			arrow key no longer types <code>[A</code> into the command line.
-			<code>DO ECHO</code> enables server echo, <code>DONT/WONT ECHO</code>
-			keeps client echo, and <code>telnetd 23 raw</code> skips the offer so
-			<code>nc</code> and scripts see no protocol bytes.  Incoming option
+			The line is echoed in every mode, so an <code>nc</code>/<code>raw</code>
+			client (which never negotiates) still sees what it types: the server
+			rewrites the whole line, and a client that kept its own local echo is
+			simply overdrawn by that redraw.  <code>DO ECHO</code> only picks the
+			incremental per-character echo; <code>telnetd 23 raw</code> skips the
+			IAC offers so scripts see no option bytes (they still see the echoed
+			line).  The caret is put back on the edit position with cursor
+			addressing, using <code>IAC SB NAWS</code> when the client sends its
+			window width (80 columns otherwise).  Incoming option
 			sequences are consumed and answered (DO for a client WILL, WONT for
 			other DOs), so the 0x03 inside <code>IAC DO SUPPRESS-GO-AHEAD</code>
 			never reaches the line editor as Ctrl-C, and a SYN that matches a

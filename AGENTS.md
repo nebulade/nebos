@@ -5633,7 +5633,12 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     (`sys_dhcp_run`), so `wifi connect` (which runs DHCP after the WPA2
     handshake) does not complete from a telnetd session.  Every tty byte is
     also mirrored to the netlog/netmon UDP stream, so a `cat` of a large file
-    doubles the traffic on the management link.  The protocol is raw lines
+    doubles the traffic on the management link.  The edited line is echoed in
+    every mode, so an `nc`/`raw` client that never negotiates still sees what
+    it types (the server rewrites the whole line; a client that keeps local
+    echo is overdrawn by the redraw), and the caret is placed with cursor
+    addressing using `IAC SB NAWS` when the client sends its width (80
+    columns otherwise).  The protocol is raw lines
     with minimal telnet IAC handling: `IAC WILL ECHO` is offered at connect
     and accepted input is echoed by telnetd, so a stock `telnet` stays in
     line mode with its own tty echo *off* (its tty echo printed a literal
