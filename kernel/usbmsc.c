@@ -17,7 +17,7 @@
 #include "timer.h"
 #include "usb.h"
 
-#define USB_MSC_MAX		4
+#define USB_MSC_MAX		8
 /* Keep one WRITE(10) data stage inside a single EHCI qTD (16 KiB, the five
  * 4 KB buffer pages) and inside what a cheap flash stick accepts in one
  * burst: a 62-sector (31 KiB) stage made the device NAK the second qTD for
@@ -56,6 +56,8 @@ struct usb_msc {
 	unsigned int ep_in, ep_in_mps;	/* endpoint numbers (1..15) */
 	unsigned int ep_out, ep_out_mps;
 	unsigned int iface;
+	unsigned int lun;		/* BOT LUN of this slot */
+	unsigned int max_lun;		/* from GET_MAX_LUN */
 	unsigned int config;		/* configuration value, for recovery */
 	unsigned int timeout_ms;	/* bulk-IN deadline */
 	unsigned int first_read;	/* media not read since the probe */
@@ -162,7 +164,7 @@ static int msc_bulk_in(struct usb_msc *m, unsigned char *buf, unsigned int len)
 		n = usb_bulk_in(m->ctrl, m->addr, m->ep_in, m->ep_in_mps,
 				buf + got, want);
 		if (n < 0)
-			return -1;
+			return n == -2 ? -2 : -1;
 		if (n > 0) {
 			/* A short packet is normal inside a BOT data stage:
 			 * the device may split it at any USB transfer
@@ -197,12 +199,22 @@ static int msc_bulk_out(struct usb_msc *m, const unsigned char *buf,
 /* BOT reset + clear both bulk endpoint halts. */
 static void msc_reset(struct usb_msc *m)
 {
-	usb_control_out(m->ctrl, m->addr, m->mps, m->low,
-			0x21, 0xFF, 0, (unsigned short)m->iface);
-	usb_control_out(m->ctrl, m->addr, m->mps, m->low,
-			0x02, 0x01, 0, (unsigned short)(0x80u | m->ep_in));
-	usb_control_out(m->ctrl, m->addr, m->mps, m->low,
-			0x02, 0x01, 0, (unsigned short)m->ep_out);
+	int r1, r2, r3;
+
+	r1 = usb_control_out(m->ctrl, m->addr, m->mps, m->low,
+			     0x21, 0xFF, 0, (unsigned short)m->iface);
+	r2 = usb_control_out(m->ctrl, m->addr, m->mps, m->low,
+			     0x02, 0x01, 0,
+			     (unsigned short)(0x80u | m->ep_in));
+	r3 = usb_control_out(m->ctrl, m->addr, m->mps, m->low,
+			     0x02, 0x01, 0, (unsigned short)m->ep_out);
+	if (r1 < 0 || r2 < 0 || r3 < 0) {
+		serial_puts(SERIAL_COM1, "usbmsc: reset ctl ");
+		serial_putdec(SERIAL_COM1, (unsigned int)(r1 < 0));
+		serial_putdec(SERIAL_COM1, (unsigned int)(r2 < 0));
+		serial_putdec(SERIAL_COM1, (unsigned int)(r3 < 0));
+		serial_putc(SERIAL_COM1, '\n');
+	}
 	/* CLEAR_FEATURE resets the device's endpoint toggle to DATA0; the
 	 * host side must do the same or the next CBW/data stage is sent with
 	 * the wrong toggle (real EHCI hardware rejects it, QEMU does not). */
@@ -254,7 +266,7 @@ static int bot_cmd(struct usb_msc *m, const unsigned char *cb,
 	put32le(cbw + 4, tag);
 	put32le(cbw + 8, data_len);
 	cbw[12] = (unsigned char)(dir_in ? 0x80 : 0x00);
-	cbw[13] = 0;			/* LUN 0 */
+	cbw[13] = (unsigned char)(m->lun & 0x0Fu);
 	cbw[14] = (unsigned char)cb_len;
 	for (unsigned int i = 0; i < cb_len && i < 16; i++)
 		cbw[15 + i] = cb[i];
@@ -269,7 +281,13 @@ static int bot_cmd(struct usb_msc *m, const unsigned char *cb,
 	if (data_len) {
 		m->last_stage = MSC_STAGE_DATA;
 		if (dir_in) {
-			if (msc_bulk_in(m, (unsigned char *)data, data_len) != 0) {
+			int n = msc_bulk_in(m, (unsigned char *)data, data_len);
+
+			if (n == -2) {
+				m->last_status = 0xFE;
+				return -3;      /* data-stage STALL */
+			}
+			if (n != 0) {
 				m->last_status = 0xFF;
 				return -1;
 			}
@@ -280,9 +298,17 @@ static int bot_cmd(struct usb_msc *m, const unsigned char *cb,
 		}
 	}
 	m->last_stage = MSC_STAGE_CSW;
-	if (msc_bulk_in(m, csw, sizeof(csw)) != 0) {
-		m->last_status = 0xFF;
-		return -1;
+	{
+		int n = msc_bulk_in(m, csw, sizeof(csw));
+
+		if (n == -2) {
+			m->last_status = 0xFE;
+			return -3;
+		}
+		if (n != 0) {
+			m->last_status = 0xFF;
+			return -1;
+		}
 	}
 	if (rd32le(csw) != MSC_CSW_SIG || rd32le(csw + 4) != tag) {
 		m->last_status = 0xFF;
@@ -318,13 +344,6 @@ static int msc_sense(struct usb_msc *m)
 	return 0;
 }
 
-static int msc_test_unit_ready(struct usb_msc *m)
-{
-	unsigned char cb[6] = { 0x00, 0, 0, 0, 0, 0 };
-
-	return bot_cmd(m, cb, sizeof(cb), 0, 0, 0);
-}
-
 static int msc_inquiry(struct usb_msc *m, unsigned char data[36])
 {
 	unsigned char cb[6] = { 0x12, 0, 0, 0, 36, 0 };
@@ -338,8 +357,12 @@ static int msc_read_capacity(struct usb_msc *m, unsigned int *sectors)
 	unsigned char data[8];
 	unsigned int last, block;
 
-	if (bot_cmd(m, cb, sizeof(cb), data, sizeof(data), 1) != 0)
-		return -1;
+	{
+		int r = bot_cmd(m, cb, sizeof(cb), data, sizeof(data), 1);
+
+		if (r != 0)
+			return r;	/* -1 transport, -2 CHECK CONDITION */
+	}
 	last = rd32be(data);
 	block = rd32be(data + 4);
 	if (block != 512 || last == 0xFFFFFFFFu)
@@ -595,6 +618,20 @@ static int msc_config(struct usb_msc *m)
 	m->ep_in_mps = ep_in_mps ? ep_in_mps : 64;
 	m->ep_out = ep_out;
 	m->ep_out_mps = ep_out_mps ? ep_out_mps : 64;
+
+	/* Multi-slot readers expose one LUN per slot (the AU6362 puts CF,
+	 * MS, MMC/SD and SM on LUNs 0..3).  A single-LUN device stalls this
+	 * class request, which the spec defines as "LUN 0 only". */
+	{
+		unsigned char lun = 0;
+
+		m->max_lun = 0;
+		if (usb_control_in(m->ctrl, m->addr, m->mps, m->low,
+				   0xA1, 0xFE, 0, (unsigned short)iface,
+				   &lun, 1) >= 0 &&
+		    lun < 8)
+			m->max_lun = lun;
+	}
 	return 0;
 }
 
@@ -612,14 +649,104 @@ static void msc_set_model(struct usb_msc *m, const unsigned char data[36])
 	m->model[n] = '\0';
 }
 
+static void msc_copy_pipe(struct usb_msc *dst, const struct usb_msc *src,
+			  unsigned int lun)
+{
+	dst->present = 0;
+	dst->ctrl = src->ctrl;
+	dst->addr = src->addr;
+	dst->mps = src->mps;
+	dst->low = src->low;
+	dst->port = src->port;
+	dst->ep_in = src->ep_in;
+	dst->ep_in_mps = src->ep_in_mps;
+	dst->ep_out = src->ep_out;
+	dst->ep_out_mps = src->ep_out_mps;
+	dst->iface = src->iface;
+	dst->config = src->config;
+	dst->lun = lun;
+	dst->max_lun = src->max_lun;
+	dst->timeout_ms = MSC_TIMEOUT_MS;
+	dst->first_read = 0;
+	dst->first_write = 0;
+	dst->failed = 0;
+	dst->tag = 0;
+	dst->sectors = 0;
+	dst->last_status = 0;
+	dst->last_residue = 0;
+	dst->last_stage = MSC_STAGE_NONE;
+	dst->sense_key = dst->sense_asc = dst->sense_ascq = 0;
+	dst->model[0] = '\0';
+}
+
+/* Probe one LUN.  INQUIRY identifies the slot, READ CAPACITY reports the
+ * medium.  TEST UNIT READY is deliberately not used: the Alcor AU6362 NAKs it
+ * on an empty slot and never sends a CSW, which desynchronised the BOT pipe
+ * and made every later transfer (including the next enumeration) time out.
+ * This reader stalls READ CAPACITY on an empty slot or an unsupported card
+ * instead of returning a CSW; that leaves the endpoint halted and the reader
+ * refuses every further CBW, so the caller stops the scan. */
+static int probe_lun(struct usb_msc *m, unsigned char inquiry[36],
+		     unsigned int *sectors)
+{
+	unsigned int t0;
+	int r;
+
+	r = msc_inquiry(m, inquiry);
+	if (r != 0) {
+		if (r == -3) {          /* the LUN stalled INQUIRY */
+			serial_puts(SERIAL_COM1, "usbmsc: lun ");
+			serial_putdec(SERIAL_COM1, m->lun);
+			serial_puts(SERIAL_COM1, " stalled; stopping\n");
+			msc_reset(m);
+			msc_reconfigure(m);
+			return -1;      /* the reader is dead for this scan */
+		}
+		if (r == -2)
+			msc_sense(m);
+		return r == -1 ? -1 : 0;
+	}
+
+	msc_set_model(m, inquiry);
+
+	t0 = get_ticks_ms();
+	for (;;) {
+		r = msc_read_capacity(m, sectors);
+		if (r == 0 && *sectors > 0)
+			return 1;
+		if (r == -3) {
+			/* An empty slot or an unsupported card stalls READ
+			 * CAPACITY instead of returning a CSW, and the reader
+			 * then refuses every further CBW.  Clear the halt,
+			 * re-apply the configuration and stop this scan. */
+			serial_puts(SERIAL_COM1, "usbmsc: lun ");
+			serial_putdec(SERIAL_COM1, m->lun);
+			serial_puts(SERIAL_COM1, " stalled; stopping\n");
+			msc_reset(m);
+			msc_reconfigure(m);
+			return -1;
+		}
+		if (r == -2) {
+			msc_sense(m);
+			if (m->sense_key == 0x02 && m->sense_asc == 0x3A)
+				return 0;	/* MEDIUM NOT PRESENT */
+		} else if (r == -1) {
+			return -1;		/* transport failure */
+		}
+		if (get_ticks_ms() - t0 >= 5000)
+			return 0;
+		msc_delay(200);
+	}
+}
+
 static int device_probe(unsigned int ctrl, unsigned int addr,
 			unsigned int mps, int low_speed, unsigned int port,
 			unsigned int vendor, unsigned int product)
 {
-	struct usb_msc *m = 0;
+	struct usb_msc *base, *m;
 	unsigned char inquiry[36];
-	unsigned int i, sectors;
-	int slot = -1;
+	unsigned int i, lun, max_lun, sectors = 0;
+	int first = -1, found = 0;
 
 	(void)vendor;
 	(void)product;
@@ -638,31 +765,22 @@ static int device_probe(unsigned int ctrl, unsigned int addr,
 	}
 
 	for (i = 0; i < USB_MSC_MAX; i++)
-		if (msc[i].present && msc[i].ctrl == ctrl &&
-		    (msc[i].addr == addr ||
-		     (port != 0xFFu && msc[i].port == port))) {
-			/* A reinserted device can enumerate at a new address
-			 * on the same root port; reuse its slot instead of
-			 * adding a second usbN while the old one lingers. */
-			slot = (int)i;
+		if (!msc[i].present) {
+			first = (int)i;
 			break;
 		}
-	if (slot < 0)
-		for (i = 0; i < USB_MSC_MAX; i++)
-			if (!msc[i].present) {
-				slot = (int)i;
-				break;
-			}
-	if (slot < 0)
+	if (first < 0)
 		return 0;
 
-	m = &msc[(unsigned int)slot];
+	base = &msc[(unsigned int)first];
+	m = base;
 	m->present = 0;
 	m->ctrl = ctrl;
 	m->addr = addr;
 	m->mps = mps;
 	m->low = low_speed;
 	m->port = port;
+	m->lun = 0;
 	m->tag = 0;
 	m->iface = 0;
 	m->config = 0;
@@ -670,58 +788,94 @@ static int device_probe(unsigned int ctrl, unsigned int addr,
 	m->first_read = 0;
 	m->first_write = 0;
 	m->failed = 0;
+	m->model[0] = '\0';
 
 	if (msc_config(m) != 0)
 		return 0;
-	/* SET_CONFIGURATION reset this device's endpoint toggles; the shared
-	 * host endpoint state may still belong to another device. */
+	/* SET_CONFIGURATION is supposed to reset both sides' endpoint toggles
+	 * to DATA0, but this reader keeps its own BOT state across it.  Do the
+	 * same BOT reset + CLEAR_FEATURE the media path uses (msc_reset), while
+	 * the device still answers control requests, or the first CBW/data
+	 * stage is sent with the wrong toggle and the reader hangs mid-stage. */
+	msc_reset(m);
 	msc_last_unit = -1;
-
-	for (i = 0; i < 4; i++) {
-		if (msc_test_unit_ready(m) == 0)
-			break;
-		msc_delay(50);
-		msc_reset(m);
-	}
-	if (i == 4) {
-		serial_puts(SERIAL_COM1, "usbmsc: no bulk transfer path / not ready\n");
-		return 0;
-	}
-
-	if (msc_inquiry(m, inquiry) != 0) {
-		serial_puts(SERIAL_COM1, "usbmsc: inquiry failed\n");
-		msc_reset(m);
-		if (msc_inquiry(m, inquiry) != 0)
-			return 0;
-	}
-	if (msc_read_capacity(m, &sectors) != 0) {
-		serial_puts(SERIAL_COM1, "usbmsc: read capacity failed\n");
-		msc_reset(m);
-		if (msc_read_capacity(m, &sectors) != 0)
-			return 0;
-	}
-	if (sectors == 0)
-		return 0;
-
-	msc_set_model(m, inquiry);
-	m->sectors = sectors;
-	m->timeout_ms = MSC_TIMEOUT_MS;
-	m->first_read = 1;
-	m->first_write = 1;
-	m->present = 1;
-
-	serial_puts(SERIAL_COM1, "usbmsc: ");
-	serial_puts(SERIAL_COM1, m->model);
-	serial_puts(SERIAL_COM1, " ");
-	serial_putdec(SERIAL_COM1, sectors);
-	serial_puts(SERIAL_COM1, " sectors on ");
-	serial_puts(SERIAL_COM1, usb_hcd_name_ctrl(ctrl));
-	serial_puts(SERIAL_COM1, " ctrl ");
-	serial_putdec(SERIAL_COM1, ctrl);
-	serial_puts(SERIAL_COM1, " addr ");
-	serial_putdec(SERIAL_COM1, addr);
+	max_lun = m->max_lun;
+	if (max_lun > 7)
+		max_lun = 7;
+	serial_puts(SERIAL_COM1, "usbmsc: max lun ");
+	serial_putdec(SERIAL_COM1, max_lun);
 	serial_puts(SERIAL_COM1, "\n");
-	return 1;
+
+	/* The AU6362 exposes one LUN per slot (this unit: 0 SD, 1 CF,
+	 * 2 SM, 3 MS).  An empty slot stalls READ CAPACITY and the reader then
+	 * refuses further CBWs until it is port-reset, so the first populated
+	 * LUN must be found before an empty one.  INQUIRY identifies the
+	 * slot; capacity is checked in ascending order, SD first. */
+	for (lun = 0; lun <= max_lun; lun++) {
+		int r;
+
+		if (lun == 0) {
+			m = base;
+		} else {
+			int slot = -1;
+
+			for (i = 0; i < USB_MSC_MAX; i++)
+				if (!msc[i].present && (int)i != first) {
+					slot = (int)i;
+					break;
+				}
+			if (slot < 0)
+				break;
+			m = &msc[(unsigned int)slot];
+			msc_copy_pipe(m, base, lun);
+		}
+
+		/* A slot that has just been powered can take seconds to answer
+		 * its first INQUIRY; do not cancel the data stage early. */
+		m->timeout_ms = MSC_FIRST_READ_MS;
+		r = probe_lun(m, inquiry, &sectors);
+		if (r == 1) {
+			msc_set_model(m, inquiry);
+			m->sectors = sectors;
+			m->timeout_ms = MSC_TIMEOUT_MS;
+			m->first_read = 1;
+			m->first_write = 1;
+			m->present = 1;
+			found++;
+			serial_puts(SERIAL_COM1, "usbmsc: ");
+			serial_puts(SERIAL_COM1, m->model);
+			serial_puts(SERIAL_COM1, " ");
+			serial_putdec(SERIAL_COM1, sectors);
+			serial_puts(SERIAL_COM1, " sectors on ");
+			serial_puts(SERIAL_COM1, usb_hcd_name_ctrl(ctrl));
+			serial_puts(SERIAL_COM1, " ctrl ");
+			serial_putdec(SERIAL_COM1, ctrl);
+			serial_puts(SERIAL_COM1, " addr ");
+			serial_putdec(SERIAL_COM1, addr);
+			serial_puts(SERIAL_COM1, " lun ");
+			serial_putdec(SERIAL_COM1, lun);
+			serial_puts(SERIAL_COM1, "\n");
+		} else if (r == -1) {
+			/* The transport failed: the reader is wedged.  Sending
+			 * more commands would only time out again. */
+			serial_puts(SERIAL_COM1, "usbmsc: lun ");
+			serial_putdec(SERIAL_COM1, lun);
+			serial_puts(SERIAL_COM1, " transport failed at stage ");
+			serial_putdec(SERIAL_COM1, m->last_stage);
+			serial_puts(SERIAL_COM1, "\n");
+			break;
+		} else {
+			serial_puts(SERIAL_COM1, "usbmsc: lun ");
+			serial_putdec(SERIAL_COM1, lun);
+			serial_puts(SERIAL_COM1, " no medium (");
+			serial_putdec(SERIAL_COM1, m->sense_key);
+			serial_putc(SERIAL_COM1, '/');
+			serial_putdec(SERIAL_COM1, m->sense_asc);
+			serial_puts(SERIAL_COM1, ")\n");
+		}
+		/* r == 0: LUN exists but has no medium; try the next slot. */
+	}
+	return found ? 1 : 0;
 }
 
 void usbmsc_register(void)

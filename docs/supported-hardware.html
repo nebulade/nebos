@@ -404,7 +404,7 @@
 					<tr>
 						<td>Card readers and USB flash</td>
 						<td><span class="tag green">full</span></td>
-						<td>Bulk-Only card readers and sticks, such as the Alcor Micro <code>058F:6362</code> multicard reader and the Chipsbank CBM4082 SD reader (on UHCI, EHCI and xHCI). A reader shows up as a block device only once a card is inserted; an empty slot reports no medium. The card's filesystem must be FAT12/16/32 or ext (see <a href="#filesystems">Filesystems</a>); exFAT is not mounted.</td>
+						<td>Bulk-Only card readers and sticks, such as the Alcor Micro <code>058F:6362</code> multicard reader and the Chipsbank CBM4082 SD reader (on UHCI, EHCI and xHCI). Multi-slot readers are probed per LUN (<code>GET_MAX_LUN</code>; the AU6362 exposes SD, CF, SM and MS as four LUNs), so each occupied slot appears as its own <code>usbN</code>. A reader shows up as a block device only once a card is inserted; an empty slot reports no medium. The 2005 AU6362 predates SDHC: an SD card above 2&nbsp;GB stalls <code>READ CAPACITY</code> and is not mounted, so use an SD 1.x card on that reader. The card's filesystem must be FAT12/16/32 or ext (see <a href="#filesystems">Filesystems</a>); exFAT is not mounted.</td>
 					</tr>
 					<tr>
 						<td>Ethernet — ASIX AX88772</td>

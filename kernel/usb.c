@@ -598,15 +598,6 @@ static int enumerate_device(unsigned int ctrl, unsigned int addr,
 	subcls  = dev_desc[5];
 	proto   = dev_desc[6];
 
-	{
-		unsigned int i;
-
-		for (i = 0; i < n_device_probes; i++)
-			if (device_probes[i](ctrl, addr, mps, low, port,
-					     vendor, product))
-				break;
-	}
-
 	if (print_devices) {
 		const char *vn = devids_usb_vendor(vendor);
 		const char *pn = devids_usb_product(vendor, product);
@@ -647,10 +638,34 @@ static int enumerate_device(unsigned int ctrl, unsigned int addr,
 		return 1;
 	}
 
-	if (current_probe || print_devices)
-		return probe_config(ctrl, addr, mps, low, port, route, vendor,
-				    product);
+	if (current_probe || print_devices) {
+		int r = probe_config(ctrl, addr, mps, low, port, route, vendor,
+				     product);
 
+		/* Device probes run last.  A flaky mass-storage reader can
+		 * stall its control endpoint while it is being probed (the
+		 * Alcor AU6362 on an empty slot), which used to make the
+		 * config read above fail and send the whole enumeration
+		 * through three port-reset retries. */
+		{
+			unsigned int i;
+
+			for (i = 0; i < n_device_probes; i++)
+				if (device_probes[i](ctrl, addr, mps, low,
+						     port, vendor, product))
+					break;
+		}
+		return r;
+	}
+
+	{
+		unsigned int i;
+
+		for (i = 0; i < n_device_probes; i++)
+			if (device_probes[i](ctrl, addr, mps, low, port,
+					     vendor, product))
+				break;
+	}
 	return 1;
 }
 

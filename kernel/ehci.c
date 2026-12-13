@@ -774,13 +774,20 @@ static int ehci_bulk_in(unsigned int ctrl, unsigned int addr,
 
 	b->armed = 0;
 	if (qtd_error(token)) {
+		serial_puts(SERIAL_COM1, "ehci: bulk in error addr ");
+		serial_putdec(SERIAL_COM1, addr);
+		serial_puts(SERIAL_COM1, " ep ");
+		serial_putdec(SERIAL_COM1, ep);
+		serial_puts(SERIAL_COM1, " tok ");
+		serial_puthex(SERIAL_COM1, token);
+		serial_putc(SERIAL_COM1, '\n');
 		/* A qTD error also leaves the endpoint's data toggle
 		 * unreliable; drop the state so the next transfer starts at
 		 * DATA0 with a fresh QH/qTD. */
 		if (ehci_halted(c))
 			ehci_recover(c);
 		bulk_reset(b);
-		return -1;
+		return -2;      /* endpoint halted (usually a STALL) */
 	}
 
 	raw = QTD_LEN(token) <= b->armed_len ?

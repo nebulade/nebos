@@ -2346,7 +2346,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   kernel-thread format/install command on the BSP allows it.  USB NICs, the
   RTL8821AU and USB disks see a transient error when the bus is owned; a
   dropped network frame is preferred to a corrupted shared endpoint.
-  `usbmsc.c/h` — USB mass-storage class driver (BOT/SCSI) exposed as
+  `usbmsc.c/h` — USB mass-storage class driver (BOT/SCSI, multi-LUN) exposed as
   `usb0..`; its device probe is registered next to ASIX and `blk_scan()`
   registers the devices in the block registry.
   The devices work on every controller type and
@@ -4258,8 +4258,17 @@ briefly reporting disconnected.
   probe found none.
 - **Mass storage** (`usbmsc.c/h`): the device probe claims a class 8 /
   subclass 6 / protocol 0x50 (SCSI transparent, bulk-only) interface, parses
-  its bulk IN/OUT endpoints, sets the configuration and identifies the disk
-  with SCSI INQUIRY + READ CAPACITY.  Commands use BOT CBW/CSW with LUN 0,
+  its bulk IN/OUT endpoints, sets the configuration and identifies the media
+  with INQUIRY plus READ CAPACITY.  A multi-slot reader is probed per LUN
+  after GET_MAX_LUN (up to eight slots; the EPIA's Alcor AU6362 maps LUN 0
+  SD, 1 CF, 2 SM, 3 MS).  An INQUIRY identifies each slot, then capacity is
+  checked in ascending order; the AU6362 stalls READ CAPACITY on an empty
+  slot or an unsupported card and then refuses every later CBW, so the scan
+  stops at the first stalled LUN (a later port reset recovers it) instead of
+  spending the 5 s bulk-OUT timeout on each remaining slot.  The core runs
+  the device probes after `probe_config()`, so a probe that wedges the
+  control endpoint can no longer fail the enumeration and trigger three
+  port-reset retries.  Commands use BOT CBW/CSW with the slot's LUN,
   512-byte blocks and at most 32 sectors (16 KiB, one EHCI qTD) per data
   stage; the 31 KiB stage made a cheap stick NAK the second qTD for seconds
   while it flushed the first 16 KiB.  READ(10), WRITE(10),
@@ -5657,5 +5666,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     P-state driver (VIA LongHaul is not implemented) and no usable DTS, so
     `power`/`cpufreq` stay on their generic "not supported" paths.  The BIOS'
     1600x1200 mode is inside the 1920x1080 WM cap and the 8 MB shadow reserve.
+    The USB header's Alcor AU6362 multicard reader (`058F:6362`) enumerates as
+    four BOT LUNs (0 SD, 1 CF, 2 SM, 3 MS); the 2005 chip predates SDHC, and a
+    3.6 GB SDHC card stalls its READ CAPACITY, so the scan stops at the SD LUN
+    and the card is not mounted — use an SD 1.x card (2 GB or less).
     `lspci`/`storage` and the new `via_rhine:`/`ata: ... sata`/`blk: ideN:
     <model>` serial lines are the bring-up trail on a serial-only board.

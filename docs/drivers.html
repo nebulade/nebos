@@ -464,8 +464,16 @@
 			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/usbmsc.c" target="_blank" rel="noopener">usbmsc.c</a> is a device-level probe alongside
 			the ASIX Ethernet driver. It claims an interface with class 8,
 			subclass 6 and protocol 0x50, parses its bulk IN/OUT endpoints and
-			identifies the disk with SCSI INQUIRY + READ CAPACITY. Commands use
-			Bulk-Only Transport with LUN 0 and 512-byte blocks, at most
+			identifies the media with SCSI INQUIRY + READ CAPACITY. Multi-slot
+			readers are probed per LUN after <code>GET_MAX_LUN</code> (the
+			Alcor AU6362 on the EPIA exposes SD, CF, SM and MS as four
+			LUNs); INQUIRY identifies each slot and capacity is checked in
+			ascending order. The AU6362 stalls <code>READ CAPACITY</code> on
+			an empty slot or an SDHC card and then refuses further CBWs, so
+			the scan stops at the first stalled LUN and a later port reset
+			recovers the reader. Device probes run after the configuration
+			read, so a stalled probe cannot fail the enumeration. Commands use
+			Bulk-Only Transport with the slot's LUN and 512-byte blocks, at most
 			32 sectors (16&nbsp;KiB, one EHCI qTD) per data stage: a
 			31&nbsp;KiB stage made a cheap stick NAK the second qTD for
 			seconds while it flushed the first 16&nbsp;KiB.  READ(10),
