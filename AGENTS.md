@@ -203,7 +203,7 @@ make clean
   a new always-linked helper still needs a size check.  The kernel
   itself no longer carries the pack; the boot path loads it into RAM and
   `ramfs_init` takes a private copy (`bin/<name>` mounted at `/ramfs`).  The
-  full pack is ~4.03 MB gzip / ~9.59 MB raw (WiFi firmware, the device
+  full pack is ~4.04 MB gzip / ~9.59 MB raw (WiFi firmware, the device
   names and `sounds/welcome.wav`); the raw pack cap is
   `RAMFS_MAX_DECOMPRESSED` (10 MB, `ramfs.c`),
   matched by the buffer in `mkpack.c` and by `KEXEC_MAX` (10 MB) for the
@@ -3019,7 +3019,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   height grow to the line (`flex_stretch_h[]`, set by the measure pass:
   before the item is laid out when the height is definite, else once the
   line is known); `align-items` parses `flex-start`/`start`/`baseline` as 3,
-  separate from stretch (0).  `flex-direction: row-reverse` (also from the
+  separate from stretch (0).  Flex items with an inline display are
+  blockified, and a `max-height` clamps the content height (`lay.cb_h`) that
+  percentage-height children see, so tagesschau's header event box does not
+  hand its flex button the page height.  `flex-direction: row-reverse` (also from the
   `flex-flow` shorthand, `br_style.flex_rev`) reverses each line's items and
   swaps start/end packing (Spiegel's hero figure is first in the markup and
   sits on the right); `column-reverse` is laid out as a column.
@@ -3064,8 +3067,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   compatibility
   ladder is `testdata/browser/compat/`
   (`make compat-serve`); pages 010–084 and 030a pass (036a needs the
-  POST echo server).  Closed `<details>` are skipped and `<video>` gets a
-  placeholder box.  Inline `<svg>` is rendered by `svg_raster.c/h`
+  POST echo server).  A closed `<details>` hides its content; a click on
+  its `<summary>` toggles `open` (tagesschau's hamburger menu), and
+  `<video>` gets a placeholder box.  Inline `<svg>` is rendered by `svg_raster.c/h`
   (freestanding, host test `make test-svg`): every path command including
   curves and elliptical arcs, `rect`/`circle`/`ellipse`/`line`/`polyline`/
   `polygon`, `<g>`/`<a>`/nested `<svg>`/`<use>` of a `<symbol>`, `transform`
@@ -3266,7 +3270,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   script-built nodes, at least `BR_NODES_MIN` 8192, at most `BR_MAX_NODES`
   32768, 320 bytes a node; a page that comes within 2048 nodes of the cap
   is parsed a second time with layout-irrelevant whitespace runs dropped,
-  `ws_ignorable()`), 2 MB of text, 4 MB of attributes and `BR_MAX_RULES`
+  `ws_ignorable()`; `br_create_element()`/`br_create_text()` grow the arena
+  on demand up to `BR_MAX_NODES`, so a menu or SPA route that builds nodes
+  after parse does not get a null element), 2 MB of text, 4 MB of attributes and `BR_MAX_RULES`
   (32768) rules whose declarations live in one `BR_DECL_POOL` (196608)
   pool, stored once per selector list.  The ~62 bytes of per-node layout
   tables in `browser.c` (`node_tables_alloc()`: boxes, block heights, list
@@ -4836,7 +4842,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    bytes), the 18 full-colour app icons, the pci.ids/usb.ids name bundle
    (1,531,755 bytes, ~0.5 MB gzip), the startup chime (91,434 bytes, ~82 KB
    gzip) and `install/kernel.bin` is
-   ~4.03 MB gzip (~0.16 MB under the cap), inflating to ~9.59 MB, which adds
+   ~4.04 MB gzip (~0.15 MB under the cap), inflating to ~9.59 MB, which adds
    about two seconds to the boot; the floppy lite pack is ~981 KB gzip
    (vendors and classes only, no device names) and deliberately omits the
    firmware, the cursor bundle, `install/kernel.bin`, `bin/tz`, the startup

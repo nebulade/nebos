@@ -11708,6 +11708,26 @@ static void layout_block(struct lay *l, unsigned int node,
 			l->cb_h = flex_stretch_h[node] - deco_h;
 		else
 			l->cb_h = 0;
+		/* A percentage height resolves against the parent's definite
+		 * content height, but a max-height on the box still clamps the
+		 * height its children see.  Without this, tagesschau's
+		 * `height:100%; max-height:8rem` event box handed its
+		 * `height:100%` flex button the whole page height, and
+		 * align-items:center put the text in the middle of the hero. */
+		if (st->max_height_kind == 1) {
+			int mh = (int)st->max_height -
+				 (st->box_sizing ? 0 : deco_h);
+
+			if (mh >= 0 && l->cb_h > mh)
+				l->cb_h = mh;
+		}
+		if (st->min_height_kind == 1) {
+			int mh = (int)st->min_height -
+				 (st->box_sizing ? 0 : deco_h);
+
+			if (mh >= 0 && l->cb_h < mh)
+				l->cb_h = mh;
+		}
 		if (l->cb_h < 0)
 			l->cb_h = 0;
 		if (doc.nodes[node].tag == BR_TAG_TR)
@@ -12860,6 +12880,12 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 			br_style_for(&doc, node, pst, &cs);
 			cs.width_kind = 0;
 			cs.max_width_kind = 0;
+			/* Flex items are blockified: an inline <span> in a
+			 * flex row is a block box (Tidal's header event text,
+			 * otherwise its inline line kept the flow's old y). */
+			if (cs.display == BR_DISPLAY_INLINE ||
+			    cs.display == BR_DISPLAY_INLINE_BLOCK)
+				cs.display = BR_DISPLAY_BLOCK;
 			/* align-items: stretch.  With a definite line height
 			 * the item is laid out at it, so its own children see
 			 * a definite height; otherwise the measure pass
@@ -18500,6 +18526,27 @@ static void media_autoplay(void)
 	}
 }
 
+/* Toggle the <details> a <summary> belongs to, like the native
+ * disclosure control.  The parser already hides a closed details' content;
+ * only the click-to-open action was missing. */
+static void toggle_summary_details(unsigned int node)
+{
+	unsigned int n = node, p;
+
+	while (n && n < doc.nnode && doc.nodes[n].tag != BR_TAG_SUMMARY)
+		n = doc.nodes[n].parent;
+	if (!n || n >= doc.nnode || doc.nodes[n].tag != BR_TAG_SUMMARY)
+		return;
+	p = doc.nodes[n].parent;
+	if (!p || p >= doc.nnode || doc.nodes[p].tag != BR_TAG_DETAILS)
+		return;
+	if (br_find_attr(&doc, p, "open"))
+		br_remove_attr(&doc, p, "open");
+	else
+		br_set_attr(&doc, p, "open", "", 0);
+	js_host_changed();
+}
+
 static void handle_page_click(unsigned int *action)
 {
 	int node;
@@ -18522,6 +18569,8 @@ static void handle_page_click(unsigned int *action)
 			media_click(box, ui.press_x, ui.press_y);
 			return;
 		}
+		if (box)
+			toggle_summary_details(box);
 		if (!js_browser_active())
 			return;
 		if (box) {
@@ -18537,6 +18586,7 @@ static void handle_page_click(unsigned int *action)
 	form_blur();
 	if (!js_browser_event((unsigned int)node, "click", 1, 1))
 		return;
+	toggle_summary_details((unsigned int)node);
 	if (link_fragment_nav((unsigned int)node))
 		return;
 	if (resolve_link(page_url, br_href(&doc, (unsigned int)node), url,

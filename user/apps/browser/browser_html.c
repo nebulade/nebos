@@ -1841,6 +1841,34 @@ unsigned int br_find_tag(struct br_doc *d, unsigned int tag)
 	return 0;
 }
 
+/* Grow the per-page node arena up to the hard cap.  The parser sizes it
+ * from the markup; a script-heavy page (tagesschau's menu, SPA routes) can
+ * create more nodes later, and br_create_element() used to return 0 once
+ * that estimate was used up (the page then threw "setAttribute of null"
+ * from createElementNS). */
+static int br_grow_nodes(struct br_doc *d)
+{
+	struct br_node *nn;
+	unsigned int want;
+
+	if (!d || d->node_cap >= BR_MAX_NODES)
+		return 0;
+	want = d->node_cap ? d->node_cap * 2 : BR_NODES_MIN;
+	if (want > BR_MAX_NODES)
+		want = BR_MAX_NODES;
+	nn = malloc(want * sizeof(*nn));
+	if (!nn) {
+		d->truncated = 1;
+		return 0;
+	}
+	if (d->nodes && d->nnode)
+		memcpy(nn, d->nodes, d->nnode * sizeof(*nn));
+	free(d->nodes);
+	d->nodes = nn;
+	d->node_cap = want;
+	return 1;
+}
+
 unsigned int br_create_element(struct br_doc *d, const char *name,
 			       unsigned int len)
 {
@@ -1850,8 +1878,10 @@ unsigned int br_create_element(struct br_doc *d, const char *name,
 	if (!d || !name)
 		return 0;
 	if (d->nnode >= d->node_cap) {
-		d->truncated = 1;
-		return 0;
+		if (!br_grow_nodes(d)) {
+			d->truncated = 1;
+			return 0;
+		}
 	}
 	idx = d->nnode++;
 	n = &d->nodes[idx];
@@ -1872,7 +1902,13 @@ unsigned int br_create_text(struct br_doc *d, const char *text,
 
 	if (!d)
 		return 0;
-	if (d->nnode >= d->node_cap || d->text_used + len + 1 > BR_TEXT_SIZE) {
+	if (d->nnode >= d->node_cap) {
+		if (!br_grow_nodes(d)) {
+			d->truncated = 1;
+			return 0;
+		}
+	}
+	if (d->text_used + len + 1 > BR_TEXT_SIZE) {
 		d->truncated = 1;
 		return 0;
 	}
@@ -1908,8 +1944,10 @@ unsigned int br_create_fragment(struct br_doc *d)
 	if (!d)
 		return 0;
 	if (d->nnode >= d->node_cap) {
-		d->truncated = 1;
-		return 0;
+		if (!br_grow_nodes(d)) {
+			d->truncated = 1;
+			return 0;
+		}
 	}
 	idx = d->nnode++;
 	n = &d->nodes[idx];
