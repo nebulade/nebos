@@ -139,7 +139,9 @@ def main():
             print("FAIL: second HTTP request")
             return 1
         tel.sendall(b"help\r\n")
-        if b"builtins:" not in telnet_read(tel, b"builtins:"):
+        # help spawns the kernel command, which lists the registry and the
+        # PATH before the shell footer: give it more than the default 3 s.
+        if b"builtins:" not in telnet_read(tel, b"builtins:", timeout=10.0):
             print("FAIL: telnet help after HTTP")
             return 1
 
