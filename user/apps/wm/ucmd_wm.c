@@ -290,6 +290,7 @@ static const struct sm_app sm_apps[] = {
 	{ "Services",    "/ramfs/bin/service",  "--gui",                0x9A6AC8u, 'V', SM_ACT_SPAWN,    APP_ICON_SERVICES, "Services" },
 	{ "Settings",    "",                    "",                     0x7A7A9Au, 'S', SM_ACT_SETTINGS, APP_ICON_SETTINGS, "Settings" },
 	{ "Date & Time", "",                    "",                     0x5AA0A0u, 'D', SM_ACT_DATETIME, APP_ICON_DATETIME, "Settings" },
+	{ "Player",      "/ramfs/bin/player",   "",                     0x4C7CC8u, 'P', SM_ACT_SPAWN,    APP_ICON_COUNT,    "Player" },
 };
 #define SM_NAPP ((int)(sizeof(sm_apps) / sizeof(sm_apps[0])))
 

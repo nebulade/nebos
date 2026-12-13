@@ -310,6 +310,11 @@ static int is_html_name(const char *name)
 	       ext_is(name, ".xhtml");
 }
 
+static int is_audio_name(const char *name)
+{
+	return ext_is(name, ".mp3") || ext_is(name, ".wav");
+}
+
 static void path_join(const char *dir, const char *name, char *out,
 		      unsigned int cap)
 {
@@ -926,6 +931,14 @@ static void open_entry(int idx)
 			set_status("Cannot launch the viewer", 1);
 		else
 			set_status("Opened in the viewer", 0);
+		return;
+	}
+	if (is_audio_name(e->name)) {
+		pid = u_spawn_detached("/ramfs/bin/player", path, 0, cwd);
+		if (pid <= 0)
+			set_status("Cannot launch the player", 1);
+		else
+			set_status("Playing in the audio player", 0);
 		return;
 	}
 	if (e->size > FM_EDIT_MAX) {

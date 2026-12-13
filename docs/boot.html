@@ -235,7 +235,8 @@
 		<p>
 			The trade-off is that the CD inherits everything about a floppy
 			boot: the lite pack only (no <code>bin/browser.app</code>,
-			<code>bin/play</code>, <code>bin/solitaire</code>, <code>bin/mines</code>,
+			<code>bin/play</code>, <code>bin/player</code>,
+			<code>bin/solitaire</code>, <code>bin/mines</code>,
 			WiFi firmware, cursor bundle, <code>install/kernel.bin</code> or device
 			names), the browser from <code>root.img</code>, and a disc that is
 			otherwise unused because there is no ISO9660 driver to read the rest
@@ -350,8 +351,9 @@
 			(<code>rootfs.bin</code> from <code>cmds-lite.pack</code>, everything
 			but <code>firmware/*</code>, the cursor bundle, the install kernel,
 			<code>bin/browser.app</code>, <code>bin/play</code>,
-			<code>bin/solitaire</code>, <code>bin/mines</code> and the device
-			names) so they still fit 1.44 MB; a floppy boot runs the browser from
+			<code>bin/player</code>, <code>bin/solitaire</code>,
+			<code>bin/mines</code> and the device names) so they still fit
+			1.44 MB; a floppy boot runs the browser from
 			<code>BROWSER</code> on <code>root.img</code>, and the gallery ships in
 			both packs. The USB
 			rootfs partition carries the full pack (about 1.3 MB gzip with the

@@ -542,7 +542,7 @@ UCMDS = cpuinfo ls cat save rm mkdir rmdir \
         netconsole netregs netloop netreset net100 netmac curl \
         files view sensors powerinfo mines solitaire \
         date tz gallery websrv browser chat \
-        wifi netmenu settings disks membench init service play
+        wifi netmenu settings disks membench init service play player
 
 app = $(U)/apps/$(1)/ucmd_$(1)
 UCMD_ELFS = $(foreach a,$(UCMDS),$(call app,$(a)).elf)
@@ -675,9 +675,19 @@ $(call app,chat).elf: $(call app,chat).o $(CHAT_LOGIN) $(UJSON) $(UHTTP_OBJS) $(
 MINIMP3 = $(B)/third_party/minimp3/minimp3.o
 $(MINIMP3): OPT = -O2
 $(MINIMP3): XFLAGS = $(LIBC_INC) -Ithird_party/minimp3
+# Shared WAV/MP3 decoder with a seek index (play and the player GUI).
+AFILE = $(UL)/audio/afile.o
+$(AFILE): OPT = -Os
+$(AFILE): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC) -Ithird_party/minimp3
 $(call app,play).o: OPT = -Os
-$(call app,play).o: XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC) -Ithird_party/minimp3
-$(call app,play).elf: $(call app,play).o $(MINIMP3) $(UCMD_LD) $(LIBC_A)
+$(call app,play).o: XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC) -Iuser/lib/audio
+$(call app,play).elf: $(call app,play).o $(AFILE) $(MINIMP3) $(UCMD_LD) $(LIBC_A)
+	$(ULINK)
+
+# player: the GUI audio player (ngui canvas window, seek and volume sliders).
+$(call app,player).o: OPT = -Os
+$(call app,player).o: XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC) -Iuser/lib/audio
+$(call app,player).elf: $(call app,player).o $(AFILE) $(MINIMP3) $(NGUI_APP) $(UCMD_LD) $(LIBC_A)
 	$(ULINK)
 
 # gallery: a live showcase of every ngui widget and primitive.  The real ELF
@@ -1151,7 +1161,7 @@ PACK_FILES = $(foreach a,$(UCMDS),bin/$(a)=$(call app,$(a)).elf) \
 # (tz), audio playback carries minimp3 (play), and the two card games are
 # the largest self-contained GUI apps that are not part of the desktop's
 # core (solitaire, mines).  The gallery stays: it is the toolkit showcase.
-UCMDS_LITE_SKIP = tz play solitaire mines
+UCMDS_LITE_SKIP = tz play player solitaire mines
 PACK_GALLERY_LITE = bin/gallery.app=gallery.elf
 PACK_FILES_LITE = $(foreach a,$(filter-out $(UCMDS_LITE_SKIP),$(UCMDS)),bin/$(a)=$(call app,$(a)).elf) \
              bin/hello=$(HELLO_ELF) \

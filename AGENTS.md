@@ -2727,8 +2727,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   multi-line `ngui_text_area`, the modal `ngui_file_dialog`, dialog windows, icons, layout
   cuts and scroll panes);
   `files` opens the selected text file through
-  `/ramfs/bin/textedit`, image files through `/ramfs/bin/view`, and `.htm`/`.html`
-  files through `/ramfs/bin/browser`.  `ngui_end_ex()`
+  `/ramfs/bin/textedit`, image files through `/ramfs/bin/view`, `.mp3`/`.wav`
+  through `/ramfs/bin/player` and `.htm`/`.html` files through
+  `/ramfs/bin/browser`.  `ngui_end_ex()`
   is the variant that runs the bookkeeping without publishing the canvas, for
   apps that poll input without redrawing.
 - **Textedit**: `ucmd_textedit.c` is the Notepad-like plain-text editor (start
@@ -2754,6 +2755,18 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   prompt (only dialog windows get `WIN_EV_CLOSE`).  The
   old `edit` command remains the 8x16 terminal-canvas editor for shell-only
   use.
+- **Player**: `ucmd_player.c` (`player`, full pack only) is the GUI audio
+  player: a canvas window with Open (`ngui_file_dialog`), Play/Pause, Stop, a
+  seek slider, a Volume slider (only when `SYS_AUDIO_CTL INFO` reports
+  `SYS_AUDIO_CAP_PCM16`) and `m:ss / m:ss`.  It decodes through the shared
+  `user/lib/audio/afile.c` (WAV PCM 8/16-bit mono/stereo and MP3 via minimp3,
+  with the MP3 frame index) and feeds the kernel ring from the main loop in
+  bounded chunks so the window keeps redrawing; a seek flushes the ring
+  (`SYS_AUDIO_STOP`) and restarts the decoder at the target frame.  Opening a
+  file auto-plays it, and the Files app opens `.mp3`/`.wav` entries with it.
+  Keys: Space play/pause, `S` stop, Left/Right seek 5 s, Up/Down volume 5%,
+  Esc closes.  Pause stops the stream and re-seeks on resume, so the position
+  is the audible one (`played - queued`).
 - **Gallery**: `gallery.c` is the ngui widget gallery (`bin/gallery.app` in
   both packs): typography and
   truncation, the drawing primitives and clip stack, the theme palette, every

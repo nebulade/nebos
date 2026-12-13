@@ -1,6 +1,9 @@
 /* play: PCM audio player (WAV and MP3).
  *
- *   play [-v N] [--stats] [--tone <hz> [secs]] <file>...
+ *   play [-q] [--stats] [--tone <hz> [secs]] <file>...
+ *
+ * -q (--quiet) drops the per-file progress lines, for a spawn with no tty;
+ * errors still print.
  *
  * One file plays at a time, in file order.  The PCM device (SYS_AUDIO_*,
  * see kernel/pcm.h) is opened at the file's own rate; both AC'97 codecs the
@@ -21,11 +24,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "minimp3.h"
+#include "afile.h"
 
 static int out_rate;
 static int out_open;
-static int verbose = 1;
+static int verbose = 1;      /* -q / --quiet: silent on success */
 static int stats;
 
 /* ---- device ---- */
@@ -157,185 +160,81 @@ static void emit(short l, short r, unsigned int src_rate)
 		rs_frame(l, r);
 }
 
-/* ---- WAV ---- */
+/* ---- file playback ---- */
 
-static unsigned int rd32(const unsigned char *p)
+/* Decode the open afile and queue it as stereo, opening the device at the
+ * file's rate (reopening if an MP3 frame changes it).  Returns 0 on success.
+ * The resampler is only engaged when the device cannot play that rate. */
+static int play_decode(struct afile *af, const char *name)
 {
-	return (unsigned int)p[0] | ((unsigned int)p[1] << 8) |
-	       ((unsigned int)p[2] << 16) | ((unsigned int)p[3] << 24);
-}
+	static short frame[AFILE_MAX_FRAME * 2];
+	struct sys_audio_info info;
+	unsigned int rate = 0, frames = 0;
+	unsigned int t0 = u_ticks_ms(), decode_ms = 0;
+	int n;
 
-static unsigned int rd16(const unsigned char *p)
-{
-	return (unsigned int)p[0] | ((unsigned int)p[1] << 8);
-}
-
-static int play_wav(const unsigned char *data, unsigned int len, const char *name)
-{
-	unsigned int pos, channels, rate, bits, i;
-	const unsigned char *pcm = 0;
-	unsigned int pcm_len = 0;
-	unsigned int t0, frames = 0;
-
-	if (len < 12 || memcmp(data, "RIFF", 4) || memcmp(data + 8, "WAVE", 4)) {
-		u_puts("play: not a WAV file\n");
-		return -1;
-	}
-	pos = 12;
-	channels = rate = bits = 0;
-	while (pos + 8 <= len) {
-		unsigned int id = rd32(data + pos);
-		unsigned int sz = rd32(data + pos + 4);
-		const unsigned char *body = data + pos + 8;
-
-		if (pos + 8 + sz > len)
-			sz = len - pos - 8;
-		if (id == 0x20746d66 /* "fmt " */ && sz >= 16) {
-			channels = rd16(body + 2);
-			rate = rd32(body + 4);
-			bits = rd16(body + 14);
-			if (rd16(body) != 1) {
-				u_puts("play: only PCM WAV is supported\n");
-				return -1;
-			}
-		} else if (id == 0x61746164 /* "data" */) {
-			pcm = body;
-			pcm_len = sz;
-		}
-		pos += 8 + sz + (sz & 1);
-	}
-	if (!pcm || !channels || !rate || (bits != 8 && bits != 16)) {
-		u_puts("play: unsupported WAV layout\n");
-		return -1;
-	}
-	if (audio_start(rate) < 0)
-		return -1;
-	rs_begin(rate, (unsigned int)out_rate);
 	if (verbose) {
 		u_puts("play: ");
 		u_puts(name);
-		u_puts(" WAV ");
-		u_putdec(rate);
+		u_puts(af->kind == AFILE_WAV ? " WAV " : " MP3 ");
+		u_putdec(af->rate);
 		u_puts(" Hz ");
-		u_puts(channels > 1 ? "stereo" : "mono");
+		u_puts(af->channels > 1 ? "stereo" : "mono");
 		u_puts(" ");
-		u_putdec(bits);
-		u_puts("-bit\n");
+		u_putdec((unsigned int)afile_seconds(af->total_frames, af->rate));
+		u_puts(" s\n");
 	}
 
-	t0 = u_ticks_ms();
-	for (i = 0; i + channels * (bits / 8) <= pcm_len; i += channels * (bits / 8)) {
-		short l, r;
+	for (;;) {
+		unsigned int i, t1;
 
-		if (bits == 8) {
-			l = (short)(((int)pcm[i] - 128) << 8);
-			r = channels > 1 ? (short)(((int)pcm[i + 1] - 128) << 8) : l;
-		} else {
-			l = (short)(int16_t)(pcm[i] | (pcm[i + 1] << 8));
-			r = channels > 1
-				? (short)(int16_t)(pcm[i + 2] | (pcm[i + 3] << 8))
-				: l;
-		}
-		emit(l, r, rate);
-		frames++;
-		if ((frames & 0x3FFF) == 0 && u_ticks_ms() - t0 > 1000 && verbose) {
-			u_puts("play: ");
-			u_putdec((unsigned int)((unsigned long long)frames * 1000 /
-						rate));
-			u_puts(" ms\n");
-			t0 = u_ticks_ms();
-		}
-	}
-	flush_out();
-	audio_drain();
-	u_syscall3(SYS_AUDIO_CTL, SYS_AUDIO_STOP, 0, 0);
-	u_syscall3(SYS_AUDIO_CTL, SYS_AUDIO_CLOSE, 0, 0);
-	return 0;
-}
-
-/* ---- MP3 ---- */
-
-static int play_mp3(const unsigned char *data, unsigned int len, const char *name)
-{
-	mp3dec_t dec;
-	mp3dec_frame_info_t info;
-	static mp3d_sample_t frame[MINIMP3_MAX_SAMPLES_PER_FRAME];
-	unsigned int pos = 0, frames = 0, opened = 0;
-	unsigned int t0 = u_ticks_ms(), decode_ms = 0;
-
-	mp3dec_init(&dec);
-	if (verbose)
-		u_puts("play: ");
-	if (verbose)
-		u_puts(name);
-	if (verbose)
-		u_puts(" MP3\n");
-
-	while (pos + 4 <= len) {
-		unsigned int t1 = u_ticks_ms();
-		int n = mp3dec_decode_frame(&dec, data + pos, (int)(len - pos),
-					    frame, &info);
-		unsigned int i;
-
+		t1 = u_ticks_ms();
+		n = afile_read(af, frame, AFILE_MAX_FRAME);
 		decode_ms += u_ticks_ms() - t1;
-		if (!info.frame_bytes)
+		if (n <= 0)
 			break;
-		pos += (unsigned int)info.frame_bytes;
-		if (!n)
-			continue;               /* ID3/tag or a resync */
-		if (!opened || (unsigned int)out_rate != (unsigned int)info.hz) {
-			if (audio_start((unsigned int)info.hz) < 0)
+		if (!rate || af->rate != rate) {
+			if (audio_start(af->rate) < 0)
 				return -1;
-			rs_begin((unsigned int)info.hz, (unsigned int)out_rate);
-			opened = 1;
+			rs_begin(af->rate, (unsigned int)out_rate);
+			rate = af->rate;
 			if (verbose) {
-				u_puts("play: ");
-				u_putdec((unsigned int)info.hz);
-				u_puts(" Hz ");
-				u_puts(info.channels > 1 ? "stereo" : "mono");
-				u_puts(" ");
-				u_putdec((unsigned int)info.bitrate_kbps);
-				u_puts(" kb/s\n");
+				u_puts("play: device ");
+				u_putdec((unsigned int)out_rate);
+				u_puts(" Hz\n");
 			}
 		}
 		for (i = 0; i < (unsigned int)n; i++) {
-			short l = frame[i * info.channels];
-			short r = info.channels > 1 ? frame[i * info.channels + 1] : l;
+			short l = frame[i * af->channels];
+			short r = af->channels > 1 ? frame[i * af->channels + 1] : l;
 
-			emit(l, r, (unsigned int)info.hz);
+			emit(l, r, rate);
 		}
 		frames += (unsigned int)n;
 		if (verbose && u_ticks_ms() - t0 > 5000) {
 			u_puts("play: ");
-			u_putdec((unsigned int)((unsigned long long)frames * 1000 /
-						info.hz));
-			u_puts(" ms played\n");
+			u_putdec(afile_seconds(frames, rate));
+			u_puts(" s played\n");
 			t0 = u_ticks_ms();
 		}
 	}
 	flush_out();
-	audio_drain();
-	if (stats) {
-		struct sys_audio_info info;
-		unsigned int wall = u_ticks_ms() - t0;
 
+	if (stats) {
 		u_puts("play: decoded ");
-		u_putdec((unsigned int)((unsigned long long)frames * 1000 /
-					(out_rate ? out_rate : 48000)));
+		u_putdec(frames * 1000u / (rate ? rate : 1));
 		u_puts(" ms, decode ");
 		u_putdec(decode_ms);
-		u_puts(" ms, wall ");
-		u_putdec(wall);
 		u_puts(" ms");
 		if (u_syscall2(SYS_AUDIO_CTL, SYS_AUDIO_INFO, (int)&info) > 0) {
-			u_puts(", underruns ");
+			u_puts(", queued ");
+			u_putdec(info.queued);
+			u_puts(" B, underruns ");
 			u_putdec(info.underruns);
 		}
 		u_puts("\n");
 	}
-	u_syscall3(SYS_AUDIO_CTL, SYS_AUDIO_STOP, 0, 0);
-	u_syscall3(SYS_AUDIO_CTL, SYS_AUDIO_CLOSE, 0, 0);
-	return pos ? 0 : -1;
+	return 0;
 }
 
 /* ---- file loading and dispatch ---- */
@@ -413,43 +312,36 @@ static unsigned char *load_file(const char *path, unsigned int *len_out)
 	return buf;
 }
 
-static int looks_mp3(const unsigned char *d, unsigned int n)
-{
-	unsigned int i;
-
-	if (n < 4)
-		return 0;
-	if (d[0] == 'I' && d[1] == 'D' && d[2] == '3')
-		return 1;
-	for (i = 0; i + 1 < n && i < 4096; i++)
-		if (d[i] == 0xFF && (d[i + 1] & 0xE0) == 0xE0)
-			return 1;
-	return 0;
-}
-
 static int play_file(const char *path)
 {
 	unsigned int len = 0;
 	unsigned char *data = load_file(path, &len);
+	struct afile af;
 	int r;
 
 	if (!data)
 		return -1;
-	if (len >= 12 && !memcmp(data, "RIFF", 4))
-		r = play_wav(data, len, path);
-	else if (looks_mp3(data, len))
-		r = play_mp3(data, len, path);
-	else {
-		u_puts("play: unknown format (WAV or MP3)\n");
-		r = -1;
+	if (afile_open(&af, data, len) != 0) {
+		u_puts("play: ");
+		u_puts(path);
+		u_puts(": unknown format (WAV or MP3)\n");
+		free(data);
+		return -1;
 	}
+	r = play_decode(&af, path);
+	afile_close(&af);
 	free(data);
+	if (r == 0) {
+		audio_drain();
+		u_syscall3(SYS_AUDIO_CTL, SYS_AUDIO_STOP, 0, 0);
+		u_syscall3(SYS_AUDIO_CTL, SYS_AUDIO_CLOSE, 0, 0);
+	}
 	return r;
 }
 
 static void usage(void)
 {
-	u_puts("usage: play [-v N] [--stats] [--tone <hz> [secs]] <file>...\n");
+	u_puts("usage: play [-q] [--stats] [--tone <hz> [secs]] <file>...\n");
 }
 
 static int parse_dec(const char **pp, unsigned int *out)
@@ -476,8 +368,17 @@ void _start(const char *arg)
 
 	while (*p == ' ')
 		p++;
-	while (*p == '-' && p[1] == '-') {
-		if (!strncmp(p, "--stats", 7)) {
+	while (*p == '-' && p[1]) {
+		if (!strncmp(p, "--quiet", 7)) {
+			verbose = 0;
+			p += 7;
+		} else if (p[1] == 'q' && (p[2] == ' ' || p[2] == '\t' ||
+					   p[2] == '\0')) {
+			/* Silent on success (a tty-less boot spawn).
+			 * Errors still print. */
+			verbose = 0;
+			p += 2;
+		} else if (!strncmp(p, "--stats", 7)) {
 			stats = 1;
 			p += 7;
 		} else if (!strncmp(p, "--tone", 6)) {
