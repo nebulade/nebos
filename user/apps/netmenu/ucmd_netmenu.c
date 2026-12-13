@@ -1,7 +1,8 @@
 /* netmenu: the top-bar control center popover.
  *
- * A compact quick panel: battery/AC and clock summary, a brightness slider
- * and one tile per Settings section.  Clicking a tile asks the WM to open
+ * A compact quick panel: battery/AC and clock summary, brightness and volume
+ * sliders (each shown only when the hardware has it) and one tile per
+ * Settings section.  Clicking a tile asks the WM to open
  * that section in the real Settings window (SYS_WM_OPEN_SETTINGS) and
  * dismisses the popover; the section editors themselves live in
  * /ramfs/bin/settings, not here. */
@@ -28,6 +29,7 @@
 static struct ngui ui;
 static struct ngui_popover pop;
 static struct ngui_slider brightness_slider;
+static struct ngui_slider volume_slider;
 static struct ngui_scroll main_scroll;
 
 static struct sys_netinfo net;
@@ -37,6 +39,7 @@ static int power_ok;
 static struct sys_local_time now;
 static int now_ok;
 static int brightness = -1;
+static int volume = -1;
 static int cpufreq_mode = -1;
 static unsigned int screen_w = 1024, screen_h = 768;
 static char status[160];
@@ -183,6 +186,17 @@ static void load_status(void)
 	power_ok = (u_power_info(&powerinfo, 0) == 0);
 	now_ok = (u_tz_local(&now) == 0);
 	brightness = u_backlight_get();
+	{
+		struct sys_audio_info ai;
+
+		/* Only a real PCM device has a volume: the PC-speaker
+		 * fallback is tone-only. */
+		if (u_syscall2(SYS_AUDIO_CTL, SYS_AUDIO_INFO, (int)&ai) > 0 &&
+		    (ai.caps & SYS_AUDIO_CAP_PCM16))
+			volume = (int)ai.volume;
+		else
+			volume = -1;
+	}
 	cpufreq_mode = u_cpufreq_get();
 }
 
@@ -290,6 +304,30 @@ static void draw_brightness(struct ngui_rect r)
 		int got = u_backlight_set(v);
 
 		brightness = got >= 0 ? got : v;
+	}
+}
+
+static void draw_volume(struct ngui_rect r)
+{
+	struct ngui_rect slider = { r.x + 14, r.y + 26, r.w - 28, 16 };
+	char b[8], *p;
+	int v = volume;
+	int tw;
+
+	ngui_fill_round_rect(&ui, r, NGUI_RADIUS, NGUI_RADIUS,
+			     NGUI_RADIUS, NGUI_RADIUS, ui.theme.panel);
+	ngui_text_px(&ui, r.x + 14, r.y + 6, "Volume", 6,
+		     ui.theme.text, 14, 1, 0, 0);
+	p = put_dec(b, (unsigned int)(v < 0 ? 0 : v));
+	*p++ = '%';
+	*p = '\0';
+	tw = (int)ngui_text_width_ui(&ui, b);
+	ngui_text_px(&ui, r.x + r.w - 14 - tw, r.y + 6, b, s_len(b),
+		     ui.theme.text_dim, 14, 0, 0, 0);
+	if (ngui_slider(&ui, 12, &volume_slider, slider, &v, 0, 100)) {
+		int got = u_syscall3(SYS_AUDIO_CTL, SYS_AUDIO_VOLUME, v, 0);
+
+		volume = got >= 0 ? got : v;
 	}
 }
 
@@ -450,6 +488,12 @@ static void draw(void)
 		body.y += MENU_GAP;
 		body.h -= MENU_GAP;
 	}
+	if (volume >= 0) {
+		bright = ngui_cut_top(&body, 52);
+		draw_volume(bright);
+		body.y += MENU_GAP;
+		body.h -= MENU_GAP;
+	}
 
 	/* The action row stays pinned above the status footer; the tiles
 	 * scroll in the space that is left. */
@@ -487,6 +531,8 @@ static int desired_height(void)
 
 	h = 12 + 56 + MENU_GAP;
 	if (brightness >= 0)
+		h += 52 + MENU_GAP;
+	if (volume >= 0)
 		h += 52 + MENU_GAP;
 	h += SECTION_H + tile_grid_height() + MENU_GAP + ACTION_H + 10 + 34;
 	if (h > (int)screen_h - 38)

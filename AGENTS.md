@@ -900,11 +900,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   status cluster toggles one `/ramfs/bin/netmenu` quick-settings popover,
   anchored flush against the bottom of the top bar and the right screen edge
   (`u_wm_set_geom`).  It shows the battery/clock summary, a brightness slider
-  when a panel PWM exists, and six Settings tiles: Network, Power, Date &
-  Time, Appearance, Windows and About.  The Network tile's subtitle is the
-  current IPv4 address (`No IP` when the link has none, `Offline` without a
-  NIC).  A Settings tile is a launcher, not an
-  inline editor:
+  when a panel PWM exists, a Volume slider just below it when the kernel has a
+  PCM device (`SYS_AUDIO_CTL INFO` with `SYS_AUDIO_CAP_PCM16`; the PC-speaker
+  fallback is tone-only and hides it) — both above the tiles — and six
+  Settings tiles: Network, Power, Date & Time, Appearance, Windows and About.
+  The Network tile's subtitle is the current IPv4 address (`No IP` when the
+  link has none, `Offline` without a NIC).  A Settings tile is a launcher, not
+  an inline editor:
   it calls `SYS_WM_OPEN_SETTINGS` (129), the WM opens or focuses
   `/ramfs/bin/settings` at that section and writes the request to
   `/share/settings.req`, and the popover closes.  A running Settings window
