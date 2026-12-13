@@ -54,10 +54,12 @@ struct js_browser_host {
 	/* Computed style for getComputedStyle(); return 1 when known. */
 	int (*computed)(unsigned int node, const char *property, char *buf,
 			int cap);
-	/* fetch()/XHR: returns 0 and fills `r`, or -1 with `err` set. */
+	/* fetch()/XHR: returns 0 and fills `r`, or -1 with `err` set.
+	 * `headers` is extra "Name: value\r\n" lines, or NULL. */
 	int (*http)(const char *method, const char *url, const char *ctype,
 		    const char *body, unsigned int body_len,
-		    struct js_http_resp *r, char *err, int errcap);
+		    const char *headers, struct js_http_resp *r,
+		    char *err, int errcap);
 	/* Module source for an absolute URL, malloc()ed and NUL-terminated
 	 * (the caller frees it); NULL when it cannot be loaded. */
 	char *(*load_script)(const char *url, unsigned int *len);

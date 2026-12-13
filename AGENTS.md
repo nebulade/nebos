@@ -3315,7 +3315,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   arena, so a large image no longer reserves a fixed 24 MB.  `<script>`
   blocks are collected by `browser_html.c`; inline bodies run directly and
   `<script src>` bodies are fetched through the same local/network path as
-  pages and CSS (2 MB cap) and run through the vendored QuickJS
+  pages and CSS (4 MB cap) and run through the vendored QuickJS
   engine (`third_party/quickjs/`, 2026-06-04, ES2025: classes, arrow
   functions, `let`/`const`, template literals, destructuring, spread,
   async/await, Promise, Map/Set, BigInt, optional chaining; linked only
@@ -3534,10 +3534,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   getters/setters see the element and a Custom Element upgrade's prototype
   takes effect; an accessor defined on the element itself (GitHub's
   Catalyst attribute properties) also runs with the element as `this`.
-  Script and module bodies are read into one 2 MB scratch buffer per page
+  Script and module bodies are read into one 4 MB scratch buffer per page
   (`script_scratch()`, used by `read_url()` while `read_url_scratch` is
   set) and run from exact-size copies, so GitHub's ~60 modules do not
-  need a fresh contiguous 2 MB block each from the fragmenting first-fit
+  need a fresh contiguous 4 MB block each from the fragmenting first-fit
   heap (late lazy chunks used to fail with "out of memory").  `innerHTML`/`outerHTML` serialize the live tree (escaped
   text, raw `script`/`style` text, quoted attributes, no end tag for void
   elements; 2 MB cap).  Attribute values in the getAttribute list are
@@ -3578,7 +3578,17 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   returns the status and body whatever the HTTP status (2 MB response,
   allocated at the body file's size unless it is compressed, then trimmed;
   256 KB request body, `JS_HTTP_POST_MAX`/`FETCH_POST_MAX`; heise's ad
-  script POSTs 20 KB).  Web Storage is stored in `/share/bls<origin-hash>`
+  script POSTs 20 KB).  The page's request headers are written to the
+  worker's `hdr` file and forwarded by the helper, and `Origin` (cross
+  origin) plus `Referer` are added; Tidal's auth POST needs them.  Its
+  `FileReader` (the MD5 hasher pool) and a `Worker` shim that acknowledges
+  event-queue `init`/`clear`/`persist` messages are present, and a
+  `tidal.com`-scoped WebCrypto subset answers the credential store's
+  PBKDF2/AES-KW/AES-CTR calls with a reversible copy (not encryption);
+  the real `subtle.digest("SHA-256")` is unchanged.  A `403`/`429`/`451`/
+  `5xx` page load is shown as an `HTTP <status>` error page instead of
+  parsing the site's challenge body; `404`/`410` bodies still render.
+  Web Storage is stored in `/share/bls<origin-hash>`
   (local) and `/share/bss<pid>-<origin-hash>` (session, per window), read
   once per document up to 1 MB an origin (`JS_STORAGE_MAX`; heise keeps
   ~190 KB, and the old 32 KB read truncated the JSON, so every visit
@@ -4981,11 +4991,15 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     ES modules, `fetch`/`XMLHttpRequest` and Web Storage work (see the
     browser bullet) with these limits: fetch()/XHR block the page while they
     run (no streaming bodies, no upload progress), `FormData` is sent
-    urlencoded (no multipart/files), only `Content-Type` is forwarded from
-    request headers, response headers other than `Content-Type` are not
-    exposed, bodies are text (Latin-1/UTF-8, no binary `arrayBuffer`),
-    CORS is not enforced, Mutation/ResizeObservers never fire and the
-    IntersectionObserver always reports "visible".  Module loading is
+    urlencoded (no multipart/files), request headers are forwarded (with
+    `Origin`/`Referer` added) but response headers other than
+    `Content-Type` are not exposed, bodies are text (Latin-1/UTF-8, no
+    binary `arrayBuffer`), CORS is not enforced, Mutation/ResizeObservers
+    never fire and the IntersectionObserver always reports "visible".
+    There are no real Web Workers (a shim acknowledges event-queue
+    messages) and no full WebCrypto AES (a Tidal-scoped reversible
+    compatibility subset answers its credential store; `subtle.digest`
+    is real).  Module loading is
     sequential apart from the modulepreload pass.  `crypto` entropy is the
     weak Math.random/clock mix (fine for PKCE nonces, like the TLS DRBG).
     On QEMU's NE2000 the four parallel module downloads can overrun its

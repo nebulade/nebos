@@ -1,6 +1,7 @@
 /* Web platform APIs for the NebOS browser, written in JavaScript on top of a
  * few C primitives (js_browser.c):
- *   __nb_http(method, url, contentType, body) -> [status, ctype, finalUrl, text]
+ *   __nb_http(method, url, contentType, body, headers) ->
+ *       [status, ctype, finalUrl, text]
  *   __nb_storage(kind[, text])  kind 0 = localStorage, 1 = sessionStorage
  *   __nb_resolve(base, relative) -> absolute URL
  *   __nb_nodeproto              prototype shared by every DOM node wrapper
@@ -473,6 +474,80 @@ class File extends Blob {
 def("Blob", Blob);
 def("File", File);
 
+/* FileReader for the Blob/File above.  Tidal builds a pool of MD5 hashers
+ * with FileReader at module load; localForage and JSZip use it for blobs. */
+class FileReader {
+	constructor() {
+		this.result = null;
+		this.error = null;
+		this.readyState = 0;
+		this.onload = this.onerror = this.onloadend = this.onabort = null;
+		this._l = {};
+	}
+	_read(blob, kind) {
+		var self = this;
+		this.readyState = 1;
+		Promise.resolve().then(function () {
+			if (kind === "text")
+				return typeof blob.text === "function" ?
+					blob.text() : String(blob);
+			if (typeof blob.arrayBuffer !== "function")
+				throw new DOMException("Cannot read this blob",
+						       "NotReadableError");
+			return blob.arrayBuffer();
+		}).then(function (r) {
+			if (self.readyState === 0) return;
+			if (kind === "text") {
+				self.result = r;
+			} else {
+				var b = new Uint8Array(r), s = "", i;
+				for (i = 0; i < b.length; i++)
+					s += String.fromCharCode(b[i]);
+				self.result = kind === "binary" ? s :
+					"data:" + (blob.type ||
+						"application/octet-stream") +
+					";base64," + btoa(s);
+			}
+			self.readyState = 2;
+			self._fire("load");
+			self._fire("loadend");
+		}, function (e) {
+			if (self.readyState === 0) return;
+			self.error = e;
+			self.readyState = 2;
+			self._fire("error");
+			self._fire("loadend");
+		});
+	}
+	readAsArrayBuffer(blob) { this._read(blob, "arraybuffer"); }
+	readAsBinaryString(blob) { this._read(blob, "binary"); }
+	readAsText(blob) { this._read(blob, "text"); }
+	readAsDataURL(blob) { this._read(blob, "dataurl"); }
+	abort() {
+		this.readyState = 0;
+		this.result = null;
+		this._fire("abort");
+		this._fire("loadend");
+	}
+	_fire(t) {
+		var e = new g.Event(t);
+		e.target = this;
+		if (typeof this["on" + t] === "function") this["on" + t](e);
+		(this._l[t] || []).forEach(function (f) { f.call(this, e); }, this);
+	}
+	addEventListener(t, f) {
+		(this._l[t] = this._l[t] || []).push(f);
+	}
+	removeEventListener(t, f) {
+		this._l[t] = (this._l[t] || []).filter(function (x) { return x !== f; });
+	}
+	dispatchEvent() { return true; }
+}
+FileReader.EMPTY = 0;
+FileReader.LOADING = 1;
+FileReader.DONE = 2;
+def("FileReader", FileReader);
+
 class FormData {
 	constructor() { this._l = []; }
 	append(k, v) { this._l.push([String(k), v]); }
@@ -634,7 +709,24 @@ function send(method, url, headers, body) {
 		ct = "text/plain;charset=UTF-8";
 	}
 	if (method === "GET" || method === "HEAD") body = null;
-	var r = http(method, url, ct || "", body == null ? "" : body);
+	var hdr = "", skip = {
+		"accept-encoding": 1, "connection": 1, "content-length": 1,
+		"content-type": 1, "host": 1, "transfer-encoding": 1
+	};
+	headers.forEach(function (v, k) {
+		if (skip[k] || /[\r\n]/.test(v)) return;
+		hdr += k + ": " + v + "\r\n";
+	});
+	/* Fetch adds these itself; the host's HTTP client sends only what we
+	 * give it.  Tidal's cross-origin auth POST answers 403 without an
+	 * Origin, and its API checks the Referer. */
+	if (g.location && /^https?:/.test(g.location.protocol)) {
+		var ru = new URL(url, g.location.href);
+		if (ru.origin !== g.location.origin)
+			hdr += "Origin: " + g.location.origin + "\r\n";
+		hdr += "Referer: " + g.location.href + "\r\n";
+	}
+	var r = http(method, url, ct || "", body == null ? "" : body, hdr);
 	var h = new Headers();
 	if (r[1]) h.set("content-type", r[1]);
 	return { status: r[0], headers: h, url: r[2] || url, text: r[3] };
@@ -900,6 +992,89 @@ var subtle = {
 		return Promise.resolve(sha256(bytesOf(data)).buffer);
 	}
 };
+/* Tidal's auth store wraps a credential key with AES-KW and encrypts its
+ * blob with AES-CTR.  The browser has no AES in the JS layer, so this
+ * compatibility subset keeps the WebCrypto call shape working.  It is not
+ * encryption: the credential blob is stored in localStorage as-is, like the
+ * rest of the browser's plaintext storage.  It is scoped to tidal.com so
+ * other pages are not handed a fake AES implementation; unsupported
+ * algorithms still reject. */
+if (/(^|\.)tidal\.com$/i.test(String(g.location.hostname || ""))) {
+	var subtle_name = function (alg) {
+		return String(alg && alg.name ? alg.name : alg)
+			.toUpperCase().replace(/-/g, "");
+	};
+	var subtle_bytes = function (data) {
+		if (data instanceof ArrayBuffer)
+			return new Uint8Array(data);
+		if (ArrayBuffer.isView(data))
+			return new Uint8Array(data.buffer, data.byteOffset,
+					      data.byteLength);
+		return utf8(String(data));
+	};
+	var subtle_copy = function (data) {
+		var b = subtle_bytes(data), out = new Uint8Array(b.length);
+		out.set(b);
+		return out.buffer;
+	};
+	var subtle_key = function (alg, usages, raw) {
+		var b = raw || new Uint8Array(32);
+		if (!raw)
+			for (var i = 0; i < b.length; i++) b[i] = randomByte();
+		return { type: "secret", extractable: true,
+			 algorithm: { name: String(alg && alg.name ? alg.name : alg) },
+			 usages: usages || [], _raw: b };
+	};
+	var subtle_unsupported = function (alg) {
+		return Promise.reject(new DOMException(
+			"Unsupported algorithm " + String(
+				alg && alg.name ? alg.name : alg),
+			"NotSupportedError"));
+	};
+	subtle.generateKey = function (alg, extractable, usages) {
+		if (subtle_name(alg) !== "AESCTR") return subtle_unsupported(alg);
+		return Promise.resolve(subtle_key(alg, usages));
+	};
+	subtle.importKey = function (format, data, alg, extractable, usages) {
+		var n = subtle_name(alg);
+		if (format !== "raw" ||
+		    (n !== "PBKDF2" && n !== "AESCTR" && n !== "AESKW"))
+			return subtle_unsupported(alg);
+		return Promise.resolve(subtle_key(alg, usages, subtle_bytes(data)));
+	};
+	subtle.deriveKey = function (alg, base, derived, extractable, usages) {
+		if (subtle_name(alg) !== "PBKDF2")
+			return subtle_unsupported(alg);
+		return Promise.resolve(subtle_key(derived, usages));
+	};
+	subtle.deriveBits = function (alg, base, length) {
+		if (subtle_name(alg) !== "PBKDF2")
+			return subtle_unsupported(alg);
+		var b = new Uint8Array((length || 256) / 8), i;
+		for (i = 0; i < b.length; i++) b[i] = randomByte();
+		return Promise.resolve(b.buffer);
+	};
+	subtle.wrapKey = function (format, key, wrapping, alg) {
+		if (format !== "raw" || subtle_name(alg) !== "AESKW")
+			return subtle_unsupported(alg);
+		return Promise.resolve(subtle_copy(key._raw));
+	};
+	subtle.unwrapKey = function (format, wrapped, unwrapping, alg,
+				     unwrappedAlg, extractable, usages) {
+		if (format !== "raw" || subtle_name(alg) !== "AESKW")
+			return subtle_unsupported(alg);
+		return Promise.resolve(subtle_key(unwrappedAlg, usages,
+						  subtle_bytes(wrapped)));
+	};
+	subtle.encrypt = function (alg, key, data) {
+		if (subtle_name(alg) !== "AESCTR") return subtle_unsupported(alg);
+		return Promise.resolve(subtle_copy(data));
+	};
+	subtle.decrypt = function (alg, key, data) {
+		if (subtle_name(alg) !== "AESCTR") return subtle_unsupported(alg);
+		return Promise.resolve(subtle_copy(data));
+	};
+}
 def("crypto", {
 	subtle: subtle,
 	getRandomValues: function (a) {
@@ -990,6 +1165,57 @@ class IntersectionObserverEntry {
 	get intersectionRatio() { return this._r || 0; }
 }
 def("IntersectionObserverEntry", IntersectionObserverEntry);
+
+/* ---- Worker compatibility shim ----
+ * NebOS has no ring-3 threads, so a Worker cannot run page code.  Feature
+ * detection still needs the constructor (Tidal's vendor bundle throws at
+ * load time without window.Worker).  Its analytics worker is an event queue:
+ * acknowledge init/clear with empty results and ignore persist.  Any other
+ * message reports an error so a page that really needs computation can fall
+ * back instead of waiting forever. */
+function Worker(url, opts) {
+	this.url = String(url);
+	this._l = { message: [], error: [] };
+	this.onmessage = null;
+	this.onerror = null;
+	this._closed = false;
+}
+Worker.prototype = {
+	constructor: Worker,
+	addEventListener: function (t, f) {
+		(this._l[t] = this._l[t] || []).push(f);
+	},
+	removeEventListener: function (t, f) {
+		this._l[t] = (this._l[t] || []).filter(function (x) { return x !== f; });
+	},
+	postMessage: function (msg) {
+		var self = this;
+		if (this._closed) return;
+		later(function () {
+			if (self._closed) return;
+			if (msg && msg.action === "init") {
+				self._emit("message",
+					{ data: { action: "initSuccess", events: [] } });
+			} else if (msg && msg.action === "clear") {
+				self._emit("message", { data: { action: "clearSuccess" } });
+			} else if (msg && msg.action === "persist") {
+				/* No IndexedDB cache; the in-memory queue is enough. */
+			} else {
+				var e = new g.Event("error");
+				e.message = "Web Workers are not supported in NebOS";
+				e.error = new Error(e.message);
+				self._emit("error", e);
+			}
+		});
+	},
+	terminate: function () { this._closed = true; },
+	dispatchEvent: function () { return true; },
+	_emit: function (t, e) {
+		if (typeof this["on" + t] === "function") this["on" + t](e);
+		(this._l[t] || []).forEach(function (f) { f.call(this, e); }, this);
+	}
+};
+def("Worker", Worker);
 
 /* ---- DOM classes: instanceof works on the node wrappers ---- */
 /* own: the class gets its own prototype object chained to nodeproto.  The
@@ -1132,6 +1358,13 @@ function tag(t) { return function (o) { return o.nodeType === 1 && o.tagName ===
 })();
 domClass("Node", function (o) { return true; });
 domClass("Element", function (o) { return o.nodeType === 1; });
+/* Every node wrapper inherits this prototype.  Leave constructor as Object
+ * and a page's `value.constructor === Object` deep-merge test treats a DOM
+ * node as a plain object; Tidal's state merge then walks parentNode/child
+ * links until the C stack overflows. */
+Object.defineProperty(nodeproto, "constructor", {
+	value: g.Element, writable: true, configurable: true, enumerable: false
+});
 domClass("HTMLElement", function (o) { return o.nodeType === 1; });
 domClass("SVGElement", function (o) { return o.nodeType === 1 && o.namespaceURI === "http://www.w3.org/2000/svg"; });
 domClass("CharacterData", function (o) { return o.nodeType === 3 || o.nodeType === 8; }, true);
@@ -2956,6 +3189,8 @@ Object.assign(nodeproto, {
 
 /* Document members. */
 doc.domain = g.location.hostname;
+if (!doc.location) doc.location = g.location;
+if (!doc.defaultView) doc.defaultView = g;
 Object.defineProperty(doc, "firstElementChild", { configurable: true,
 	get: function () { return doc.documentElement; } });
 Object.defineProperty(doc, "lastElementChild", { configurable: true,

@@ -63,8 +63,9 @@ static unsigned int decode_arena_size;
 #define BR_CSS_MAX      (832u * 1024u)
 #define BR_CSS_COMP_MAX (192u * 1024u)
 /* Scripts and ES modules: Vite bundles reach ~1.7 MB (the Cloudron
- * dashboard's main chunk); the helper's FETCH_MAX is the same 2 MB. */
-#define BR_SCRIPT_MAX   (2u * 1024u * 1024u)
+ * dashboard's main chunk), and Tidal's entry chunk is 2.17 MB; the fetch
+ * helper's own FETCH_MAX is 16 MB, so only this browser-side cap applies. */
+#define BR_SCRIPT_MAX   (4u * 1024u * 1024u)
 #define FETCH_ABORT     (-2)
 /* Session cache for remote stylesheets (per launch; cleared at startup). */
 #define CSS_CACHE_MAX      16
@@ -1625,24 +1626,31 @@ static void script_error(const char *what, const char *url, const char *why)
 
 static int file_size(const char *path);
 
+/* Extra request headers for the synchronous fetch()/XHR request currently
+ * being submitted (written to the worker's hdr file). */
+static char fetch_req_headers[2048];
+static int fetch_req_headers_on;
+
 /* struct fetch_meta / fetch_worker internals come later in the file. */
 static int js_worker_http(const char *method, const char *url,
 			  const char *ctype, const char *body,
-			  unsigned int body_len, struct js_http_resp *r,
-			  char *err, int errcap);
+			  unsigned int body_len, const char *headers,
+			  struct js_http_resp *r, char *err, int errcap);
 
 static int js_host_http(const char *method, const char *url,
 			const char *ctype, const char *body,
-			unsigned int body_len, struct js_http_resp *r,
-			char *err, int errcap)
+			unsigned int body_len, const char *headers,
+			struct js_http_resp *r, char *err, int errcap)
 {
+	int rv;
+
 	if (pending_action) {
 		s_copy(err, "page is navigating", (unsigned int)errcap);
 		return -1;
 	}
 	if (url[0] == '/') {
 		/* Local file: GET only. */
-		int fs = file_size(url), rv;
+		int fs = file_size(url);
 		unsigned char *buf;
 
 		if (fs > (int)JS_HTTP_MAX)
@@ -1671,8 +1679,13 @@ static int js_host_http(const char *method, const char *url,
 		s_copy(err, "request body too large", (unsigned int)errcap);
 		return -1;
 	}
-	return js_worker_http(method, url, ctype, body, body_len, r, err,
-			      errcap);
+	s_copy(fetch_req_headers, headers ? headers : "",
+	       sizeof(fetch_req_headers));
+	fetch_req_headers_on = fetch_req_headers[0] != '\0';
+	rv = js_worker_http(method, url, ctype, body, body_len, headers, r,
+			    err, errcap);
+	fetch_req_headers_on = 0;
+	return rv;
 }
 
 /* Module source for the engine's loader: the boot script cache first, then
@@ -3651,6 +3664,7 @@ struct fetch_worker {
 	int dec_retried;
 	char req[FETCH_PATH_MAX];
 	char body[FETCH_PATH_MAX];
+	char hdr[FETCH_PATH_MAX];
 	char meta[FETCH_PATH_MAX];
 	char done[FETCH_PATH_MAX];
 	char post[FETCH_PATH_MAX];
@@ -3765,6 +3779,7 @@ static void fetch_pool_init(void)
 		w->slot = i;
 		fetch_path(w->req, sizeof(w->req), "req", fetch_session, i);
 		fetch_path(w->body, sizeof(w->body), "body", fetch_session, i);
+		fetch_path(w->hdr, sizeof(w->hdr), "hdr", fetch_session, i);
 		fetch_path(w->meta, sizeof(w->meta), "meta", fetch_session, i);
 		fetch_path(w->done, sizeof(w->done), "done", fetch_session, i);
 		fetch_path(w->post, sizeof(w->post), "post", fetch_session, i);
@@ -3776,6 +3791,8 @@ static void fetch_pool_init(void)
 	fetch_path(dl_worker.req, sizeof(dl_worker.req), "req",
 		   fetch_session, FETCH_WORKERS);
 	fetch_path(dl_worker.body, sizeof(dl_worker.body), "body",
+		   fetch_session, FETCH_WORKERS);
+	fetch_path(dl_worker.hdr, sizeof(dl_worker.hdr), "hdr",
 		   fetch_session, FETCH_WORKERS);
 	fetch_path(dl_worker.meta, sizeof(dl_worker.meta), "meta",
 		   fetch_session, FETCH_WORKERS);
@@ -3817,6 +3834,7 @@ static void fetch_worker_stop(struct fetch_worker *w)
 		u_syscall1(SYS_UNLINK, (int)w->done);
 		u_syscall1(SYS_UNLINK, (int)w->meta);
 		u_syscall1(SYS_UNLINK, (int)w->body);
+		u_syscall1(SYS_UNLINK, (int)w->hdr);
 		u_syscall1(SYS_UNLINK, (int)w->post);
 		u_syscall1(SYS_UNLINK, (int)w->req);
 		u_syscall1(SYS_UNLINK, (int)w->prog);
@@ -4099,6 +4117,12 @@ static int fetch_worker_submit_req(struct fetch_worker *w, const char *url,
 	w->dec_w = dec_w;
 	w->dec_h = dec_h;
 	w->dec_retried = 0;
+	if (fetch_req_headers_on && fetch_req_headers[0])
+		u_syscall3(SYS_WRITE_FILE, (int)w->hdr,
+			   (int)fetch_req_headers,
+			   (int)strlen(fetch_req_headers));
+	else
+		u_syscall1(SYS_UNLINK, (int)w->hdr);
 	s_copy(w->url, url, sizeof(w->url));
 	worker_set_origin(w, url);
 
@@ -4318,6 +4342,7 @@ static void fetch_worker_release(struct fetch_worker *w)
 	u_syscall1(SYS_UNLINK, (int)w->done);
 	u_syscall1(SYS_UNLINK, (int)w->meta);
 	u_syscall1(SYS_UNLINK, (int)w->body);
+	u_syscall1(SYS_UNLINK, (int)w->hdr);
 	u_syscall1(SYS_UNLINK, (int)w->post);
 	u_syscall1(SYS_UNLINK, (int)w->px);
 	u_syscall1(SYS_UNLINK, (int)w->req);
@@ -5017,14 +5042,15 @@ static void dl_clear_history(void)
  * whatever the HTTP status (a 401 is an answer, not a network error). */
 static int js_worker_http(const char *method, const char *url,
 			  const char *ctype, const char *body,
-			  unsigned int body_len, struct js_http_resp *r,
-			  char *err, int errcap)
+			  unsigned int body_len, const char *headers,
+			  struct js_http_resp *r, char *err, int errcap)
 {
 	struct fetch_worker *w = fetch_worker_alloc_fg(url);
 	unsigned char *plain;
 	unsigned int cap;
 	int rv, tr = 0;
 
+	(void)headers;
 	if (!w) {
 		s_copy(err, "network busy", (unsigned int)errcap);
 		return -1;
@@ -5939,6 +5965,16 @@ static int fetch_css(const char *url, unsigned char **out, unsigned int *outlen,
 static void redraw_now(void);
 
 static char error_page[1024];
+
+/* A status whose response body is usually a challenge or a machine
+ * response rather than a page.  A 404/410 keeps the site's own page: those
+ * bodies can be useful, while a 403 challenge body just turns blank once
+ * its script replaces the message with an unsupported iframe. */
+static int page_status_blocks(int status)
+{
+	return status == 403 || status == 429 || status == 451 ||
+	       status >= 500;
+}
 
 static void show_error(const char *title, const char *detail)
 {
@@ -7247,6 +7283,7 @@ static void load_page(const char *url, int local, int push)
 	char media_label[96];
 	char *media_html = 0;
 	unsigned int media_html_len = 0;
+	int page_status = 0;
 	int rv;
 
 	nav_https_upgraded = 0;
@@ -7345,6 +7382,7 @@ static void load_page(const char *url, int local, int push)
 	/* Capture the page timing before CSS/script/image fetches overwrite the
 	 * shared fetch_meta block. */
 	if (rv == 0 && !local) {
+		page_status = fetch_meta.status;
 		page_open_ms = fetch_meta.open_ms;
 		page_first_ms = fetch_meta.first_ms;
 		page_total_ms = fetch_meta.total_ms;
@@ -7381,6 +7419,19 @@ static void load_page(const char *url, int local, int push)
 		url_in.len = s_len(url_in.text);
 		url_in.cursor = url_in.len;
 		url_in.scroll = 0;
+	}
+	if (!local && page_status_blocks(page_status)) {
+		char title[24];
+		char status_detail[128];
+
+		snprintf(title, sizeof(title), "HTTP %d", page_status);
+		snprintf(status_detail, sizeof(status_detail),
+			 "The site refused the request%s.",
+			 page_status == 403 ? " (possibly bot protection)" : "");
+		read_url_free(body);
+		body = 0;
+		show_error(title, status_detail);
+		return;
 	}
 
 	/* A server that labels an extensionless URL as audio: replace the

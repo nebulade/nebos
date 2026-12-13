@@ -3539,13 +3539,14 @@ static void nb_http(js_State *state)
 	const char *url = js_tostring(state, 2);
 	const char *ctype = js_tostring(state, 3);
 	const char *body = js_tostring(state, 4);
+	const char *headers = js_tostring(state, 5);
 	char err[96];
 	int rv;
 
 	memset(&r, 0, sizeof(r));
 	err[0] = '\0';
 	rv = host.http ? host.http(method, url, ctype, body,
-				   (unsigned int)strlen(body), &r, err,
+				   (unsigned int)strlen(body), headers, &r, err,
 				   (int)sizeof(err)) : -1;
 	/* The budget covers running JavaScript, not the network wait. */
 	js_setlimit(state, JS_RUN_LIMIT, 0);
@@ -3655,7 +3656,7 @@ extern const char js_prelude_source[];
 
 static void install_prelude(js_State *state)
 {
-	js_newcfunction(state, nb_http, "__nb_http", 4);
+	js_newcfunction(state, nb_http, "__nb_http", 5);
 	js_defglobal(state, "__nb_http", 0);
 	js_newcfunction(state, nb_storage, "__nb_storage", 2);
 	js_defglobal(state, "__nb_storage", 0);
@@ -3733,6 +3734,8 @@ static void install_globals(js_State *state)
 	js_defaccessor(state, -3, "cookie", 0);
 	push_page_href(state);
 	js_setproperty(state, -2, "URL");
+	push_page_href(state);
+	js_setproperty(state, -2, "baseURI");
 	js_defglobal(state, "document", JS_DONTENUM);
 
 	js_newobject(state);

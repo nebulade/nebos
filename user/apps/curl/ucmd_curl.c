@@ -71,6 +71,7 @@ static const struct uhttp_hooks hooks = {
 struct fetch_paths {
 	char req[FETCH_PATH_MAX];
 	char body[FETCH_PATH_MAX];
+	char hdr[FETCH_PATH_MAX];
 	char meta[FETCH_PATH_MAX];
 	char done[FETCH_PATH_MAX];
 	char post[FETCH_PATH_MAX];
@@ -123,6 +124,7 @@ static void fetch_paths_init(unsigned int session, int slot)
 {
 	fetch_path(fp.req, sizeof(fp.req), "req", session, slot);
 	fetch_path(fp.body, sizeof(fp.body), "body", session, slot);
+	fetch_path(fp.hdr, sizeof(fp.hdr), "hdr", session, slot);
 	fetch_path(fp.meta, sizeof(fp.meta), "meta", session, slot);
 	fetch_path(fp.done, sizeof(fp.done), "done", session, slot);
 	fetch_path(fp.post, sizeof(fp.post), "post", session, slot);
@@ -409,7 +411,8 @@ static void helper_fetch(struct uhttp *h, const char *url, unsigned int cap,
 			 unsigned char *buf, unsigned int *outlen,
 			 unsigned int *outtrunc, int *outerr,
 			 struct fetch_times *times, unsigned int open_flags,
-			 const char *prog, unsigned int prog_seq)
+			 const char *prog, unsigned int prog_seq,
+			 const char *extra_headers)
 {
 	unsigned int total = 0;
 	unsigned int t0 = u_ticks_ms(), t1, tfirst = 0;
@@ -429,6 +432,7 @@ static void helper_fetch(struct uhttp *h, const char *url, unsigned int cap,
 	if (!ctype || !ctype[0])
 		ctype = "application/x-www-form-urlencoded";
 	uhttp_set_method(h, method, post, post_len, ctype);
+	h->extra_headers = extra_headers;
 	rv = uhttp_open(h, url, open_flags, 0);
 	if (rv == UHTTP_ERR_BUSY) {
 		int tries;
@@ -537,7 +541,7 @@ static void fetch_once(void)
 	uhttp_init(&h);
 	h.user_agent = "Mozilla/5.0 (X11; Linux i686) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
 	helper_fetch(&h, req + i, cap, 0, 0, 0, 0, buf, &body_len,
-		     &body_trunc, &err, &times, UHTTP_GZIP, 0, 0);
+		     &body_trunc, &err, &times, UHTTP_GZIP, 0, 0, 0);
 	if (body_len)
 		u_syscall3(SYS_WRITE_FILE, (int)fp.body, (int)buf,
 			   (int)body_len);
@@ -612,10 +616,11 @@ static void fetch_serve(const char *arg)
 		method[0] = '\0';
 		ctype[0] = '\0';
 		char done[16];
+		char extra_headers[2048];
 		unsigned int dn = 0;
 		unsigned int i = 0;
 		char *url;
-		int rn, err = 0;
+		int rn, err = 0, hn;
 
 		rn = u_syscall3(SYS_READ_FILE, (int)fp.req, (int)req,
 				(int)(sizeof(req) - 1));
@@ -759,13 +764,18 @@ static void fetch_serve(const char *arg)
 		 * jar-less request after the OIDC login POST drops the
 		 * interaction cookie ("authorization request has expired"). */
 		h.jar = &fetch_jar;
+		hn = u_syscall3(SYS_READ_FILE, (int)fp.hdr,
+				(int)extra_headers,
+				(int)(sizeof(extra_headers) - 1));
+		extra_headers[hn > 0 ? hn : 0] = '\0';
 		if (download)
 			u_syscall1(SYS_UNLINK, (int)fp.prog);
 		helper_fetch(&h, url, cap, method[0] ? method : 0, ctype,
 			     post_len ? (char *)post : 0, post_len,
 			     buf, &body_len, &body_trunc, &err, &times,
 			     download ? 0 : UHTTP_GZIP,
-			     download ? fp.prog : 0, seq);
+			     download ? fp.prog : 0, seq,
+			     extra_headers[0] ? extra_headers : 0);
 		if (fetch_jar.changes != jar_changes)
 			jar_save();
 		if (body_len)
