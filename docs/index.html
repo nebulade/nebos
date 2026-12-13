@@ -43,6 +43,14 @@
 			its own scheduler, filesystems, window manager, TCP/IP stack and
 			ring-3 command pack.
 		</p>
+		<div class="note">
+			<p><strong>A side project, fully vibe coded.</strong> NebOS is how
+			I learn OS development from the boot sector up: every layer is
+			built to be understood, and each one is tested on the hardware
+			I have on hand, from a first-generation Pentium to a Kaby Lake
+			laptop. It is written with an AI assistant in the loop, so it is a
+			learning project rather than production software.</p>
+		</div>
 		<div class="repo">
 			<div class="repo-main">
 				<span class="repo-label">Source code</span>
@@ -203,7 +211,7 @@
 			</div>
 			<div class="card">
 				<h3>128 KiB audio ring</h3>
-				<p>One 16-bit stereo stream, 32 descriptors of 4 KiB, advanced by the kworker every 2 ms. The VIA EPIA's VT8237 DXS engine and the Intel 82801 AC'97 bus-master path share one backend interface; <code>play</code> decodes WAV and MP3 (minimp3).</p>
+				<p>One 16-bit stereo stream, 32 descriptors of 4 KiB, advanced by the kworker every 2 ms. The VIA EPIA's VT8237 DXS engine and the Intel 82801 AC'97 bus-master path share one backend interface. <code>play</code> and the GUI <code>player</code> decode WAV and MP3 (minimp3) from a file handle's 16&nbsp;KB window, the browser's <code>&lt;audio&gt;</code> feeds the same ring, and the WM plays a startup chime when a PCM device exists.</p>
 			</div>
 		</div>
 	</section>

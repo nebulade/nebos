@@ -825,12 +825,16 @@
 				<p>Image viewer with fit, 1:1, zoom, pan, EXIF orientation and animated GIF playback. Its <em>Background</em> button (or the <code>b</code> key) installs the image as the desktop wallpaper, persisted in <code>/data/WALLPAPR.BIN</code> when the data volume is mounted.</p>
 			</div>
 			<div class="card">
+				<h3>player</h3>
+				<p>GUI audio player (full pack only): Open through <code>ngui_file_dialog</code>, Play/Pause, Stop, a seek slider, a Volume slider (shown only when the kernel reports a PCM device) and <code>m:ss / m:ss</code>. The transport uses the Adwaita <code>media-playback-start</code>/<code>pause</code>/<code>stop</code>, <code>go-previous</code>/<code>go-next</code> and <code>audio-volume-high</code> glyphs. Tracks stream through the shared <code>afile</code> decoder from a kernel file handle, the ring is fed in bounded chunks so the window keeps drawing, and a seek flushes the ring and restarts the decoder. It auto-plays a path given on the command line (the Files app opens <code>.mp3</code>/<code>.wav</code> with it); Space play/pause, <code>S</code> stop, Left/Right seek 5&nbsp;s, Up/Down volume, Esc closes.</p>
+			</div>
+			<div class="card">
 				<h3>settings</h3>
 				<p>The real Settings window: a titled canvas window with a left section sidebar and a scrollable right pane. Network (NIC selection, DHCP, Wi-Fi scan/join/saved networks and details), Power (P-state modes, brightness, AC/battery), Date &amp; Time (local clock and editor, SNTP, the time-zone list and a fixed-offset field), Appearance (desktop colour and an image picker for the wallpaper), Mouse &amp; Touchpad (pointer speed and acceleration sliders, Off/Two-finger scrolling and natural direction), Windows (edge snapping and drag resistance through <code>SYS_WM_PREFS</code>) and About (version, display, uptime, memory, CPU temperature). It is reused by the WM; a pill click focuses it and hands over the requested section.</p>
 			</div>
 			<div class="card">
 				<h3>netmenu</h3>
-				<p>The top-bar quick-settings popover: battery/AC and clock summary, a brightness slider, six Settings tiles (the Network tile shows the acquired IP address), and a right-aligned text-only Reboot / Shut down row.</p>
+				<p>The top-bar quick-settings popover: battery/AC and clock summary, a brightness slider and, when the kernel reports a PCM device, a Volume slider that sets the codec's Master and PCM Out volume, six Settings tiles (the Network tile shows the acquired IP address), and a right-aligned text-only Reboot / Shut down row.</p>
 			</div>
 			<div class="card">
 				<h3>clock / colors</h3>

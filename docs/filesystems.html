@@ -178,7 +178,7 @@
 			<li><strong>Read/write.</strong> Read, write, delete, mkdir, rmdir and rename/move are implemented; a rename within a directory rewrites the entry name, a cross-directory move writes the entry into the destination and marks the source deleted, and a moved directory's <code>..</code> entry is repointed at its new parent. A created or rewritten entry gets the local wall clock (UTC converted through the configured zone) in its creation/write/access fields (a clock before 1980 clamps to the FAT epoch, so the date is never the invalid 1980-00-00). FAT32 allocation uses an FSInfo-seeded free-cluster hint.</li>
 			<li><strong>8.3 names.</strong> The on-disk name is the canonical one. The shell and <code>files</code> display the trimmed <code>NAME.EXT</code> form; a long name cannot be created.</li>
 			<li><strong>Directory cache.</strong> The last FAT directory's first 8 entries are cached in <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/vfs.c" target="_blank" rel="noopener">vfs.c</a></code>, so WebDAV's index sequence is one walk instead of N. Any write invalidates the cache.</li>
-			<li><strong>Serialization.</strong> A file operation runs in a non-preemptible section because the FAT driver has static state and the floppy needs IRQ 6 (the enter/exit pair saves and restores the caller's interrupt flag, so a syscall enters with IF clear and gets it back, while a kernel thread such as the boot storage scan or an ELF spawn keeps interrupts enabled); <code>vfs_scan_busy</code>/<code>format_busy</code> make it sleep first while a mount scan or a format owns the disks. A format releases the BKL for its raw-sector loop, the final cache flush and the remount. Its <code>format_target</code> names the device being rewritten, so only mounts on that device wait: <code>/ramfs</code>, <code>/share</code> and a <code>/data</code> volume on another disk stay usable. The <code>storage</code> command skips its rescan while a format runs instead of sleeping for the whole job.  A rescan (the <code>bootscan</code> thread or the <code>storage</code> command) re-adds <code>/ramfs</code>/<code>/share</code> first and is skipped by their operations too (<code>vfs_mount_is_ram</code>); it runs preemptible, and the floppy/ATA/AHCI/SDHCI wait loops (including the SDHCI command and CMD1 power-up polls) call <code>vfs_scan_poll</code>/<code>vfs_scan_relax</code>, which sleep (dropping the BKL) once a wait passes 2 ms and only for the scan's owning process.  A USB disk read by the rescan claims the USB bus (<code>usb_bus_claim_wait()</code>), so its host-controller waits yield too; a kernel-thread storage command (format/install, which run on the BSP) lets USB HID (mouse/keyboard) keep being polled during it, so a long format does not freeze input, while a bus scan or a ring-3 storage operation still blocks HID polling (the EHCI driver has no lock against a poll from another CPU).  <code>storage</code> no longer freezes the WM.  A raw-sector read (<code>SYS_BLK_READ</code>, the Disks partition view) takes a scan-owned but preemptible section: disk file operations wait, while the USB waits yield and a USB read is best-effort (one 5&nbsp;s attempt), so an unresponsive stick cannot freeze the WM. Once a USB slot has failed its probe, later raw reads return <code>EIO</code> immediately; a <code>storage</code> rescan clears the failure and retries.  The floppy probe is skipped for a drive whose CMOS type (register <code>0x10</code>) is 0.</li>
+			<li><strong>Serialization.</strong> A file operation runs in a non-preemptible section because the FAT driver has static state and the floppy needs IRQ 6 (the enter/exit pair saves and restores the caller's interrupt flag, so a syscall enters with IF clear and gets it back, while a kernel thread such as the boot storage scan or an ELF spawn keeps interrupts enabled); <code>vfs_scan_busy</code>/<code>format_busy</code> make it sleep first while a mount scan or a format owns the disks. A format releases the BKL for its raw-sector loop, the final cache flush and the remount.  Long reads are split across syscalls, so the section lasts one chunk and not one file: <code>u_read_file()</code> reads 16&nbsp;KB per call (which covers every whole-file reader — local browser pages, <code>view</code>, <code>websrv</code>, <code>textedit</code>, <code>files</code>), the audio decoder streams through a 16&nbsp;KB window, and the shell's ELF load reads 16&nbsp;KB chunks, re-resolving the path and checking the handle generation between them (a remount answers <code>SYS_ESTALE</code>).  Writes are still one whole-file operation. Its <code>format_target</code> names the device being rewritten, so only mounts on that device wait: <code>/ramfs</code>, <code>/share</code> and a <code>/data</code> volume on another disk stay usable. The <code>storage</code> command skips its rescan while a format runs instead of sleeping for the whole job.  A rescan (the <code>bootscan</code> thread or the <code>storage</code> command) re-adds <code>/ramfs</code>/<code>/share</code> first and is skipped by their operations too (<code>vfs_mount_is_ram</code>); it runs preemptible, and the floppy/ATA/AHCI/SDHCI wait loops (including the SDHCI command and CMD1 power-up polls) call <code>vfs_scan_poll</code>/<code>vfs_scan_relax</code>, which sleep (dropping the BKL) once a wait passes 2 ms and only for the scan's owning process.  A USB disk read by the rescan claims the USB bus (<code>usb_bus_claim_wait()</code>), so its host-controller waits yield too; a kernel-thread storage command (format/install, which run on the BSP) lets USB HID (mouse/keyboard) keep being polled during it, so a long format does not freeze input, while a bus scan or a ring-3 storage operation still blocks HID polling (the EHCI driver has no lock against a poll from another CPU).  <code>storage</code> no longer freezes the WM.  A raw-sector read (<code>SYS_BLK_READ</code>, the Disks partition view) takes a scan-owned but preemptible section: disk file operations wait, while the USB waits yield and a USB read is best-effort (one 5&nbsp;s attempt), so an unresponsive stick cannot freeze the WM. Once a USB slot has failed its probe, later raw reads return <code>EIO</code> immediately; a <code>storage</code> rescan clears the failure and retries.  The floppy probe is skipped for a drive whose CMOS type (register <code>0x10</code>) is 0.</li>
 			<li><strong>Mount scan.</strong> <code>mount_device()</code> recognises the NebOS MBR layout (<code>mbr_is_nebos_layout()</code>: active type-0x06 P1 at LBA 63 of 1024 sectors, P2 at LBA 1088) and skips P1 without reading it, so the boot stick costs only its MBR read. A valid MBR whose partitions are all non-FAT is not probed as a superfloppy, and an unreadable partition boot sector is skipped rather than mounted as FAT. The boot scan calls <code>vfs_mount_all(1)</code>, which logs USB devices as <code>deferred</code>; <code>vfs_mount_usb()</code> appends them after the bootscan window has closed, so a card reader that NAKs its first read for seconds cannot delay the other mounts or the desktop. The background pass is best-effort: one 5 s first read without the reset/retry chain (<code>usbmsc_set_probe_only</code>). The <code>storage</code> command's rescan still does the full scan (<code>vfs_mount_all(0)</code>) with the normal 15 s first-read deadline and retries.  Before rebuilding the table, <code>blk_scan()</code> drops a USB mass-storage slot whose root port reads disconnected (a storage rescan does not re-enumerate the bus), so an unplugged <code>usbN</code> disappears from both the block registry and the mount table on Rescan; a reinserted device on the same root port reuses its slot.  A full <code>usb_scan</code> clears every slot first (<code>usbmsc_scan_begin()</code>).</li>
 		</ul>
 		<p>
@@ -458,10 +458,42 @@
 			the stable <code>SYS_E*</code> values.
 		</p>
 		<p>
-			The file service reads whole files, not streams. The shell loads an
-			ELF through <code>vfs_load_file</code> and spawns it; FAT ELFs are
-			loaded through <code>kmalloc</code> under <code>sys_fs_enter/exit</code>,
-			since the floppy needs IRQ 6.
+			The stream-oriented half is the read-only handle API:
+			<code>SYS_OPEN</code> (138, path + <code>SYS_O_RDONLY</code>)
+			returns a handle in a per-process table of
+			<code>VFS_FD_MAX</code> = 16, <code>SYS_READ</code> (139) and
+			<code>SYS_SEEK</code> (140) move through the file,
+			<code>SYS_FSTAT</code> (142) returns its size, directory flag and the
+			mount's read-only state, and <code>SYS_CLOSE</code> (141) releases
+			it. The table is allocated from the kernel heap on the first open,
+			handles are not inherited by children, and the reaper closes them.
+			A handle keeps the mount slot, the mount generation, the position and
+			a backend cursor — for FAT the cluster that holds the next offset, so
+			a 16&nbsp;KB chunk does not walk the cluster chain from the file start
+			again. Every read revalidates the generation; a remount, a format or
+			a <code>/share</code> rewrite bumps it and the next read answers
+			<code>SYS_ESTALE</code> (reopen the path). The backends are
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/fat.c" target="_blank" rel="noopener">fat.c</a>,
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ext.c" target="_blank" rel="noopener">ext.c</a>,
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/vfs.c" target="_blank" rel="noopener">vfs.c</a>
+			(ramfs) and
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/share.c" target="_blank" rel="noopener">share.c</a>.
+		</p>
+		<p>
+			Whole-file calls still exist and cover most commands, but readers
+			that can see a large file are chunked so no single syscall holds the
+			BKL for the whole file: <code>u_read_file()</code> in
+			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/ucmd_lib.h" target="_blank" rel="noopener">ucmd_lib.h</a>
+			reads 16&nbsp;KB at a time (all of its callers — the browser's local
+			pages, <code>view</code>, <code>websrv</code>, <code>textedit</code>,
+			<code>files</code> — inherit that), the audio decoder streams through
+			a 16&nbsp;KB window, and the shell's ELF loader
+			(<code>sys_fs_load_file</code>) reads a spawned file in 16&nbsp;KB
+			chunks, re-resolving the path and checking the handle generation
+			between them. On a 1&nbsp;MB/s USB stick one chunk is about 16&nbsp;ms;
+			an emulated disk's polled PIO path is slower per sector, so a hold
+			there is a few tens of milliseconds.
+			Writes are still whole-file.
 		</p>
 		<p>
 			Directory entries carry a 64-byte display name plus <code>raw_83</code>,
