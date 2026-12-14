@@ -2952,7 +2952,8 @@ enum {
 	PROP_MAXW_CALC_PCT, PROP_MAXW_CALC_PX,
 	PROP_MT_CPX, PROP_MR_CPX, PROP_MB_CPX, PROP_ML_CPX,
 	PROP_PT_CPX, PROP_PR_CPX, PROP_PB_CPX, PROP_PL_CPX,
-	PROP_FLOAT, PROP_CLEAR, PROP_FLEX_GROW, PROP_FLEX_COL, PROP_FLEX_WRAP,
+	PROP_FLOAT, PROP_CLEAR, PROP_FLEX_GROW, PROP_FLEX_SHRINK, PROP_FLEX_COL,
+	PROP_FLEX_WRAP,
 	PROP_JUSTIFY, PROP_ALIGN_ITEMS,
 	PROP_GRID_NCOLS, PROP_GRID_GAP, PROP_GRID_SLOT, PROP_GRID_AUTO,
 	PROP_POS, PROP_LEFT, PROP_TOP, PROP_LEFT_SET, PROP_TOP_SET,
@@ -2962,6 +2963,7 @@ enum {
 	PROP_TRANSFORM_PAINT, PROP_SCALE_X, PROP_SCALE_Y, PROP_ROTATE,
 	PROP_ORIGIN_X_KIND, PROP_ORIGIN_X, PROP_ORIGIN_Y_KIND, PROP_ORIGIN_Y,
 	PROP_VIS_HIDDEN, PROP_OPACITY_HIDDEN, PROP_OVERFLOW_HIDDEN,
+	PROP_OVERFLOW_SCROLL,
 	PROP_FILL_MODE, PROP_FILL, PROP_STROKE_MODE, PROP_STROKE,
 	PROP_STROKE_W, PROP_FILL_RULE, PROP_CONTENT,
 	PROP_ASPECT_W, PROP_ASPECT_H, PROP_CURSOR,
@@ -6796,7 +6798,21 @@ static void parse_decls(struct br_doc *d, const char *s,
 						"hidden") ||
 				contains_ci_len(s + vstart, vend - vstart,
 						"clip");
-			decl_add(out, nout, PROP_OVERFLOW_HIDDEN, h, important);
+			int sc = 0;
+
+			/* `overflow-y: auto|scroll` (or the shorthand) makes
+			 * the box a vertical scroll container; horizontal
+			 * scrolling is not implemented, so overflow-x alone
+			 * only clips. */
+			if (!str_eq(prop, "overflow-x"))
+				sc = contains_ci_len(s + vstart, vend - vstart,
+						     "auto") ||
+				     contains_ci_len(s + vstart, vend - vstart,
+						     "scroll");
+			decl_add(out, nout, PROP_OVERFLOW_HIDDEN, h || sc,
+				 important);
+			decl_add(out, nout, PROP_OVERFLOW_SCROLL, sc,
+				 important);
 		} else if (str_eq(prop, "float")) {
 			int f = 0;
 
@@ -6819,16 +6835,36 @@ static void parse_decls(struct br_doc *d, const char *s,
 						 "right"))
 				c = 2;
 			decl_add(out, nout, PROP_CLEAR, c, important);
+		} else if (str_eq(prop, "flex-shrink")) {
+			unsigned int q = vstart;
+			int sh = 1;
+
+			while (q < vend && (s[q] == ' ' || s[q] == '\t'))
+				q++;
+			if (q < vend && s[q] >= '0' && s[q] <= '9') {
+				sh = 0;
+				while (q < vend && s[q] >= '0' && s[q] <= '9')
+					sh = sh * 10 + (s[q++] - '0');
+			} else if (vend - q >= 4 &&
+				   ci_eq_n(s + q, "none", 4)) {
+				sh = 0;
+			}
+			if (sh > 100)
+				sh = 100;
+			decl_add(out, nout, PROP_FLEX_SHRINK, sh, important);
 		} else if (str_eq(prop, "flex-grow") ||
 			   str_eq(prop, "flex")) {
 			unsigned int q = vstart;
-			int g = 0;
+			int g = 0, sh = 1;
 
 			while (q < vend && (s[q] == ' ' || s[q] == '\t'))
 				q++;
 			if (str_eq(prop, "flex") && vend - q >= 4 &&
 			    ci_eq_n(s + q, "auto", 4))
 				g = 1;          /* flex: auto = 1 1 auto */
+			if (str_eq(prop, "flex") && vend - q >= 4 &&
+			    ci_eq_n(s + q, "none", 4))
+				sh = 0;         /* flex: none = 0 0 auto */
 			while (q < vend && s[q] >= '0' && s[q] <= '9') {
 				g = g * 10 + (s[q] - '0');
 				q++;
@@ -6863,8 +6899,19 @@ static void parse_decls(struct br_doc *d, const char *s,
 						      (s[k2] >= '0' &&
 						       s[k2] <= '9')))
 							break;
-					if (k2 == e)
-						continue;       /* shrink */
+					if (k2 == e) {
+						/* flex-shrink */
+						unsigned int z = st;
+						int sv = 0;
+
+						while (z < e && s[z] >= '0' &&
+						       s[z] <= '9')
+							sv = sv * 10 + (s[z++] - '0');
+						if (sv > 100)
+							sv = 100;
+						sh = sv;
+						continue;
+					}
 					if (parse_size(s + st, e - st, &bv,
 						       &bk) && bk && bv) {
 						decl_add(out, nout, PROP_WIDTH,
@@ -6875,6 +6922,8 @@ static void parse_decls(struct br_doc *d, const char *s,
 					}
 					break;
 				}
+				decl_add(out, nout, PROP_FLEX_SHRINK, sh,
+					 important);
 			}
 		} else if (str_eq(prop, "flex-basis")) {
 			unsigned short bv;
@@ -10518,6 +10567,9 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 	case PROP_OVERFLOW_HIDDEN:
 		st->overflow_hidden = (unsigned char)(dcl->val != 0);
 		break;
+	case PROP_OVERFLOW_SCROLL:
+		st->overflow_scroll = (unsigned char)(dcl->val != 0);
+		break;
 	case PROP_MT: st->mt = dcl->val; break;
 	case PROP_MT_CPX: st->mp_calc_px[0] = (signed short)dcl->val; break;
 	case PROP_MR_CPX: st->mp_calc_px[1] = (signed short)dcl->val; break;
@@ -10712,6 +10764,9 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 		break;
 	case PROP_FLEX_GROW:
 		st->flex_grow = (unsigned char)dcl->val;
+		break;
+	case PROP_FLEX_SHRINK:
+		st->flex_shrink = (unsigned char)dcl->val;
 		break;
 	case PROP_FLEX_COL:
 		st->flex_col = (unsigned char)(dcl->val == 1);
@@ -11017,6 +11072,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 		out->mp_calc_px[i] = 0;
 	}
 	out->flex_grow = out->flex_col = out->flex_wrap = 0;
+	out->flex_shrink = 1;
 	out->flex_rev = 0;
 	out->justify = out->align_items = out->align_self = 0;
 	out->grid_ncols = out->grid_gap = out->grid_slot = 0;
@@ -11046,6 +11102,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	out->vis_hidden = out->opacity_hidden = 0;
 	out->inline_flex = 0;
 	out->overflow_hidden = 0;
+	out->overflow_scroll = 0;
 	out->content = 0;
 	/* A pseudo-element is an anonymous inline box: none of the
 	 * element's UA defaults or presentational hints apply to it. */

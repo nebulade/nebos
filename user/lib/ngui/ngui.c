@@ -672,7 +672,7 @@ void ngui_push_clip(struct ngui *ui, struct ngui_rect r)
 	struct ngui_rect out;
 	struct ngui_rect canvas;
 
-	if (ui->nclip >= 4)
+	if (ui->nclip >= NGUI_CLIP_MAX)
 		return;
 	canvas = rect_make(0, 0, ui->w, ui->h);
 	if (!rect_intersect(&r, &canvas, &out))

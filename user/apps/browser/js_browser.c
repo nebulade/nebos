@@ -2012,6 +2012,34 @@ static void node_click(js_State *state)
 	js_pushundefined(state);
 }
 
+static void node_scrollintoview(js_State *state)
+{
+	unsigned int node = node_of(js_currentfunctiondata(state));
+	int block = 1;          /* start, the default */
+
+	if (js_isboolean(state, 1)) {
+		block = js_toboolean(state, 1) ? 1 : 3;
+	} else if (js_isobject(state, 1) && !js_isnull(state, 1)) {
+		js_getproperty(state, 1, "block");
+		if (js_isstring(state, -1)) {
+			const char *b = js_tostring(state, -1);
+
+			if (!strcmp(b, "nearest"))
+				block = 0;
+			else if (!strcmp(b, "center"))
+				block = 2;
+			else if (!strcmp(b, "end"))
+				block = 3;
+			else
+				block = 1;
+		}
+		js_pop(state, 1);
+	}
+	if (host.scroll_into_view)
+		host.scroll_into_view(node, block);
+	js_pushundefined(state);
+}
+
 /* querySelectorAll & co. return every match (a static buffer: pushing a
  * wrapper runs no page script, so nothing can re-enter it). */
 static unsigned int query_out[BR_MAX_NODES];
@@ -2639,6 +2667,11 @@ static int node_has(js_State *state, void *p, const char *name)
 	}
 	if (!strcmp(name, "click")) {
 		push_func_data(state, "click", node_click, 0, node + 1);
+		return 1;
+	}
+	if (!strcmp(name, "scrollIntoView")) {
+		push_func_data(state, "scrollIntoView", node_scrollintoview,
+			       0, node + 1);
 		return 1;
 	}
 	if (!strcmp(name, "focus") || !strcmp(name, "blur")) {

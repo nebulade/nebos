@@ -147,10 +147,16 @@ int linux_headless_event(struct win_event *out)
 	return 1;
 }
 
+static int sim_scroll_dy;
+
 int linux_headless_scroll(struct win_scroll *out)
 {
-	(void)out;
-	return 0;
+	if (!sim_scroll_dy)
+		return 0;
+	out->dx = 0;
+	out->dy = sim_scroll_dy;
+	sim_scroll_dy = 0;
+	return 1;
 }
 
 /* --keys: the next scripted key once it is due, else 0. */
@@ -183,6 +189,19 @@ int linux_headless_key(void)
 		const char *end = strchr(key_pos, '}');
 
 		sscanf(key_pos + 5, "%d,%d", &ptr_x, &ptr_y);
+		key_pos = end ? end + 1 : key_pos + strlen(key_pos);
+		key_due = now + 300;
+		return 0;
+	}
+	if (code == '{' && !strncmp(key_pos, "scroll:", 7)) {
+		const char *end = strchr(key_pos, '}');
+		int x, y, dy;
+
+		if (sscanf(key_pos + 7, "%d,%d,%d", &x, &y, &dy) == 3) {
+			ptr_x = x;
+			ptr_y = y;
+			sim_scroll_dy = dy;
+		}
 		key_pos = end ? end + 1 : key_pos + strlen(key_pos);
 		key_due = now + 300;
 		return 0;

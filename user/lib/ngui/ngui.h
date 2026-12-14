@@ -286,7 +286,8 @@ struct ngui {
 	unsigned int active;
 	unsigned int focus;
 
-	struct ngui_rect clip[4];
+#define NGUI_CLIP_MAX 16
+	struct ngui_rect clip[NGUI_CLIP_MAX];
 	int nclip;
 
 	int dirty;

@@ -225,6 +225,14 @@ struct br_layout_box {
 	unsigned char valid;
 };
 static struct br_layout_box *layout_boxes;
+/* Inner scroll containers: per-node scroll offset and the scrollable /
+ * visible content heights from the last measure pass. */
+static int *node_scroll_top;
+static int *node_scroll_h;
+static int *node_scroll_view;
+static int layout_overflow_y;   /* bottom of the visible-overflow subtree */
+static int layout_ovf_stack[16];
+static int layout_ovf_sp;
 /* Last painted opacity/translate per element, for CSS transitions. */
 struct paint_state {
 	short tx, ty;
@@ -411,6 +419,8 @@ static unsigned int form_dirty;
 static int form_descendant(unsigned int node, unsigned int form);
 static int form_submit_form(unsigned int node, int fire_event);
 static int link_fragment_nav(unsigned int node);
+static int inner_scroll_keys(struct ngui *ui);
+static void inner_scroll_wheel(struct ngui *ui);
 static void history_push(const char *url);
 static void form_reset_event(unsigned int form);
 
@@ -769,7 +779,8 @@ static int node_tables_alloc(void)
 {
 	unsigned int n = BR_MAX_NODES;
 	unsigned char *p = (unsigned char *)calloc(n, sizeof(*layout_boxes) +
-		3 * sizeof(unsigned int) + 6 * sizeof(unsigned short) +
+		3 * sizeof(unsigned int) + 3 * sizeof(int) +
+		6 * sizeof(unsigned short) +
 		sizeof(*li_marker) + sizeof(*pstate));
 
 	if (!p)
@@ -784,6 +795,12 @@ static int node_tables_alloc(void)
 	p += n * sizeof(int);
 	pstate = (struct paint_state *)p;
 	p += n * sizeof(*pstate);
+	node_scroll_top = (int *)p;
+	p += n * sizeof(int);
+	node_scroll_h = (int *)p;
+	p += n * sizeof(int);
+	node_scroll_view = (int *)p;
+	p += n * sizeof(int);
 	inline_box_parent = (unsigned short *)p;
 	p += n * sizeof(unsigned short);
 	img_top = (unsigned short *)p;
@@ -928,6 +945,67 @@ static void js_host_scroll_set(int y)
 		page_scroll.dragging = 0;
 	}
 	ngui_invalidate(&ui);
+}
+
+/* element.scrollIntoView(): scroll the nearest scrollable ancestor (the app
+ * shell's main body, a sidebar, a directory list), else the page. */
+static void js_host_scroll_into_view(unsigned int node, int block)
+{
+	unsigned int p;
+	int guard = 0;
+
+	if (node >= doc.nnode || node >= BR_MAX_NODES ||
+	    !layout_boxes[node].valid)
+		return;
+	for (p = doc.nodes[node].parent; p && p < BR_MAX_NODES &&
+	     guard++ < 64; p = doc.nodes[p].parent) {
+		struct br_layout_box *b;
+		int view_h, max, top, bottom, ny, cont_top, cont_bottom;
+
+		if (!node_scroll_top || !node_scroll_view)
+			break;
+		view_h = node_scroll_view[p];
+		if (!view_h || node_scroll_h[p] <= view_h ||
+		    !layout_boxes[p].valid)
+			continue;
+		b = &layout_boxes[p];
+		max = node_scroll_h[p] - view_h;
+		top = layout_boxes[node].y;
+		bottom = top + layout_boxes[node].h;
+		cont_top = b->y;
+		cont_bottom = b->y + b->h;
+		ny = node_scroll_top[p];
+		/* The element's box is already shifted by the current scroll
+		 * offset, so move by the visible difference. */
+		if (block == 1)
+			ny += top - cont_top;
+		else if (block == 2)
+			ny += (top + bottom) / 2 - (cont_top + cont_bottom) / 2;
+		else if (block == 3)
+			ny += bottom - cont_bottom;
+		else {
+			if (top < cont_top)
+				ny -= cont_top - top;
+			else if (bottom > cont_bottom)
+				ny += bottom - cont_bottom;
+		}
+		if (ny < 0)
+			ny = 0;
+		if (ny > max)
+			ny = max;
+		if (ny != node_scroll_top[p]) {
+			node_scroll_top[p] = ny;
+			ngui_invalidate(&ui);
+		}
+		return;
+	}
+	{
+		int y = layout_boxes[node].y - page_rect.y + page_scroll.offset;
+
+		if (y < 0)
+			y = 0;
+		js_host_scroll_set(y);
+	}
 }
 
 /* Document y of the element with id `frag`, or -1. */
@@ -2595,6 +2673,7 @@ static void run_page_scripts(void)
 	host.cookie = js_host_cookie;
 	host.scroll_get = js_host_scroll_get;
 	host.scroll_set = js_host_scroll_set;
+	host.scroll_into_view = js_host_scroll_into_view;
 	host.storage = js_host_storage;
 	host.set_hash = js_host_set_hash;
 	host.media_play = js_host_media_play;
@@ -3805,7 +3884,8 @@ static void worker_wait_ui(void)
 		click_url[0] = '\0';
 		cancel_fetch = 1;
 	}
-	if (!ngui_focus(&ui) && ngui_scroll_keys(&ui, &page_scroll))
+	if (!ngui_focus(&ui) &&
+	    (inner_scroll_keys(&ui) || ngui_scroll_keys(&ui, &page_scroll)))
 		ngui_invalidate(&ui);
 	ngui_end(&ui);
 }
@@ -8402,6 +8482,32 @@ static void draw_image_transformed(struct ngui *gui,
 	}
 }
 
+/* img_draw() takes its own clip rectangle; fold the browser's active
+ * clip stack into it so images inside an overflow:hidden/auto box (a
+ * directory row, a scroll pane) are clipped like every other draw. */
+static void img_clip_ui(struct ngui *ui, struct img_blit *b)
+{
+	if (ui && ui->nclip > 0) {
+		struct ngui_rect c = ui->clip[ui->nclip - 1];
+		int x0 = b->clip_x, y0 = b->clip_y;
+		int x1 = b->clip_x + b->clip_w;
+		int y1 = b->clip_y + b->clip_h;
+
+		if (x0 < c.x)
+			x0 = c.x;
+		if (y0 < c.y)
+			y0 = c.y;
+		if (x1 > c.x + c.w)
+			x1 = c.x + c.w;
+		if (y1 > c.y + c.h)
+			y1 = c.y + c.h;
+		b->clip_x = x0;
+		b->clip_y = y0;
+		b->clip_w = x1 > x0 ? x1 - x0 : 0;
+		b->clip_h = y1 > y0 ? y1 - y0 : 0;
+	}
+}
+
 static void draw_bg_image(struct lay *l, struct ngui_rect box,
 			  unsigned int node, const struct br_style *st);
 
@@ -8567,6 +8673,7 @@ static void draw_bg_image(struct lay *l, struct ngui_rect box,
 	b.clip_y = cy1;
 	b.clip_w = cx2 - cx1;
 	b.clip_h = cy2 - cy1;
+	img_clip_ui(l->ui, &b);
 	b.bg = ui.theme.bg;
 	b.bg2 = ui.theme.bg;
 	b.dst_a = 0;
@@ -8929,6 +9036,7 @@ static void flush_line(struct lay *l)
 					b.clip_y = page_rect.y;
 					b.clip_w = page_rect.w - 12;
 					b.clip_h = page_rect.h;
+					img_clip_ui(l->ui, &b);
 					b.x = x;
 					b.y = ry;
 					b.scale = ((unsigned int)r->iw << 16) /
@@ -10984,6 +11092,7 @@ static void draw_image_block(struct lay *l, unsigned int node, int x, int y,
 		b.clip_y = page_rect.y;
 		b.clip_w = page_rect.w - 12;
 		b.clip_h = page_rect.h;
+		img_clip_ui(l->ui, &b);
 		b.x = x;
 		b.y = y;
 		b.scale = ((unsigned int)dw << 16) / src->w;
@@ -11263,6 +11372,11 @@ static void layout_block(struct lay *l, unsigned int node,
 	int pct_cb_h = st->pos == 2 ? page_rect.h :
 		       (parent_cb_h > 0 ? parent_cb_h :
 			(st->pos == 1 ? page_rect.h : 0));
+	int scroll_container = 0;
+	int scroll_view_h = 0;
+	int scroll_off = 0;
+	int overflow_bottom;
+	int ovf_pushed = 0;
 	int saved_parent_top = l->parent_top;
 	int saved_cb_left = l->cb_left, saved_cb_right = l->cb_right;
 	int saved_cb_top = l->cb_top;
@@ -11675,8 +11789,38 @@ static void layout_block(struct lay *l, unsigned int node,
 	if (l->draw && doc.nodes[node].tag == BR_TAG_IMG)
 		draw_image_block(l, node, l0 + bl + pl, top + bt + pt,
 				 content_w, img_dh);
+	if (st->overflow_scroll) {
+		int def_h = -1;
+
+		if (st->height_kind == 1 || st->height_kind == 3 ||
+		    (st->height_kind == 2 && pct_cb_h > 0))
+			def_h = style_height_px(st, pct_cb_h) -
+				(st->box_sizing ? deco_h : 0);
+		else if (!st->height_kind && node < BR_MAX_NODES &&
+			 flex_stretch_h[node] > deco_h)
+			def_h = flex_stretch_h[node] - deco_h;
+		if (def_h > 0) {
+			scroll_container = 1;
+			scroll_view_h = def_h;
+			if (l->draw && node < BR_MAX_NODES &&
+			    node_scroll_top) {
+				scroll_off = node_scroll_top[node];
+				if (node_scroll_view &&
+				    node_scroll_view[node] != def_h) {
+					int max;
+
+					node_scroll_view[node] = def_h;
+					max = node_scroll_h[node] - def_h;
+					if (max < 0)
+						max = 0;
+					if (node_scroll_top[node] > max)
+						node_scroll_top[node] = max;
+				}
+			}
+		}
+	}
 	if (l->draw && st->overflow_hidden && block_h[node] > 0 &&
-	    l->ui && l->ui->nclip < 4) {
+	    l->ui && l->ui->nclip < NGUI_CLIP_MAX) {
 		clip_rect.x = l0 + bl;
 		clip_rect.y = top + bt;
 		clip_rect.w = (r0 - l0) - bl - br;
@@ -11694,6 +11838,8 @@ static void layout_block(struct lay *l, unsigned int node,
 	l->line_left = l->left;
 	l->line_right = l->right;
 	l->y = top + bt + pt;
+	if (scroll_container && l->draw)
+		l->y -= scroll_off;
 	/* A fresh content box starts an empty line: a stale line_x from the
 	 * parent made flush_line() see a phantom line and add its height
 	 * (2 px between adjacent blocks unless whitespace text reset it). */
@@ -11817,6 +11963,9 @@ static void layout_block(struct lay *l, unsigned int node,
 		else if (st->height_kind == 2 && pct_cb_h > 0)
 			l->cb_h = pct_cb_h * (int)st->height / 100 -
 				  (st->box_sizing ? deco_h : 0);
+		else if (st->height_kind == 3)
+			l->cb_h = style_height_px(st, pct_cb_h) -
+				  (st->box_sizing ? deco_h : 0);
 		else if (!st->height_kind && st->aspect_w && st->aspect_h)
 			l->cb_h = content_w * (int)st->aspect_h /
 				  (int)st->aspect_w;
@@ -11847,6 +11996,14 @@ static void layout_block(struct lay *l, unsigned int node,
 		}
 		if (l->cb_h < 0)
 			l->cb_h = 0;
+		if (st->overflow_hidden) {
+			if (layout_ovf_sp < 16) {
+				layout_ovf_stack[layout_ovf_sp++] =
+					layout_overflow_y;
+				ovf_pushed = 1;
+			}
+			layout_overflow_y = top + bt + pt;
+		}
 		if (doc.nodes[node].tag == BR_TAG_TR)
 			layout_table_row(l, node, st, depth + 1, link);
 		else if (doc.nodes[node].tag == BR_TAG_TABLE &&
@@ -11864,8 +12021,58 @@ static void layout_block(struct lay *l, unsigned int node,
 		l->cb_h = parent_cb_h;
 	}
 	flush_line(l);
+	overflow_bottom = l->y;
+	if (st->overflow_hidden) {
+		int scroll_bottom = overflow_bottom;
+
+		/* Visible-overflow descendants inside a scroll container (a
+		 * sidebar's inner column) extend its scrollable area. */
+		if (layout_overflow_y > scroll_bottom)
+			scroll_bottom = layout_overflow_y;
+		if (ovf_pushed)
+			layout_overflow_y =
+				layout_ovf_stack[--layout_ovf_sp];
+		if (st->overflow_scroll && !l->draw && node < BR_MAX_NODES &&
+		    node_scroll_h) {
+			int ch = scroll_bottom - (top + bt + pt);
+
+			if (ch < 0)
+				ch = 0;
+			node_scroll_h[node] = ch;
+			if (scroll_container && node_scroll_view)
+				node_scroll_view[node] = scroll_view_h;
+		}
+	} else if (!l->draw && overflow_bottom > layout_overflow_y) {
+		layout_overflow_y = overflow_bottom;
+	}
 	if (clip_pushed)
 		ngui_pop_clip(l->ui);
+	/* Inner scrollbar overlay while the pointer is over the pane. */
+	if (scroll_container && l->draw && l->ui && block_h[node] > 0 &&
+	    node < BR_MAX_NODES && node_scroll_h[node] > scroll_view_h &&
+	    l->ui->mouse_x >= l0 && l->ui->mouse_x < r0 &&
+	    l->ui->mouse_y >= top && l->ui->mouse_y < top +
+	    (int)block_h[node]) {
+		int track_y = top + bt + 2;
+		int track_h = (int)block_h[node] - bt - bb - 4;
+		int cont = node_scroll_h[node];
+		int thumb_h, thumb_y, maxs = cont - scroll_view_h;
+
+		if (track_h < 8)
+			track_h = 8;
+		thumb_h = track_h * scroll_view_h / cont;
+		if (thumb_h < 24)
+			thumb_h = 24;
+		if (thumb_h > track_h)
+			thumb_h = track_h;
+		thumb_y = track_y;
+		if (maxs > 0)
+			thumb_y += (track_h - thumb_h) *
+				   node_scroll_top[node] / maxs;
+		ngui_fill_round_rect(l->ui,
+			(struct ngui_rect){r0 - 9, thumb_y, 7, thumb_h},
+			3, 3, 3, 3, l->ui->theme.border);
+	}
 	/* Floats stay inside the block whose children they are; the blocks
 	 * that flowed beside them leave them active for their siblings. */
 	if (l->float_active && (l->float_owner == node ||
@@ -11881,16 +12088,17 @@ static void layout_block(struct lay *l, unsigned int node,
 		   doc.nodes[node].tag != BR_TAG_BODY) {
 		/* A percentage of the containing block's definite height, or
 		 * auto when it has none (it used to resolve against the
-		 * width).  The result is a minimum: without scrollable inner
-		 * boxes, an app shell's height:100%; overflow:hidden column
-		 * would otherwise clip everything past the first screen. */
+		 * width).  Exact like a browser: visible overflow still
+		 * paints and extends the page's scrollable area through
+		 * layout_overflow_y, and overflow:hidden/auto boxes clip or
+		 * scroll it. */
 		int auto_h = l->y - (top + bt + pt);
 
 		content_h = pct_cb_h > 0 ?
 			    pct_cb_h * (int)st->height / 100 -
-			    (st->box_sizing ? deco_h : 0) : 0;
-		if (content_h < auto_h)
-			content_h = auto_h;
+			    (st->box_sizing ? deco_h : 0) : auto_h;
+		if (content_h < 0)
+			content_h = 0;
 	} else if (st->height_kind &&
 	    !((doc.nodes[node].tag == BR_TAG_HTML ||
 	       doc.nodes[node].tag == BR_TAG_BODY) &&
@@ -11918,7 +12126,9 @@ static void layout_block(struct lay *l, unsigned int node,
 	if (content_h < 0)
 		content_h = 0;
 	if (!st->height_kind && node < BR_MAX_NODES &&
-	    content_h + deco_h < flex_stretch_h[node])
+	    flex_stretch_h[node] > deco_h &&
+	    ((st->overflow_scroll || st->overflow_hidden) ||
+	     content_h + deco_h < flex_stretch_h[node]))
 		content_h = flex_stretch_h[node] - deco_h;
 	/* A fixed box pinned by both top and bottom with an auto height
 	 * spans the viewport between them (Bootstrap's .modal-backdrop is
@@ -13520,6 +13730,117 @@ static void layout_flex_column(struct lay *l, unsigned int parent,
 	l->nruns = 0;
 	l->space_pending = 0;
 	emit_pseudo(l, parent, pst, 2, link);
+	/* Column items in a container with a definite height: grow into the
+	 * free space, or shrink (flex-shrink) when the natural heights
+	 * overflow it.  This is what sizes an app shell's scrollable body
+	 * between a fixed header and footer. */
+	if (!l->draw && l->cb_h > 0) {
+		int total = 0, free_h, i2;
+		struct {
+			unsigned int node;
+			struct br_style cs;
+			int nat;        /* outer height: border box + margins */
+			int minh;
+		} col[64];
+		int ncol = 0;
+
+		for (c = doc.nodes[parent].first; c && ncol < 64;
+		     c = doc.nodes[c].next) {
+			struct br_style cs;
+
+			if (doc.nodes[c].type != BR_NODE_ELEM)
+				continue;
+			br_style_for(&doc, c, pst, &cs);
+			if (cs.display == BR_DISPLAY_NONE || cs.pos == 1 ||
+			    cs.pos == 2)
+				continue;
+			col[ncol].node = c;
+			col[ncol].cs = cs;
+			col[ncol].nat = block_h[c] + mp_px(&cs, 0, avail) +
+					mp_px(&cs, 2, avail);
+			col[ncol].minh = cs.min_height_kind == 1 ?
+					 (int)cs.min_height : 0;
+			if (col[ncol].minh < 0)
+				col[ncol].minh = 0;
+			total += col[ncol].nat;
+			ncol++;
+		}
+		if (ncol > 1)
+			total += gap * (ncol - 1);
+		free_h = l->cb_h - total;
+		if (free_h > 0) {
+			int gsum = 0;
+
+			for (i2 = 0; i2 < ncol; i2++)
+				if (!col[i2].cs.height_kind &&
+				    col[i2].cs.flex_grow)
+					gsum += col[i2].cs.flex_grow;
+			if (gsum) {
+				for (i2 = 0; i2 < ncol; i2++) {
+					int share;
+
+					if (col[i2].cs.height_kind ||
+					    !col[i2].cs.flex_grow)
+						continue;
+					share = free_h * col[i2].cs.flex_grow /
+						gsum;
+					flex_set_stretch(col[i2].node,
+						&col[i2].cs,
+						block_h[col[i2].node] + share +
+						mp_px(&col[i2].cs, 0, avail) +
+						mp_px(&col[i2].cs, 2, avail),
+						avail);
+					block_h[col[i2].node] =
+						flex_stretch_h[col[i2].node];
+				}
+			}
+		} else if (free_h < 0) {
+			int excess = -free_h, weight = 0;
+
+			/* Flex items have min-height:auto, so a plain block
+			 * cannot shrink below its content (only explicit
+			 * min-height or a clipped/scrolling item can). */
+			for (i2 = 0; i2 < ncol; i2++) {
+				struct br_style *cs2 = &col[i2].cs;
+
+				if (col[i2].cs.flex_shrink &&
+				    (cs2->min_height_kind ||
+				     cs2->overflow_hidden ||
+				     cs2->overflow_scroll) &&
+				    col[i2].nat >
+				    col[i2].minh + (int)mp_px(cs2, 0, avail) +
+				    (int)mp_px(cs2, 2, avail))
+					weight += col[i2].nat;
+			}
+			if (weight) {
+				for (i2 = 0; i2 < ncol && excess > 0; i2++) {
+					struct br_style *cs = &col[i2].cs;
+					int mtb = mp_px(cs, 0, avail) +
+						  mp_px(cs, 2, avail);
+					int floor = col[i2].minh + mtb;
+					int nat = col[i2].nat, d, target;
+
+					if (!cs->flex_shrink ||
+					    !(cs->min_height_kind ||
+					      cs->overflow_hidden ||
+					      cs->overflow_scroll) ||
+					    nat <= floor)
+						continue;
+					d = (int)((long)excess * nat / weight);
+					if (d < 1)
+						d = 1;
+					target = nat - d;
+					if (target < floor)
+						target = floor;
+					flex_set_stretch(col[i2].node, cs,
+						target, avail);
+					block_h[col[i2].node] =
+						flex_stretch_h[col[i2].node];
+					excess -= nat - target;
+				}
+			}
+		}
+	}
 }
 
 /* ---- CSS grid ----
@@ -15865,6 +16186,8 @@ static int measure_page(int left, int right)
 	struct br_style base = base_style();
 	unsigned int i;
 
+	layout_overflow_y = 0;
+	layout_ovf_sp = 0;
 	for (i = 0; i < BR_MAX_NODES; i++) {
 		block_h[i] = 0;
 		flex_stretch_h[i] = 0;
@@ -15872,6 +16195,10 @@ static int measure_page(int left, int right)
 		block_top[i] = 0;
 		img_h[i] = 0;
 		layout_boxes[i].valid = 0;
+		if (node_scroll_h)
+			node_scroll_h[i] = 0;
+		if (node_scroll_view)
+			node_scroll_view[i] = 0;
 	}
 	memset(li_marker, 0, BR_MAX_NODES * sizeof(*li_marker));
 	inline_box_pass_id++;
@@ -15901,6 +16228,44 @@ static int measure_page(int left, int right)
 	l->space_pending = 0;
 	base = root_style();
 	layout_children(l, doc.root, &base, 0, 0);
+	if (node_scroll_top) {
+		for (i = 0; i < BR_MAX_NODES; i++) {
+			int max = node_scroll_h[i] - node_scroll_view[i];
+
+			if (max < 0)
+				max = 0;
+			if (node_scroll_top[i] > max)
+				node_scroll_top[i] = max;
+			if (node_scroll_top[i] < 0)
+				node_scroll_top[i] = 0;
+		}
+	}
+	if (layout_overflow_y > l->y)
+		l->y = layout_overflow_y;
+	/* A viewport-sized, clipping body (html, body { height:100%;
+	 * overflow:hidden }, the Pankow/Cloudron app shell) has no page
+	 * scroll of its own: the panes inside scroll instead. */
+	{
+		unsigned int body = 0;
+
+		for (i = 1; i < doc.nnode && i < BR_MAX_NODES; i++)
+			if (doc.nodes[i].type == BR_NODE_ELEM &&
+			    doc.nodes[i].tag == BR_TAG_BODY) {
+				body = i;
+				break;
+			}
+		if (body) {
+			struct br_style bs;
+
+			style_for_node(body, &bs);
+			if (bs.overflow_hidden &&
+			    (bs.height_kind == 1 || bs.height_kind == 2)) {
+				if (l->y > layout_view_h)
+					l->y = layout_view_h;
+				return l->y;
+			}
+		}
+	}
 	return l->y + 8;
 }
 
@@ -16741,6 +17106,102 @@ static void blit_page(struct ngui_rect page, unsigned short *src, int sw)
 	}
 }
 
+/* Pointer position over an inner scroll container: the innermost one (the
+ * smallest box, later in the document on ties) that can scroll and holds the
+ * pointer.  -1 when none. */
+static int inner_scroll_target(struct ngui *ui, int allow_largest)
+{
+	int i, best = -1, best_area = 0, best_largest = -1;
+	int largest_area = 0;
+
+	if (!node_scroll_top || !node_scroll_view)
+		return -1;
+	for (i = 1; (unsigned int)i < doc.nnode && i < BR_MAX_NODES; i++) {
+		struct br_layout_box *b;
+		int area;
+		int inside;
+
+		if (!node_scroll_view[i] ||
+		    node_scroll_h[i] <= node_scroll_view[i])
+			continue;
+		if (!layout_boxes[i].valid)
+			continue;
+		b = &layout_boxes[i];
+		area = b->w * b->h;
+		inside = ui->inside &&
+			 ui->mouse_x >= b->x && ui->mouse_x < b->x + b->w &&
+			 ui->mouse_y >= b->y && ui->mouse_y < b->y + b->h;
+		if (inside && (best < 0 || area <= best_area)) {
+			best = i;
+			best_area = area;
+		}
+		if (allow_largest && b->y + b->h > page_rect.y &&
+		    b->y < page_rect.y + page_rect.h && area > largest_area) {
+			best_largest = i;
+			largest_area = area;
+		}
+	}
+	return best >= 0 ? best : best_largest;
+}
+
+/* Wheel/touchpad scroll over an inner scroll container; any remainder
+ * (scrolling past the end) stays in ui->scroll_y for the page. */
+static void inner_scroll_wheel(struct ngui *ui)
+{
+	int i = inner_scroll_target(ui, 0);
+	int dy = ui->scroll_y;
+	int max, old, ny;
+
+	if (i < 0 || !dy)
+		return;
+	max = node_scroll_h[i] - node_scroll_view[i];
+	old = node_scroll_top[i];
+	ny = old + dy;
+	if (ny < 0)
+		ny = 0;
+	if (ny > max)
+		ny = max;
+	if (ny == old)
+		return;
+	node_scroll_top[i] = ny;
+	ui->scroll_y -= ny - old;
+	ngui_invalidate(ui);
+}
+
+/* PageUp/PageDown scroll the container under the pointer (else the largest
+ * visible scroll container) before falling back to the page. */
+static int inner_scroll_keys(struct ngui *ui)
+{
+	int k = ngui_key_peek(ui);
+	int i, delta;
+
+	if (k != NGUI_KEY_PAGE_UP && k != NGUI_KEY_PAGE_DOWN)
+		return 0;
+	i = inner_scroll_target(ui, 1);
+	if (i < 0)
+		return 0;
+	delta = node_scroll_view[i] - 22;
+	if (delta < 22)
+		delta = 22;
+	if (k == NGUI_KEY_PAGE_UP)
+		delta = -delta;
+	{
+		int max = node_scroll_h[i] - node_scroll_view[i];
+		int ny = node_scroll_top[i] + delta;
+
+		if (ny < 0)
+			ny = 0;
+		if (ny > max)
+			ny = max;
+		if (ny == node_scroll_top[i])
+			return 0;
+		node_scroll_top[i] = ny;
+	}
+	ngui_key(ui);
+	ngui_invalidate(ui);
+	return 1;
+}
+
 static void draw_page(struct ngui_rect page)
 {
 	int left, right, ch;
@@ -16875,6 +17336,7 @@ static void draw_page(struct ngui_rect page)
 	}
 	t0 = u_ticks_ms();
 	ngui_scroll_begin(&ui, page, &page_scroll);
+	inner_scroll_wheel(&ui);
 	ngui_scroll_wheel(&ui, page, &page_scroll);
 	render_page(left, right, page.y - page_scroll.offset);
 	old_panel = ui.theme.panel_alt;
@@ -17365,7 +17827,8 @@ static void handle_keys(unsigned int *action)
 	}
 	/* Batch queued page keys: a slow full-page render must not make a
 	 * held Page Down advance only once every few frames. */
-	while (scrolled < 3 && ngui_scroll_keys(&ui, &page_scroll))
+	while (scrolled < 3 &&
+	       (inner_scroll_keys(&ui) || ngui_scroll_keys(&ui, &page_scroll)))
 		scrolled++;
 	if (scrolled)
 		ngui_invalidate(&ui);

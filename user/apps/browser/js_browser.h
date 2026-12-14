@@ -91,6 +91,8 @@ struct js_browser_host {
 	 * window.scrollTo/scrollBy and element.scrollIntoView. */
 	int (*scroll_get)(void);
 	void (*scroll_set)(int y);
+	/* block: 0 nearest, 1 start, 2 center, 3 end */
+	void (*scroll_into_view)(unsigned int node, int block);
 	const char *page_url;   /* location.href for every script on the page */
 	unsigned int width;     /* viewport size for window.inner* */
 	unsigned int height;

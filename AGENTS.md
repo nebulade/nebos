@@ -177,8 +177,10 @@ make clean
   compat ladder without a display; `--keys 'clo{down}{enter}'` types into
   the headless window (100 ms per key from 300 ms after the first frame;
   `{enter} {esc} {tab} {bs} {del} {up} {down} {left} {right} {ctrl-l}
-  {wait}`, `{click:X,Y}` for a left click at canvas coordinates and
-  `{move:X,Y}` to only move the pointer, for hover).  It needs the multilib `lib32-sdl3`,
+  {wait}`, `{click:X,Y}` for a left click at canvas coordinates,
+  `{rclick:X,Y}` for a right click, `{move:X,Y}` to only move the pointer,
+  for hover, and `{scroll:X,Y,DY}` to move the pointer and post a wheel
+  delta).  It needs the multilib `lib32-sdl3`,
   `lib32-wayland` and `lib32-libxkbcommon`; host sockets replace the NebOS TCP
   stack and the kernel/WM paths are not exercised.
 - QEMU guests default to 1 GB (`QEMU_MEM`), the lowmem size (`MM_MAX_PHYS`
@@ -5122,10 +5124,21 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     wide; rules touching such names are re-expanded per element against
     that element's own matched rules, but values are not inherited from
     ancestors' rules), percentage heights (against the containing block's definite
-    height, `lay.cb_h`, with the viewport for `html`/`body`; used as a
-    minimum since there are no scrollable inner boxes, and auto when the
-    containing height is indefinite -- they used to resolve against the
-    width), flex rows with wrap/grow/gap/justify/
+    height, `lay.cb_h`, with the viewport for `html`/`body`; exact when the
+    containing height is definite and auto when it is indefinite -- the
+    older minimum-height workaround is gone now that overflow boxes clip
+    and scroll; visible overflow still extends the document's scrollable
+    height through `layout_overflow_y`, and a viewport-sized clipping body
+    disables page scrolling), `overflow-y: auto`/`scroll` inner scroll
+    containers (a definite height or flex stretch; children are clipped to
+    the padding box with `ngui`'s 16-deep clip stack, `img_draw()` folds
+    the active clip into its own rectangle, wheel/touchpad and
+    PageUp/PageDown scroll the innermost container under the pointer with
+    chaining to the page, a slim overlay bar shows while the pointer is
+    over the pane, `element.scrollIntoView` scrolls the nearest scrollable
+    ancestor, and the flex column layout grows/shrinks items with
+    `flex-grow`/`flex-shrink` where only `min-height` or clipped items can
+    shrink below their content), flex rows with wrap/grow/gap/justify/
     align, CSS grid with track lists, areas, named lines, spans and
     auto-placement (`grid-auto-flow: column` only as one implicit column
     per item in a single row; no `dense`, `grid-auto-rows`/`-columns`,

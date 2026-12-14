@@ -1931,17 +1931,6 @@ Object.assign(nodeproto, {
 		}
 	},
 	getRootNode: function () { return doc; },
-	scrollIntoView: function (arg) {
-		var r = this.getBoundingClientRect();
-		var y = (typeof g.__nb_scroll_get === "function" ?
-			 g.__nb_scroll_get() : 0) + r.top;
-		var vh = g.innerHeight || 0;
-
-		if (arg === false && vh > 0)
-			y = y + r.height - vh;
-		if (typeof g.__nb_scroll_set === "function")
-			g.__nb_scroll_set(Math.max(0, Math.round(y)));
-	},
 	scrollTo: function () {},
 	scrollBy: function () {},
 	animate: function () {
