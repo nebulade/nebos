@@ -90,6 +90,9 @@ static const unsigned char *find_table(const unsigned char *data,
 	return 0;
 }
 
+static int cff_face_init(struct ufont_face *f, const unsigned char *cff,
+			 unsigned int len);
+
 int ufont_ttf_load(struct ufont_face *f, const unsigned char *data,
 		   unsigned int len)
 {
@@ -97,11 +100,18 @@ int ufont_ttf_load(struct ufont_face *f, const unsigned char *data,
 	unsigned int head_len, maxp_len, hhea_len, hmtx_len, loca_len;
 	unsigned int glyf_len, cmap_len, i, nrec;
 	unsigned int cmap4_off = 0, cmap12_off = 0;
+	int is_cff;
 
 	if (len < 12)
 		return -1;
-	/* 0x00010000 is TrueType; "true" also appears in older files. */
-	if (!((data[0] == 0 && data[1] == 1 && data[2] == 0 && data[3] == 0) ||
+	/* 0x00010000 is TrueType; "true" also appears in older files.  "OTTO"
+	 * is a CFF font (the Font Awesome icon faces): no glyf/loca, its
+	 * outlines come from the `CFF ` table's Type 2 charstrings. */
+	is_cff = data[0] == 'O' && data[1] == 'T' && data[2] == 'T' &&
+		 data[3] == 'O';
+	if (!is_cff &&
+	    !((data[0] == 0 && data[1] == 1 && data[2] == 0 &&
+	       data[3] == 0) ||
 	      (data[0] == 't' && data[1] == 'r' && data[2] == 'u' &&
 	       data[3] == 'e')))
 		return -1;
@@ -112,7 +122,9 @@ int ufont_ttf_load(struct ufont_face *f, const unsigned char *data,
 	loca = find_table(data, len, "loca", &loca_len);
 	glyf = find_table(data, len, "glyf", &glyf_len);
 	cmap = find_table(data, len, "cmap", &cmap_len);
-	if (!head || !maxp || !hhea || !hmtx || !loca || !glyf || !cmap)
+	if (!head || !maxp || !hhea || !hmtx || !cmap)
+		return -1;
+	if (!is_cff && (!loca || !glyf))
 		return -1;
 	if (head_len < 54 || maxp_len < 6 || hhea_len < 36)
 		return -1;
@@ -136,8 +148,10 @@ int ufont_ttf_load(struct ufont_face *f, const unsigned char *data,
 		return -1;
 	if (f->num_hmetrics < 1 || f->num_hmetrics > f->num_glyphs)
 		return -1;
-	if (loca_len < (f->loca_short ? (unsigned int)f->num_glyphs * 2u + 2u
-				      : (unsigned int)f->num_glyphs * 4u + 4u))
+	if (!is_cff &&
+	    loca_len < (f->loca_short ?
+			(unsigned int)f->num_glyphs * 2u + 2u :
+			(unsigned int)f->num_glyphs * 4u + 4u))
 		return -1;
 	if (hmtx_len < (unsigned int)f->num_hmetrics * 4u)
 		return -1;
@@ -198,6 +212,14 @@ int ufont_ttf_load(struct ufont_face *f, const unsigned char *data,
 	f->hmtx = hmtx;
 	f->cmap4 = cmap4_off ? cmap + cmap4_off : 0;
 	f->cmap4_len = cmap4_off ? be16(cmap + cmap4_off + 2) : 0;
+	if (is_cff) {
+		const unsigned char *cff;
+		unsigned int cff_len;
+
+		cff = find_table(data, len, "CFF ", &cff_len);
+		if (!cff || cff_face_init(f, cff, cff_len) != 0)
+			return -1;
+	}
 	return 0;
 }
 
@@ -446,6 +468,712 @@ static int load_simple(const struct ufont_face *f, const unsigned char *g,
 	return 0;
 }
 
+/* ---- CFF (Type 2 charstrings) ----
+ *
+ * Font Awesome's WOFF2 faces are OTTO/CFF fonts (no glyf table), so the icon
+ * font could not load.  The charstrings are interpreted into the same
+ * quadratic outline the TrueType loader builds: cubics are approximated by
+ * recursive quadratics, lines and moves map directly, hints are skipped and
+ * subroutines are called with the Type 2 bias. */
+
+struct cff_idx {
+	const unsigned char *p;
+	unsigned int len;
+	unsigned int count;
+	unsigned int off_size;
+};
+
+struct cff_run {
+	const struct ufont_face *f;
+	struct ttf_outline *out;
+	const struct cff_idx *gsub, *lsub;
+	long long x, y;
+	int start;           /* first point of the open contour, -1 none */
+	int open;
+	unsigned int nstems;
+	long long stack[48];
+	int sp;
+	int depth;
+};
+
+static unsigned int cff_off(const unsigned char *p, unsigned int os)
+{
+	unsigned int v = 0, i;
+
+	for (i = 0; i < os; i++)
+		v = (v << 8) | p[i];
+	return v;
+}
+
+static int cff_read_index(const unsigned char *d, unsigned int avail,
+			  unsigned int off, struct cff_idx *ix)
+{
+	const unsigned char *p;
+	unsigned int count, os, total, last;
+
+	if (off > avail || avail - off < 2)
+		return -1;
+	p = d + off;
+	count = be16(p);
+	if (count == 0) {
+		ix->p = p;
+		ix->len = 2;
+		ix->count = 0;
+		ix->off_size = 0;
+		return 0;
+	}
+	if (avail - off < 3)
+		return -1;
+	os = p[2];
+	if (os < 1 || os > 4)
+		return -1;
+	total = 3u + (count + 1u) * os;
+	if (total > avail - off)
+		return -1;
+	last = cff_off(p + 3u + count * os, os);
+	if (last < 1 || last - 1u > avail - off - total)
+		return -1;
+	ix->p = p;
+	ix->len = total + (last - 1u);
+	ix->count = count;
+	ix->off_size = os;
+	return 0;
+}
+
+static const unsigned char *cff_entry(const struct cff_idx *ix,
+				       unsigned int i, unsigned int *len)
+{
+	const unsigned char *p;
+	unsigned int os, base, a, b;
+
+	if (!ix || !ix->p || i >= ix->count || ix->off_size == 0)
+		return 0;
+	p = ix->p;
+	os = ix->off_size;
+	base = 3u + (ix->count + 1u) * os;
+	a = cff_off(p + 3u + i * os, os);
+	b = cff_off(p + 3u + (i + 1u) * os, os);
+	if (a < 1 || b < a || b - 1u > ix->len - base)
+		return 0;
+	if (len)
+		*len = b - a;
+	return p + base + a - 1u;
+}
+
+/* DICT operand: returns 0 and the value (integer units; reals become 0). */
+static int cff_dict_num(const unsigned char *p, unsigned int len,
+			unsigned int *ip, int *val)
+{
+	unsigned int i = *ip;
+	unsigned char b0;
+
+	if (i >= len)
+		return -1;
+	b0 = p[i++];
+	if (b0 == 28) {
+		if (i + 2 > len)
+			return -1;
+		*val = (int)(short)(((unsigned int)p[i] << 8) | p[i + 1]);
+		i += 2;
+	} else if (b0 == 29) {
+		if (i + 4 > len)
+			return -1;
+		*val = (int)be32(p + i);
+		i += 4;
+	} else if (b0 == 30) {
+		int done = 0;
+
+		while (i < len && !done) {
+			unsigned char b = p[i++];
+
+			if ((b >> 4) == 0x0F || (b & 0x0F) == 0x0F)
+				done = 1;
+		}
+		*val = 0;
+	} else if (b0 >= 32 && b0 <= 246) {
+		*val = (int)b0 - 139;
+	} else if (b0 >= 247 && b0 <= 250) {
+		if (i >= len)
+			return -1;
+		*val = ((int)b0 - 247) * 256 + (int)p[i++] + 108;
+	} else if (b0 >= 251 && b0 <= 254) {
+		if (i >= len)
+			return -1;
+		*val = -(((int)b0 - 251) * 256) - (int)p[i++] - 108;
+	} else if (b0 == 255) {
+		if (i + 4 > len)
+			return -1;
+		*val = (int)(short)be16(p + i);
+		i += 4;
+	} else {
+		return -1;
+	}
+	*ip = i;
+	return 0;
+}
+
+/* Top DICT: CharStrings (17), Private (18: size then offset); a 12 30 ROS
+ * operator marks a CID-keyed font, which this reader does not handle. */
+static int cff_top_dict(const unsigned char *p, unsigned int len,
+			unsigned int *cs_off, unsigned int *priv_size,
+			unsigned int *priv_off, int *is_cid)
+{
+	unsigned int i = 0;
+	int st[48], sp = 0;
+
+	while (i < len) {
+		unsigned char b = p[i];
+
+		if (b >= 32 || b == 28 || b == 29 || b == 30 || b == 255) {
+			int v;
+
+			if (cff_dict_num(p, len, &i, &v) != 0)
+				return -1;
+			if (sp < 48)
+				st[sp++] = v;
+			continue;
+		}
+		if (b == 12) {
+			if (i + 1 >= len)
+				return -1;
+			if (p[i + 1] == 30)
+				*is_cid = 1;
+			i += 2;
+			sp = 0;
+			continue;
+		}
+		i++;
+		if (b == 17 && sp >= 1)
+			*cs_off = (unsigned int)st[sp - 1];
+		else if (b == 18 && sp >= 2) {
+			*priv_size = (unsigned int)st[sp - 2];
+			*priv_off = (unsigned int)st[sp - 1];
+		}
+		sp = 0;
+	}
+	return 0;
+}
+
+/* Private DICT: Subrs (19), relative to the Private DICT's offset. */
+static int cff_priv_dict(const unsigned char *p, unsigned int len,
+			 unsigned int *subrs_off)
+{
+	unsigned int i = 0;
+	int st[48], sp = 0;
+
+	while (i < len) {
+		unsigned char b = p[i];
+
+		if (b >= 32 || b == 28 || b == 29 || b == 30 || b == 255) {
+			int v;
+
+			if (cff_dict_num(p, len, &i, &v) != 0)
+				return -1;
+			if (sp < 48)
+				st[sp++] = v;
+			continue;
+		}
+		if (b == 12) {
+			if (i + 1 >= len)
+				return -1;
+			i += 2;
+			sp = 0;
+			continue;
+		}
+		i++;
+		if (b == 19 && sp >= 1)
+			*subrs_off = (unsigned int)st[sp - 1];
+		sp = 0;
+	}
+	return 0;
+}
+
+static int cff_face_init(struct ufont_face *f, const unsigned char *cff,
+			 unsigned int len)
+{
+	struct cff_idx name, top, str, gsub, cs, lsub;
+	unsigned int hdr, off, cs_off = 0, priv_size = 0, priv_off = 0;
+	unsigned int subrs_rel = 0;
+	int is_cid = 0;
+
+	if (len < 4 || cff[0] != 1)
+		return -1;
+	hdr = cff[2];
+	if (hdr < 4 || hdr > len)
+		return -1;
+	if (cff_read_index(cff, len, hdr, &name) != 0)
+		return -1;
+	off = hdr + name.len;
+	if (off > len || cff_read_index(cff, len, off, &top) != 0)
+		return -1;
+	off += top.len;
+	if (off > len || cff_read_index(cff, len, off, &str) != 0)
+		return -1;
+	off += str.len;
+	if (off > len || cff_read_index(cff, len, off, &gsub) != 0)
+		return -1;
+	if (top.count != 1)
+		return -1;
+	{
+		unsigned int dl;
+		const unsigned char *td = cff_entry(&top, 0, &dl);
+
+		if (!td || cff_top_dict(td, dl, &cs_off, &priv_size,
+					&priv_off, &is_cid) != 0)
+			return -1;
+	}
+	if (is_cid || !cs_off)
+		return -1;
+	if (cff_read_index(cff, len, cs_off, &cs) != 0 || cs.count < 1)
+		return -1;
+	f->is_cff = 1;
+	f->cff = cff;
+	f->cff_len = len;
+	f->cff_cs_off = cs_off;
+	f->cff_gsub_off = off;
+	f->cff_lsub_off = 0;
+	if (cs.count < (unsigned int)f->num_glyphs)
+		f->num_glyphs = (int)cs.count;
+	if (priv_size && priv_off <= len && priv_size <= len - priv_off) {
+		if (cff_priv_dict(cff + priv_off, priv_size, &subrs_rel) == 0 &&
+		    subrs_rel && priv_off + subrs_rel < len &&
+		    cff_read_index(cff, len, priv_off + subrs_rel, &lsub) == 0)
+			f->cff_lsub_off = priv_off + subrs_rel;
+	}
+	return 0;
+}
+
+static void cff_add(struct cff_run *r, long long fx, long long fy, int on)
+{
+	struct ttf_outline *o = r->out;
+	long long x = fx >= 0 ? (fx + 32768) >> 16 : -((-fx + 32768) >> 16);
+	long long y = fy >= 0 ? (fy + 32768) >> 16 : -((-fy + 32768) >> 16);
+
+	if (!r->open || o->npoints >= UFONT_MAX_POINTS)
+		return;
+	o->points[o->npoints].x = (int)x;
+	o->points[o->npoints].y = (int)y;
+	o->points[o->npoints].on = (unsigned char)(on ? 1 : 0);
+	o->npoints++;
+}
+
+static void cff_close(struct cff_run *r)
+{
+	struct ttf_outline *o = r->out;
+
+	if (r->open && r->start >= 0 && o->npoints > r->start &&
+	    o->ncontours < UFONT_MAX_CONTOURS)
+		o->ends[o->ncontours++] = (unsigned short)(o->npoints - 1);
+	r->open = 0;
+	r->start = -1;
+}
+
+static void cff_move(struct cff_run *r, long long nx, long long ny)
+{
+	struct ttf_outline *o = r->out;
+
+	if (r->open)
+		cff_close(r);
+	r->x = nx;
+	r->y = ny;
+	r->start = o->npoints;
+	r->open = 1;
+	cff_add(r, nx, ny, 1);
+}
+
+static void cff_line(struct cff_run *r, long long nx, long long ny)
+{
+	r->x = nx;
+	r->y = ny;
+	cff_add(r, nx, ny, 1);
+}
+
+/* One cubic from the current point to (x3,y3), as quadratics.  The
+ * quadratic control of a cubic is (3(P1+P2) - (P0+P3))/4; subdivide until
+ * its midpoint is within ~upem/128 of the cubic's. */
+static void cff_cubic(struct cff_run *r, long long x0, long long y0,
+		      long long x1, long long y1, long long x2, long long y2,
+		      long long x3, long long y3, int depth)
+{
+	long long qx = (3 * (x1 + x2) - (x0 + x3)) / 4;
+	long long qy = (3 * (y1 + y2) - (y0 + y3)) / 4;
+	long long mx = (x0 + 3 * x1 + 3 * x2 + x3) / 8;
+	long long my = (y0 + 3 * y1 + 3 * y2 + y3) / 8;
+	long long qmx = (x0 + 2 * qx + x3) / 4;
+	long long qmy = (y0 + 2 * qy + y3) / 4;
+	long long tol = ((long long)r->f->upem << 16) / 128;
+	long long dx = mx - qmx, dy = my - qmy;
+
+	if (dx < 0)
+		dx = -dx;
+	if (dy < 0)
+		dy = -dy;
+	if ((dx <= tol && dy <= tol) || depth >= 5) {
+		cff_add(r, qx, qy, 0);
+		cff_add(r, x3, y3, 1);
+		return;
+	}
+	{
+		long long x01 = (x0 + x1) / 2, y01 = (y0 + y1) / 2;
+		long long x12 = (x1 + x2) / 2, y12 = (y1 + y2) / 2;
+		long long x23 = (x2 + x3) / 2, y23 = (y2 + y3) / 2;
+		long long x012 = (x01 + x12) / 2, y012 = (y01 + y12) / 2;
+		long long x123 = (x12 + x23) / 2, y123 = (y12 + y23) / 2;
+		long long xm = (x012 + x123) / 2, ym = (y012 + y123) / 2;
+
+		cff_cubic(r, x0, y0, x01, y01, x012, y012, xm, ym,
+			  depth + 1);
+		cff_cubic(r, xm, ym, x123, y123, x23, y23, x3, y3,
+			  depth + 1);
+	}
+}
+
+static void cff_curve(struct cff_run *r, long long x1, long long y1,
+		      long long x2, long long y2, long long x3, long long y3)
+{
+	long long x0 = r->x, y0 = r->y;
+
+	r->x = x3;
+	r->y = y3;
+	if (!r->open)
+		return;
+	cff_cubic(r, x0, y0, x1, y1, x2, y2, x3, y3, 0);
+}
+
+static int cff_bias(unsigned int n)
+{
+	return n < 1240 ? 107 : n < 33900 ? 1131 : 32768;
+}
+
+/* Width is the first extra operand of a stem/move/endchar operator. */
+static void cff_drop_width(struct cff_run *r)
+{
+	int i;
+
+	for (i = 1; i < r->sp; i++)
+		r->stack[i - 1] = r->stack[i];
+	r->sp--;
+}
+
+static int cff_exec(struct cff_run *r, const unsigned char *p,
+		    unsigned int len, int depth)
+{
+	unsigned int i = 0;
+	int k;
+
+	if (depth > 10)
+		return -1;
+	while (i < len) {
+		unsigned char b = p[i];
+		long long v, *st = r->stack;
+
+		if (b >= 32 || b == 28 || b == 255) {
+			if (b >= 32 && b <= 246) {
+				v = (long long)b - 139;
+				i++;
+				v <<= 16;
+			} else if (b >= 247 && b <= 250) {
+				if (i + 1 >= len)
+					return -1;
+				v = ((long long)b - 247) * 256 + p[i + 1] + 108;
+				i += 2;
+				v <<= 16;
+			} else if (b >= 251 && b <= 254) {
+				if (i + 1 >= len)
+					return -1;
+				v = -(((long long)b - 251) * 256) - p[i + 1] - 108;
+				i += 2;
+				v <<= 16;
+			} else if (b == 28) {
+				if (i + 2 >= len)
+					return -1;
+				v = (long long)(short)(((unsigned int)p[i + 1] << 8) |
+						       p[i + 2]);
+				i += 3;
+				v <<= 16;
+			} else {
+				if (i + 4 >= len)
+					return -1;
+				v = (long long)(int)be32(p + i + 1);
+				i += 5;
+			}
+			if (r->sp < 48)
+				st[r->sp++] = v;
+			continue;
+		}
+		if (b == 12) {
+			unsigned char op2;
+
+			if (i + 1 >= len)
+				return -1;
+			op2 = p[i + 1];
+			i += 2;
+			if (op2 == 34 && r->sp >= 7) {
+				/* hflex: two cubics in one argument run. */
+				int s = r->sp - 7;
+				long long x = r->x, y = r->y;
+
+				cff_curve(r, x + st[s], y,
+					  x + st[s] + st[s + 1], y + st[s + 2],
+					  x + st[s] + st[s + 1] + st[s + 3],
+					  y + st[s + 2]);
+				x = r->x;
+				cff_curve(r, x + st[s + 4], y + st[s + 2],
+					  x + st[s + 4] + st[s + 5], y,
+					  x + st[s + 4] + st[s + 5] + st[s + 6],
+					  y);
+			} else if (op2 == 35 && r->sp >= 13) {
+				int s = r->sp - 13;
+				long long x, y;
+
+				cff_curve(r, r->x + st[s], r->y + st[s + 1],
+					  r->x + st[s] + st[s + 2],
+					  r->y + st[s + 1] + st[s + 3],
+					  r->x + st[s] + st[s + 2] + st[s + 4],
+					  r->y + st[s + 1] + st[s + 3] + st[s + 5]);
+				x = r->x;
+				y = r->y;
+				cff_curve(r, x + st[s + 6], y + st[s + 7],
+					  x + st[s + 6] + st[s + 8],
+					  y + st[s + 7] + st[s + 9],
+					  x + st[s + 6] + st[s + 8] + st[s + 10],
+					  y + st[s + 7] + st[s + 9] + st[s + 11]);
+			}
+			r->sp = 0;
+			continue;
+		}
+		i++;
+		switch (b) {
+		case 1: case 3: case 18: case 23:
+			if (r->sp & 1)
+				cff_drop_width(r);
+			r->nstems += (unsigned int)r->sp / 2u;
+			r->sp = 0;
+			break;
+		case 19: case 20:
+			if (r->sp) {
+				if (r->sp & 1)
+					cff_drop_width(r);
+				r->nstems += (unsigned int)r->sp / 2u;
+				r->sp = 0;
+			}
+			i += (r->nstems + 7u) / 8u;
+			if (i > len)
+				return -1;
+			break;
+		case 4:
+			if (r->sp > 1)
+				cff_drop_width(r);
+			if (r->sp >= 1)
+				cff_move(r, r->x, r->y + st[r->sp - 1]);
+			r->sp = 0;
+			break;
+		case 21:
+			if (r->sp > 2)
+				cff_drop_width(r);
+			if (r->sp >= 2)
+				cff_move(r, r->x + st[r->sp - 2],
+					 r->y + st[r->sp - 1]);
+			r->sp = 0;
+			break;
+		case 22:
+			if (r->sp > 1)
+				cff_drop_width(r);
+			if (r->sp >= 1)
+				cff_move(r, r->x + st[r->sp - 1], r->y);
+			r->sp = 0;
+			break;
+		case 5:
+			for (k = 0; k + 1 < r->sp; k += 2)
+				cff_line(r, r->x + st[k], r->y + st[k + 1]);
+			r->sp = 0;
+			break;
+		case 6: /* hlineto */
+			for (k = 0; k < r->sp; k++) {
+				if ((k & 1) == 0)
+					cff_line(r, r->x + st[k], r->y);
+				else
+					cff_line(r, r->x, r->y + st[k]);
+			}
+			r->sp = 0;
+			break;
+		case 7: /* vlineto */
+			for (k = 0; k < r->sp; k++) {
+				if ((k & 1) == 0)
+					cff_line(r, r->x, r->y + st[k]);
+				else
+					cff_line(r, r->x + st[k], r->y);
+			}
+			r->sp = 0;
+			break;
+		case 8:
+			for (k = 0; k + 5 < r->sp; k += 6)
+				cff_curve(r, r->x + st[k], r->y + st[k + 1],
+					  r->x + st[k] + st[k + 2],
+					  r->y + st[k + 1] + st[k + 3],
+					  r->x + st[k] + st[k + 2] + st[k + 4],
+					  r->y + st[k + 1] + st[k + 3] + st[k + 5]);
+			r->sp = 0;
+			break;
+		case 10: case 29:
+			if (r->sp < 1)
+				break;
+			{
+				long long n = st[--r->sp];
+				const struct cff_idx *ix = b == 10 ?
+					r->lsub : r->gsub;
+				const unsigned char *sp2;
+				unsigned int sl;
+
+				if (!ix)
+					return -1;
+				n += cff_bias(ix->count);
+				if (n < 0 || n >= (long long)ix->count)
+					return -1;
+				sp2 = cff_entry(ix, (unsigned int)n, &sl);
+				if (!sp2 || cff_exec(r, sp2, sl, depth + 1) != 0)
+					return -1;
+			}
+			break;
+		case 11:
+			return 0;
+		case 14:
+			if (r->sp & 1)
+				cff_drop_width(r);
+			r->sp = 0;
+			return 0;
+		case 24:
+			k = 0;
+			for (; k + 7 < r->sp; k += 6)
+				cff_curve(r, r->x + st[k], r->y + st[k + 1],
+					  r->x + st[k] + st[k + 2],
+					  r->y + st[k + 1] + st[k + 3],
+					  r->x + st[k] + st[k + 2] + st[k + 4],
+					  r->y + st[k + 1] + st[k + 3] + st[k + 5]);
+			if (k + 1 < r->sp)
+				cff_line(r, r->x + st[k], r->y + st[k + 1]);
+			r->sp = 0;
+			break;
+		case 25:
+			k = 0;
+			for (; k + 7 < r->sp; k += 2)
+				cff_line(r, r->x + st[k], r->y + st[k + 1]);
+			if (k + 5 < r->sp)
+				cff_curve(r, r->x + st[k], r->y + st[k + 1],
+					  r->x + st[k] + st[k + 2],
+					  r->y + st[k + 1] + st[k + 3],
+					  r->x + st[k] + st[k + 2] + st[k + 4],
+					  r->y + st[k + 1] + st[k + 3] + st[k + 5]);
+			r->sp = 0;
+			break;
+		case 26: { /* vvcurveto: [dx1] dy1 dx2 dy2 dy3 */
+			int s = 0;
+			long long dx = 0;
+
+			if (r->sp & 1)
+				dx = st[s++];
+			for (; s + 3 < r->sp; s += 4) {
+				cff_curve(r, r->x + dx, r->y + st[s],
+					  r->x + dx + st[s + 1],
+					  r->y + st[s] + st[s + 2],
+					  r->x + dx + st[s + 1],
+					  r->y + st[s] + st[s + 2] + st[s + 3]);
+				dx = 0;
+			}
+			r->sp = 0;
+			break;
+		}
+		case 27: { /* hhcurveto: [dy1] dx1 dx2 dy2 dx3 */
+			int s = 0;
+			long long dy = 0;
+
+			if (r->sp & 1)
+				dy = st[s++];
+			for (; s + 3 < r->sp; s += 4) {
+				cff_curve(r, r->x + st[s], r->y + dy,
+					  r->x + st[s] + st[s + 1],
+					  r->y + dy + st[s + 2],
+					  r->x + st[s] + st[s + 1] + st[s + 3],
+					  r->y + dy + st[s + 2]);
+				dy = 0;
+			}
+			r->sp = 0;
+			break;
+		}
+		case 30: case 31: { /* vhcurveto / hvcurveto */
+			int s = 0, horiz = b == 31;
+
+			while (s + 3 < r->sp) {
+				int last = (r->sp - s == 5);
+				long long a0 = st[s], a1 = st[s + 1];
+				long long a2 = st[s + 2], a3 = st[s + 3];
+				long long ex = 0, ey = 0;
+
+				if (horiz) {
+					ex = last ? st[s + 4] : 0;
+					cff_curve(r, r->x + a0, r->y,
+						  r->x + a0 + a1, r->y + a2,
+						  r->x + a0 + a1 + ex,
+						  r->y + a2 + a3);
+				} else {
+					ey = last ? st[s + 4] : 0;
+					cff_curve(r, r->x, r->y + a0,
+						  r->x + a1, r->y + a0 + a2,
+						  r->x + a1 + a3,
+						  r->y + a0 + a2 + ey);
+				}
+				s += last ? 5 : 4;
+				horiz = !horiz;
+			}
+			r->sp = 0;
+			break;
+		}
+		default:
+			r->sp = 0;
+			break;
+		}
+	}
+	return 0;
+}
+
+static int load_cff_glyph(const struct ufont_face *f, int glyph,
+			  struct ttf_outline *out)
+{
+	struct cff_idx cs, gs, ls;
+	const struct cff_idx *gp = 0, *lp = 0;
+	const unsigned char *p;
+	unsigned int len;
+	struct cff_run r;
+
+	out->npoints = 0;
+	out->ncontours = 0;
+	if (cff_read_index(f->cff, f->cff_len, f->cff_cs_off, &cs) != 0)
+		return -1;
+	if (glyph < 0 || (unsigned int)glyph >= cs.count)
+		return 0;
+	p = cff_entry(&cs, (unsigned int)glyph, &len);
+	if (!p || len == 0)
+		return 0;
+	if (f->cff_gsub_off &&
+	    cff_read_index(f->cff, f->cff_len, f->cff_gsub_off, &gs) == 0) {
+		gp = &gs;
+	}
+	if (f->cff_lsub_off &&
+	    cff_read_index(f->cff, f->cff_len, f->cff_lsub_off, &ls) == 0) {
+		lp = &ls;
+	}
+	memset(&r, 0, sizeof(r));
+	r.f = f;
+	r.out = out;
+	r.gsub = gp;
+	r.lsub = lp;
+	r.start = -1;
+	if (cff_exec(&r, p, len, 0) != 0)
+		return -1;
+	cff_close(&r);
+	return 0;
+}
+
 static int load_glyph(const struct ufont_face *f, int glyph,
 		      struct ttf_outline *out, int depth);
 
@@ -567,6 +1295,8 @@ static int load_glyph(const struct ufont_face *f, int glyph,
 	unsigned int glen;
 	int ncontours;
 
+	if (f->is_cff)
+		return load_cff_glyph(f, glyph, out);
 	g = glyph_data(f, glyph, &glen);
 	if (!g)
 		return -1;

@@ -835,8 +835,9 @@ unsigned char *ufont_woff2_decode(const void *data, unsigned int len,
 	    be32(src + 8) != len)
 		return 0;
 	flavor = be32(src + 4);
-	if (flavor != 0x00010000u && flavor != 0x74727565u /* "true" */)
-		return 0;      /* CFF/OTTO and collections are unsupported */
+	if (flavor != 0x00010000u && flavor != 0x74727565u /* "true" */ &&
+	    flavor != 0x4f54544fu /* "OTTO" (CFF outlines) */)
+		return 0;      /* collections and unknown flavors are unsupported */
 	ntables = be16(src + 12);
 	total_sfnt = be32(src + 16);
 	comp_len = be32(src + 20);
@@ -901,8 +902,11 @@ unsigned char *ufont_woff2_decode(const void *data, unsigned int len,
 			loca_index = i;
 		}
 	}
-	if (have_glyf != have_loca || glyf_xform != loca_xform || !uncomp ||
-	    comp_len > len - W2_HDR - dir.pos)
+	/* OTTO files carry CFF outlines instead of glyf/loca. */
+	if ((flavor == 0x4f54544fu && (have_glyf || have_loca)) ||
+	    (flavor != 0x4f54544fu &&
+	     (have_glyf != have_loca || glyf_xform != loca_xform)) ||
+	    !uncomp || comp_len > len - W2_HDR - dir.pos)
 		return 0;
 
 	/* The tables' data is one Brotli stream. */

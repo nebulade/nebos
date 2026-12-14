@@ -4,8 +4,8 @@
 #define UFONT_INTERNAL_H
 
 #define UFONT_MAX_FACES   32
-#define UFONT_MAX_POINTS  256
-#define UFONT_MAX_CONTOURS 16
+#define UFONT_MAX_POINTS  512
+#define UFONT_MAX_CONTOURS 32
 
 struct ufont_face {
 	unsigned int id;
@@ -30,6 +30,15 @@ struct ufont_face {
 	const unsigned char *cmap12;
 	unsigned int cmap12_len;
 	unsigned int cmap12_groups;
+
+	/* CFF outlines (OTTO fonts, e.g. the Font Awesome icon WOFF2): the
+	 * Type 2 charstrings replace glyf/loca.  Offsets are into `data`. */
+	int is_cff;
+	const unsigned char *cff;
+	unsigned int cff_len;
+	unsigned int cff_cs_off;
+	unsigned int cff_gsub_off;
+	unsigned int cff_lsub_off;
 
 	/* hmtx advance (font units) of codepoints 0..255, filled on first
 	 * use; 0xFFFF = not looked up yet.  Text measurement asks for these

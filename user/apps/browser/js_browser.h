@@ -87,6 +87,10 @@ struct js_browser_host {
 	void (*media_volume)(unsigned int node, int vol, int muted);
 	int (*media_state)(unsigned int node, struct js_media_state *out);
 	void (*media_src_changed)(unsigned int node);
+	/* Page scroll: the current offset in pixels and a setter for
+	 * window.scrollTo/scrollBy and element.scrollIntoView. */
+	int (*scroll_get)(void);
+	void (*scroll_set)(int y);
 	const char *page_url;   /* location.href for every script on the page */
 	unsigned int width;     /* viewport size for window.inner* */
 	unsigned int height;

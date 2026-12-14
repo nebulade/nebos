@@ -2354,6 +2354,22 @@ static int node_has(js_State *state, void *p, const char *name)
 		js_getproperty(state, -1, name);
 		return 1;
 	}
+	/* HTMLCanvasElement.width/height are reflected unsigned longs with
+	 * the 300x150 default (Monaco sizes its minimap canvas this way). */
+	if (n->type == BR_NODE_ELEM && n->tag == BR_TAG_CANVAS &&
+	    (!strcmp(name, "width") || !strcmp(name, "height"))) {
+		const char *a = br_find_attr(D, node, name);
+		long v;
+
+		if (a)
+			v = strtol(a, NULL, 10);
+		else
+			v = name[0] == 'w' ? 300 : 150;
+		if (v < 0)
+			v = 0;
+		js_pushnumber(state, (double)v);
+		return 1;
+	}
 	/* <video>/<audio> media elements: the HTMLMediaElement methods come
 	 * from the prelude (__nb_media, backed by __nb_media_call), and
 	 * <audio> reports its live playback state from browser_audio.c.
@@ -2714,6 +2730,22 @@ static int node_put(js_State *state, void *p, const char *name)
 						  1 : 0);
 			return 1;
 		}
+	}
+	if (D->nodes[node].type == BR_NODE_ELEM &&
+	    D->nodes[node].tag == BR_TAG_CANVAS &&
+	    (!strcmp(name, "width") || !strcmp(name, "height"))) {
+		char b[24];
+		long v = (long)js_tointeger(state, -1);
+
+		if (v < 0)
+			v = 0;
+		if (v > 65535)
+			v = 65535;
+		snprintf(b, sizeof(b), "%ld", v);
+		node_set_string(node, name, b);
+		if (host.changed)
+			host.changed();
+		return 1;
 	}
 	if (!strcmp(name, "id") || !strcmp(name, "className") ||
 	    !strcmp(name, "href") || !strcmp(name, "src") ||
@@ -3652,10 +3684,25 @@ static void nb_resolve(js_State *state)
 	js_pushstring(state, out);
 }
 
+static void nb_scroll_get(js_State *state)
+{
+	js_pushnumber(state, host.scroll_get ? host.scroll_get() : 0);
+}
+
+static void nb_scroll_set(js_State *state)
+{
+	if (host.scroll_set)
+		host.scroll_set((int)js_tonumber(state, 1));
+}
+
 extern const char js_prelude_source[];
 
 static void install_prelude(js_State *state)
 {
+	js_newcfunction(state, nb_scroll_get, "__nb_scroll_get", 0);
+	js_defglobal(state, "__nb_scroll_get", 0);
+	js_newcfunction(state, nb_scroll_set, "__nb_scroll_set", 1);
+	js_defglobal(state, "__nb_scroll_set", 0);
 	js_newcfunction(state, nb_http, "__nb_http", 5);
 	js_defglobal(state, "__nb_http", 0);
 	js_newcfunction(state, nb_storage, "__nb_storage", 2);

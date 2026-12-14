@@ -1718,6 +1718,38 @@ static unsigned int find_tag_end(const char *s, unsigned int i,
 	return len;
 }
 
+/* Text inserted at runtime keeps the whitespace of its context: highlight.js
+ * rewrites the <pre><code> block through innerHTML, and the new text nodes
+ * had no PREFORMAT flag, so every line break and indent collapsed. */
+static int pre_context(struct br_doc *d, unsigned int parent)
+{
+	unsigned int p;
+	int depth = 0;
+
+	for (p = parent; p && p < d->nnode && depth < 64;
+	     p = d->nodes[p].parent, depth++)
+		if (d->nodes[p].type == BR_NODE_ELEM &&
+		    d->nodes[p].tag == BR_TAG_PRE)
+			return 1;
+	return 0;
+}
+
+/* A subtree built while detached (highlight.js creates each <span>, fills
+ * its text, then inserts it) only learns its context when it is linked. */
+static void mark_pre_subtree(struct br_doc *d, unsigned int node)
+{
+	unsigned int c;
+
+	if (node == 0 || node > d->nnode)
+		return;
+	if (d->nodes[node - 1].type == BR_NODE_TEXT) {
+		d->nodes[node - 1].flags |= BR_NODE_PREFORMAT;
+		return;
+	}
+	for (c = d->nodes[node - 1].first; c; c = d->nodes[c].next)
+		mark_pre_subtree(d, c + 1);
+}
+
 int br_set_inner_html(struct br_doc *d, unsigned int node,
 		      const char *html, unsigned int len)
 {
@@ -1752,8 +1784,12 @@ int br_set_inner_html(struct br_doc *d, unsigned int node,
 				unsigned int tl = 0, h = 0;
 
 				if (tb) {
+					/* Keep the raw whitespace: the node may
+					 * be built detached and attached to a
+					 * <pre> later; the layout collapses it
+					 * for ordinary text. */
 					tl = decode_text(html + start, end - start,
-							 tb, end - start + 1, 1);
+							 tb, end - start + 1, 0);
 					h = br_create_text(d, tb, tl);
 					free(tb);
 				}
@@ -2024,6 +2060,13 @@ int br_append_child(struct br_doc *d, unsigned int parent,
 
 	node_unlink(d, child);
 	d->nodes[child - 1].flags &= (unsigned char)~BR_NODE_DETACHED;
+	if (d->nodes[child - 1].type == BR_NODE_TEXT) {
+		if (pre_context(d, parent))
+			d->nodes[child - 1].flags |= BR_NODE_PREFORMAT;
+		else
+			d->nodes[child - 1].flags &=
+				(unsigned char)~BR_NODE_PREFORMAT;
+	}
 	d->nodes[child - 1].parent = (unsigned short)parent;
 	d->nodes[child - 1].next = 0;
 	if (d->nodes[parent].last)
@@ -2031,6 +2074,8 @@ int br_append_child(struct br_doc *d, unsigned int parent,
 	else
 		d->nodes[parent].first = (unsigned short)(child - 1);
 	d->nodes[parent].last = (unsigned short)(child - 1);
+	if (pre_context(d, parent))
+		mark_pre_subtree(d, child);
 	dirty_add(d, child - 1, 0, 0, DIRTY_INSERT);
 	return 0;
 }
@@ -2067,6 +2112,13 @@ int br_insert_before(struct br_doc *d, unsigned int parent,
 	}
 	node_unlink(d, child);
 	d->nodes[child - 1].flags &= (unsigned char)~BR_NODE_DETACHED;
+	if (d->nodes[child - 1].type == BR_NODE_TEXT) {
+		if (pre_context(d, parent))
+			d->nodes[child - 1].flags |= BR_NODE_PREFORMAT;
+		else
+			d->nodes[child - 1].flags &=
+				(unsigned char)~BR_NODE_PREFORMAT;
+	}
 	c = d->nodes[parent].first;
 	while (c && c != before - 1) {
 		prev = c;
@@ -2080,6 +2132,8 @@ int br_insert_before(struct br_doc *d, unsigned int parent,
 		d->nodes[prev].next = (unsigned short)(child - 1);
 	else
 		d->nodes[parent].first = (unsigned short)(child - 1);
+	if (pre_context(d, parent))
+		mark_pre_subtree(d, child);
 	dirty_add(d, child - 1, 0, 0, DIRTY_INSERT);
 	return 0;
 }
@@ -3542,6 +3596,99 @@ static int parse_size(const char *s, unsigned int len, unsigned short *val,
 	return 1;
 }
 
+/* min(a, b) / max(a, b) / clamp(lo, val, hi) of lengths, resolved at parse
+ * time against the viewport width (the parser ignores window resizes for
+ * media queries the same way).  Pankow's dialog uses
+ * `min-width: min(95%, 450px)`. */
+static int parse_minmax_size(const char *s, unsigned int len, int base,
+			     unsigned short *val, unsigned char *kind)
+{
+	unsigned int i = 0, argstart, depth = 0, nargs = 0;
+	int is_min = 0, is_max = 0, is_clamp = 0;
+	int vals[4], nv = 0;
+
+	while (i < len && is_space(s[i]))
+		i++;
+	if (i + 4 <= len && ci_eq_n(s + i, "min(", 4)) {
+		is_min = 1;
+		i += 4;
+	} else if (i + 4 <= len && ci_eq_n(s + i, "max(", 4)) {
+		is_max = 1;
+		i += 4;
+	} else if (i + 6 <= len && ci_eq_n(s + i, "clamp(", 6)) {
+		is_clamp = 1;
+		i += 6;
+	} else {
+		return 0;
+	}
+	argstart = i;
+	while (i <= len && depth < 4) {
+		if (i == len || (depth == 0 && (s[i] == ')' || s[i] == ','))) {
+			unsigned short v;
+			unsigned char k;
+			unsigned int j = argstart;
+
+			while (j < i && is_space(s[j]))
+				j++;
+			if (!parse_size(s + j, i - j, &v, &k))
+				return 0;
+			if (nv >= 4)
+				return 0;
+			if (k == 2)
+				vals[nv++] = (int)v * base / 100;
+			else if (k == 4 || k == 5)
+				vals[nv++] = (int)v * 16;
+			else if (k == 1)
+				vals[nv++] = (int)v;
+			else
+				return 0;
+			nargs++;
+			if (i < len && s[i] == ',') {
+				i++;
+				argstart = i;
+				continue;
+			}
+			break;
+		}
+		if (s[i] == '(')
+			depth++;
+		else if (s[i] == ')') {
+			if (depth == 0)
+				break;
+			depth--;
+		}
+		i++;
+	}
+	if (i >= len || s[i] != ')')
+		return 0;
+	if ((is_min || is_max) && nargs != 2)
+		return 0;
+	if (is_clamp && nargs != 3)
+		return 0;
+	{
+		int r;
+
+		if (is_min)
+			r = vals[0] < vals[1] ? vals[0] : vals[1];
+		else if (is_max)
+			r = vals[0] > vals[1] ? vals[0] : vals[1];
+		else {
+			r = vals[1];
+			if (r < vals[0])
+				r = vals[0];
+			if (r > vals[2])
+				r = vals[2];
+		}
+		if (r < 0)
+			r = 0;
+		if (r > 65535)
+			r = 65535;
+		*val = (unsigned short)r;
+		*kind = 1;
+	}
+	return 1;
+}
+
 static int parse_font_px(const char *s, unsigned int len)
 {
 	unsigned int i = 0;
@@ -4516,11 +4663,19 @@ static int css_env_active;  /* css_local holds an element's variables */
 #define CSS_LOCAL_VARS 48
 static unsigned int css_skip_nested(const char *s, unsigned int len,
 				    unsigned int i);
-static struct {
+struct css_var_def {
 	const char *name, *val;
 	unsigned short nlen, vlen;
-} css_local[CSS_LOCAL_VARS];
+};
+static struct css_var_def css_local[CSS_LOCAL_VARS];
 static unsigned int css_nlocal;
+
+/* The element's own scoped variables, collected from its normal rules for
+ * a ::before/::after style pass: Font Awesome's `.fa-bars { --fa: "\f0c9" }`
+ * is on the element, while the glyph comes from
+ * `:is(.fa-solid):before { content: var(--fa) }`. */
+static struct css_var_def css_pe_env[CSS_LOCAL_VARS];
+static unsigned int css_npe_env;
 
 static int css_local_find(const char *name, unsigned int nlen)
 {
@@ -6482,6 +6637,14 @@ static void parse_decls(struct br_doc *d, const char *s,
 			else if (is_bg &&
 				 find_color_last(vs, vl, &c))
 				decl_add(out, nout, PROP_BG, c, important);
+			else if (is_bg)
+				/* The `background` shorthand always resets the
+				 * colour: `background: 0 0` (minified
+				 * `background: none`) is transparent, not "keep
+				 * the lower rule's fill".  Pankow's outline and
+				 * plain buttons were solid blocks of their text
+				 * colour because of this. */
+				decl_add(out, nout, PROP_BG_NONE, 1, important);
 		} else if (str_eq(prop, "font-size")) {
 			unsigned short raw;
 			unsigned char unit;
@@ -7081,6 +7244,7 @@ static void parse_decls(struct br_doc *d, const char *s,
 			   str_eq(prop, "min-height")) {
 			unsigned short v;
 			unsigned char kind;
+			int ok;
 
 			if (vend - vstart >= 5 &&
 			    ci_eq_n(s + vstart, "calc(", 5)) {
@@ -7164,7 +7328,15 @@ static void parse_decls(struct br_doc *d, const char *s,
 				}
 				continue;
 			}
-			if (parse_size(s + vstart, vend - vstart, &v, &kind)) {
+			ok = parse_size(s + vstart, vend - vstart, &v, &kind);
+			if (!ok && (str_eq(prop, "width") ||
+				    str_eq(prop, "min-width") ||
+				    str_eq(prop, "max-width")))
+				ok = parse_minmax_size(s + vstart,
+						       vend - vstart,
+						       (int)viewport_w, &v,
+						       &kind);
+			if (ok) {
 				if (str_eq(prop, "width")) {
 					decl_add(out, nout, PROP_WIDTH, v, important);
 					decl_add(out, nout, PROP_WIDTH_KIND, kind,
@@ -10662,6 +10834,12 @@ static void css_env_build(struct br_doc *d)
 
 	css_env_active = 0;
 	css_nlocal = 0;
+	if (cascade_pe) {
+		/* Start from the element's own variables; the pseudo-element's
+		 * rules may still override one below. */
+		for (i = 0; i < css_npe_env && css_nlocal < CSS_LOCAL_VARS; i++)
+			css_local[css_nlocal++] = css_pe_env[i];
+	}
 	for (i = 0; i < nrule_matches; i++)
 		if (d->rules[rule_matches[i].idx].var_scope &
 		    BR_RULE_USES_SCOPED)
@@ -10707,6 +10885,59 @@ static void css_env_build(struct br_doc *d)
 		}
 	}
 	css_env_active = 1;
+}
+
+/* Collect the scoped custom-property definitions of the element's normal
+ * (non-pseudo) matched rules, in cascade order, for br_pseudo(). */
+static void css_pe_env_collect(struct br_doc *d, unsigned int node)
+{
+	static unsigned short order[RULE_MATCH_MAX];
+	unsigned int i, n = 0;
+	int saved = cascade_pe;
+
+	css_npe_env = 0;
+	cascade_pe = 0;
+	rule_collect(d, node);
+	for (i = 0; i < nrule_matches; i++) {
+		struct br_rule *r = &d->rules[rule_matches[i].idx];
+		unsigned int j = n;
+
+		if (!(r->var_scope & BR_RULE_DEFINES_SCOPED))
+			continue;
+		while (j > 0 && rule_matches[order[j - 1]].spec >
+				rule_matches[i].spec) {
+			order[j] = order[j - 1];
+			j--;
+		}
+		order[j] = (unsigned short)i;
+		n++;
+	}
+	for (i = 0; i < n; i++) {
+		struct br_rule *r = &d->rules[rule_matches[order[i]].idx];
+		const char *raw = attr_ptr(d, r->raw_off);
+		unsigned int k;
+
+		css_nlocal = 0;
+		css_local_append(raw, r->raw_len);
+		for (k = 0; k < css_nlocal; k++) {
+			unsigned int q, found = css_npe_env;
+
+			for (q = 0; q < css_npe_env; q++)
+				if (css_pe_env[q].nlen == css_local[k].nlen &&
+				    !memcmp(css_pe_env[q].name,
+					    css_local[k].name,
+					    css_local[k].nlen)) {
+					found = q;
+					break;
+				}
+			if (found < css_npe_env)
+				css_pe_env[found] = css_local[k];
+			else if (css_npe_env < CSS_LOCAL_VARS)
+				css_pe_env[css_npe_env++] = css_local[k];
+		}
+	}
+	css_nlocal = 0;
+	cascade_pe = saved;
 }
 
 static void cascade_decl(struct br_style *st, const struct br_decl *dcl,
@@ -10900,7 +11131,9 @@ void br_style_for(struct br_doc *d, unsigned int node,
 		out->strike = 1;
 		break;
 	case BR_TAG_CODE:
-		out->color = 0x8010;
+		/* Chrome's UA sheet gives code only the monospace font, no
+		 * colour; the old purple tinted every inline code chip on
+		 * pages with their own colour scheme (Pankow's docs). */
 		out->mono = 1;
 		break;
 	case BR_TAG_SMALL:
@@ -11112,7 +11345,9 @@ unsigned int br_pseudo(struct br_doc *d, unsigned int node, int pe,
 	    ((n->pe_state & chk) && !(n->pe_state & has)))
 		return 0;
 	cascade_pe = pe;
+	css_pe_env_collect(d, node);
 	br_style_for(d, node, elem, out);
+	css_npe_env = 0;
 	cascade_pe = 0;
 	if (out->content == BR_CONTENT_EMPTY) {
 		/* No text; the caller may still draw the box (an icon

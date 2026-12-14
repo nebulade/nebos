@@ -181,6 +181,7 @@ struct br_image {
 static struct ngui ui;
 static struct ngui_input url_in;
 static struct ngui_scroll page_scroll;
+static int fragment_scrolled;
 
 static struct br_doc doc;
 /* layout_grid()'s per-nesting-level state (page heap). */
@@ -379,6 +380,7 @@ struct lay {
 	struct lay_run runs[96];
 	int nruns;
 	unsigned short box_owner;  /* node + 1 of the open inline box */
+	unsigned char flex_item;   /* laying out a flex/grid item's assigned box */
 };
 
 struct hit {
@@ -910,6 +912,49 @@ static void js_host_navigate(const char *url)
 	cancel_fetch = 1;
 }
 
+static int js_host_scroll_get(void)
+{
+	return page_scroll.offset;
+}
+
+static void js_host_scroll_set(int y)
+{
+	if (y < 0)
+		y = 0;
+	if (page_scroll.content_h > page_scroll.view_h)
+		ngui_scroll_to(&page_scroll, y);
+	else {
+		page_scroll.offset = y;
+		page_scroll.dragging = 0;
+	}
+	ngui_invalidate(&ui);
+}
+
+/* Document y of the element with id `frag`, or -1. */
+static int fragment_y(const char *frag)
+{
+	unsigned int i, fl;
+
+	if (!frag || !frag[0])
+		return -1;
+	fl = s_len(frag);
+	for (i = 0; i < doc.nnode && i < BR_MAX_NODES; i++) {
+		const char *id;
+
+		if (doc.nodes[i].type != BR_NODE_ELEM)
+			continue;
+		id = br_find_attr(&doc, i, "id");
+		if (!id || s_len(id) != fl || strncmp(id, frag, fl) != 0)
+			continue;
+		if (layout_boxes[i].valid)
+			return layout_boxes[i].y - page_rect.y;
+		if (block_top[i])
+			return block_top[i];
+		return 0;
+	}
+	return -1;
+}
+
 /* Same-document fragment change (location.hash, an <a href="#/x"> click,
  * back/forward between fragments): the page URL, address bar and history
  * follow, nothing is reloaded.  `push` adds a history entry. */
@@ -924,6 +969,20 @@ static int page_set_fragment(const char *url, int push)
 	url_in.scroll = 0;
 	if (push)
 		history_push(page_url);
+	{
+		const char *h = page_url;
+
+		while (*h && *h != '#')
+			h++;
+		if (*h == '#') {
+			int y = fragment_y(h + 1);
+
+			if (y >= 0) {
+				fragment_scrolled = 1;
+				js_host_scroll_set(y);
+			}
+		}
+	}
 	ngui_invalidate(&ui);
 	return 0;
 }
@@ -2534,6 +2593,8 @@ static void run_page_scripts(void)
 	host.http = js_host_http;
 	host.load_script = js_host_load_script;
 	host.cookie = js_host_cookie;
+	host.scroll_get = js_host_scroll_get;
+	host.scroll_set = js_host_scroll_set;
 	host.storage = js_host_storage;
 	host.set_hash = js_host_set_hash;
 	host.media_play = js_host_media_play;
@@ -7321,6 +7382,7 @@ static void load_page(const char *url, int local, int push)
 	layout_valid = 0;
 	page_scroll.offset = 0;
 	page_scroll.dragging = 0;
+	fragment_scrolled = 0;
 	page_title[0] = '\0';
 	page_loading = 1;
 	page_is_local = local;
@@ -7649,6 +7711,7 @@ static void load_home(int push)
 	layout_valid = 0;
 	page_scroll.offset = 0;
 	page_scroll.dragging = 0;
+	fragment_scrolled = 0;
 	page_loading = 1;
 	page_is_local = 0;
 	s_copy(page_url, "about:home", sizeof(page_url));
@@ -8961,7 +9024,10 @@ static void add_run(struct lay *l, unsigned int off, unsigned short len,
 
 	if (l->nruns >= (int)(sizeof(l->runs) / sizeof(l->runs[0])))
 		flush_line(l);
-	if (l->nruns == 0) {
+	/* A newline followed by indentation in <pre> advanced line_x; only
+	 * start a fresh line when it has no content yet, or start_line()
+	 * would wipe that indent. */
+	if (l->nruns == 0 && l->line_x <= l->line_left) {
 		l->line_y = l->y;
 		l->line_h = 0;
 		start_line(l, st);
@@ -9034,7 +9100,7 @@ static void add_image_run(struct lay *l, unsigned int node,
 
 	if (idx >= 0 && idx < image_count && images[idx].state == 1)
 		bi = &images[idx];
-	if (l->nruns == 0)
+	if (l->nruns == 0 && l->line_x <= l->line_left)
 		start_line(l, st);
 	if (l->space_pending &&
 	    (l->nruns > 0 || l->line_x > l->line_left)) {
@@ -9169,7 +9235,7 @@ static void add_image_run(struct lay *l, unsigned int node,
 		flush_line(l);
 	if (l->nruns >= (int)(sizeof(l->runs) / sizeof(l->runs[0])))
 		flush_line(l);
-	if (l->nruns == 0) {
+	if (l->nruns == 0 && l->line_x <= l->line_left) {
 		l->line_y = l->y;
 		l->line_h = 0;
 		start_line(l, st);
@@ -9265,7 +9331,7 @@ static void add_svg_run(struct lay *l, unsigned int node,
 		flush_line(l);
 	if (l->nruns >= (int)(sizeof(l->runs) / sizeof(l->runs[0])))
 		flush_line(l);
-	if (l->nruns == 0) {
+	if (l->nruns == 0 && l->line_x <= l->line_left) {
 		l->line_y = l->y;
 		l->line_h = 0;
 		start_line(l, st);
@@ -9325,7 +9391,7 @@ static void emit_word(struct lay *l, const char *s, unsigned int start,
 	int w = text_width(l, s + start, n, st);
 	unsigned int off = start;
 
-	if (l->nruns == 0)
+	if (l->nruns == 0 && l->line_x <= l->line_left)
 		start_line(l, st);
 	avail = l->line_right - l->line_left;
 	if (st->nowrap) {
@@ -9379,7 +9445,7 @@ static void emit_text(struct lay *l, const char *s, unsigned int len,
 		return;
 	if (space_w <= 0)
 		space_w = 8;
-	if (l->nruns == 0)
+	if (l->nruns == 0 && l->line_x <= l->line_left)
 		start_line(l, st);
 	base = (unsigned int)(s - doc.text);
 	if (st->uppercase) {
@@ -9394,7 +9460,10 @@ static void emit_text(struct lay *l, const char *s, unsigned int len,
 		while (i < len) {
 			unsigned int start;
 
-			if (s[i] == '\n') {
+			if (s[i] == '\n' || s[i] == '\r') {
+				if (s[i] == '\r' && i + 1 < len &&
+				    s[i + 1] == '\n')
+					i++;
 				flush_line(l);
 				start_line(l, st);
 				i++;
@@ -9421,13 +9490,15 @@ static void emit_text(struct lay *l, const char *s, unsigned int len,
 	while (i < len) {
 		unsigned int start, n;
 
-		if (s[i] == ' ') {
+		if (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' ||
+		    s[i] == '\r' || s[i] == '\f') {
 			l->space_pending = 1;
 			i++;
 			continue;
 		}
 		start = i;
-		while (i < len && s[i] != ' ')
+		while (i < len && s[i] != ' ' && s[i] != '\t' &&
+		       s[i] != '\n' && s[i] != '\r' && s[i] != '\f')
 			i++;
 		n = i - start;
 		if (l->space_pending &&
@@ -9479,7 +9550,11 @@ static void list_marker_text(char *m, unsigned int cap, int style, int idx)
 	unsigned int n = 0;
 
 	if (style == BR_LIST_DISC) {
-		m[n++] = '-';
+		/* U+2022 BULLET: the page font has it (the ASCII dash looked
+		 * wrong next to Chrome's round bullets). */
+		m[n++] = (char)0xE2;
+		m[n++] = (char)0x80;
+		m[n++] = (char)0xA2;
 	} else if (style == BR_LIST_CIRCLE) {
 		m[n++] = 'o';
 	} else if (style == BR_LIST_SQUARE) {
@@ -9542,7 +9617,7 @@ static void add_form_run(struct lay *l, unsigned int node,
 
 	if (!fs)
 		return;
-	if (l->nruns == 0)
+	if (l->nruns == 0 && l->line_x <= l->line_left)
 		start_line(l, st);
 	if (kind == FORM_CHECKBOX || kind == FORM_RADIO) {
 		text = "";
@@ -9667,7 +9742,7 @@ static void add_form_run(struct lay *l, unsigned int node,
 		flush_line(l);
 	if (l->nruns >= 96)
 		return;
-	if (l->nruns == 0) {
+	if (l->nruns == 0 && l->line_x <= l->line_left) {
 		l->line_y = l->y;
 		l->line_h = 0;
 		start_line(l, st);
@@ -9793,6 +9868,7 @@ static int skip_root_bg;
 static int node_is_ancestor(unsigned int anc, unsigned int n);
 static int flex_item_width(struct lay *l, unsigned int n,
 			   const struct br_style *cs, int avail);
+static int flex_clamp_w(const struct br_style *cs, int w, int avail);
 static unsigned int layout_inline_blocks(struct lay *l, unsigned int first,
 					 const struct br_style *pst, int depth,
 					 unsigned short link);
@@ -11181,6 +11257,12 @@ static void layout_block(struct lay *l, unsigned int node,
 {
 	int old_left = l->left, old_right = l->right, old_align = l->align;
 	int parent_cb_h = l->cb_h;
+	/* A fixed box's containing block is the viewport, so its percentage
+	 * height is the page height (the dialog backdrop is height:100%;
+	 * resolving it against the parent's indefinite height gave 0). */
+	int pct_cb_h = st->pos == 2 ? page_rect.h :
+		       (parent_cb_h > 0 ? parent_cb_h :
+			(st->pos == 1 ? page_rect.h : 0));
 	int saved_parent_top = l->parent_top;
 	int saved_cb_left = l->cb_left, saved_cb_right = l->cb_right;
 	int saved_cb_top = l->cb_top;
@@ -11403,6 +11485,14 @@ static void layout_block(struct lay *l, unsigned int node,
 		definite_w = 1;
 	} else {
 		content_w = cbw - ml - mr - deco_w;
+		/* An inline-flex box is shrink-to-fit, not a full-width
+		 * block: Pankow's icon button stretched across the page. */
+		if (st->display == BR_DISPLAY_FLEX && st->inline_flex) {
+			int iw = intrinsic_width(l->ui, node, st, 0, cbw);
+
+			if (iw > 0 && iw < content_w)
+				content_w = iw;
+		}
 	}
 	if (content_w < 0)
 		content_w = 0;
@@ -11519,6 +11609,7 @@ static void layout_block(struct lay *l, unsigned int node,
 		l->cb_right = r0;
 		l->cb_top = top;
 	}
+
 	if (l->draw && block_h[node] &&
 	    top < page_rect.y + page_rect.h &&
 	    top + block_h[node] > page_rect.y &&
@@ -11705,9 +11796,14 @@ static void layout_block(struct lay *l, unsigned int node,
 						 style, idx);
 			}
 			if (l->draw && m[0]) {
-				int mw = (int)ngui_text_width_ui(l->ui, m);
-				ngui_text(l->ui, l->left - mw - 6, l->y, m,
-					  st->color);
+				int mw = (int)face_text_width(l->ui, st, m,
+							      s_len(m));
+
+				ngui_text_px_face_utf8(l->ui, style_face(st),
+						       l->left - mw - 6, l->y,
+						       m, s_len(m), st->color,
+						       st->font_px, st->bold,
+						       st->italic, st->mono);
 			}
 		}
 		/* This box's definite content height, for its children's
@@ -11718,8 +11814,8 @@ static void layout_block(struct lay *l, unsigned int node,
 		else if (st->height_kind == 1)
 			l->cb_h = (int)st->height -
 				  (st->box_sizing ? deco_h : 0);
-		else if (st->height_kind == 2 && parent_cb_h > 0)
-			l->cb_h = parent_cb_h * (int)st->height / 100 -
+		else if (st->height_kind == 2 && pct_cb_h > 0)
+			l->cb_h = pct_cb_h * (int)st->height / 100 -
 				  (st->box_sizing ? deco_h : 0);
 		else if (!st->height_kind && st->aspect_w && st->aspect_h)
 			l->cb_h = content_w * (int)st->aspect_h /
@@ -11790,8 +11886,8 @@ static void layout_block(struct lay *l, unsigned int node,
 		 * would otherwise clip everything past the first screen. */
 		int auto_h = l->y - (top + bt + pt);
 
-		content_h = parent_cb_h > 0 ?
-			    parent_cb_h * (int)st->height / 100 -
+		content_h = pct_cb_h > 0 ?
+			    pct_cb_h * (int)st->height / 100 -
 			    (st->box_sizing ? deco_h : 0) : 0;
 		if (content_h < auto_h)
 			content_h = auto_h;
@@ -11799,7 +11895,7 @@ static void layout_block(struct lay *l, unsigned int node,
 	    !((doc.nodes[node].tag == BR_TAG_HTML ||
 	       doc.nodes[node].tag == BR_TAG_BODY) &&
 	      st->height_kind == 2)) {
-		content_h = style_height_px(st, cbw);
+		content_h = style_height_px(st, pct_cb_h);
 		if (st->box_sizing)
 			content_h -= deco_h;
 	} else {
@@ -11836,9 +11932,10 @@ static void layout_block(struct lay *l, unsigned int node,
 	}
 	if (st->max_height_kind) {
 		int mh = st->max_height_kind == 3 ?
-			 cbw * st->max_height_calc_pct / 100 +
+			 pct_cb_h * st->max_height_calc_pct / 100 +
 			 st->max_height_calc_px :
-			 css_size(st->max_height_kind, st->max_height, cbw);
+			 css_size(st->max_height_kind, st->max_height,
+				  pct_cb_h);
 		int max_box = st->box_sizing ? mh : mh + deco_h;
 
 		if (content_h + deco_h > max_box)
@@ -11849,9 +11946,10 @@ static void layout_block(struct lay *l, unsigned int node,
 	       doc.nodes[node].tag == BR_TAG_BODY) &&
 	      st->min_height_kind == 2)) {
 		int mh = st->min_height_kind == 3 ?
-			 cbw * st->min_height_calc_pct / 100 +
+			 pct_cb_h * st->min_height_calc_pct / 100 +
 			 st->min_height_calc_px :
-			 css_size(st->min_height_kind, st->min_height, cbw);
+			 css_size(st->min_height_kind, st->min_height,
+				  pct_cb_h);
 		int min_box = st->box_sizing ? mh : mh + deco_h;
 
 		if (content_h + deco_h < min_box)
@@ -12110,6 +12208,12 @@ static int intrinsic_width(struct ngui *ui, unsigned int node,
 			else
 				cw += intrinsic_width(ui, c, &cs, depth + 1,
 						      base);
+			/* A flex item's min-width/max-width bound its
+			 * max-content contribution too (Pankow's buttons
+			 * have min-width:100px; without the clamp the
+			 * group measured narrower than its buttons). */
+			if (cs.display != BR_DISPLAY_INLINE)
+				cw = flex_clamp_w(&cs, cw, base);
 
 			/* A row of inline-blocks is laid out by
 			 * layout_inline_blocks(): 8 px of slack per box and
@@ -12516,28 +12620,163 @@ static int inline_block_flows(unsigned int node, const struct br_style *cs,
 	return 1;
 }
 
-/* A run of display:inline-block siblings (file tags, small buttons) belongs
- * on one line, not one full-width block each.  Place intrinsic widths from
- * left to right and wrap when the row is full. */
+/* A run of display:inline-block boxes (file tags, small buttons, a
+ * breadcrumb) belongs on one line, not one full-width block each.  An
+ * inline wrapper without a box of its own (<span><i class=sep></i><a>…)
+ * is transparent: its children continue the same row (BreadCrumb's
+ * separators put every item on a line of its own before).  Place intrinsic
+ * widths left to right and wrap when the row is full. */
+struct inline_row {
+	int left, right;
+	int x, y, h;
+	int any;
+};
+
+static void inline_row_place(struct lay *l, unsigned int n,
+			     const struct br_style *pst, int depth,
+			     unsigned short lk, struct inline_row *row)
+{
+	struct br_style cs;
+	int colw, h;
+
+	br_style_for(&doc, n, pst, &cs);
+	colw = flex_item_width(l, n, &cs, row->right - row->left);
+	/* A few pixels of slack keep a single long token (boot.S) from
+	 * wrapping at the exact content width.  A flex container (a
+	 * button) sizes itself; the slack only made it 8 px wider. */
+	if (cs.display != BR_DISPLAY_FLEX)
+		colw += 8;
+	if (colw > row->right - row->left)
+		colw = row->right - row->left;
+	cs.width_kind = 0;
+	cs.max_width_kind = 0;
+	if (row->any && row->x + colw > row->right) {
+		row->y += row->h + 2;
+		row->x = row->left;
+		row->h = 0;
+		row->any = 0;
+	}
+	if (row->any && row->x > row->left)
+		row->x += 4;
+	l->left = row->x;
+	l->right = row->x + colw;
+	if (l->right < l->left + 8)
+		l->right = l->left + 8;
+	l->y = row->y;
+	l->line_left = l->line_x = l->left;
+	l->run_x = l->left;
+	l->line_y = l->y;
+	l->line_h = 0;
+	l->nruns = 0;
+	l->space_pending = 0;
+	l->align = cs.align;
+	layout_block(l, n, &cs, depth + 1, lk);
+	h = l->y - row->y;
+	if (h > row->h)
+		row->h = h;
+	l->y = row->y;   /* keep placing the next item on this row */
+	row->x += colw;
+	row->any = 1;
+}
+
+/* A plain inline holder (no background, border, padding, margin or size)
+ * takes no room of its own: its children are row items like its siblings.
+ * The breadcrumb's separators and links live inside such spans. */
+static int inline_wrapper_flows(unsigned int n, const struct br_style *cs)
+{
+	int i;
+
+	(void)n;
+	if (cs->pos || cs->float_left || cs->has_bg || cs->bg_image ||
+	    cs->width_kind || cs->height_kind || cs->min_width_kind)
+		return 0;
+	for (i = 0; i < 4; i++)
+		if (cs->border_w[i])
+			return 0;
+	for (i = 1; i < 8; i += 2)
+		if (mp_px(cs, i, 0) > 0)
+			return 0;
+	return 1;
+}
+
+/* Returns the first sibling that is not part of the row.  A wrapper's
+ * children are consumed whole (an unsupported child is skipped rather than
+ * returned to a caller that cannot place it). */
+static unsigned int inline_row_walk(struct lay *l, unsigned int n,
+				    const struct br_style *pst, int depth,
+				    unsigned short link,
+				    struct inline_row *row)
+{
+	while (n) {
+		struct br_node *nd = &doc.nodes[n];
+		struct br_style cs;
+		unsigned short lk = link;
+
+		if (nd->type == BR_NODE_TEXT) {
+			if (text_node_blank(nd)) {
+				n = nd->next;
+				continue;
+			}
+			return n;
+		}
+		br_style_for(&doc, n, pst, &cs);
+		if (cs.display == BR_DISPLAY_NONE) {
+			n = nd->next;
+			continue;
+		}
+		if (nd->tag == BR_TAG_A && nd->href_off)
+			lk = (unsigned short)n;
+		if (cs.display == BR_DISPLAY_INLINE_BLOCK ||
+		    (cs.display == BR_DISPLAY_FLEX && cs.inline_flex)) {
+			inline_row_place(l, n, pst, depth, lk, row);
+			n = nd->next;
+			continue;
+		}
+		if (cs.display == BR_DISPLAY_INLINE && depth < 48 &&
+		    inline_wrapper_flows(n, &cs)) {
+			/* An unsupported child ends the wrapper's part of
+			 * the row; its next sibling still continues it. */
+			(void)inline_row_walk(l, nd->first, &cs, depth + 1,
+					      lk, row);
+			n = nd->next;
+			continue;
+		}
+		return n;
+	}
+	return 0;
+}
+
 static unsigned int layout_inline_blocks(struct lay *l, unsigned int first,
 					 const struct br_style *pst, int depth,
 					 unsigned short link)
 {
-	unsigned int n = first;
-	int row_left = l->left, row_right = l->right;
-	int avail = row_right - row_left;
-	int x = row_left, y = l->y, row_h = 0, any = 0;
-	/* Each box sets l->align from its own style; the text after the row
-	 * must keep the container's (a centred .fa-fw icon centred the menu
-	 * label that followed it). */
+	struct inline_row row;
 	unsigned char row_align = l->align;
+	unsigned int n;
+	int center_ok = !(l->nruns > 0 || l->line_x > l->line_left);
 
+	/* A row followed by text is only part of the line (a button icon
+	 * before its label); centring it on its own put the label past the
+	 * button's edge. */
+	if (center_ok && first) {
+		unsigned int q = doc.nodes[first].next;
+
+		if (q && doc.nodes[q].type == BR_NODE_TEXT &&
+		    !text_node_blank(&doc.nodes[q]))
+			center_ok = 0;
+	}
 	flush_line(l);
-	y = l->y;
-	/* text-align of the container: a row that fits on one line is
-	 * offset as a whole (BBC's centred subnav list).  Wrapped rows stay
+	row.left = l->left;
+	row.right = l->right;
+	row.x = row.left;
+	row.y = l->y;
+	row.h = 0;
+	row.any = 0;
+	/* text-align of the container: a row that fits on one line is offset
+	 * as a whole (BBC's centred subnav list).  Wrapped rows stay
 	 * left-aligned. */
-	if (row_align == BR_ALIGN_CENTER || row_align == BR_ALIGN_RIGHT) {
+	if (center_ok &&
+	    (row_align == BR_ALIGN_CENTER || row_align == BR_ALIGN_RIGHT)) {
 		unsigned int m = first;
 		int tw = 0, cnt = 0;
 
@@ -12559,98 +12798,80 @@ static unsigned int layout_inline_blocks(struct lay *l, unsigned int first,
 				m = md->next;
 				continue;
 			}
-			if (ms.display != BR_DISPLAY_INLINE_BLOCK)
+			if (ms.display != BR_DISPLAY_INLINE_BLOCK &&
+			    !(ms.display == BR_DISPLAY_FLEX && ms.inline_flex))
 				break;
-			cw = flex_item_width(l, m, &ms, avail) + 8;
-			if (cw > avail)
-				cw = avail;
+			cw = flex_item_width(l, m, &ms, row.right - row.left) + 8;
+			if (cw > row.right - row.left)
+				cw = row.right - row.left;
 			tw += cw + (cnt ? 4 : 0);
 			cnt++;
 			m = md->next;
 		}
-		if (cnt && tw < avail)
-			x += row_align == BR_ALIGN_CENTER ? (avail - tw) / 2 :
-			     avail - tw;
+		if (cnt && tw < row.right - row.left)
+			row.x += row_align == BR_ALIGN_CENTER ?
+				 (row.right - row.left - tw) / 2 :
+				 row.right - row.left - tw;
 	}
-	while (n) {
-		struct br_node *nd = &doc.nodes[n];
-		struct br_style cs;
-		unsigned short lk = link;
-		int colw, h;
-
-		if (nd->type == BR_NODE_TEXT) {
-			if (!text_node_blank(nd))
-				break;
-			if (any)
-				x += 4;
-			n = nd->next;
-			continue;
-		}
-		br_style_for(&doc, n, pst, &cs);
-		if (cs.display == BR_DISPLAY_NONE) {
-			n = nd->next;
-			continue;
-		}
-		if (cs.display != BR_DISPLAY_INLINE_BLOCK)
-			break;
-		if (nd->tag == BR_TAG_A && nd->href_off)
-			lk = (unsigned short)n;
-		colw = flex_item_width(l, n, &cs, avail);
-		/* A few pixels of slack keep a single long token (boot.S)
-		 * from wrapping at the exact content width. */
-		colw += 8;
-		if (colw > avail)
-			colw = avail;
-		cs.width_kind = 0;
-		cs.max_width_kind = 0;
-		if (any && x + colw > row_right) {
-			y += row_h + 2;
-			x = row_left;
-			row_h = 0;
-			any = 0;
-		}
-		if (any && x > row_left)
-			x += 4;
-		l->left = x;
-		l->right = x + colw;
-		if (l->right < l->left + 8)
-			l->right = l->left + 8;
-		l->y = y;
-		l->line_left = l->line_x = l->left;
-		l->run_x = l->left;
-		l->line_y = l->y;
-		l->line_h = 0;
+	n = inline_row_walk(l, first, pst, depth, link, &row);
+	l->left = row.left;
+	l->right = row.right;
+	l->align = row_align;
+	if (row.any) {
+		l->y = row.y;
+		l->line_y = row.y;
+		l->line_left = row.left;
+		l->line_right = row.right;
+		l->line_x = row.x;
+		/* The next run's gap is measured from the line start, so it
+		 * keeps the row's width (the spinner inside a centred button
+		 * was painted under its label). */
+		l->run_x = row.left;
+		l->line_h = row.h;
 		l->nruns = 0;
 		l->space_pending = 0;
-		l->align = cs.align;
-		layout_block(l, n, &cs, depth + 1, lk);
-		h = l->y - y;
-		if (h > row_h)
-			row_h = h;
-		x += colw;
-		any = 1;
-		n = nd->next;
 	}
-	if (any)
-		y += row_h;
-	l->left = row_left;
-	l->right = row_right;
-	l->align = row_align;
-	l->y = y;
-	l->line_left = l->line_x = l->left;
-	l->run_x = l->left;
-	l->line_y = l->y;
-	l->line_h = 0;
-	l->nruns = 0;
-	l->space_pending = 0;
 	return n;
 }
 
 struct flex_item {
-	unsigned int node;
+	unsigned int node;      /* 0 = anonymous text item */
 	unsigned short link;
 	int w;
+	unsigned short text_off;
+	unsigned short text_len;
+	unsigned char text;
 };
+
+/* Width of a flex container's direct text run (an anonymous flex item). */
+static int flex_text_w(struct lay *l, unsigned int off, unsigned int len,
+		       const struct br_style *st)
+{
+	const char *s = doc.text + off;
+	unsigned int i = 0;
+	int w = 0, first = 1;
+	int sp = (int)face_text_width(l->ui, st, " ", 1);
+
+	while (i < len) {
+		unsigned int ws;
+
+		while (i < len && (s[i] == ' ' || s[i] == '\t' ||
+				   s[i] == '\n' || s[i] == '\r' ||
+				   s[i] == '\f'))
+			i++;
+		ws = i;
+		while (i < len && s[i] != ' ' && s[i] != '\t' &&
+		       s[i] != '\n' && s[i] != '\r' && s[i] != '\f')
+			i++;
+		if (i == ws)
+			break;
+		if (!first)
+			w += sp;
+		w += (int)face_text_width(l->ui, st, s + ws, i - ws);
+		first = 0;
+	}
+	return w;
+}
 
 /* An item's min-width/max-width as outer (margin-box) widths in the flex
  * row, or -1 when unset.  Percentages and calc() resolve against the
@@ -12740,17 +12961,6 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 		return;
 	}
 
-	/* If direct text is not just whitespace, normal block flow handles it
-	 * better than pretending it is a flex item. */
-	for (c = doc.nodes[parent].first; c; c = doc.nodes[c].next) {
-		struct br_node *nd = &doc.nodes[c];
-
-		if (nd->type == BR_NODE_TEXT && !text_node_blank(nd)) {
-			layout_children(l, parent, pst, depth, link);
-			return;
-		}
-	}
-
 	/* ::before/::after icon boxes are the row's first and last items
 	 * (Docusaurus' sidebar chevron): reserve their columns. */
 	if (doc.npe_rules) {
@@ -12771,8 +12981,25 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 		struct br_node *nd = &doc.nodes[c];
 		struct br_style cs;
 
-		if (nd->type == BR_NODE_TEXT)
+		if (nd->type == BR_NODE_TEXT) {
+			/* Direct text becomes an anonymous flex item (a
+			 * button's label next to its icon), so the row
+			 * centres the icon and label as one group. */
+			int tw;
+
+			if (text_node_blank(nd))
+				continue;
+			tw = flex_text_w(l, nd->text_off, nd->text_len, pst);
+			it[nitem].node = 0;
+			it[nitem].link = link;
+			it[nitem].text = 1;
+			it[nitem].text_off = nd->text_off;
+			it[nitem].text_len = nd->text_len;
+			it[nitem].w = tw;
+			fixed += tw;
+			nitem++;
 			continue;
+		}
 		br_style_for(&doc, c, pst, &cs);
 		if (cs.display == BR_DISPLAY_NONE)
 			continue;
@@ -12784,6 +13011,7 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 		it[nitem].node = c;
 		it[nitem].link = (nd->tag == BR_TAG_A && nd->href_off) ?
 				 (unsigned short)c : link;
+		it[nitem].text = 0;
 		it[nitem].w = 0;
 		if (cs.flex_grow && !cs.width_kind) {
 			grow_count++;
@@ -12817,7 +13045,7 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 				struct br_style cs;
 				int lim;
 
-				if (capped[idx])
+				if (capped[idx] || it[idx].text)
 					continue;
 				br_style_for(&doc, it[idx].node, pst, &cs);
 				if (!cs.flex_grow || cs.width_kind)
@@ -12835,7 +13063,8 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 			grow_w = (avail - fixed) / grow_count;
 		}
 		for (idx = 0; idx < nitem; idx++)
-			it[idx].w = capped[idx] ? capped[idx] - 1 : 0;
+			if (!it[idx].text)
+				it[idx].w = capped[idx] ? capped[idx] - 1 : 0;
 	}
 	if (grow_w < 96 && avail >= 160)
 		grow_w = 96;
@@ -12876,6 +13105,8 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 				struct br_style cs;
 				int mn;
 
+				if (it[idx].text)
+					continue;
 				br_style_for(&doc, it[idx].node, pst, &cs);
 				mn = flex_limit_w(&cs, 0, avail);
 				if (mn < 0)
@@ -12893,7 +13124,7 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 				mn = flex_limit_w(&cs, 0, avail);
 				if (mn < 0)
 					mn = 0;
-				if (it[idx].w <= mn)
+				if (it[idx].text || it[idx].w <= mn)
 					continue;
 				d = (int)((long)excess * it[idx].w / weight);
 				if (d < 1)
@@ -12967,7 +13198,8 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 		}
 		for (k = 0; k < count; k++) {
 			int node = (int)it[start + k].node;
-			int h = block_h[node];
+			int h = node ? block_h[node] :
+				face_line_height(l->ui, pst);
 
 			if (h > row_h)
 				row_h = h;
@@ -12983,6 +13215,47 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 			int node = (int)it[start + k].node;
 			int yoff = 0;
 
+			if (it[start + k].text) {
+				/* Anonymous text item: lay its runs out in the
+				 * box the row assigned (centred vertically by
+				 * align-items). */
+				int lh = face_line_height(l->ui, pst);
+				int ai = pst->align_items;
+
+				if (l->draw && ai && row_h > lh) {
+					if (ai == 1)
+						yoff = (row_h - lh) / 2;
+					else if (ai == 2)
+						yoff = row_h - lh;
+				}
+				l->left = x;
+				l->right = x + it[start + k].w;
+				if (l->right < l->left + 8)
+					l->right = l->left + 8;
+				l->y = row_top + yoff;
+				l->line_left = l->line_x = l->run_x = l->left;
+				l->line_right = l->right;
+				l->line_y = l->y;
+				l->line_h = 0;
+				l->nruns = 0;
+				l->space_pending = 0;
+				l->align = pst->align;
+				emit_text(l, doc.text +
+					  it[start + k].text_off,
+					  it[start + k].text_len, pst,
+					  it[start + k].link, 0);
+				flush_line(l);
+				{
+					int h = l->y - (row_top + yoff);
+
+					if (h > row_h)
+						row_h = h;
+				}
+				x += it[start + k].w;
+				if (k + 1 < count)
+					x += gap + extra;
+				continue;
+			}
 			br_style_for(&doc, node, pst, &cs);
 			cs.width_kind = 0;
 			cs.max_width_kind = 0;
@@ -13026,7 +13299,14 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 			l->nruns = 0;
 			l->space_pending = 0;
 			l->align = cs.align;
-			layout_block(l, node, &cs, depth + 1, it[start + k].link);
+			{
+				int was_flex = l->flex_item;
+
+				l->flex_item = 1;
+				layout_block(l, node, &cs, depth + 1,
+					     it[start + k].link);
+				l->flex_item = (unsigned char)was_flex;
+			}
 			{
 				/* Both passes: a form control item has no
 				 * block_h of its own, so the draw pass would
@@ -13046,6 +13326,8 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 				struct br_style cs;
 				int node = (int)it[start + k].node;
 
+				if (it[start + k].text)
+					continue;
 				br_style_for(&doc, node, pst, &cs);
 				if (!flex_item_stretches(node, &cs, pst))
 					continue;
@@ -13222,7 +13504,13 @@ static void layout_flex_column(struct lay *l, unsigned int parent,
 		l->nruns = 0;
 		l->space_pending = 0;
 		l->align = cs.align;
-		layout_block(l, c, &cs, depth + 1, lk);
+		{
+			int was_flex = l->flex_item;
+
+			l->flex_item = 1;
+			layout_block(l, c, &cs, depth + 1, lk);
+			l->flex_item = (unsigned char)was_flex;
+		}
 	}
 	l->left = l->line_left = l->line_x = l->run_x = box_left;
 	l->right = l->line_right = box_right;
@@ -14234,7 +14522,15 @@ static void layout_grid_body(struct lay *l, unsigned int parent,
 				l->y = y + off;
 				lay_reset_line(l);
 				l->align = cs.align;
-				layout_block(l, it->node, &cs, depth + 1, lk);
+				{
+					int was_flex = l->flex_item;
+
+					l->flex_item = 1;
+					layout_block(l, it->node, &cs,
+						     depth + 1, lk);
+					l->flex_item =
+						(unsigned char)was_flex;
+				}
 				it->h = l->y - y - off;
 				if (it->r1 - it->r0 == 1 && it->h > rowh[r])
 					rowh[r] = it->h;
@@ -15157,7 +15453,7 @@ static void emit_pseudo_box(struct lay *l, const struct br_style *parent,
 		flush_line(l);
 	if (l->nruns >= (int)(sizeof(l->runs) / sizeof(l->runs[0])))
 		flush_line(l);
-	if (l->nruns == 0) {
+	if (l->nruns == 0 && l->line_x <= l->line_left) {
 		l->line_y = l->y;
 		l->line_h = 0;
 		start_line(l, ps);
@@ -15498,6 +15794,7 @@ static void layout_children(struct lay *l, unsigned int parent,
 			continue;
 		}
 		if (nd->tag == BR_TAG_VIDEO) {
+			l->flex_item = 0;
 			layout_block(l, n, &cs, depth + 1, lk);
 			n = nd->next;
 			continue;
@@ -15524,16 +15821,27 @@ static void layout_children(struct lay *l, unsigned int parent,
 		/* inline-flex around inline content only ("| mehr" link
 		 * tails, icon+label pills) stays in the text line. */
 		if (cs.display == BR_DISPLAY_FLEX && cs.inline_flex &&
-		    !br_tag_is_block(nd->tag) && !cs.width_kind &&
-		    !flex_wants_row(n, &cs)) {
+		    (flex_wants_row(n, &cs) || cs.width_kind ||
+		     cs.height_kind || cs.has_bg || cs.bg_image ||
+		     cs.border_w[0] || cs.border_w[1] ||
+		     cs.border_w[2] || cs.border_w[3])) {
+			/* An inline-flex box with items or a box of its own
+			 * (the spinner, icon buttons, button groups) sits in
+			 * the line like an inline-block. */
+			n = layout_inline_blocks(l, n, pst, depth, link);
+			continue;
+		} else if (cs.display == BR_DISPLAY_FLEX && cs.inline_flex &&
+		    !cs.width_kind) {
 			layout_children(l, n, &cs, depth + 1, lk);
 		} else if (cs.display == BR_DISPLAY_BLOCK ||
 		    cs.display == BR_DISPLAY_FLEX ||
 		    cs.display == BR_DISPLAY_GRID ||
 		    (br_tag_is_block(nd->tag) &&
 		     (cs.display != BR_DISPLAY_INLINE ||
-		      display_inline_ignored(nd->tag))))
+		      display_inline_ignored(nd->tag)))) {
+			l->flex_item = 0;   /* normal-flow block, not an item */
 			layout_block(l, n, &cs, depth + 1, lk);
+		}
 		else if (cs.display == BR_DISPLAY_INLINE &&
 			 nd->tag != BR_TAG_TD && nd->tag != BR_TAG_TH)
 			layout_inline_box(l, n, &cs, depth, lk);
@@ -15568,6 +15876,8 @@ static int measure_page(int left, int right)
 	memset(li_marker, 0, BR_MAX_NODES * sizeof(*li_marker));
 	inline_box_pass_id++;
 	l->box_owner = 0;
+	l->flex_item = 0;
+	l->flex_item = 0;
 	l->draw = 0;
 	l->ui = &ui;
 	l->left = left;
@@ -15914,6 +16224,7 @@ static void render_page(int left, int right, int y0)
 		render_flow(l, left, right, y0);
 		skip_root_bg = 0;
 	}
+
 	paint_deferred(l, nneg > 0);
 	render_pass = 0;
 }
@@ -16549,6 +16860,19 @@ static void draw_page(struct ngui_rect page)
 	ch = layout_content_h;
 	page_scroll.content_h = ch;
 	page_scroll.view_h = page.h;
+	if (!fragment_scrolled) {
+		const char *h = page_url;
+
+		fragment_scrolled = 1;
+		while (*h && *h != '#')
+			h++;
+		if (*h == '#') {
+			int y = fragment_y(h + 1);
+
+			if (y >= 0)
+				ngui_scroll_to(&page_scroll, y);
+		}
+	}
 	t0 = u_ticks_ms();
 	ngui_scroll_begin(&ui, page, &page_scroll);
 	ngui_scroll_wheel(&ui, page, &page_scroll);
@@ -16986,6 +17310,11 @@ static void draw(unsigned int *action)
 {
 	struct ngui_rect r = {0, 0, ui.w, ui.h};
 	struct ngui_rect toolbar, status, page;
+
+
+
+
+
 
 
 	toolbar = ngui_cut_top(&r, BR_TOOLBAR_H);

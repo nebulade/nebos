@@ -1442,12 +1442,179 @@ domClass("HTMLMediaElement", function (o) {
 domClass("HTMLVideoElement", tag("VIDEO"));
 domClass("HTMLAudioElement", tag("AUDIO"));
 
-/* <canvas> has no drawing backend: getContext() answers null for every
- * context type, like a browser with 2D/WebGL disabled, so libraries take
- * their "no canvas/WebGL" path (MapLibre reports "Failed to initialize
- * WebGL") instead of calling an undefined method. */
+/* <canvas> has no pixel backend, but it does hand out a 2D context: the
+ * minimap, overview ruler and font measuring in Monaco (Cubby, the
+ * Cloudron dashboard's editor) call fillStyle/fillRect/measureText on the
+ * context and threw "cannot set property 'fillStyle' of null" without one.
+ * The context keeps the drawing state (save/restore), measures text and
+ * accepts every drawing call; the pixels are simply not rendered.
+ * WebGL/WebGPU still answer null, so libraries take their no-GL path. */
+var CANVAS_STATE = ["fillStyle", "strokeStyle", "globalAlpha",
+	"globalCompositeOperation", "lineWidth", "lineCap", "lineJoin",
+	"miterLimit", "font", "textAlign", "textBaseline", "direction",
+	"shadowBlur", "shadowColor", "shadowOffsetX", "shadowOffsetY",
+	"imageSmoothingEnabled", "filter", "lineDashOffset"];
+
+function canvas_font_px(font) {
+	var m = /([0-9]+(?:\.[0-9]+)?)px/.exec(String(font));
+	return m ? parseFloat(m[1]) : 10;
+}
+
+function canvas_make_2d(canvas) {
+	var ctx = {
+		canvas: canvas,
+		fillStyle: "#000000",
+		strokeStyle: "#000000",
+		globalAlpha: 1,
+		globalCompositeOperation: "source-over",
+		lineWidth: 1,
+		lineCap: "butt",
+		lineJoin: "miter",
+		miterLimit: 10,
+		font: "10px sans-serif",
+		textAlign: "start",
+		textBaseline: "alphabetic",
+		direction: "ltr",
+		shadowBlur: 0,
+		shadowColor: "rgba(0, 0, 0, 0)",
+		shadowOffsetX: 0,
+		shadowOffsetY: 0,
+		imageSmoothingEnabled: true,
+		filter: "none",
+		lineDashOffset: 0
+	};
+	var stack = [], dash = [];
+
+	function noop() {}
+	function pathop() {}
+
+	ctx.save = function () {
+		var o = {}, i;
+
+		for (i = 0; i < CANVAS_STATE.length; i++)
+			o[CANVAS_STATE[i]] = ctx[CANVAS_STATE[i]];
+		o.dash = dash.slice();
+		stack.push(o);
+	};
+	ctx.restore = function () {
+		var o = stack.pop(), i;
+
+		if (!o)
+			return;
+		for (i = 0; i < CANVAS_STATE.length; i++)
+			ctx[CANVAS_STATE[i]] = o[CANVAS_STATE[i]];
+		dash = o.dash;
+	};
+	ctx.reset = function () {
+		stack = [];
+		dash = [];
+		ctx.fillStyle = "#000000";
+		ctx.strokeStyle = "#000000";
+		ctx.globalAlpha = 1;
+		ctx.globalCompositeOperation = "source-over";
+		ctx.lineWidth = 1;
+		ctx.lineCap = "butt";
+		ctx.lineJoin = "miter";
+		ctx.miterLimit = 10;
+		ctx.font = "10px sans-serif";
+		ctx.textAlign = "start";
+		ctx.textBaseline = "alphabetic";
+		ctx.direction = "ltr";
+		ctx.shadowBlur = 0;
+		ctx.shadowOffsetX = 0;
+		ctx.shadowOffsetY = 0;
+		ctx.imageSmoothingEnabled = true;
+		ctx.filter = "none";
+		ctx.lineDashOffset = 0;
+	};
+
+	ctx.scale = noop;
+	ctx.rotate = noop;
+	ctx.translate = noop;
+	ctx.transform = noop;
+	ctx.setTransform = noop;
+	ctx.resetTransform = noop;
+	ctx.getTransform = function () { return new DOMMatrix(); };
+	ctx.beginPath = noop;
+	ctx.closePath = noop;
+	ctx.moveTo = pathop;
+	ctx.lineTo = pathop;
+	ctx.bezierCurveTo = pathop;
+	ctx.quadraticCurveTo = pathop;
+	ctx.arc = pathop;
+	ctx.arcTo = pathop;
+	ctx.ellipse = pathop;
+	ctx.rect = pathop;
+	ctx.roundRect = pathop;
+	ctx.fill = noop;
+	ctx.stroke = noop;
+	ctx.clip = noop;
+	ctx.fillRect = noop;
+	ctx.strokeRect = noop;
+	ctx.clearRect = noop;
+	ctx.fillText = noop;
+	ctx.strokeText = noop;
+	ctx.drawImage = noop;
+	ctx.putImageData = noop;
+	ctx.scrollPathIntoView = noop;
+	ctx.isPointInPath = function () { return false; };
+	ctx.isPointInStroke = function () { return false; };
+	ctx.measureText = function (t) {
+		var px = canvas_font_px(ctx.font), w = 0, s, i;
+
+		s = String(t === undefined ? "" : t);
+		for (i = 0; i < s.length; i++)
+			w += (s.charCodeAt(i) > 0x2E80 ? 1 : 0.55) * px;
+		return {
+			width: w,
+			actualBoundingBoxLeft: 0,
+			actualBoundingBoxRight: w,
+			actualBoundingBoxAscent: px * 0.8,
+			actualBoundingBoxDescent: px * 0.2,
+			fontBoundingBoxAscent: px * 0.8,
+			fontBoundingBoxDescent: px * 0.2
+		};
+	};
+	ctx.createLinearGradient = function () {
+		return { addColorStop: noop };
+	};
+	ctx.createRadialGradient = function () {
+		return { addColorStop: noop };
+	};
+	ctx.createConicGradient = function () {
+		return { addColorStop: noop };
+	};
+	ctx.createPattern = function () { return null; };
+	ctx.createImageData = function (w, h) {
+		w = Math.max(0, Math.floor(w));
+		h = Math.max(0, Math.floor(h));
+		return { width: w, height: h,
+			 data: new Uint8ClampedArray(w * h * 4) };
+	};
+	ctx.getImageData = function (x, y, w, h) {
+		var d = ctx.createImageData(w, h);
+
+		d.colorSpace = "srgb";
+		return d;
+	};
+	ctx.setLineDash = function (a) {
+		dash = a ? Array.prototype.slice.call(a) : [];
+	};
+	ctx.getLineDash = function () { return dash.slice(); };
+	return ctx;
+}
+
 def("__nb_canvas", {
-	getContext: function () { return null; },
+	getContext: function (type) {
+		var t = String(type === undefined ? "" : type).toLowerCase();
+
+		if (t === "2d") {
+			if (!this.__nb_ctx2d)
+				this.__nb_ctx2d = canvas_make_2d(this);
+			return this.__nb_ctx2d;
+		}
+		return null;
+	},
 	toDataURL: function () { return "data:,"; },
 	toBlob: function (cb) { if (typeof cb === "function") setTimeout(function () { cb(null); }, 0); },
 	transferControlToOffscreen: function () { throw new DOMException("not supported", "NotSupportedError"); }
@@ -1764,7 +1931,17 @@ Object.assign(nodeproto, {
 		}
 	},
 	getRootNode: function () { return doc; },
-	scrollIntoView: function () {},
+	scrollIntoView: function (arg) {
+		var r = this.getBoundingClientRect();
+		var y = (typeof g.__nb_scroll_get === "function" ?
+			 g.__nb_scroll_get() : 0) + r.top;
+		var vh = g.innerHeight || 0;
+
+		if (arg === false && vh > 0)
+			y = y + r.height - vh;
+		if (typeof g.__nb_scroll_set === "function")
+			g.__nb_scroll_set(Math.max(0, Math.round(y)));
+	},
 	scrollTo: function () {},
 	scrollBy: function () {},
 	animate: function () {
@@ -3465,6 +3642,38 @@ def("indexedDB", { open: idbFail, deleteDatabase: idbFail,
 	databases: function () { return Promise.resolve([]); },
 	cmp: function (a, b) { return a < b ? -1 : a > b ? 1 : 0; } });
 def("reportError", function (e) { con.error(e); });
+/* Page scrolling: the browser owns the page scroll offset, scripts query
+ * and move it through window.scrollTo / scrollY / scrollIntoView (Vue
+ * Router's scrollBehavior and Pankow's sidebar anchors use these). */
+function __page_scroll_y() {
+	return typeof g.__nb_scroll_get === "function" ? g.__nb_scroll_get() : 0;
+}
+function __page_scroll_parse(a, b) {
+	if (typeof a === "object" && a !== null)
+		return a.top !== undefined && a.top !== null ? +a.top : null;
+	return b !== undefined ? +b : null;
+}
+function __page_scroll_to(a, b) {
+	var y = __page_scroll_parse(a, b);
+
+	if (y !== null && !isNaN(y) && typeof g.__nb_scroll_set === "function")
+		g.__nb_scroll_set(Math.max(0, Math.round(y)));
+}
+function __page_scroll_by(a, b) {
+	var y = __page_scroll_parse(a, b);
+
+	if (y !== null && !isNaN(y))
+		__page_scroll_to(null, __page_scroll_y() + y);
+}
+g.scrollTo = __page_scroll_to;
+g.scroll = __page_scroll_to;
+g.scrollBy = __page_scroll_by;
+try {
+	Object.defineProperty(g, "scrollY", { configurable: true, enumerable: true,
+		get: __page_scroll_y });
+	Object.defineProperty(g, "pageYOffset", { configurable: true, enumerable: true,
+		get: __page_scroll_y });
+} catch (e) {}
 def("scroll", g.scrollTo);
 def("visualViewport", { width: g.innerWidth, height: g.innerHeight, scale: 1,
 	offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0,
