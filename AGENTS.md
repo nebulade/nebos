@@ -5157,7 +5157,10 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     subgrid, `justify-items`/`justify-self`, `order`, or
     `minmax()`/`calc()` track sizes beyond a px/% minimum; a grid item's
     paint order is row order), `aspect-ratio`, inline-block
-    runs, basic proportional table columns, table rowspan/colspan/percentage
+    runs (plain inline boxes honour horizontal margins, including negative
+    margins via signed run gaps, and mixed text/replaced runs align on a
+    shared baseline with images/controls sitting on it), basic proportional
+    table columns, table rowspan/colspan/percentage
     columns and inline SVG (filled/stroked geometry, `use`/`symbol`,
     transforms; gradients, patterns, clip paths, masks, filters, markers and
     `textPath` are not rendered, a gradient paints its average stop colour;

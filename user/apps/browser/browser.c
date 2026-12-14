@@ -334,7 +334,7 @@ static int layout_content_h;
 struct lay_run {
 	unsigned int off;
 	unsigned short len;
-	unsigned short gap;
+	signed short gap;
 	unsigned short color;
 	unsigned short href;
 	char lit[28];
@@ -8906,6 +8906,44 @@ static void flush_line(struct lay *l)
 		l->line_h = 0;
 		return;
 	}
+	/* Align inline runs on a shared baseline: replaced boxes (images,
+	 * inline SVG, controls) sit with their bottom on the text baseline,
+	 * and text shifts down when a taller image shares the line (the
+	 * Pankow wordmark `ankow` sits at the bottom-right of the P logo).
+	 * Text-only lines keep their existing line-height exactly. */
+	if (l->nruns > 0) {
+		int base_asc = 0, base_desc = 0, k;
+
+		for (k = 0; k < l->nruns; k++) {
+			struct lay_run *r = &l->runs[k];
+			int asc, desc;
+
+			if (r->img == -1) {
+				asc = run_ascent(l->ui, r);
+				desc = run_line_height(l->ui, r) - asc;
+				if (desc < 0)
+					desc = 0;
+			} else {
+				asc = (int)r->dy + (int)r->ih;
+				desc = 0;
+			}
+			if (asc > base_asc)
+				base_asc = asc;
+			if (desc > base_desc)
+				base_desc = desc;
+		}
+		for (k = 0; k < l->nruns; k++) {
+			struct lay_run *r = &l->runs[k];
+
+			if (r->img == -1)
+				r->dy = (signed short)(base_asc -
+						       run_ascent(l->ui, r));
+			else
+				r->dy = (signed short)(base_asc - (int)r->ih);
+		}
+		if (base_asc + base_desc > l->line_h)
+			l->line_h = base_asc + base_desc;
+	}
 	total = l->line_x - l->line_left;
 	x = l->line_left;
 	vis = 1;
@@ -9248,10 +9286,12 @@ static void add_run(struct lay *l, unsigned int off, unsigned short len,
 		struct lay_run *r = &l->runs[l->nruns++];
 		int gap = l->line_x - l->run_x;
 
-		if (gap < 0)
-			gap = 0;
+		if (gap < -32768)
+			gap = -32768;
+		if (gap > 32767)
+			gap = 32767;
 		r->box = l->box_owner;
-		r->gap = (unsigned short)gap;
+		r->gap = (short)gap;
 		r->off = off;
 		r->len = len;
 		r->color = st->color;
@@ -9435,10 +9475,12 @@ static void add_image_run(struct lay *l, unsigned int node,
 		struct lay_run *r = &l->runs[l->nruns++];
 		int gap = l->line_x - l->run_x;
 
-		if (gap < 0)
-			gap = 0;
+		if (gap < -32768)
+			gap = -32768;
+		if (gap > 32767)
+			gap = 32767;
 		r->box = l->box_owner;
-		r->gap = (unsigned short)gap;
+		r->gap = (short)gap;
 		r->off = 0;
 		r->len = 0;
 		r->color = 0;
@@ -9531,8 +9573,7 @@ static void add_svg_run(struct lay *l, unsigned int node,
 	r = &l->runs[l->nruns++];
 	memset(r, 0, sizeof(*r));
 	r->box = l->box_owner;
-	r->gap = (unsigned short)(l->line_x > l->run_x ?
-				  l->line_x - l->run_x : 0);
+	r->gap = (short)(l->line_x - l->run_x);
 	r->off = node;
 	r->color = st->color;
 	r->href = href;
@@ -9941,7 +9982,7 @@ static void add_form_run(struct lay *l, unsigned int node,
 	l->line_x += ml;
 	r = &l->runs[l->nruns++];
 	r->box = l->box_owner;
-	r->gap = (unsigned short)(l->line_x - l->run_x);
+	r->gap = (short)(l->line_x - l->run_x);
 	r->off = r->len = 0;
 	r->color = st->color;
 	r->href = href;
@@ -16014,8 +16055,7 @@ static void emit_pseudo_box(struct lay *l, const struct br_style *parent,
 	r = &l->runs[l->nruns++];
 	memset(r, 0, sizeof(*r));
 	r->box = l->box_owner;
-	r->gap = (unsigned short)(l->line_x > l->run_x ?
-				  l->line_x - l->run_x : 0);
+	r->gap = (short)(l->line_x - l->run_x);
 	r->img = RUN_PBOX;
 	r->href = link;
 	r->iw = (unsigned short)w;
@@ -16219,12 +16259,30 @@ static void layout_inline_box(struct lay *l, unsigned int node,
 			      unsigned short link)
 {
 	unsigned short saved = l->box_owner;
+	int ml = 0, mr = 0;
 
 	if (node < BR_MAX_NODES) {
 		inline_box_parent[node] = saved;
 		l->box_owner = (unsigned short)(node + 1);
 	}
+	/* Horizontal margins on a plain inline box shift the line (the
+	 * Pankow logo wordmark: `margin-left:-50px` overlaps the image's
+	 * baseline).  The run gap is signed so the next run can move left. */
+	if (cs->display == BR_DISPLAY_INLINE) {
+		int lw = l->right - l->left;
+
+		if (lw < 8)
+			lw = 8;
+		ml = mp_px(cs, 3, lw);
+		mr = mp_px(cs, 1, lw);
+		if (ml > 0 && l->line_x + ml > l->line_right &&
+		    (l->nruns > 0 || l->line_x > l->line_left))
+			flush_line(l);
+		l->line_x += ml;
+	}
 	layout_children(l, node, cs, depth + 1, link);
+	if (ml || mr)
+		l->line_x += mr;
 	l->box_owner = saved;
 }
 
