@@ -72,8 +72,12 @@ void img_draw(const struct img_image *im, const struct img_blit *b)
 	    b->clip_h <= 0)
 		return;
 
-	sw = (unsigned int)(((unsigned long long)im->w * b->scale) >> 16);
-	sh = (unsigned int)(((unsigned long long)im->h * b->scale) >> 16);
+	/* Round the scaled size up: the callers compute scale with floor
+	 * division, and a box like 100 -> 35 would otherwise cover only 34
+	 * columns and leave the last row/column of a display bitmap
+	 * unwritten (garbage pixels around a transparent icon edge). */
+	sw = (unsigned int)(((unsigned long long)im->w * b->scale + 0xFFFF) >> 16);
+	sh = (unsigned int)(((unsigned long long)im->h * b->scale + 0xFFFF) >> 16);
 	if (!sw) sw = 1;
 	if (!sh) sh = 1;
 	/* ceil(2^32 / scale), without a 64-bit division (no libgcc in ring 3
@@ -212,20 +216,29 @@ void img_draw(const struct img_image *im, const struct img_blit *b)
 						unsigned int r, g, bb, a;
 
 						get_px(im, xx, yy, &r, &g, &bb, &a);
-						rsum += r;
-						gsum += g;
-						bsum += bb;
+						/* Premultiply while averaging:
+						 * transparent pixels keep RGB 0
+						 * and would otherwise give a
+						 * downscaled logo a black halo. */
+						rsum += (r * a + 127) / 255;
+						gsum += (g * a + 127) / 255;
+						bsum += (bb * a + 127) / 255;
 						asum += a;
 						count++;
 					}
 				}
 				if (!count) {
 					get_px(im, sx0, sy0, &sr, &sg, &sb, &sa);
+				} else if (!asum) {
+					sr = sg = sb = sa = 0;
 				} else {
-					sr = (rsum + count / 2) / count;
-					sg = (gsum + count / 2) / count;
-					sb = (bsum + count / 2) / count;
+					sr = (rsum * 255 + asum / 2) / asum;
+					sg = (gsum * 255 + asum / 2) / asum;
+					sb = (bsum * 255 + asum / 2) / asum;
 					sa = (asum + count / 2) / count;
+					if (sr > 255) sr = 255;
+					if (sg > 255) sg = 255;
+					if (sb > 255) sb = 255;
 				}
 			} else if (!(b->flags & IMG_BLIT_FAST) &&
 				   b->scale > 65536u) {

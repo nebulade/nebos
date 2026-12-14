@@ -1085,6 +1085,49 @@ void ngui_fill_round_rect(struct ngui *ui, struct ngui_rect r,
 	}
 }
 
+int ngui_round_coverage(struct ngui_rect r, int tl, int tr, int br, int bl,
+			int x, int y)
+{
+	int half, xx, yy, lr, rr, s, cov = 0, h8;
+
+	if (x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h)
+		return 0;
+	if (r.w <= 0 || r.h <= 0)
+		return 0;
+	half = r.w < r.h ? r.w / 2 : r.h / 2;
+	if (tl > half) tl = half;
+	if (tr > half) tr = half;
+	if (br > half) br = half;
+	if (bl > half) bl = half;
+	if (tl <= 0 && tr <= 0 && br <= 0 && bl <= 0)
+		return AA_FULL;
+	xx = x - r.x;
+	yy = y - r.y;
+	lr = row_radius(yy, r.h, tl, bl);
+	rr = row_radius(yy, r.h, tr, br);
+	if (xx >= lr && xx < r.w - rr)
+		return AA_FULL;
+	for (s = 0; s < AA_SUBS; s++) {
+		int y8 = yy * 8 + 2 * s + 1;
+		int d = round_dx8(lr, y8, h8 = r.h * 8);
+		int xl = d < 0 ? 0 : lr * 8 - d;
+		int xr;
+		int a, b;
+
+		d = round_dx8(rr, y8, h8);
+		xr = d < 0 ? r.w * 8 : (r.w - rr) * 8 + d;
+		a = xx * 8;
+		if (a < xl)
+			a = xl;
+		b = (xx + 1) * 8;
+		if (b > xr)
+			b = xr;
+		if (b > a)
+			cov += b - a;
+	}
+	return cov;
+}
+
 void ngui_frame_round(struct ngui *ui, struct ngui_rect r,
 		      int tl, int tr, int br, int bl, int thickness,
 		      unsigned short color)

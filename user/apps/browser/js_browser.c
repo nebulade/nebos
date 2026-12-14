@@ -3722,6 +3722,37 @@ static void nb_scroll_get(js_State *state)
 	js_pushnumber(state, host.scroll_get ? host.scroll_get() : 0);
 }
 
+/* __nb_visrect(node|undefined, root|undefined, ml, mt, mr, mb): viewport-
+ * relative intersection rectangle (or null) for IntersectionObserver. */
+static void nb_visrect(js_State *state)
+{
+	unsigned int node = ~0u, root = ~0u;
+	int margins[4] = {0, 0, 0, 0};
+	int x = 0, y = 0, w = 0, h = 0, i;
+
+	if (js_isobject(state, 1) && js_isuserdata(state, 1, "node"))
+		node = arg_node(state, 1) - 1;
+	if (js_isobject(state, 2) && js_isuserdata(state, 2, "node"))
+		root = arg_node(state, 2) - 1;
+	for (i = 0; i < 4; i++)
+		if (js_isnumber(state, 3 + i))
+			margins[i] = (int)js_tonumber(state, 3 + i);
+	if (!host.visible_rect ||
+	    !host.visible_rect(node, root, margins, &x, &y, &w, &h)) {
+		js_pushnull(state);
+		return;
+	}
+	js_newobject(state);
+	js_pushnumber(state, x); js_setproperty(state, -2, "x");
+	js_pushnumber(state, y); js_setproperty(state, -2, "y");
+	js_pushnumber(state, y); js_setproperty(state, -2, "top");
+	js_pushnumber(state, x); js_setproperty(state, -2, "left");
+	js_pushnumber(state, x + w); js_setproperty(state, -2, "right");
+	js_pushnumber(state, y + h); js_setproperty(state, -2, "bottom");
+	js_pushnumber(state, w); js_setproperty(state, -2, "width");
+	js_pushnumber(state, h); js_setproperty(state, -2, "height");
+}
+
 static void nb_scroll_set(js_State *state)
 {
 	if (host.scroll_set)
@@ -3736,6 +3767,8 @@ static void install_prelude(js_State *state)
 	js_defglobal(state, "__nb_scroll_get", 0);
 	js_newcfunction(state, nb_scroll_set, "__nb_scroll_set", 1);
 	js_defglobal(state, "__nb_scroll_set", 0);
+	js_newcfunction(state, nb_visrect, "__nb_visrect", 6);
+	js_defglobal(state, "__nb_visrect", 0);
 	js_newcfunction(state, nb_http, "__nb_http", 5);
 	js_defglobal(state, "__nb_http", 0);
 	js_newcfunction(state, nb_storage, "__nb_storage", 2);
@@ -4330,6 +4363,28 @@ void js_browser_hashchange(void)
 	hash_pending = 1;
 }
 
+static int scroll_check_pending;
+
+void js_browser_scroll_changed(void)
+{
+	scroll_check_pending = 1;
+}
+
+static void call_global_hook(const char *name)
+{
+	js_setlimit(J, JS_RUN_LIMIT, 0);
+	js_getglobal(J, name);
+	if (!js_iscallable(J, -1)) {
+		js_pop(J, 1);
+		return;
+	}
+	js_pushundefined(J);
+	if (js_pcall(J, 0))
+		report_top(J);
+	else
+		js_pop(J, 1);
+}
+
 void js_browser_tick(void)
 {
 	unsigned int now;
@@ -4348,19 +4403,19 @@ void js_browser_tick(void)
 		if (!J)
 			return;
 	}
+	if (scroll_check_pending) {
+		scroll_check_pending = 0;
+		call_global_hook("__nb_io_check");
+		if (!J)
+			return;
+	}
 	if (dom_dirty) {
 		dom_dirty = 0;
-		js_setlimit(J, JS_RUN_LIMIT, 0);
-		js_getglobal(J, "__nb_ce_scan");
-		if (js_iscallable(J, -1)) {
-			js_pushundefined(J);
-			if (js_pcall(J, 0))
-				report_top(J);
-			else
-				js_pop(J, 1);
-		} else {
-			js_pop(J, 1);
-		}
+		call_global_hook("__nb_ce_scan");
+		if (!J)
+			return;
+		scroll_check_pending = 0;
+		call_global_hook("__nb_io_check");
 		if (!J)
 			return;
 	}

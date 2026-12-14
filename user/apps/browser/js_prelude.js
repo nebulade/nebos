@@ -10,8 +10,10 @@
 (function (g) {
 "use strict";
 var http = g.__nb_http, storage = g.__nb_storage, resolve = g.__nb_resolve;
+var visrect = g.__nb_visrect;
 var nodeproto = g.__nb_nodeproto;
 delete g.__nb_http; delete g.__nb_storage; delete g.__nb_resolve;
+delete g.__nb_visrect;
 delete g.__nb_nodeproto;
 var hasOwn = Object.prototype.hasOwnProperty;
 
@@ -1155,11 +1157,14 @@ class ResizeObserver {
 	unobserve() {}
 	disconnect() {}
 }
-/* Without scroll geometry every observed target is reported visible, once
- * per observe(): lazy loaders and "becomes visible" components (heise's
- * a-img) then load their content.  Capped per page against infinite-scroll
- * sentinels that re-observe forever. */
+/* IntersectionObserver backed by the browser's layout and clip geometry:
+ * the C host intersects a target's box with the viewport (or the root
+ * element) and every clipping ancestor.  Targets are re-checked when they
+ * are observed, when the page or an inner scroll container scrolls, and
+ * after DOM mutations.  Capped per page against infinite-scroll sentinels
+ * that re-observe forever. */
 var ioBudget = 400;
+var ioObservers = [];
 /* One timer drains every deferred callback: a page with hundreds of lazy
  * images would otherwise overflow the browser's timer table. */
 var laterQ = [], laterArmed = false;
@@ -1175,30 +1180,138 @@ function later(f) {
 			try { q[i](); } catch (e) { con.error(e); }
 	}, 0);
 }
+function io_margin(s) {
+	var out = [0, 0, 0, 0], parts, v = [], i, m;
+	if (typeof s === "number") s = s + "px";
+	if (s === undefined || s === null) return out;
+	parts = String(s).replace(/^\s+|\s+$/g, "").split(/\s+/);
+	for (i = 0; i < parts.length && v.length < 4; i++) {
+		m = /^(-?[0-9]*\.?[0-9]+)(px|%)?$/.exec(parts[i]);
+		if (m) v.push(parseFloat(m[1]) || 0);
+	}
+	if (!v.length) return out;
+	if (v.length === 1) return [v[0], v[0], v[0], v[0]];
+	if (v.length === 2) return [v[0], v[1], v[0], v[1]];
+	if (v.length === 3) return [v[0], v[1], v[2], v[1]];
+	return v;
+}
+function io_thresholds(opts) {
+	var th = opts ? opts.threshold : undefined, out = [], i;
+	if (th === undefined || th === null) return [0];
+	if (typeof th === "number") th = [th];
+	if (th && typeof th.length === "number")
+		for (i = 0; i < th.length; i++) {
+			var x = +th[i];
+			if (x === x) out.push(x < 0 ? 0 : x > 1 ? 1 : x);
+		}
+	if (!out.length) out.push(0);
+	out.sort(function (a, b) { return a - b; });
+	return out;
+}
+function io_entry(obs, idx) {
+	var t = obs._t[idx], st = obs._st[idx];
+	var m = obs._m, r, br, is, ratio = 0, ti = 0, k, fire = false;
+	var rb, e;
+	if (!t || typeof t.getBoundingClientRect !== "function")
+		return null;
+	r = visrect ? visrect(t, obs.root, m[0], m[1], m[2], m[3]) : null;
+	br = t.getBoundingClientRect();
+	is = !!r;
+	if (is) {
+		var area = br.width * br.height;
+		ratio = area > 0 ? (r.width * r.height) / area : 1;
+		if (ratio > 1) ratio = 1;
+	}
+	for (k = 0; k < obs.thresholds.length; k++) {
+		var th = obs.thresholds[k];
+		if (ratio > th || (th <= 0 && is)) ti = k + 1;
+	}
+	if (!st) {
+		st = { init: false, is: false, ti: 0 };
+		obs._st[idx] = st;
+	}
+	if (!st.init) {
+		st.init = true;
+		st.is = is;
+		st.ti = ti;
+		fire = is;
+	} else if (st.is !== is || st.ti !== ti) {
+		st.is = is;
+		st.ti = ti;
+		fire = true;
+	}
+	if (!fire) return null;
+	rb = visrect ? visrect(null, obs.root, m[0], m[1], m[2], m[3]) : null;
+	e = new IntersectionObserverEntry({
+		target: t, _i: is, _r: ratio,
+		boundingClientRect: br,
+		intersectionRect: r || { x: 0, y: 0, width: 0, height: 0,
+			top: 0, left: 0, right: 0, bottom: 0 },
+		rootBounds: rb,
+		time: g.performance.now()
+	});
+	return e;
+}
+function __nb_io_check() {
+	var list, oi, i, entries, e;
+	if (!ioObservers.length) return;
+	list = ioObservers.slice();
+	for (oi = 0; oi < list.length; oi++) {
+		var obs = list[oi];
+		if (!obs._t.length) continue;
+		entries = [];
+		for (i = 0; i < obs._t.length; i++) {
+			try { e = io_entry(obs, i); } catch (err) {
+				con.error(err);
+				e = null;
+			}
+			if (e) entries.push(e);
+		}
+		if (entries.length) {
+			try { obs._cb(entries, obs); } catch (err) {
+				con.error(err);
+			}
+		}
+	}
+}
+def("__nb_io_check", __nb_io_check);
 class IntersectionObserver {
 	constructor(cb, opts) {
+		if (typeof cb !== "function")
+			throw new TypeError("IntersectionObserver callback must be a function");
 		this._cb = cb;
 		this._t = [];
+		this._st = [];
 		this.root = (opts && opts.root) || null;
 		this.rootMargin = (opts && opts.rootMargin) || "0px";
-		this.thresholds = [0];
+		this._m = io_margin(this.rootMargin);
+		this.thresholds = io_thresholds(opts);
 	}
 	observe(t) {
-		var self = this;
 		if (!t || this._t.indexOf(t) >= 0 || ioBudget <= 0) return;
 		ioBudget--;
 		this._t.push(t);
-		later(function () {
-			if (self._t.indexOf(t) < 0) return;
-			var r = t.getBoundingClientRect();
-			self._cb([{ target: t, isIntersecting: true,
-				intersectionRatio: 1, boundingClientRect: r,
-				intersectionRect: r, rootBounds: null,
-				time: g.performance.now() }], self);
-		});
+		this._st.push({ init: false, is: false, ti: 0 });
+		if (ioObservers.indexOf(this) < 0) ioObservers.push(this);
+		later(__nb_io_check);
 	}
-	unobserve(t) { this._t = this._t.filter(function (x) { return x !== t; }); }
-	disconnect() { this._t = []; }
+	unobserve(t) {
+		var i = this._t.indexOf(t);
+		if (i >= 0) {
+			this._t.splice(i, 1);
+			this._st.splice(i, 1);
+		}
+		if (!this._t.length) {
+			var oi = ioObservers.indexOf(this);
+			if (oi >= 0) ioObservers.splice(oi, 1);
+		}
+	}
+	disconnect() {
+		this._t = [];
+		this._st = [];
+		var oi = ioObservers.indexOf(this);
+		if (oi >= 0) ioObservers.splice(oi, 1);
+	}
 	takeRecords() { return []; }
 }
 def("MutationObserver", MutationObserver);

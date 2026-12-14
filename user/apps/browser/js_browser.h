@@ -39,6 +39,14 @@ struct js_browser_host {
 	/* Viewport-relative border box for getBoundingClientRect(); returns 0
 	 * when the node has no laid-out box. */
 	int (*rect)(unsigned int node, int *x, int *y, int *w, int *h);
+	/* Intersection rectangle of `node` with the viewport (root == ~0u)
+	 * or an element root, clipped by every overflow ancestor; margins
+	 * {left,top,right,bottom} expand the root box.  node == ~0u queries
+	 * the root bounds themselves.  Fills viewport-relative x/y/w/h and
+	 * returns 1 when non-empty. */
+	int (*visible_rect)(unsigned int node, unsigned int root,
+			    const int margins[4], int *x, int *y, int *w,
+			    int *h);
 	/* Live form state; return 1 when the node has a control state. */
 	int (*form_value)(unsigned int node, char *buf, int cap);
 	int (*form_checked)(unsigned int node);
@@ -115,6 +123,10 @@ int js_browser_run_module(const char *source, const char *url);
 /* Queue a hashchange event on window (the host changed the fragment, e.g.
  * a click on <a href="#/apps">); it fires from the next tick. */
 void js_browser_hashchange(void);
+
+/* The page or an inner scroll container scrolled: ask the prelude's
+ * IntersectionObserver bookkeeping to re-check its targets. */
+void js_browser_scroll_changed(void);
 
 /* <script type="importmap"> body; bare module specifiers resolve
  * through it.  `base` is the page URL. */

@@ -212,9 +212,10 @@ struct br_style {
 	unsigned char border_w[4];  /* top, right, bottom, left */
 	unsigned char border_s[4];  /* BR_BORDER_* per side */
 	unsigned char border_t[4];  /* 1 = fully transparent border side */
-	/* border-radius in pixels, one entry per corner: TL, TR, BR, BL.
-	 * Percentages are stored as 255 so they clamp to the box half. */
+	/* border-radius, one entry per corner: TL, TR, BR, BL.  radius is
+	 * pixels, radius_pct a percentage of the box (0 = not set). */
 	unsigned char radius[4];
+	unsigned char radius_pct[4];
 	unsigned char width_kind;   /* 0 none, 1 px, 2 percent, 3 calc */
 	unsigned short width;
 	signed short width_calc_pct;

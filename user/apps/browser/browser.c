@@ -262,16 +262,13 @@ static int preload_wait;
 static unsigned int preload_node;
 static int preload_loaded;
 static int preload_scroll;
+static unsigned int scroll_generation;
+static unsigned int preload_scroll_gen;
 static int preload_rescan;
 static char post_status_text[BR_STATUS_MAX];
 static char load_timing[BR_STATUS_MAX];
 static int post_status_error;
 static unsigned int post_status_ttl;
-
-/* Content-relative position/height of each <img>, recorded by the measure
- * pass so image loading can be deferred until it is near the viewport. */
-static unsigned short *img_top;
-static unsigned short *img_h;
 
 /* One reusable I/O buffer: the two halves double as the gzip input scratch
  * for page/CSS fetches, where the heap has no room for another multi-megabyte
@@ -646,9 +643,8 @@ static unsigned short *block_h;
  * stretch in a row with a taller line or a definite height), 0 = none.
  * Written by the measure pass, read by both. */
 static unsigned short *flex_stretch_h;
-/* Measure-pass top of each block, in the same document coordinates as
- * img_top[] (layout_boxes[] is rewritten in screen coordinates by every
- * paint, so it cannot drive the lazy background loader). */
+/* Measure-pass top of each block (fragment_y() fallback before the first
+ * paint, since layout_boxes[] is rewritten in screen coordinates). */
 static unsigned short *block_top;
 static char (*li_marker)[12];
 
@@ -803,10 +799,6 @@ static int node_tables_alloc(void)
 	p += n * sizeof(int);
 	inline_box_parent = (unsigned short *)p;
 	p += n * sizeof(unsigned short);
-	img_top = (unsigned short *)p;
-	p += n * sizeof(unsigned short);
-	img_h = (unsigned short *)p;
-	p += n * sizeof(unsigned short);
 	block_h = (unsigned short *)p;
 	p += n * sizeof(unsigned short);
 	flex_stretch_h = (unsigned short *)p;
@@ -934,6 +926,14 @@ static int js_host_scroll_get(void)
 	return page_scroll.offset;
 }
 
+/* Any page or inner-container scroll movement invalidates lazy-image
+ * visibility and IntersectionObserver intersections. */
+static void browser_scroll_changed(void)
+{
+	scroll_generation++;
+	js_browser_scroll_changed();
+}
+
 static void js_host_scroll_set(int y)
 {
 	if (y < 0)
@@ -944,6 +944,7 @@ static void js_host_scroll_set(int y)
 		page_scroll.offset = y;
 		page_scroll.dragging = 0;
 	}
+	browser_scroll_changed();
 	ngui_invalidate(&ui);
 }
 
@@ -995,6 +996,7 @@ static void js_host_scroll_into_view(unsigned int node, int block)
 			ny = max;
 		if (ny != node_scroll_top[p]) {
 			node_scroll_top[p] = ny;
+			browser_scroll_changed();
 			ngui_invalidate(&ui);
 		}
 		return;
@@ -1116,6 +1118,113 @@ static int js_host_rect(unsigned int node, int *x, int *y, int *w, int *h)
 	*w = layout_boxes[node].w;
 	*h = layout_boxes[node].h;
 	return 1;
+}
+
+/* Intersection of a node's box with the viewport (root == ~0u) or an
+ * element root, clipped by every ancestor with overflow hidden/scroll.
+ * node == ~0u returns the root bounds (with margins applied).  All
+ * coordinates are viewport-relative like js_host_rect(). */
+static int browser_visible_rect(unsigned int node, unsigned int root,
+				const int margins[4],
+				int *ox, int *oy, int *ow, int *oh)
+{
+	int x0, y0, x1, y1;
+	int bx, by, bw, bh;
+
+	if (root != ~0u && root < BR_MAX_NODES && root < doc.nnode) {
+		if (!layout_boxes[root].valid)
+			return 0;
+		bx = layout_boxes[root].x - page_rect.x;
+		by = layout_boxes[root].y - page_rect.y;
+		bw = layout_boxes[root].w;
+		bh = layout_boxes[root].h;
+	} else {
+		root = ~0u;
+		bx = 0;
+		by = 0;
+		bw = page_rect.w;
+		bh = page_rect.h;
+	}
+	if (margins) {
+		bx -= margins[0];
+		by -= margins[1];
+		bw += margins[0] + margins[2];
+		bh += margins[1] + margins[3];
+	}
+	if (bw <= 0 || bh <= 0)
+		return 0;
+	if (node == ~0u) {
+		*ox = bx;
+		*oy = by;
+		*ow = bw;
+		*oh = bh;
+		return 1;
+	}
+	if (node >= BR_MAX_NODES || node >= doc.nnode ||
+	    !layout_boxes[node].valid)
+		return 0;
+	x0 = layout_boxes[node].x - page_rect.x;
+	y0 = layout_boxes[node].y - page_rect.y;
+	x1 = x0 + layout_boxes[node].w;
+	y1 = y0 + layout_boxes[node].h;
+	if (x0 < bx)
+		x0 = bx;
+	if (y0 < by)
+		y0 = by;
+	if (x1 > bx + bw)
+		x1 = bx + bw;
+	if (y1 > by + bh)
+		y1 = by + bh;
+	if (x0 >= x1 || y0 >= y1)
+		return 0;
+	/* Clip to every overflow-hidden/scroll ancestor (including an inner
+	 * scroll container's visible box, so an element scrolled out of its
+	 * pane is not intersecting even if it lies over the viewport). */
+	{
+		unsigned int p = doc.nodes[node].parent;
+		int guard = 0;
+
+		while (p && p < BR_MAX_NODES && p < doc.nnode && guard++ < 64) {
+			if (p == root)
+				break;
+			if (layout_boxes[p].valid && layout_boxes[p].w > 0 &&
+			    layout_boxes[p].h > 0) {
+				struct br_style ps;
+
+				style_for_node(p, &ps);
+				if (ps.overflow_hidden || ps.overflow_scroll) {
+					int cx0 = layout_boxes[p].x - page_rect.x;
+					int cy0 = layout_boxes[p].y - page_rect.y;
+					int cx1 = cx0 + layout_boxes[p].w;
+					int cy1 = cy0 + layout_boxes[p].h;
+
+					if (x0 < cx0) x0 = cx0;
+					if (y0 < cy0) y0 = cy0;
+					if (x1 > cx1) x1 = cx1;
+					if (y1 > cy1) y1 = cy1;
+					if (x0 >= x1 || y0 >= y1)
+						return 0;
+				}
+			}
+			p = doc.nodes[p].parent;
+		}
+	}
+	*ox = x0;
+	*oy = y0;
+	*ow = x1 - x0;
+	*oh = y1 - y0;
+	return 1;
+}
+
+static int js_host_visible_rect(unsigned int node, unsigned int root,
+				const int margins[4], int *x, int *y, int *w,
+				int *h)
+{
+	if (!layout_valid)
+		js_force_layout();
+	if (!layout_valid || page_rect.w <= 0 || page_rect.h <= 0)
+		return 0;
+	return browser_visible_rect(node, root, margins, x, y, w, h);
 }
 
 static void form_copy_out(const char *s, char *buf, int cap)
@@ -2657,6 +2766,7 @@ static void run_page_scripts(void)
 	host.navigate = js_host_navigate;
 	host.changed = js_host_changed;
 	host.rect = js_host_rect;
+	host.visible_rect = js_host_visible_rect;
 	host.form_value = js_host_form_value;
 	host.form_checked = js_host_form_checked;
 	host.form_selected = js_host_form_selected;
@@ -6388,6 +6498,7 @@ static void preload_begin(void)
 	preload_node = 0;
 	preload_loaded = 0;
 	preload_scroll = 0;
+	preload_scroll_gen = scroll_generation;
 	img_stat_start = u_ticks_ms();
 	img_stat_wall = 0;
 	img_stat_net = img_stat_open = img_stat_first = 0;
@@ -6403,9 +6514,9 @@ static void preload_begin(void)
 }
 
 /* Styles are computed top-down during layout, but images inside a hidden
- * menu/carousel are never visited and keep img_top == 0.  Without this check
- * the preloader walks the DOM in node order and spends the whole image
- * budget on logos and off-canvas thumbnails the reader cannot see. */
+ * menu/carousel are never laid out.  Without this check the preloader walks
+ * the DOM in node order and spends the whole image budget on logos and
+ * off-canvas thumbnails the reader cannot see. */
 static struct br_style base_style(void);
 
 static int node_hidden(unsigned int node)
@@ -6495,25 +6606,20 @@ static void preload_job_error(struct fetch_worker *w)
  * unknown box as visible to stay safe. */
 static int image_preload_visible(unsigned int node, int bg)
 {
-	int top, h, scroll;
+	int m[4] = {0, 160, 0, 160};
+	int x, y, w, h;
 
+	(void)bg;
 	if (node >= BR_MAX_NODES || node >= doc.nnode || page_rect.h <= 0)
 		return 1;
-	if (bg) {
-		top = (int)block_top[node];
-		h = (int)block_h[node];
-	} else {
-		top = (int)img_top[node];
-		h = (int)img_h[node];
-	}
-	if (!top && !h)
+	/* An unlaid-out box (hit display, a script-built node before its first
+	 * layout) stays eligible, as before. */
+	if (!layout_boxes[node].valid)
 		return 1;
-	scroll = (int)page_scroll.offset;
-	if (top > scroll + page_rect.h + 160)
-		return 0;
-	if (top + h + 160 < scroll)
-		return 0;
-	return 1;
+	/* Respect the viewport and every clipping ancestor: an image inside
+	 * an inner scroll container loads when the pane shows it, not when
+	 * its unshifted document y happens to be near the fold. */
+	return browser_visible_rect(node, ~0u, m, &x, &y, &w, &h);
 }
 
 /* Upper bounds for the bitmap an <img> will paint.  Zero means "unbounded";
@@ -7035,10 +7141,7 @@ static int preload_fill_jobs(void)
 					 * below the viewport (or not laid
 					 * out yet) waits for the next scan. */
 					if (bsrc[0] &&
-					    (!layout_boxes[i].valid ||
-					     block_top[i] >
-					     (unsigned int)(page_scroll.offset +
-							    page_rect.h + 160))) {
+					    !image_preload_visible(i, 1)) {
 						preload_pending = 1;
 						preload_node++;
 						continue;
@@ -7173,8 +7276,7 @@ static int preload_fill_jobs(void)
 		/* Do not stop at the first below-fold image: DOM order is
 		 * not visual order, and a footer/ad image early in the DOM
 		 * used to hide every later article image from the loader. */
-		if (img_top[i] >
-		    (unsigned int)(page_scroll.offset + page_rect.h + 160)) {
+		if (!image_preload_visible(i, 0)) {
 			preload_pending = 1;
 			preload_node++;
 			continue;
@@ -7365,10 +7467,12 @@ static void preload_step(void)
 	if (preload_active && preload_node >= doc.nnode &&
 	    preload_active_jobs() == 0) {
 		preload_active = 0;
-		if (preload_pending)
+		if (preload_pending) {
 			preload_scroll = page_scroll.offset;
-		else
+			preload_scroll_gen = scroll_generation;
+		} else {
 			preload_pending = 0;
+		}
 		/* Keep the now idle helpers and their connections; a later
 		 * navigation reuses them.  They exit after ten idle seconds,
 		 * and losing window focus stops them at once. */
@@ -9234,17 +9338,6 @@ static void add_image_run(struct lay *l, unsigned int node,
 		    (l->nruns > 0 || l->line_x > l->line_left))
 			flush_line(l);
 		add_run(l, 0, 0, &gs, href, tmp);
-		if (!l->draw) {
-			int t = l->line_y < 0 ? 0 : l->line_y;
-			int hh = face_line_height(l->ui, &gs);
-
-			if (t > 65535)
-				t = 65535;
-			if (hh > 65535)
-				hh = 65535;
-			img_top[node] = (unsigned short)t;
-			img_h[node] = (unsigned short)hh;
-		}
 		return;
 	}
 	maxw = l->line_right - l->line_left;
@@ -9327,16 +9420,6 @@ static void add_image_run(struct lay *l, unsigned int node,
 	if (dw > maxw) {
 		dh = dw ? dh * maxw / dw : dh;
 		dw = maxw;
-	}
-	if (!l->draw) {
-		int t = l->line_y < 0 ? 0 : l->line_y;
-
-		if (t > 65535)
-			t = 65535;
-		if (dh > 65535)
-			dh = 65535;
-		img_top[node] = (unsigned short)t;
-		img_h[node] = (unsigned short)dh;
 	}
 	if (l->line_x + dw > l->line_right && (l->nruns > 0 ||
 						l->line_x > l->line_left))
@@ -10034,7 +10117,14 @@ static int css_radius(const struct br_style *st, int corner,
 		      int w, int h)
 {
 	int r = st->radius[corner];
+	int m = w < h ? w : h;
 
+	if (st->radius_pct[corner] > 0) {
+		r = (m * st->radius_pct[corner] + 50) / 100;
+		if (r > m / 2)
+			r = m / 2;
+		return r;
+	}
 	if (r <= 0)
 		return 0;
 	if (r > w / 2)
@@ -11288,6 +11378,15 @@ static void anim_after_frame(void)
 static unsigned short *alpha_snap;
 static unsigned int alpha_snap_px;
 
+/* Rounded clips for overflow:hidden boxes with border-radius: the box's
+ * pixels are saved before its children paint and restored outside the
+ * rounded shape afterwards (text, images and backgrounds all clip).  One
+ * buffer per nesting level, kept across frames until a navigation. */
+#define RCLIP_MAX 8
+static unsigned short *rclip_buf[RCLIP_MAX];
+static unsigned int rclip_cap[RCLIP_MAX];
+static int rclip_depth;
+
 static void anim_reset(void)
 {
 	if (pstate)
@@ -11296,6 +11395,15 @@ static void anim_reset(void)
 	nanim_ended = 0;
 	alpha_snap = 0;         /* lived in the page heap that is being reset */
 	alpha_snap_px = 0;
+	{
+		int i;
+
+		for (i = 0; i < RCLIP_MAX; i++) {
+			rclip_buf[i] = 0;
+			rclip_cap[i] = 0;
+		}
+		rclip_depth = 0;
+	}
 }
 
 static int alpha_begin(struct ngui_rect r)
@@ -11346,6 +11454,97 @@ static void alpha_end(struct ngui_rect r, struct ngui_rect box, int a)
 	}
 }
 
+/* Save the pixels under a rounded, overflow-clipped box before its
+ * children paint.  Returns 1 with the saved rectangle and nesting slot. */
+static int round_clip_begin(struct ngui *ui, struct ngui_rect box,
+			    struct ngui_rect *save, int *slot)
+{
+	int x0 = box.x, y0 = box.y;
+	int x1 = box.x + box.w, y1 = box.y + box.h;
+	unsigned int n = 0;
+	int s, y;
+
+	if (!ui || !ui->px || !ui->w || !ui->h || rclip_depth >= RCLIP_MAX)
+		return 0;
+	if (ui->nclip > 0) {
+		struct ngui_rect c = ui->clip[ui->nclip - 1];
+
+		if (x0 < c.x) x0 = c.x;
+		if (y0 < c.y) y0 = c.y;
+		if (x1 > c.x + c.w) x1 = c.x + c.w;
+		if (y1 > c.y + c.h) y1 = c.y + c.h;
+	}
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 > ui->w) x1 = ui->w;
+	if (y1 > ui->h) y1 = ui->h;
+	if (x1 <= x0 || y1 <= y0)
+		return 0;
+	n = (unsigned int)(x1 - x0) * (unsigned int)(y1 - y0);
+	if (n > 4u * 1024u * 1024u)
+		return 0;
+	s = rclip_depth;
+	if (rclip_cap[s] < n) {
+		unsigned short *nb = (unsigned short *)malloc(n * 2u);
+
+		if (!nb)
+			return 0;
+		if (rclip_buf[s])
+			free(rclip_buf[s]);
+		rclip_buf[s] = nb;
+		rclip_cap[s] = n;
+	}
+	for (y = y0; y < y1; y++)
+		memcpy(rclip_buf[s] + (unsigned int)(y - y0) *
+		       (unsigned int)(x1 - x0),
+		       ui->px + (unsigned int)y * ui->w + x0,
+		       (unsigned int)(x1 - x0) * 2u);
+	*save = (struct ngui_rect){x0, y0, x1 - x0, y1 - y0};
+	*slot = s;
+	rclip_depth++;
+	return 1;
+}
+
+static void round_clip_end(struct ngui *ui, struct ngui_rect box,
+			   int tl, int tr, int br, int bl,
+			   struct ngui_rect save, int slot)
+{
+	const unsigned short *old = rclip_buf[slot];
+	int x, y;
+
+	for (y = save.y; y < save.y + save.h; y++) {
+		unsigned short *d = ui->px + (unsigned int)y * ui->w;
+
+		for (x = save.x; x < save.x + save.w; x++) {
+			int cov = ngui_round_coverage(box, tl, tr, br, bl,
+						      x, y);
+			unsigned short b;
+
+			if (cov >= 32)
+				continue;
+			b = old[(unsigned int)(y - save.y) *
+				(unsigned int)save.w + (unsigned int)(x - save.x)];
+			if (cov <= 0) {
+				d[x] = b;
+			} else {
+				unsigned int n = d[x], rr, gg, bb;
+
+				if (n == b)
+					continue;
+				rr = (((n >> 11) & 31) * cov +
+				      ((b >> 11) & 31) * (32 - cov)) / 32;
+				gg = (((n >> 5) & 63) * cov +
+				      ((b >> 5) & 63) * (32 - cov)) / 32;
+				bb = ((n & 31) * cov +
+				      (b & 31) * (32 - cov)) / 32;
+				d[x] = (unsigned short)(rr << 11 | gg << 5 | bb);
+			}
+		}
+	}
+	if (rclip_depth > slot)
+		rclip_depth = slot;
+}
+
 /* A table centred by legacy markup: a <center> parent or align="center".
  * CSS text-align on the parent does not centre a block table, as in
  * browsers. */
@@ -11390,12 +11589,20 @@ static void layout_block(struct lay *l, unsigned int node,
 	int rel_dx = 0, rel_dy = 0;
 	int clip_pushed = 0;
 	struct ngui_rect clip_rect;
+	int rc_slot = -1;
+	struct ngui_rect rc_save, rc_box;
+	int rc_tl = 0, rc_tr = 0, rc_br = 0, rc_bl = 0;
 
 	/* A DOM level costs about two depth units (layout_block ->
 	 * layout_children), so 48 covers a ~24-level page.  Real news pages
 	 * nest a teaser 12+ levels deep; the old 24 skipped its text. */
 	if (depth > 48 || st->display == BR_DISPLAY_NONE)
 		return;
+	/* Flush the parent's pending inline line before a block/positioned
+	 * box: an absolutely positioned child restored l->y to the value it
+	 * saw before the flush and dropped the height of the image/text line
+	 * before it (an ImagePicker whose overlay collapsed its height to 0). */
+	flush_line(l);
 	flow_y = l->y;
 	flow_left = l->left;
 	flow_right = l->right;
@@ -11552,7 +11759,6 @@ static void layout_block(struct lay *l, unsigned int node,
 		flush_line(l);
 		return;
 	}
-	flush_line(l);
 	cbw = old_right - old_left;
 	if (cbw < 8)
 		cbw = 8;
@@ -11830,6 +12036,24 @@ static void layout_block(struct lay *l, unsigned int node,
 			clip_pushed = 1;
 		}
 	}
+	if (l->draw && st->overflow_hidden && l->ui && block_h[node] > 0) {
+		int rtl = css_radius(st, 0, r0 - l0, block_h[node]);
+		int rtr = css_radius(st, 1, r0 - l0, block_h[node]);
+		int rbr = css_radius(st, 2, r0 - l0, block_h[node]);
+		int rbl = css_radius(st, 3, r0 - l0, block_h[node]);
+
+		if (rtl || rtr || rbr || rbl) {
+			rc_box = (struct ngui_rect){l0, top, r0 - l0,
+						    block_h[node]};
+			if (round_clip_begin(l->ui, rc_box, &rc_save,
+					     &rc_slot)) {
+				rc_tl = rtl;
+				rc_tr = rtr;
+				rc_br = rbr;
+				rc_bl = rbl;
+			}
+		}
+	}
 	l->left = l0 + bl + pl;
 	l->right = l->left + content_w;
 	if (l->right < l->left + 8)
@@ -12021,6 +12245,9 @@ static void layout_block(struct lay *l, unsigned int node,
 		l->cb_h = parent_cb_h;
 	}
 	flush_line(l);
+	if (rc_slot >= 0)
+		round_clip_end(l->ui, rc_box, rc_tl, rc_tr, rc_br, rc_bl,
+			       rc_save, rc_slot);
 	overflow_bottom = l->y;
 	if (st->overflow_hidden) {
 		int scroll_bottom = overflow_bottom;
@@ -16191,9 +16418,7 @@ static int measure_page(int left, int right)
 	for (i = 0; i < BR_MAX_NODES; i++) {
 		block_h[i] = 0;
 		flex_stretch_h[i] = 0;
-		img_top[i] = 0;
 		block_top[i] = 0;
-		img_h[i] = 0;
 		layout_boxes[i].valid = 0;
 		if (node_scroll_h)
 			node_scroll_h[i] = 0;
@@ -17165,6 +17390,7 @@ static void inner_scroll_wheel(struct ngui *ui)
 		return;
 	node_scroll_top[i] = ny;
 	ui->scroll_y -= ny - old;
+	browser_scroll_changed();
 	ngui_invalidate(ui);
 }
 
@@ -17197,6 +17423,7 @@ static int inner_scroll_keys(struct ngui *ui)
 			return 0;
 		node_scroll_top[i] = ny;
 	}
+	browser_scroll_changed();
 	ngui_key(ui);
 	ngui_invalidate(ui);
 	return 1;
@@ -17335,17 +17562,23 @@ static void draw_page(struct ngui_rect page)
 		}
 	}
 	t0 = u_ticks_ms();
-	ngui_scroll_begin(&ui, page, &page_scroll);
-	inner_scroll_wheel(&ui);
-	ngui_scroll_wheel(&ui, page, &page_scroll);
-	render_page(left, right, page.y - page_scroll.offset);
-	old_panel = ui.theme.panel_alt;
-	old_dim = ui.theme.text_dim;
-	ui.theme.panel_alt = 0xC618;
-	ui.theme.text_dim = 0x8410;
-	ngui_scroll_end(&ui, page, &page_scroll);
-	ui.theme.panel_alt = old_panel;
-	ui.theme.text_dim = old_dim;
+	{
+		int old_page_scroll = page_scroll.offset;
+
+		ngui_scroll_begin(&ui, page, &page_scroll);
+		inner_scroll_wheel(&ui);
+		ngui_scroll_wheel(&ui, page, &page_scroll);
+		render_page(left, right, page.y - page_scroll.offset);
+		old_panel = ui.theme.panel_alt;
+		old_dim = ui.theme.text_dim;
+		ui.theme.panel_alt = 0xC618;
+		ui.theme.text_dim = 0x8410;
+		ngui_scroll_end(&ui, page, &page_scroll);
+		ui.theme.panel_alt = old_panel;
+		ui.theme.text_dim = old_dim;
+		if (page_scroll.offset != old_page_scroll)
+			browser_scroll_changed();
+	}
 
 	if (use_buf) {
 		ui.px = saved_px;
@@ -19696,9 +19929,11 @@ void _start(const char *arg)
 			else
 				preload_step();
 		} else if ((preload_pending &&
-			    page_scroll.offset != preload_scroll) ||
+			    (page_scroll.offset != preload_scroll ||
+			     scroll_generation != preload_scroll_gen)) ||
 			   (preload_rescan && layout_valid)) {
 			preload_scroll = page_scroll.offset;
+			preload_scroll_gen = scroll_generation;
 			preload_rescan = 0;
 			preload_pending = 0;
 			preload_node = 0;

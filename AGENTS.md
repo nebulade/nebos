@@ -3504,9 +3504,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   with `getOwnPropertyDescriptor(Node.prototype, ...)`; a wrapper's own
   lookup still reaches the C hook first), inert `MutationObserver`/
   `ResizeObserver`, an
-  `IntersectionObserver` that reports every observed target visible once
-  (batched into one timer, capped at 400 per page; `IntersectionObserverEntry`
-  exists so the common polyfill keeps it), Custom Elements
+  `IntersectionObserver` backed by the layout/clip geometry
+  (`host.visible_rect`): each target's box is intersected with the viewport
+  or its root element and every overflow-hidden/scroll ancestor, within an
+  optional rootMargin (px), and re-checked when a target is observed, when
+  the page or an inner scroll container scrolls (`js_browser_scroll_changed`
+  runs `__nb_io_check` from the tick) and after DOM mutations; entries are
+  batched per observer, observation is capped at 400 per page, and
+  `IntersectionObserverEntry` exists so the common polyfill keeps it, Custom Elements
   (`customElements.define/get/whenDefined/upgrade`: `HTMLElement` as a base
   constructor returns the element being upgraded with its prototype
   switched to the subclass, as the polyfills do; upgrades run on
@@ -5054,7 +5059,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `Origin`/`Referer` added) but response headers other than
     `Content-Type` are not exposed, bodies are text (Latin-1/UTF-8, no
     binary `arrayBuffer`), CORS is not enforced, Mutation/ResizeObservers
-    never fire and the IntersectionObserver always reports "visible".
+    never fire, and IntersectionObserver checks real layout boxes against
+    the viewport/root clipped by overflow ancestors (re-checked on scroll
+    and DOM mutations; thresholds and px rootMargin supported).
     There are no real Web Workers (a shim acknowledges event-queue
     messages) and no full WebCrypto AES (a Tidal-scoped reversible
     compatibility subset answers its credential store; `subtle.digest`
@@ -5105,9 +5112,14 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     errors even though the static page renders.  CSS also lacks multiple
     background layers, `background-attachment`, 3D/perspective transforms
     and transformed text/descendants (`scale`/`rotate` paint the element box
-    and inline images; layout geometry is unchanged), border-radius clipping
-    of descendant content, gradients/box-shadow (a gradient
-    background falls back to its last solid colour), or CSS `color-mix`.
+    and inline images; layout geometry is unchanged), gradients/box-shadow
+    (a gradient background falls back to its last solid colour), or CSS
+    `color-mix`.  `overflow: hidden` boxes with `border-radius` (px or
+    percentage) clip their descendants to the rounded shape: the box's
+    pixels are snapshotted before the children paint and restored outside
+    the corner arcs afterwards (`ngui_round_coverage`), so images, code
+    blocks and text all stay inside; the clip handles up to 8 nested rounded
+    boxes.
     Transitions animate only `opacity` (painted only on absolute/fixed
     boxes; in-flow translucency paints opaque) and `translate()`; colours,
     sizes, `scale`/`rotate`, `@keyframes` animations, per-property
@@ -5227,8 +5239,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     the scaled bitmaps live until navigation.  Image repaints are coalesced
     (100 ms) and jobs decode in 40 ms batches; `/share/IMGSTAT` records
     net/io/dec/scale/paint/reflow.  Lazy
-    image loading uses the last measured positions; adding an image can
-    reflow the content above it, and images below the viewport stay as
+    image loading intersects each box with the viewport (160 px vertical
+    margin) and every overflow-hidden/scroll ancestor, so an image inside
+    an inner scroll container loads when the pane shows it; page and inner
+    scroll movements and DOM mutations trigger a rescan.  Adding an image
+    can reflow the content above it, and images below the viewport stay as
     `[image]` until scrolled into range.  The browser keeps up to four
     `curl __serve` workers, each with its own TCP/TLS keep-alive connection
     and private `/share/bf*N` files; images are prefetched in parallel and

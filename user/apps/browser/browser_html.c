@@ -2939,6 +2939,8 @@ enum {
 	PROP_BS_T, PROP_BS_R, PROP_BS_B, PROP_BS_L,
 	PROP_BT_T, PROP_BT_R, PROP_BT_B, PROP_BT_L,
 	PROP_RADIUS_TL, PROP_RADIUS_TR, PROP_RADIUS_BR, PROP_RADIUS_BL,
+	PROP_RADIUS_PCT_TL, PROP_RADIUS_PCT_TR, PROP_RADIUS_PCT_BR,
+	PROP_RADIUS_PCT_BL,
 	PROP_LIST_NONE, PROP_LIST_STYLE, PROP_NOWRAP,
 	PROP_WIDTH, PROP_WIDTH_KIND, PROP_MAXW, PROP_MAXW_KIND,
 	PROP_WIDTH_CALC_PCT, PROP_WIDTH_CALC_PX,
@@ -7567,31 +7569,51 @@ static void parse_decls(struct br_doc *d, const char *s,
 					}
 				}
 				for (i = 0; i < 4; i++)
-					r[i] = rk[i] == 2 ? 255 :
-					       (r[i] > 255 ? 255 : r[i]);
+					if (rk[i] == 2) {
+						if (r[i] > 100)
+							r[i] = 100;
+					} else if (r[i] > 255) {
+						r[i] = 255;
+					}
 				if (str_eq(prop, "border-top-left-radius")) {
-					decl_add(out, nout, PROP_RADIUS_TL,
+					decl_add(out, nout, rk[0] == 2 ?
+						 PROP_RADIUS_PCT_TL :
+						 PROP_RADIUS_TL,
 						 (short)r[0], important);
 				} else if (str_eq(prop,
 						  "border-top-right-radius")) {
-					decl_add(out, nout, PROP_RADIUS_TR,
+					decl_add(out, nout, rk[0] == 2 ?
+						 PROP_RADIUS_PCT_TR :
+						 PROP_RADIUS_TR,
 						 (short)r[0], important);
 				} else if (str_eq(prop,
 						  "border-bottom-right-radius")) {
-					decl_add(out, nout, PROP_RADIUS_BR,
+					decl_add(out, nout, rk[0] == 2 ?
+						 PROP_RADIUS_PCT_BR :
+						 PROP_RADIUS_BR,
 						 (short)r[0], important);
 				} else if (str_eq(prop,
 						  "border-bottom-left-radius")) {
-					decl_add(out, nout, PROP_RADIUS_BL,
+					decl_add(out, nout, rk[0] == 2 ?
+						 PROP_RADIUS_PCT_BL :
+						 PROP_RADIUS_BL,
 						 (short)r[0], important);
 				} else {
-					decl_add(out, nout, PROP_RADIUS_TL,
+					decl_add(out, nout, rk[0] == 2 ?
+						 PROP_RADIUS_PCT_TL :
+						 PROP_RADIUS_TL,
 						 (short)r[0], important);
-					decl_add(out, nout, PROP_RADIUS_TR,
+					decl_add(out, nout, rk[1] == 2 ?
+						 PROP_RADIUS_PCT_TR :
+						 PROP_RADIUS_TR,
 						 (short)r[1], important);
-					decl_add(out, nout, PROP_RADIUS_BR,
+					decl_add(out, nout, rk[2] == 2 ?
+						 PROP_RADIUS_PCT_BR :
+						 PROP_RADIUS_BR,
 						 (short)r[2], important);
-					decl_add(out, nout, PROP_RADIUS_BL,
+					decl_add(out, nout, rk[3] == 2 ?
+						 PROP_RADIUS_PCT_BL :
+						 PROP_RADIUS_BL,
 						 (short)r[3], important);
 				}
 			}
@@ -10635,6 +10657,15 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 	case PROP_RADIUS_BL:
 		st->radius[dcl->prop - PROP_RADIUS_TL] =
 			(unsigned char)dcl->val;
+		st->radius_pct[dcl->prop - PROP_RADIUS_TL] = 0;
+		break;
+	case PROP_RADIUS_PCT_TL:
+	case PROP_RADIUS_PCT_TR:
+	case PROP_RADIUS_PCT_BR:
+	case PROP_RADIUS_PCT_BL:
+		st->radius_pct[dcl->prop - PROP_RADIUS_PCT_TL] =
+			(unsigned char)dcl->val;
+		st->radius[dcl->prop - PROP_RADIUS_PCT_TL] = 0;
 		break;
 	case PROP_LIST_NONE:
 		st->no_bullet = (unsigned char)(dcl->val != 0);
@@ -11052,6 +11083,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 		out->border_c[i] = 0;
 		out->border_s[i] = BR_BORDER_SOLID;
 		out->radius[i] = 0;
+		out->radius_pct[i] = 0;
 	}
 	out->width = out->max_width = out->min_width = out->height = 0;
 	out->min_height = out->max_height = 0;
