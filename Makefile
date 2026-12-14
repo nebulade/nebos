@@ -453,10 +453,26 @@ UFONT_OBJS = $(addprefix $(UL)/ufont/,ufont.o ufont_ttf.o ufont_draw.o ufont_fil
 $(UFONT_OBJS): OPT = -Os
 $(UFONT_OBJS): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
 $(UL)/ufont/ufont_ttf.o: OPT = -O2
-# WOFF 1.0 unwrapping needs inflate, so only the browser links it.
-UFONT_WOFF = $(UL)/ufont/ufont_woff.o
-$(UFONT_WOFF): OPT = -Os
-$(UFONT_WOFF): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
+# WOFF 1.0/2.0 unwrapping needs inflate and Brotli, so only the browser
+# links these.  ufont_woff2.o rebuilds glyf/loca from the transformed WOFF2
+# tables; the Brotli decoder is vendored in third_party/brotli.
+BROTLI_DIR = third_party/brotli
+BROTLI_SRCS = $(addprefix $(BROTLI_DIR)/c/, dec/decode.c dec/state.c \
+              dec/bit_reader.c dec/huffman.c common/constants.c \
+              common/context.c common/dictionary.c common/platform.c \
+              common/transform.c)
+BROTLI = $(addprefix $(B)/$(BROTLI_DIR)/c/, \
+         dec/decode.o dec/state.o dec/bit_reader.o dec/huffman.o \
+         common/constants.o common/context.o common/dictionary.o \
+         common/platform.o common/transform.o)
+$(BROTLI): OPT = -Os
+# Vendored decoder: keep its own (harmless) diagnostics out of the build log.
+$(BROTLI): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC) -I$(BROTLI_DIR)/c/include -w
+UFONT_WOFF = $(UL)/ufont/ufont_woff.o $(UL)/ufont/ufont_woff2.o $(BROTLI)
+$(UL)/ufont/ufont_woff.o $(UL)/ufont/ufont_woff2.o: OPT = -Os
+$(UL)/ufont/ufont_woff.o: XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
+$(UL)/ufont/ufont_woff2.o: XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC) \
+	-I$(BROTLI_DIR)/c/include
 
 # ngui: the userland immediate-mode GUI toolkit.  -Os: every GUI app links
 # the whole toolkit, and the rootfs pack has a cap.  The hot span fill,
@@ -733,6 +749,7 @@ LINUX_CFLAGS = -m32 -O1 -g -Wall -Wextra -Wno-unused-parameter \
                -Wno-sign-compare -Wno-unused-function -Wno-format-truncation \
                -fno-strict-aliasing -fno-omit-frame-pointer $(USER_INC) \
                -Ilinux/include -Ithird_party/quickjs -Ithird_party/minimp3 \
+               -Ithird_party/brotli/c/include -Wno-vla-parameter \
                -I/usr/include/SDL3 \
                -DUCMD_LINUX -DJS_MU_LINUX -D__nebos__ -D_GNU_SOURCE \
                -DCONFIG_VERSION='"2026-06-04"'
@@ -763,7 +780,8 @@ LINUX_BROWSER_APP_SRCS = $(addprefix user/apps/browser/,browser.c \
                          user/lib/ngui/ngui_blit.c \
                          common/font_8x16.c \
                          $(addprefix user/lib/ufont/,ufont.c ufont_ttf.c \
-                         ufont_draw.c ufont_file.c ufont_woff.c) \
+                         ufont_draw.c ufont_file.c ufont_woff.c ufont_woff2.c) \
+                         $(BROTLI_SRCS) \
                          $(LINUX_IMGLIB_SRCS) common/inflate.c $(LINUX_TLS_SRCS) \
                          user/apps/browser/js_mu.c user/lib/libc/malloc.c \
                          user/lib/audio/afile.c third_party/minimp3/minimp3.c \
@@ -807,15 +825,18 @@ curl-linux: $(LINUX_CURL_OBJS)
 
 # ---- Host tests (no kernel needed) -----------------------------------------
 
-UFONT_TEST_SRCS = $(addprefix user/lib/ufont/,ufont_test.c ufont.c ufont_ttf.c ufont_draw.c ufont_woff.c) common/inflate.c
-ufont_test: $(UFONT_TEST_SRCS) user/lib/ufont/ufont.h user/lib/ufont/ufont_internal.h fonts/emoji.ttf testdata/fonts/sans.woff
-	gcc -O2 -Wall -Wextra -Iinclude -Icommon -o $@ $(UFONT_TEST_SRCS)
+# testdata/fonts/sans.woff2 is `woff2_compress fonts/sans.ttf` (Google woff2),
+# the WOFF2 counterpart of the tools/mkwoff.py fixture.
+UFONT_TEST_SRCS = $(addprefix user/lib/ufont/,ufont_test.c ufont.c ufont_ttf.c ufont_draw.c ufont_woff.c ufont_woff2.c) common/inflate.c $(BROTLI_SRCS)
+UFONT_TEST_DEPS = user/lib/ufont/ufont.h user/lib/ufont/ufont_internal.h fonts/emoji.ttf testdata/fonts/sans.woff testdata/fonts/sans.woff2
+ufont_test: $(UFONT_TEST_SRCS) $(UFONT_TEST_DEPS)
+	gcc -O2 -Wall -Wextra -Wno-vla-parameter -Iinclude -Icommon -I$(BROTLI_DIR)/c/include -o $@ $(UFONT_TEST_SRCS)
 
 test-font: ufont_test
 	./ufont_test
 
-test-font-asan: $(UFONT_TEST_SRCS) user/lib/ufont/ufont.h user/lib/ufont/ufont_internal.h fonts/emoji.ttf testdata/fonts/sans.woff
-	gcc -O1 -g -fsanitize=address,undefined -Iinclude -Icommon -o ufont_test_asan $(UFONT_TEST_SRCS)
+test-font-asan: $(UFONT_TEST_SRCS) $(UFONT_TEST_DEPS)
+	gcc -O1 -g -fsanitize=address,undefined -Wno-vla-parameter -Iinclude -Icommon -I$(BROTLI_DIR)/c/include -o ufont_test_asan $(UFONT_TEST_SRCS)
 	./ufont_test_asan
 
 # Host regression/speed test for the ngui drawing primitives.  Built -m32 so
@@ -1355,13 +1376,15 @@ nowm:
 	$(MAKE) NOWM=1 -B kernel.elf kernel.bin floppy.img usb.img usb-efi.img final.bin
 	@echo "nowm: WM disabled; flash usb.img or usb-efi.img."
 
-root.img: browser.elf gallery.elf testdata/browser/demo.html testdata/browser/js.html testdata/browser/jsext.js testdata/images/rgb.bmp
+# The browser's Brotli/WOFF2 decoder filled the last 1.44 MB: the gallery is
+# not copied here any more.  bin/gallery.app ships in both packs, and the
+# launcher prefers /share/GALLERY and then that pack copy.
+root.img: browser.elf testdata/browser/demo.html testdata/browser/js.html testdata/browser/jsext.js testdata/images/rgb.bmp
 	dd if=/dev/zero of=$@ bs=512 count=2880 2>/dev/null
 	mkfs.fat -F 12 -n "ROOTDISK" $@
 	echo "Hello from the second floppy!" | mcopy -i $@ - ::HELLO.TXT
 	echo "This is a test file on drive 1." | mcopy -i $@ - ::TEST.TXT
 	mcopy -i $@ browser.elf ::BROWSER
-	mcopy -i $@ gallery.elf ::GALLERY
 	mcopy -i $@ testdata/browser/demo.html ::DEMO.HTM
 	mcopy -i $@ testdata/browser/js.html ::JS.HTM
 	mcopy -i $@ testdata/browser/jsext.js ::JSEXT.JS

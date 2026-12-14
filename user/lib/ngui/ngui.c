@@ -1384,11 +1384,11 @@ static int ngui_utf8_advance(struct ngui *ui, struct ufont_face *f,
 	return ufont_advance_cp(f, px, '?');
 }
 
-static unsigned int ngui_text_width_face_utf8(struct ngui *ui,
-					      struct ufont_face *face,
-					      const char *s, unsigned int n,
-					      int px, int bold, int italic,
-					      int mono)
+unsigned int ngui_text_width_face_utf8(struct ngui *ui,
+				       struct ufont_face *face,
+				       const char *s, unsigned int n,
+				       int px, int bold, int italic,
+				       int mono)
 {
 	struct ufont_face *f = face ? face : ngui_face(ui, bold, italic, mono);
 	int i = 0, total = 0;
@@ -1466,6 +1466,15 @@ static void ngui_text_px_utf8_common(struct ngui *ui, struct ufont_face *face,
 				  cx, cy, cw, ch);
 		pen += g->advance;
 	}
+}
+
+void ngui_text_px_face_utf8(struct ngui *ui, struct ufont_face *face,
+			    int x, int y, const char *s, unsigned int n,
+			    unsigned short color, int px, int bold,
+			    int italic, int mono)
+{
+	ngui_text_px_utf8_common(ui, face, x, y, s, n, color, px, bold,
+				 italic, mono);
 }
 
 void ngui_text_n_utf8(struct ngui *ui, int x, int y, const char *s,

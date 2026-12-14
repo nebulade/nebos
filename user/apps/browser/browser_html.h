@@ -38,7 +38,9 @@
 #define BR_CONTENT_EMPTY 0x7FFF
 #define BR_RULE_USES_SCOPED    1
 #define BR_RULE_DEFINES_SCOPED 2
-#define BR_MAX_CONTENT   512
+/* Generated `content` strings (one slot per rule): an icon font's
+ * stylesheet declares one per icon and Font Awesome 6 has ~2000. */
+#define BR_MAX_CONTENT   4096
 #define BR_TAG_MAX       128
 #define BR_RULE_HASH     1024
 #define BR_DECLS         48
@@ -474,6 +476,7 @@ struct br_font_face_info {
 int br_font_face_count(void);
 int br_font_face_info(int id, struct br_font_face_info *out);
 const char *br_font_face_url(int id);
+const char *br_font_face_url2(int id);
 const char *br_font_face_base(int id);
 const char *br_font_face_family(int id);
 void br_set_font_base(const char *base);

@@ -5365,46 +5365,61 @@ static int font_fetch(const char *abs, unsigned char **out)
 	return rv;
 }
 
-/* Open one @font-face entry: fetch, unwrap WOFF, parse into the ufont
- * arena.  A WOFF2 or CFF (OTTO) file is reported and left unloaded. */
+/* Open one @font-face entry: fetch, unwrap WOFF 1.0/WOFF 2.0, parse into
+ * the ufont arena.  The face's second supported `src` entry is tried when
+ * the first one cannot be fetched or decoded (a WOFF2 whose Brotli or glyf
+ * transform this decoder refuses still has its TrueType sibling).  A CFF
+ * (OTTO) file is reported and left unloaded. */
 static struct ufont_face *font_open_entry(int id)
 {
 	const char *url = br_font_face_url(id);
+	const char *alt = br_font_face_url2(id);
 	const char *base = br_font_face_base(id);
 	char abs[BR_URL_MAX];
-	unsigned char *buf, *sfnt;
-	unsigned int slen = 0;
 	struct ufont_face *f = 0;
 	const char *why = 0;
-	int n;
+	int n, attempt;
 
-	if (!url || !url[0] ||
-	    resolve_link(base && base[0] ? base : page_url, url, abs,
-			 sizeof(abs)) != 0)
-		return 0;
-	n = font_fetch(abs, &buf);
-	if (n <= 0)
-		return 0;
-	sfnt = buf;
-	slen = (unsigned int)n;
-	if (ufont_is_woff2(buf, slen)) {
-		why = "WOFF2 not supported";
-	} else if (ufont_is_woff(buf, slen)) {
-		sfnt = ufont_woff_decode(buf, slen, &slen);
-		if (!sfnt)
-			why = "bad WOFF";
+	abs[0] = '\0';
+	for (attempt = 0; attempt < 2 && !f; attempt++) {
+		const char *cand = attempt ? alt : url;
+		unsigned char *buf = 0, *sfnt;
+		unsigned int slen;
+
+		if (!cand || !cand[0])
+			continue;
+		abs[0] = '\0';
+		if (resolve_link(base && base[0] ? base : page_url, cand, abs,
+				 sizeof(abs)) != 0)
+			continue;
+		why = 0;
+		n = font_fetch(abs, &buf);
+		if (n <= 0)
+			continue;
+		sfnt = buf;
+		slen = (unsigned int)n;
+		if (ufont_is_woff2(buf, slen)) {
+			sfnt = ufont_woff2_decode(buf, slen, &slen);
+			if (!sfnt)
+				why = "bad WOFF2";
+		} else if (ufont_is_woff(buf, slen)) {
+			sfnt = ufont_woff_decode(buf, slen, &slen);
+			if (!sfnt)
+				why = "bad WOFF";
+		}
+		if (!why) {
+			f = ufont_face_open_mem(sfnt, slen);
+			if (!f)
+				why = (slen >= 4 && sfnt[0] == 'O' &&
+				       sfnt[1] == 'T' && sfnt[2] == 'T' &&
+				       sfnt[3] == 'O') ?
+					"CFF outlines not supported" :
+					"not a TrueType font or arena full";
+		}
+		if (sfnt && sfnt != buf)
+			free(sfnt);
+		free(buf);
 	}
-	if (!why) {
-		f = ufont_face_open_mem(sfnt, slen);
-		if (!f)
-			why = (slen >= 4 && sfnt[0] == 'O' && sfnt[1] == 'T' &&
-			       sfnt[2] == 'T' && sfnt[3] == 'O') ?
-				"CFF outlines not supported" :
-				"not a TrueType font or arena full";
-	}
-	if (sfnt && sfnt != buf)
-		free(sfnt);
-	free(buf);
 	u_puts(f ? "[font] loaded " : "[font] skipped ");
 	u_puts(br_font_face_family(id));
 	u_puts(": ");
@@ -7902,8 +7917,9 @@ static unsigned int face_text_width(struct ngui *gui,
 				    const struct br_style *st,
 				    const char *s, unsigned int n)
 {
-	return ngui_text_width_face(gui, style_face(st), s, n, st->font_px,
-				    st->bold, st->italic, st->mono);
+	return ngui_text_width_face_utf8(gui, style_face(st), s, n,
+					 st->font_px, st->bold, st->italic,
+					 st->mono);
 }
 
 static int face_line_height(struct ngui *gui, const struct br_style *st)
@@ -7916,8 +7932,8 @@ static unsigned int run_text_width(struct ngui *gui,
 				   const struct lay_run *r,
 				   const char *s, unsigned int n)
 {
-	return ngui_text_width_face(gui, run_face(r), s, n, r->font_px,
-				    r->bold, r->italic, r->mono);
+	return ngui_text_width_face_utf8(gui, run_face(r), s, n, r->font_px,
+					 r->bold, r->italic, r->mono);
 }
 
 static int run_line_height(struct ngui *gui, const struct lay_run *r)
@@ -8753,11 +8769,14 @@ static void flush_line(struct lay *l)
 						x + 1, ry + 1,
 						w > 2 ? w - 2 : 1,
 						hh > 2 ? hh - 2 : 1 });
-					ngui_text_px_face(l->ui, run_face(r),
-							  tx - scroll,
-							  ry + (hh - r->font_px) / 2 - 1,
-							  txt, tl, fg, r->font_px,
-							  r->bold, r->italic, r->mono);
+					ngui_text_px_face_utf8(l->ui,
+							       run_face(r),
+							       tx - scroll,
+							       ry + (hh - r->font_px) / 2 - 1,
+							       txt, tl, fg,
+							       r->font_px,
+							       r->bold, r->italic,
+							       r->mono);
 					if (focused && fs && editable) {
 						int cw = 0;
 
@@ -8819,11 +8838,11 @@ static void flush_line(struct lay *l)
 				ngui_frame(l->ui,
 					(struct ngui_rect){x, ry, w, hh},
 					l->ui->theme.border);
-				ngui_text_px_face(l->ui, run_face(r),
-						  x + 6, ry + 2, r->lit,
-						  s_len(r->lit), r->color,
-						  r->font_px, r->bold, r->italic,
-						  r->mono);
+				ngui_text_px_face_utf8(l->ui, run_face(r),
+						       x + 6, ry + 2, r->lit,
+						       s_len(r->lit), r->color,
+						       r->font_px, r->bold,
+						       r->italic, r->mono);
 			} else if (r->img >= 0) {
 				struct br_image *bi = &images[r->img];
 				if (bi->state == 1 && r->transform_scale) {
@@ -8863,9 +8882,10 @@ static void flush_line(struct lay *l)
 						doc.text + r->off;
 				unsigned int n = r->has_lit ? s_len(r->lit) :
 						r->len;
-				ngui_text_px_face(l->ui, run_face(r), x, ry,
-						  s, n, r->color, r->font_px,
-						  r->bold, r->italic, r->mono);
+				ngui_text_px_face_utf8(l->ui, run_face(r), x,
+						       ry, s, n, r->color,
+						       r->font_px, r->bold,
+						       r->italic, r->mono);
 				if (r->underline)
 					ngui_fill_rect(l->ui,
 						(struct ngui_rect){x,
@@ -10419,9 +10439,9 @@ static void svg_draw_text(struct ngui *ui, unsigned int node,
 				tx -= (int)tw / 2;
 			else if (anchor == BR_ALIGN_RIGHT)
 				tx -= (int)tw;
-			ngui_text_px_face(ui, style_face(&st), tx, ty, s, n,
-					  col, px, st.bold, st.italic,
-					  st.mono);
+			ngui_text_px_face_utf8(ui, style_face(&st), tx, ty,
+					       s, n, col, px, st.bold,
+					       st.italic, st.mono);
 		} else {
 			svg_draw_text(ui, c, m, &st, ox, oy, depth + 1);
 		}

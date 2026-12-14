@@ -400,7 +400,7 @@ install auto self                # the only installed non-USB NebOS disk</code><
 				</thead>
 				<tbody>
 					<tr><td><code>floppy.img</code></td><td>1.44 MB floppy, or a USB superfloppy</td><td>1,474,560 bytes</td><td><code>dd</code>, <code>make flash FLASH_IMG=floppy.img</code></td></tr>
-					<tr><td><code>root.img</code></td><td>Second 1.44 MB floppy (browser/gallery fallback)</td><td>1,474,560 bytes</td><td><code>dd</code></td></tr>
+					<tr><td><code>root.img</code></td><td>Second 1.44 MB floppy (browser fallback)</td><td>1,474,560 bytes</td><td><code>dd</code></td></tr>
 					<tr><td><code>usb.img</code></td><td>USB stick, legacy BIOS only</td><td>~9 MB</td><td><code>dd</code>, <code>make flash FLASH_IMG=usb.img</code></td></tr>
 					<tr><td><code>usb-efi.img</code></td><td>USB stick, legacy BIOS + UEFI</td><td>~17 MB</td><td><code>dd</code>, <code>make flash</code></td></tr>
 					<tr><td><code>nebos.iso</code></td><td>CD-R (El Torito floppy emulation)</td><td>~1.8 MB</td><td><code>wodim</code>/<code>cdrecord</code></td></tr>

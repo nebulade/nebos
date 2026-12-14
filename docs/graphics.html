@@ -761,10 +761,18 @@
 			<code>font-size</code>, <code>font-weight</code>,
 			<code>font-style</code> and <code>font-family: monospace</code> to
 			the faces. Pages may bring their own faces with
-			<code>@font-face</code>: TrueType/OpenType (TrueType outlines) or
-			WOFF&nbsp;1.0, which <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont_woff.c" target="_blank" rel="noopener">ufont_woff.c</a>
-			unwraps by inflating each table; per family the browser keeps one
-			face per weight/style and picks the nearest one at layout. Its
+			<code>@font-face</code>: TrueType/OpenType (TrueType outlines),
+			WOFF&nbsp;1.0 or WOFF&nbsp;2.0. <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont_woff.c" target="_blank" rel="noopener">ufont_woff.c</a>
+			inflates each WOFF table with zlib; <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont_woff2.c" target="_blank" rel="noopener">ufont_woff2.c</a>
+			Brotli-inflates the WOFF2 stream and rebuilds the transformed
+			<code>glyf</code>/<code>loca</code> (and optional <code>hmtx</code>)
+			tables, using the vendored decoder in
+			<code>third_party/brotli/</code>. Page text is UTF-8, so icon
+			fonts work: Font Awesome's <code>content: "\f007"</code> reaches
+			the private-use glyph. Per family the browser keeps one face per
+			weight/style and picks the nearest one at layout, and it keeps the
+			second loadable <code>src</code> entry (usually the TTF beside a
+			WOFF2) as a fallback when the first cannot be decoded. Its
 			arena is 3&nbsp;MB instead of the default 512&nbsp;KB so web fonts
 			fit beside the built-in set. Each face caches the advance widths of
 			codepoints 0–255 on first use, so measuring text skips the character-map
@@ -781,7 +789,9 @@
 			deliberately limited to common single-codepoint glyphs that fit the
 			rasterizer's 256-point/16-contour limits. ZWJ sequences, flags,
 			skin tones and color glyphs fall back to a tofu or
-			<code>?</code>; the browser keeps its Latin-1 byte path.
+			<code>?</code>. The browser's page text is UTF-8 and uses the
+			same stack (so icon fonts and emoji render); its chrome, the
+			terminal and Textedit keep the Latin-1 byte path.
 		</p>
 	</section>
 
@@ -996,7 +1006,7 @@
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/browser/browser.c" target="_blank" rel="noopener">user/apps/browser/browser.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/browser/browser_html.c" target="_blank" rel="noopener">user/apps/browser/browser_html.c</a></code> — HTML/CSS renderer and inline SVG</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui.c" target="_blank" rel="noopener">user/lib/ngui/ngui.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui_blit.c" target="_blank" rel="noopener">user/lib/ngui/ngui_blit.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui_file.c" target="_blank" rel="noopener">user/lib/ngui/ngui_file.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui_dialog.c" target="_blank" rel="noopener">user/lib/ngui/ngui_dialog.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui.h" target="_blank" rel="noopener">user/lib/ngui/ngui.h</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ngui/ngui_test.c" target="_blank" rel="noopener">user/lib/ngui/ngui_test.c</a></code> — toolkit, hot drawing loops, file dialog, dialog windows and the host regression test</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont.c" target="_blank" rel="noopener">user/lib/ufont/ufont.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont_ttf.c" target="_blank" rel="noopener">user/lib/ufont/ufont_ttf.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont_draw.c" target="_blank" rel="noopener">user/lib/ufont/ufont_draw.c</a></code> — fixed-point TrueType text</li>
-			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont_woff.c" target="_blank" rel="noopener">user/lib/ufont/ufont_woff.c</a></code> — WOFF 1.0 to sfnt (browser only)</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont_woff.c" target="_blank" rel="noopener">user/lib/ufont/ufont_woff.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont_woff2.c" target="_blank" rel="noopener">user/lib/ufont/ufont_woff2.c</a></code> — WOFF 1.0/2.0 to sfnt (browser only); <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/third_party/brotli" target="_blank" rel="noopener">third_party/brotli/</a></code> is the Brotli decoder</li>
 			<li><code>fonts/*.ttf</code> — Arimo / Liberation Mono / Noto Emoji subsets in the pack</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/files/ucmd_files.c" target="_blank" rel="noopener">user/apps/files/ucmd_files.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/textedit/ucmd_textedit.c" target="_blank" rel="noopener">user/apps/textedit/ucmd_textedit.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/process/ucmd_process.c" target="_blank" rel="noopener">user/apps/process/ucmd_process.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/gallery/gallery.c" target="_blank" rel="noopener">user/apps/gallery/gallery.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/solitaire/ucmd_solitaire.c" target="_blank" rel="noopener">user/apps/solitaire/ucmd_solitaire.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/chat/ucmd_chat.c" target="_blank" rel="noopener">user/apps/chat/ucmd_chat.c</a></code></li>
 			<li><code>user/lib/img/img*.c</code> — image codecs</li>

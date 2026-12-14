@@ -11,7 +11,8 @@ NebOS is free software under the GNU General Public License, version 3 or
 later (`GPL-3.0-or-later`); the full text is in `LICENSE` and the copyright
 notice and third-party licence table in `README.md`.  Bundled third-party
 code and artwork keep their upstream licences (`third_party/quickjs/` MIT,
-`third_party/minimp3/` CC0-1.0, `third_party/rtw88/` BSD-3-Clause, the
+`third_party/minimp3/` CC0-1.0, `third_party/brotli/` MIT,
+`third_party/rtw88/` BSD-3-Clause, the
 Adwaita/icon and font assets and the startup chime `sounds/welcome.wav` as
 documented next to each copy); do not import code that is incompatible with
 the GPL.
@@ -198,13 +199,14 @@ make clean
   in both packs; `bin/tz`, `bin/play` and `bin/player` are in the full pack
   only (the lite pack's 1.44 MB wall; the Settings Date & Time page sets the
   zone and a floppy boot can still `sound tone`).  The current lite gzip pack is
-  ~2.23 MB raw / ~965 KB gzip and the floppy image has ~35 KB free
+  ~2.23 MB raw / ~965 KB gzip and the floppy image has ~46 KB free
   (`make size` prints the live number), which covers the ~11 KB audio kernel;
   a new always-linked helper still needs a size check.  The kernel
   itself no longer carries the pack; the boot path loads it into RAM and
   `ramfs_init` takes a private copy (`bin/<name>` mounted at `/ramfs`).  The
-  full pack is ~4.04 MB gzip / ~9.59 MB raw (WiFi firmware, the device
-  names and `sounds/welcome.wav`); the raw pack cap is
+  full pack is ~4.12 MB gzip / ~9.78 MB raw (WiFi firmware, the device
+  names and `sounds/welcome.wav`, and the browser's WOFF2/Brotli code); the
+  raw pack cap is
   `RAMFS_MAX_DECOMPRESSED` (10 MB, `ramfs.c`),
   matched by the buffer in `mkpack.c` and by `KEXEC_MAX` (10 MB) for the
   runtime pack.
@@ -217,9 +219,11 @@ make clean
   overrides) and `firmware/rtl8821a.tbl`, which the host tool `mkrtwtbl`
   builds from the vendored Linux tables in `third_party/rtw88/`
   (BSD-3-Clause option of rtw88's dual license).
-- `root.img` is a second FAT12 floppy holding the disk fallback copies of the
-  browser/gallery (`BROWSER`, `GALLERY`) and its `DEMO.HTM`/`JS.HTM` test
-  pages plus `PIC.BMP`, and a few test files; it requires `mtools` to build.
+- `root.img` is a second FAT12 floppy holding the disk fallback copy of the
+  browser (`BROWSER`), its `DEMO.HTM`/`JS.HTM` test pages plus `PIC.BMP`,
+  and a few test files; it requires `mtools` to build.  The gallery is no
+  longer copied there: the browser's WOFF2 decoder filled the last 1.44 MB,
+  and `bin/gallery.app` ships in both packs.
 - `nebos.iso` is `floppy.img` burned as a bootable CD: an El Torito media-type-2
   (1.44 MB floppy emulation) entry with no separate loader, so the BIOS hands
   the emulated image to the normal CHS path.  It is built by `make iso` (also
@@ -1356,7 +1360,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   zone and FAT entry timestamps are written in local time.  A boot can show
   UTC in the bar for the first second or two until `/data` is mounted.
 - **Fonts**: `ufont.c/h`, `ufont_ttf.c`, `ufont_draw.c`, `ufont_file.c`,
-  `ufont_woff.c` — a
+  `ufont_woff.c`, `ufont_woff2.c` — a
   fixed-point (26.6, no FPU) TrueType parser and antialiased rasterizer for
   ring-3 text.  The byte/Latin-1 path remains the default; cmap format 4 and
   format 12 are supported, and the new UTF-8 `ngui_text_utf8*`/
@@ -1372,8 +1376,16 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   fonts live there too); up to 32 faces (`UFONT_MAX_FACES`), files up to
   1 MB (`UFONT_MAX_FILE`).  `ufont_woff.c` (linked only into the browser
   and the host test, because it needs `inflate`) rebuilds the sfnt from a
-  WOFF 1.0 file's per-table zlib streams; WOFF2 is detected
-  (`ufont_is_woff2`) but not decoded.  Each face caches the hmtx advance of codepoints 0..255
+  WOFF 1.0 file's per-table zlib streams.  `ufont_woff2.c` does the same for
+  WOFF 2.0: it Brotli-inflates the table data (the vendored decoder in
+  `third_party/brotli/`, MIT) and rebuilds the bitmap-of-varying-length
+  directory, the triplet-encoded `glyf` table plus its `loca` offsets, and
+  an hmtx whose left side bearings were dropped, then writes a complete
+  sfnt (table directory, checksums, `head.checkSumAdjustment`).  It is a C
+  port of the single-font path of Google woff2's `woff2_dec.cc`; CFF
+  (`OTTO`) and collections are refused, as the engine only draws `glyf`
+  outlines.  Both decoders are gated behind the browser's `font_fetch` and
+  never linked into the kernel.  Each face caches the hmtx advance of codepoints 0..255
   (`ufont_face.adv_units`, filled on first use), so text measurement
   skips the cmap search per character (the browser measures ~10 M
   characters per heise load).  `ngui_font_attach/detach` (ngui) and `usurf_font_attach`
@@ -1386,8 +1398,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   caret, selection and soft wrap.  Host test: `make test-font`
   (`ufont_test.c`, including the WOFF round trip against
   `testdata/fonts/sans.woff`, which `tools/mkwoff.py` builds from
-  `fonts/sans.ttf` with stdlib zlib); `make fonts`
-  regenerates the subsets.  No hinting, CFF/variable fonts, shaping, bidi or
+  `fonts/sans.ttf` with stdlib zlib, and the WOFF2 round trip against
+  `testdata/fonts/sans.woff2`, which Google's `woff2_compress` builds from
+  the same TTF: metrics and every glyph mask of codepoints 32..255 must
+  match); `make fonts` regenerates the subsets.  No hinting, CFF/variable fonts, shaping, bidi or
   full Unicode yet.
   `common/div255.h` is the exact /255 shift/add used by the alpha blends
   (`ufont_draw.c`, `ngui.c`, `uwm_lib.c`, `img_blit.c`); the -Os build
@@ -3075,16 +3089,19 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   entry per (family, `font-weight` value or variable-font range,
   `font-style`) in a 16-entry table (`BR_MAX_FACES`, `struct br_font_def`);
   a later rule with the same triple replaces the URL.  From the `src` list
-  it takes the first `url()` whose `format()` hint (or, without one, the
-  extension) is TrueType/OpenType or WOFF 1.0, skipping `local()`, WOFF2,
-  EOT, SVG and `data:` entries; a face whose `unicode-range` does not cover
+  it takes the first two `url()`s whose `format()` hint (or, without one,
+  the extension) is TrueType/OpenType, WOFF 1.0 or WOFF 2.0, so the usual
+  `woff2, ttf` pair loads the smaller WOFF2 and keeps the TTF for the case
+  where the WOFF2 cannot be fetched or decoded (a face that fails to open
+  tries the second entry); `local()`, EOT, SVG and `data:` entries are
+  skipped; a face whose `unicode-range` does not cover
   ASCII is dropped (Google Fonts lists the cyrillic/greek/latin-ext subsets
   of one family/weight before the latin one).  `font-family` and the
   `font` shorthand store the family's first entry id in
   `br_style.font_face` and mark the family used.  `load_font_faces()` runs
   after the sheets are parsed and before layout, fetches only used
   families (regular first, then bold, italic, the rest, so a full arena
-  drops the rarest variants), unwraps WOFF and opens each face; it then
+  drops the rarest variants), unwraps WOFF/WOFF2 and opens each face; it then
   fills `font_pick[family][bold*2+italic]` with the face CSS font matching
   picks (style first, then the nearest weight, heavier for bold), which
   `style_face()`/`run_face()` read at layout.  A family without a loaded
@@ -4872,13 +4889,13 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    bytes), the 18 full-colour app icons, the pci.ids/usb.ids name bundle
    (1,531,755 bytes, ~0.5 MB gzip), the startup chime (91,434 bytes, ~82 KB
    gzip) and `install/kernel.bin` is
-   ~4.04 MB gzip (~0.15 MB under the cap), inflating to ~9.59 MB, which adds
+   ~4.12 MB gzip (~75 KB under the cap), inflating to ~9.78 MB, which adds
    about two seconds to the boot; the floppy lite pack is ~981 KB gzip
    (vendors and classes only, no device names) and deliberately omits the
    firmware, the cursor bundle, `install/kernel.bin`, `bin/tz`, the startup
    chime and the browser
    (`BROWSER` on `root.img` is the floppy copy).  `libdeflate-gzip -12` is
-   still preferred.  Over 115200 serial a raw `cmds-dev` pack (9.6 MB) now
+   still preferred.  Over 115200 serial a raw `cmds-dev` pack (9.8 MB) now
    takes about twelve minutes; use `net-cmds` (~45 s in QEMU).
 9. SMP is **ACPI/MADT only**: no Intel MP-table fallback, so a Pentium II SMP
     board that exposes only MP tables stays UP (deliberate; there is no test
@@ -5162,11 +5179,20 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     selects the italic face, `font-family: monospace` selects Liberation
     Mono, and nested `em`/`%` font sizes, `em`/`rem` widths, and
     margin/padding percentages/`em` resolve against the containing
-    width/element font (root for `rem`).  Text
-    is Latin-1 only (non-Latin-1 characters become `?`); there is no shaping,
-    bidi or full-Unicode fallback.  `@font-face` takes TrueType-outline
-    TTF/OTF and WOFF 1.0 (no WOFF2, CFF outlines, `data:` sources or
-    `local()` lookups); variable fonts render their default instance; a
+    width/element font (root for `rem`).  Page text (HTML text, entities,
+    `innerHTML`, script-set text and generated `content`) is UTF-8: the
+    parser keeps code points above U+00FF as UTF-8 instead of folding them
+    to Latin-1 or `?`, and layout measures and paints through
+    `ngui_text_width_face_utf8()`/`ngui_text_px_face_utf8()`.  That is what
+    makes icon fonts work: Font Awesome's `content: "\f007"` reaches the
+    private-use glyph, and `BR_MAX_CONTENT` (4096) holds the ~2000 icon
+    rules of its stylesheet instead of dropping everything past the first
+    512.  Browser chrome (URL bar, status, dialogs) still draws its own
+    Latin-1/ASCII strings with the byte API.  There is no shaping, bidi or
+    full-Unicode fallback (a page codepoint without a glyph falls back to
+    the emoji face, then `?`).  `@font-face` takes TrueType-outline TTF/OTF,
+    WOFF 1.0 and WOFF 2.0 (no CFF outlines, `data:` sources or `local()`
+    lookups); variable fonts render their default instance; a
     missing bold/italic variant uses the nearest loaded face of the family
     (no synthetic bold/oblique); a family is resolved when its rule is
     parsed, so an `@font-face` in a later sheet than the rule that names it,
@@ -5286,9 +5312,14 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     every added byte checked against `CMDS_GZ_MAX`.
 
 26. Fonts: `ufont` remains a fixed-point TrueType implementation with no
-    shaping/bidi/kerning, CFF or variable-font support.  UTF-8 rendering is
-    opt-in through `ngui_text_utf8*`; the browser/terminal and other byte
-    paths stay Latin-1.  The emoji face is a curated monochrome Noto Emoji
+    shaping/bidi/kerning, CFF or variable-font support.  The browser's page
+    text is UTF-8 (`ngui_text_*_face_utf8`), so icon fonts work; the
+    terminal, editor, chat, browser chrome and other byte paths stay
+    Latin-1.  WOFF2 support is the single-font path only (no collections,
+    no CFF) and its hmtx transform path is untested against a real encoder
+    (Google's `woff2_compress` stores hmtx untransformed); an unusual WOFF2
+    that this port refuses falls back to the face's next `src` entry (the
+    usual TTF).  The emoji face is a curated monochrome Noto Emoji
     subset and only covers single-codepoint glyphs that fit the 256-point /
     16-contour rasterizer: ZWJ sequences, flags, skin-tone sequences and
     color glyphs fall back to a tofu/`?`.  Small sizes (below ~12 px) are

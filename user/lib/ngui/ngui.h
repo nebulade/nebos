@@ -537,6 +537,16 @@ int ngui_text_line_height(struct ngui *ui, int px, int mono);
 unsigned int ngui_text_width_face(struct ngui *ui, struct ufont_face *face,
 				  const char *s, unsigned int n, int px,
 				  int bold, int italic, int mono);
+/* UTF-8 counterparts of the two calls above, with the same primary face ->
+ * emoji fallback stack as ngui_text_utf8(). */
+unsigned int ngui_text_width_face_utf8(struct ngui *ui,
+				       struct ufont_face *face,
+				       const char *s, unsigned int n, int px,
+				       int bold, int italic, int mono);
+void ngui_text_px_face_utf8(struct ngui *ui, struct ufont_face *face,
+			    int x, int y, const char *s, unsigned int n,
+			    unsigned short color, int px, int bold,
+			    int italic, int mono);
 int ngui_text_ascent_face(struct ngui *ui, struct ufont_face *face, int px,
 			  int mono);
 int ngui_text_line_height_face(struct ngui *ui, struct ufont_face *face,

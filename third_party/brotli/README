@@ -1,0 +1,42 @@
+brotli
+======
+
+Google's Brotli decoder (https://github.com/google/brotli), vendored for
+WOFF2 web fonts: a WOFF2 file stores every font table in one Brotli stream,
+and `user/lib/ufont/ufont_woff2.c` inflates it before rebuilding the sfnt.
+
+Version: 1.0.9 (upstream tag `v1.0.9`), the last release before the shared
+dictionary / large-window changes of 1.1.0, of which this build uses none.
+
+Licence: MIT, see `LICENSE`.  MIT is GPL-compatible, so it can be linked
+into NebOS's GPL-3.0-or-later command pack.
+
+Contents: only the decoder is vendored —
+
+  c/common/{constants,context,dictionary,platform,transform}.{c,h}
+  c/common/version.h
+  c/dec/{decode,state,bit_reader,huffman}.{c,h}
+  c/dec/prefix.h
+  c/include/brotli/{decode,types,port}.h
+
+The encoder (`c/enc/`) and the CLI tools are not copied, and
+`c/include/brotli/encode.h` was dropped with them.  Nothing else was
+changed; the sources are upstream 1.0.9 as shipped in the release tarball.
+
+Integration notes:
+
+- Built only for the browser (`browser.elf`) and the host tests; the kernel
+  never links it.  `Makefile`'s `BROTLI` variable lists the objects and adds
+  `-Ithird_party/brotli/c/include`; they build `-Os` with function sections
+  and `-w` (the vendored code's only warnings under `-Wextra` are
+  `-Wvla-parameter` notes from the header's array parameters).
+- `ufont_woff2.c` uses the streaming API
+  (`BrotliDecoderCreateInstance` / `BrotliDecoderDecompressStream` /
+  `BrotliDecoderDestroyInstance`) and decodes into one buffer sized from the
+  WOFF2 header, so the decoder's ring buffer is allocated with the process
+  heap (`malloc`).
+- The static dictionary (`c/common/dictionary.c`, 122,784 bytes) is the
+  largest part of the link; it is required for streams produced at the usual
+  encoder quality.
+- `make test-font` (and `test-font-asan`) exercise the decoder through
+  `ufont_woff2_decode()` against `testdata/fonts/sans.woff2`.

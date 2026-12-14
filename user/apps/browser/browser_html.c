@@ -59,6 +59,7 @@ static unsigned int bg_url_count;
 struct br_font_def {
 	char family[BR_FACE_FAMILY];
 	char url[BR_FACE_URL];
+	char url2[BR_FACE_URL];     /* fallback src entry, or "" */
 	char base[192];
 	unsigned short wmin, wmax;  /* font-weight descriptor (a range for
 				     * variable fonts) */
@@ -100,6 +101,13 @@ const char *br_font_face_url(int id)
 	if (id < 1 || id > font_face_count)
 		return "";
 	return font_defs[id - 1].url;
+}
+
+const char *br_font_face_url2(int id)
+{
+	if (id < 1 || id > font_face_count)
+		return "";
+	return font_defs[id - 1].url2;
 }
 
 const char *br_font_face_base(int id)
@@ -435,6 +443,36 @@ static void emit(char *out, unsigned int cap, unsigned int *n, char c)
 		out[(*n)++] = c;
 }
 
+/* Append one code point as UTF-8.  Page text is UTF-8 end to end, so icon
+ * fonts' private-use code points (Font Awesome's `content: "\f007"`) reach
+ * the glyph cache instead of being dropped as non-Latin-1. */
+static void emit_cp(char *out, unsigned int cap, unsigned int *n,
+		    unsigned int cp)
+{
+	unsigned int k = 0, j;
+	char b[4];
+
+	if (cp < 0x80) {
+		b[k++] = (char)cp;
+	} else if (cp < 0x800) {
+		b[k++] = (char)(0xC0u | (cp >> 6));
+		b[k++] = (char)(0x80u | (cp & 0x3Fu));
+	} else if (cp < 0x10000u) {
+		b[k++] = (char)(0xE0u | (cp >> 12));
+		b[k++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+		b[k++] = (char)(0x80u | (cp & 0x3Fu));
+	} else if (cp <= 0x10FFFFu) {
+		b[k++] = (char)(0xF0u | (cp >> 18));
+		b[k++] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+		b[k++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+		b[k++] = (char)(0x80u | (cp & 0x3Fu));
+	} else {
+		b[k++] = '?';
+	}
+	for (j = 0; j < k; j++)
+		emit(out, cap, n, b[j]);
+}
+
 static void decode_entity(const char *s, unsigned int len, unsigned int *pos,
 			  char *out, unsigned int cap, unsigned int *n)
 {
@@ -508,10 +546,8 @@ static void decode_entity(const char *s, unsigned int len, unsigned int *pos,
 		else if (code == 0x2026) {
 			emit(out, cap, n, '.'); emit(out, cap, n, '.');
 			emit(out, cap, n, '.');
-		} else if (code <= 0xFF) {
-			emit(out, cap, n, (char)code);
 		} else {
-			emit(out, cap, n, '?');
+			emit_cp(out, cap, n, code);
 		}
 	} else {
 		emit(out, cap, n, '?');
@@ -565,10 +601,7 @@ static unsigned int decode_text(const char *s, unsigned int len, char *out,
 				cp = 'x';
 			else if (cp == 0xB0)
 				cp = 'o';
-			if (cp <= 0xFF)
-				emit(out, cap, &n, (char)cp);
-			else
-				emit(out, cap, &n, '?');
+			emit_cp(out, cap, &n, cp);
 		} else if ((c & 0xF0) == 0xE0 && i + 2 < len) {
 			unsigned int cp = ((c & 0x0F) << 12) |
 					  (((unsigned char)s[i + 1] & 0x3F) << 6) |
@@ -588,8 +621,16 @@ static unsigned int decode_text(const char *s, unsigned int len, char *out,
 			} else if (cp == 0x2264) {
 				emit(out, cap, &n, '<'); emit(out, cap, &n, '=');
 			} else {
-				emit(out, cap, &n, '?');
+				emit_cp(out, cap, &n, cp);
 			}
+		} else if ((c & 0xF8) == 0xF0 && i + 3 < len) {
+			unsigned int cp = ((c & 0x07) << 18) |
+					  (((unsigned char)s[i + 1] & 0x3F) << 12) |
+					  (((unsigned char)s[i + 2] & 0x3F) << 6) |
+					  ((unsigned char)s[i + 3] & 0x3F);
+
+			i += 4;
+			emit_cp(out, cap, &n, cp);
 		} else {
 			i++;
 			emit(out, cap, &n, '?');
@@ -5072,7 +5113,7 @@ static void font_copy(char *dst, unsigned int cap, const char *src,
  * font-face collection does.  family_id is the 1-based id of the family's
  * first entry, which is what font-family declarations store. */
 static void font_add(const char *family, unsigned int flen,
-		     const char *url, unsigned int ulen,
+		     const char *url, const char *url2, unsigned int ulen,
 		     unsigned int wmin, unsigned int wmax, int italic)
 {
 	unsigned int i;
@@ -5093,6 +5134,7 @@ static void font_add(const char *family, unsigned int flen,
 		    f->italic != (unsigned char)italic)
 			continue;
 		font_copy(f->url, sizeof(f->url), url, ulen);
+		font_copy(f->url2, sizeof(f->url2), url2, s_len(url2));
 		font_copy(f->base, sizeof(f->base), font_base, s_len(font_base));
 		return;
 	}
@@ -5101,6 +5143,7 @@ static void font_add(const char *family, unsigned int flen,
 	f = &font_defs[font_face_count];
 	font_copy(f->family, sizeof(f->family), family, flen);
 	font_copy(f->url, sizeof(f->url), url, ulen);
+	font_copy(f->url2, sizeof(f->url2), url2, s_len(url2));
 	font_copy(f->base, sizeof(f->base), font_base, s_len(font_base));
 	f->wmin = (unsigned short)wmin;
 	f->wmax = (unsigned short)wmax;
@@ -5271,16 +5314,19 @@ static int font_range_has_latin(const char *s, unsigned int len)
 	return 0;
 }
 
-/* Pick the first `src` entry the text engine can load: a TrueType/OpenType
- * file or WOFF 1.0, by its format() hint or, without one, by its
- * extension.  local() names, WOFF2, EOT, SVG fonts and data: URLs (they do
- * not fit BR_FACE_URL) are skipped. */
+/* Pick the first two `src` entries the text engine can load: a
+ * TrueType/OpenType file, WOFF 1.0 or WOFF 2.0, by its format() hint or,
+ * without one, by its extension.  The first is preferred and the second is
+ * the fallback when the first cannot be fetched or decoded.  local() names,
+ * EOT, SVG fonts and data: URLs (they do not fit BR_FACE_URL) are skipped. */
 static int font_pick_src(const char *s, unsigned int len, char *url,
-			 unsigned int cap, unsigned int *ulen)
+			 char *url2, unsigned int cap, unsigned int *ulen)
 {
-	unsigned int i = 0;
+	unsigned int i = 0, got = 0;
 
-	while (i < len) {
+	url[0] = '\0';
+	url2[0] = '\0';
+	while (i < len && got < 2) {
 		unsigned int is_ = i, ie, us = 0, ue = 0, q, depth = 0;
 		int quote = 0, ok;
 		const char *up;
@@ -5332,28 +5378,32 @@ static int font_pick_src(const char *s, unsigned int len, char *url,
 
 			ok = (contains_ci_len(fp, fn, "truetype") ||
 			      contains_ci_len(fp, fn, "opentype") ||
+			      contains_ci_len(fp, fn, "woff2") ||
 			      contains_ci_len(fp, fn, "woff")) &&
-			     !contains_ci_len(fp, fn, "woff2") &&
 			     !contains_ci_len(fp, fn, "embedded");
 		} else {
 			unsigned int e = 0;
 
 			while (e < un && up[e] != '?' && up[e] != '#')
 				e++;
-			if ((e >= 6 && ci_eq_n(up + e - 6, ".woff2", 6)) ||
-			    (e >= 4 && ci_eq_n(up + e - 4, ".eot", 4)) ||
+			if ((e >= 4 && ci_eq_n(up + e - 4, ".eot", 4)) ||
 			    (e >= 4 && ci_eq_n(up + e - 4, ".svg", 4)))
 				ok = 0;
 		}
 		if (!ok)
 			continue;
-		for (q = 0; q < un; q++)
-			url[q] = up[q];
-		url[un] = '\0';
-		*ulen = un;
-		return 1;
+		{
+			char *dst = got ? url2 : url;
+
+			for (q = 0; q < un; q++)
+				dst[q] = up[q];
+			dst[un] = '\0';
+			if (!got)
+				*ulen = un;
+			got++;
+		}
 	}
-	return 0;
+	return got > 0;
 }
 
 /* Pre-scan a stylesheet for @font-face blocks.  The main rule parser skips
@@ -5366,9 +5416,12 @@ static void scan_font_faces(const char *s, unsigned int len)
 	while (i + 10 <= len) {
 		unsigned int j, end;
 		char family[BR_FACE_FAMILY], url[BR_FACE_URL];
+		char url2[BR_FACE_URL];
 		unsigned int flen = 0, ulen = 0, p;
 		unsigned int wmin = 400, wmax = 400;
 		int have_family = 0, have_url = 0, italic = 0, latin = 1;
+
+		url2[0] = '\0';
 
 		if (s[i] != '@' || !ci_eq_n(s + i, "@font-face", 10)) {
 			i++;
@@ -5441,7 +5494,7 @@ static void scan_font_faces(const char *s, unsigned int len)
 				 * is followed by the real list) wins when
 				 * it has a usable entry. */
 				if (font_pick_src(s + vs, ve - vs, url,
-						  sizeof(url), &ulen))
+						  url2, sizeof(url), &ulen))
 					have_url = 1;
 			} else if (de - ds == 11 &&
 				   ci_eq_n(s + ds, "font-weight", 11)) {
@@ -5459,7 +5512,8 @@ static void scan_font_faces(const char *s, unsigned int len)
 			}
 		}
 		if (have_family && have_url && latin)
-			font_add(family, flen, url, ulen, wmin, wmax, italic);
+			font_add(family, flen, url, url2, ulen, wmin, wmax,
+				 italic);
 		i = end;
 	}
 }
@@ -5719,7 +5773,7 @@ static void content_put(char *out, unsigned int *n, unsigned int cap,
 	else if (cp == 0x201C || cp == 0x201D || cp == 0x201E)
 		sub = "\"";
 	else if (cp == 0x2022 || cp == 0x00B7 || cp == 0x2027 || cp == 0x25CF)
-		sub = "\xB7";
+		sub = "\xC2\xB7";
 	else if (cp == 0x2026)
 		sub = "...";
 	else if (cp == 0x203A || cp == 0x2192 || cp == 0x276F || cp == 0x25B8)
@@ -5730,7 +5784,7 @@ static void content_put(char *out, unsigned int *n, unsigned int cap,
 		 cp == 0x2003 || cp == 0x202F)
 		sub = " ";
 	else if (cp == 0x2715 || cp == 0x2716 || cp == 0x2717)
-		sub = "\xD7";
+		sub = "\xC3\x97";
 	else if (cp == 0x2713 || cp == 0x2714)
 		sub = "v";
 	if (sub) {
@@ -5738,8 +5792,8 @@ static void content_put(char *out, unsigned int *n, unsigned int cap,
 			out[(*n)++] = *sub++;
 		return;
 	}
-	if (cp >= 0x20 && cp < 0x100 && cp != 0x7F && *n + 1 < cap)
-		out[(*n)++] = (char)cp;
+	if (cp >= 0x20 && cp != 0x7F)
+		emit_cp(out, cap, n, cp);
 	else if (cp == '\n' && *n + 1 < cap)
 		out[(*n)++] = ' ';
 }

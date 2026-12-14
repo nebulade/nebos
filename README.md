@@ -42,6 +42,8 @@ licence text and provenance are next to each copy:
 | Path | Component | Licence |
 |------|-----------|---------|
 | `third_party/quickjs/` | QuickJS JavaScript engine | MIT |
+| `third_party/minimp3/` | minimp3 MP3 decoder | CC0-1.0 |
+| `third_party/brotli/` | Brotli decompressor (WOFF2 web fonts) | MIT |
 | `third_party/rtw88/` | Realtek rtw88 register tables | BSD-3-Clause (dual GPL-2.0 OR BSD-3-Clause) |
 | `assets/icons/apps/` | GNOME application icons | per file (see `COPYING.*`, `README`) |
 | `assets/icons/adwaita/` | GNOME Adwaita symbolic icons | LGPL-3.0 or CC-BY-SA-3.0 |

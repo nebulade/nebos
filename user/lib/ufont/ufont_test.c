@@ -169,6 +169,80 @@ int main(void)
 		}
 		printf("woff: %u-byte sfnt, widths match the TTF\n", slen);
 	}
+	{
+		/* WOFF2: the same subset compressed by Google woff2 (the glyf
+		 * and loca tables are stored transformed) must rebuild a face
+		 * that measures and rasterizes exactly like the TTF. */
+		unsigned char *wdata = read_file("testdata/fonts/sans.woff2",
+						 &len);
+		unsigned char *sfnt;
+		unsigned int slen = 0;
+		struct ufont_face *wf;
+		const char *t = "Hello, world! \xC4\xE9";
+		unsigned int cp;
+		int bad = 0;
+
+		if (!wdata || !ufont_is_woff2(wdata, len)) {
+			fprintf(stderr, "cannot read the WOFF2 fixture\n");
+			return 1;
+		}
+		/* A wrong length field, a truncated stream and a bad Brotli
+		 * payload are refused. */
+		wdata[11] ^= 1;
+		if (ufont_woff2_decode(wdata, len, &slen) != 0) {
+			fprintf(stderr, "bad WOFF2 length was accepted\n");
+			return 1;
+		}
+		wdata[11] ^= 1;
+		if (ufont_woff2_decode(wdata, len - 100, &slen) != 0) {
+			fprintf(stderr, "truncated WOFF2 was accepted\n");
+			return 1;
+		}
+		if (ufont_woff2_decode(wdata, len - 4, &slen) != 0) {
+			fprintf(stderr, "truncated WOFF2 data was accepted\n");
+			return 1;
+		}
+		sfnt = ufont_woff2_decode(wdata, len, &slen);
+		free(wdata);
+		wf = sfnt ? ufont_face_open_mem(sfnt, slen) : 0;
+		free(sfnt);
+		if (!wf) {
+			fprintf(stderr, "cannot decode the WOFF2 fixture\n");
+			return 1;
+		}
+		for (cp = 32; cp < 256 && !bad; cp++) {
+			const struct ufont_glyph *a = ufont_glyph(face, 16, cp);
+			const struct ufont_glyph *b = ufont_glyph(wf, 16, cp);
+
+			if (ufont_advance_cp(wf, 16, cp) !=
+			    ufont_advance_cp(face, 16, cp))
+				bad = 1;
+			if (!a != !b)
+				bad = 1;
+			else if (a && (a->w != b->w || a->h != b->h ||
+				       a->xoff != b->xoff ||
+				       a->yoff != b->yoff ||
+				       (a->w && a->h &&
+					memcmp(a->mask, b->mask,
+					       (size_t)a->w * a->h))))
+				bad = 2;
+		}
+		if (bad) {
+			fprintf(stderr, "WOFF2 face differs from the TTF "
+				"(CP %u, %s)\n", cp - 1,
+				bad == 1 ? "advance" : "glyph");
+			return 1;
+		}
+		if (ufont_text_width(wf, 16, t, -1, 0) !=
+		    ufont_text_width(face, 16, t, -1, 0) ||
+		    ufont_text_width(wf, 31, t, -1, 0) !=
+		    ufont_text_width(face, 31, t, -1, 0)) {
+			fprintf(stderr, "WOFF2 face measures differently\n");
+			return 1;
+		}
+		printf("woff2: %u-byte sfnt, metrics and glyphs match the TTF\n",
+		       slen);
+	}
 	ufont_metrics(face, 16, &m);
 	printf("16px: ascent=%d descent=%d gap=%d line=%d\n",
 	       m.ascent, m.descent, m.line_gap, m.line_height);

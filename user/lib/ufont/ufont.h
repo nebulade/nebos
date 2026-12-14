@@ -44,14 +44,15 @@ void ufont_set_arena_bytes(unsigned int bytes);
 struct ufont_face *ufont_face_open_mem(const void *data, unsigned int len);
 struct ufont_face *ufont_face_open_path(const char *path);
 
-/* WOFF 1.0 support (ufont_woff.c, needs inflate): rebuild the sfnt from the
- * per-table zlib streams.  Returns a malloc'ed TrueType/OpenType image (the
- * caller frees it after ufont_face_open_mem()) or 0.  WOFF2 is detected but
- * not decoded. */
+/* WOFF 1.0 / WOFF 2.0 support (ufont_woff.c and ufont_woff2.c, both need
+ * inflate/Brotli): rebuild the sfnt.  Returns a malloc'ed TrueType image
+ * (the caller frees it after ufont_face_open_mem()) or 0. */
 int ufont_is_woff(const void *data, unsigned int len);
 int ufont_is_woff2(const void *data, unsigned int len);
 unsigned char *ufont_woff_decode(const void *data, unsigned int len,
 				 unsigned int *out_len);
+unsigned char *ufont_woff2_decode(const void *data, unsigned int len,
+				  unsigned int *out_len);
 
 void ufont_metrics(const struct ufont_face *face, int px,
 		   struct ufont_metrics *out);
