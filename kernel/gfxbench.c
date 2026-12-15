@@ -88,7 +88,7 @@ static void free_pages(unsigned char *p, unsigned int bytes)
  * copies on the offscreen surface.  Leaves the screen untouched. */
 static void hw_surface_test(void)
 {
-	struct surface gpu, ref;
+	struct surface gpu = { 0 }, ref = { 0 };
 	unsigned char *ref_px;
 	unsigned int bpp, pb, pitch, bytes, t0, t1, i, bad, x, y, hw0;
 	unsigned int fx = 0, fy = 0, fa = 0, fb = 0, mismatch = 0;
@@ -216,7 +216,7 @@ static void hw_surface_test(void)
 
 void program_gfxbench_main(void)
 {
-	struct surface layer;
+	struct surface layer = { 0 };
 	struct gfx_canvas canvas;
 	unsigned short *cells;
 	unsigned char *layer_px, *cell_px;

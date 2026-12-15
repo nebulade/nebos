@@ -461,6 +461,7 @@ int blit_vram_surface(struct surface *s, unsigned int w, unsigned int h,
 
 	if (!s || !hw || !(blit->caps & BLIT_CAP_VRAM_SURFACE) || !w || !h)
 		return -1;
+	*s = (struct surface){ 0 };
 	if (w > 4096 || h > 4096)
 		return -1;
 	pb = bpp == 16 ? 2 : bpp == 24 ? 3 : bpp == 32 ? 4 : 0;
