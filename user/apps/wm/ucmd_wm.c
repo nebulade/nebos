@@ -4616,6 +4616,7 @@ void _start(const char *arg)
 		u_exit(1);
 	usurf_init(&screen, si.fb, si.width, si.height, si.pitch, si.bpp);
 	screen.gpu = si.gpu;
+	screen.slow_vram = si.uncached;
 	usurf_font_attach(&screen, "/ramfs/fonts/sans.ttf", 14);
 	fbw = si.width;
 	fbh = si.height;

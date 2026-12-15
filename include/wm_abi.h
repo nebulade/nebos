@@ -126,6 +126,7 @@ struct wm_screen_info {
 	unsigned int bytes;
 	void *fb;
 	unsigned int gpu;          /* screen is a VRAM surface with engine ops */
+	unsigned int uncached;     /* direct screen LFB is uncached (slow CPU px) */
 };
 
 /* Accelerated screen-surface operations (WM only).  The kernel clips to the

@@ -2,6 +2,7 @@
  * mapping/presentation and input routing.  There is no in-kernel WM. */
 
 #include "wm.h"
+#include "cpu.h"
 #include "cursor_abi.h"
 #include "backlight.h"
 #include "bootcon.h"
@@ -735,7 +736,7 @@ int wm_server_win_present(const struct wm_win_present *in)
 
 	src = (const unsigned short *)win_va(w);
 	wm_copy_canvas_rect(w->canvas.px, src, w->canvas.w, x, y, rw, rh);
-	if (w->front_is_vram)
+	if (w->front_is_vram && cpu_has_sse2())
 		__asm__ volatile ("sfence" ::: "memory");
 
 	if (!w->canvas_dmg_w || !w->canvas_dmg_h) {
@@ -989,7 +990,8 @@ int wm_server_win_scroll(struct win_scroll *out)
  * this the WM composited a zeroed canvas and the content blinked black on
  * every resize step until the owner repainted. */
 static void wm_carry_canvas(const struct gfx_canvas *old,
-			    const struct gfx_canvas *fresh, int dx, int dy)
+			    const struct gfx_canvas *fresh, int fresh_vram,
+			    int dx, int dy)
 {
 	int x0 = 0, y0 = 0, x1, y1, y;
 
@@ -1020,7 +1022,8 @@ static void wm_carry_canvas(const struct gfx_canvas *old,
 				  :
 				  : "memory");
 	}
-	__asm__ volatile ("sfence" ::: "memory");
+	if (fresh_vram && cpu_has_sse2())
+		__asm__ volatile ("sfence" ::: "memory");
 }
 
 static int wm_resize_window(unsigned int index, unsigned int cw,
@@ -1057,7 +1060,7 @@ static int wm_resize_window(unsigned int index, unsigned int cw,
 	for (i = 0; i < cw * ch; i++)
 		nb[i] = 0;
 
-	wm_carry_canvas(&w->canvas, &nf, dx, dy);
+	wm_carry_canvas(&w->canvas, &nf, nvram, dx, dy);
 	wm_server_unmap_index(index);
 	wm_front_free(&w->canvas, &w->front_vram, w->front_is_vram);
 	if (w->pending_back) {
@@ -1309,6 +1312,7 @@ int wm_server_attach(struct wm_screen_info *out)
 	out->bytes = bytes;
 	out->fb = (void *)WM_SHADOW_VA;
 	out->gpu = s->vram ? 1 : 0;
+	out->uncached = vga_fb_lfb_wc() ? 0u : 1u;
 	serial_puts(SERIAL_COM1, "wm: ring-3 WM attached\n");
 	return 0;
 }

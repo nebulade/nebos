@@ -108,9 +108,10 @@
 			WM. Init spawns <code>/ramfs/bin/wm</code>, watches its pid and
 			respawns it after an exit; the kernel's WM watchdog only kills a
 			wedged WM. <code>SYS_WM_ATTACH</code> accepts only an init child
-			named <code>wm</code>, maps the shadow and disables the boot
-			console. If init or the WM binary is missing the boot console
-			stays visible and there is no desktop.</li>
+			named <code>wm</code>, maps the screen draw surface (RAM shadow or
+			the direct-VRAM back buffer) and disables the boot console. If init
+			or the WM binary is missing the boot console stays visible and
+			there is no desktop.</li>
 			<li><strong>Services.</strong> The static table lives in
 			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/service/service_defs.c" target="_blank" rel="noopener">user/apps/service/service_defs.c</a>. The
 			first unit is <code>websrv</code> (<code>/ramfs/bin/websrv

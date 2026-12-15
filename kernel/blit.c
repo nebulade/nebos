@@ -11,6 +11,7 @@
 #include "gfx.h"
 #include "gpu.h"
 #include "via.h"
+#include "radeon.h"
 #include "vga.h"
 
 static unsigned int pixel_bytes(unsigned int bpp)
@@ -352,6 +353,8 @@ void blit_init(void)
 		h = cirrus_blit_hw();
 	else if (gpu_vendor() == GPU_VENDOR_VIA)
 		h = via_blit_hw();
+	else if (gpu_vendor() == GPU_VENDOR_ATI)
+		h = radeon_blit_hw();
 	hw = h;
 	if (h) {
 		blit_hw_ops.name = h->name;

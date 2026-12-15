@@ -24,6 +24,62 @@
 #include "div255.h"
 #include <stdlib.h>
 
+unsigned short uwm_rowbuf[UWM_ROW_MAX];
+
+static void row_copy(void *dst, const volatile void *src, unsigned int words,
+		     int align_dst)
+{
+	unsigned char *d = (unsigned char *)dst;
+	const unsigned char *s = (const unsigned char *)src;
+	unsigned long bus = align_dst ? (unsigned long)d : (unsigned long)s;
+
+	if (!words)
+		return;
+	/* Make the bus side (the uncached VRAM pointer) 4-byte aligned for the
+	 * dword string move; an unaligned RAM side is cheap. */
+	if (bus & 3u) {
+		*(unsigned short *)d = *(const volatile unsigned short *)s;
+		d += 2; s += 2; words--;
+	}
+	if (words >= 2) {
+		unsigned int dw = words >> 1;
+
+		__asm__ volatile ("cld; rep movsl"
+				  : "+D"(d), "+S"(s), "+c"(dw)
+				  :
+				  : "memory");
+		words &= 1u;
+	}
+	if (words)
+		*(unsigned short *)d = *(const volatile unsigned short *)s;
+}
+
+void uwm_row_load(const struct usurf *s, int x, int y, int w)
+{
+	const unsigned char *src;
+
+	if (!s || !s->px || w <= 0 || y < 0 || y >= (int)s->h)
+		return;
+	if (w > UWM_ROW_MAX)
+		w = UWM_ROW_MAX;
+	src = s->px + (unsigned long)(unsigned int)y * s->pitch +
+	      (unsigned int)x * 2u;
+	row_copy(uwm_rowbuf, src, (unsigned int)w, 0);
+}
+
+void uwm_row_store(struct usurf *s, int x, int y, int w)
+{
+	unsigned char *dst;
+
+	if (!s || !s->px || w <= 0 || y < 0 || y >= (int)s->h)
+		return;
+	if (w > UWM_ROW_MAX)
+		w = UWM_ROW_MAX;
+	dst = s->px + (unsigned long)(unsigned int)y * s->pitch +
+	      (unsigned int)x * 2u;
+	row_copy(dst, uwm_rowbuf, (unsigned int)w, 1);
+}
+
 /* ---- constant-alpha runs ------------------------------------------------ */
 
 /* Output tables for the colour/alpha last seen: the 5/6/5 channels for the
@@ -131,8 +187,15 @@ void uwm_blend_run_const(struct usurf *s, int x, int y, int w,
 	rgb = (r << 16) | (g << 8) | b;
 
 	if (s->bpp == 16) {
-		unsigned short *d = (unsigned short *)(s->px +
-			(unsigned long)(unsigned int)y * s->pitch) + x;
+		unsigned short *d;
+		int slow = s->slow_vram && w <= UWM_ROW_MAX;
+
+		if (slow) {
+			uwm_row_load(s, x, y, w);
+			d = uwm_rowbuf;
+		} else
+			d = (unsigned short *)(s->px +
+				(unsigned long)(unsigned int)y * s->pitch) + x;
 
 		if (alpha >= 255) {
 			unsigned short v = (unsigned short)(((r >> 3) << 11) |
@@ -140,6 +203,8 @@ void uwm_blend_run_const(struct usurf *s, int x, int y, int w,
 
 			for (i = 0; i < w; i++)
 				d[i] = v;
+			if (slow)
+				uwm_row_store(s, x, y, w);
 			return;
 		}
 		if (w >= 8) {
@@ -152,6 +217,8 @@ void uwm_blend_run_const(struct usurf *s, int x, int y, int w,
 					d[i] = (unsigned short)(l->hi[v >> 5] |
 								l->lo[v & 31]);
 				}
+				if (slow)
+					uwm_row_store(s, x, y, w);
 				return;
 			}
 		}
@@ -165,6 +232,8 @@ void uwm_blend_run_const(struct usurf *s, int x, int y, int w,
 				((unsigned int)tbl_g6[(v >> 5) & 63] << 5) |
 				tbl_b5[v & 31]);
 		}
+		if (slow)
+			uwm_row_store(s, x, y, w);
 		return;
 	}
 
@@ -433,7 +502,14 @@ void uwm_sprite_blit(struct usurf *s, const struct uwm_sprite *sp, int x, int y)
 			(unsigned long)(unsigned int)dy * s->pitch;
 
 		if (s->bpp == 16) {
-			unsigned short *d = (unsigned short *)row + x0;
+			int slow = s->slow_vram && (x1 - x0) <= UWM_ROW_MAX;
+			unsigned short *d;
+
+			if (slow) {
+				uwm_row_load(s, x0, dy, x1 - x0);
+				d = uwm_rowbuf;
+			} else
+				d = (unsigned short *)row + x0;
 
 			for (dx = x0; dx < x1; dx++, p += 4, d++) {
 				unsigned int a = p[3];
@@ -465,6 +541,8 @@ void uwm_sprite_blit(struct usurf *s, const struct uwm_sprite *sp, int x, int y)
 						      ((sg >> 2) << 5) |
 						      (sb >> 3));
 			}
+			if (slow)
+				uwm_row_store(s, x0, dy, x1 - x0);
 		} else {
 			unsigned int pb = s->bpp / 8;
 			unsigned char *q = row + (unsigned int)x0 * pb;

@@ -164,8 +164,8 @@ make clean
   -fno-stack-protector -mno-sse -mno-sse2 -mno-mmx -O2`.  The ring-3 WM and
   viewer are per-object `-Os` with function sections, like the other size-
   sensitive GUIs, to keep the gzip rootfs pack small (its cap is 4.5 MB).
-  `uwm_blit.o` (the dock blend/sprite loops) is the one drawing object built
-  `-O2`; the `ngui_blit.o` span/damage/sprite paths and `ufont_draw.o` glyph
+  `uwm_blit.o` (the dock blend/sprite loops and uncached-VRAM row staging) is
+  the one drawing object built `-O2`; the `ngui_blit.o` span/damage/sprite paths and `ufont_draw.o` glyph
   blits stay `-Os` because the lite floppy pack is at its ceiling, and their
   hot parts are explicit `rep stos`/`cmps` or a clipped inner loop.
 - `make browser-linux` is a development-only harness, not part of the images: it
@@ -1095,7 +1095,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   skips the full-window pixel diff and shadow copy, then refreshes the shadow
   with one full present on the next non-scroll frame.  On a VRAM front
   surface that turns a scroll step into one client RAM->VRAM copy, one
-  engine window copy and one engine display copy.
+  engine window copy and one engine display copy; on a RAM/shadow front
+  canvas it still avoids the expensive full-window diff scan (the extra
+  rect is bounded to the window).
   `ufont` caches the per-face 26.6 advance table for one pixel size (the
   measurement path used to divide by `upem` per character) and the metrics,
   and `ufont_draw.c` (the clipped per-glyph loop, built `-Os` with the pack)
@@ -1237,7 +1239,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   fill/copy, 16/24/32 bpp) and VIA UniChrome/Chrome9 `hw_bitblt_1` chips
   (`via.c`: CLE266/K400/K800/PM800/CN400/CN700/CX700/CN750/K8M890/P4M890/
   P4M900, fill/copy, 16/32 bpp via BAR1 MMIO, including the CN400/PM800
-  `1106:3118`).  A backend receives only `fill_surface`/`copy_surface` and an
+  `1106:3118`) and the ATI Radeon R100/R200-family 2D GUI engine
+  (`radeon.c`: 16 bpp fill/copy through the BAR2 direct registers,
+  `BLIT_CAP_VRAM_WINDOWS`, a page-allocated VRAM free list and the
+  R200/RV280 hardware cursor; offscreen surfaces stay below the cursor
+  bitmap at the top of VRAM and require 64-byte-aligned engine pitch, so a
+  window front canvas needs a width multiple of 32).  A backend receives only
+  `fill_surface`/`copy_surface` and an
   offscreen VRAM allocator; the shared wrappers in `blit.c` clip the rect,
   dispatch on `surface.vram`/`vram_off` (RAM targets such as the WM shadow and
   all non-VRAM machines take the software path unchanged), and fall back per
@@ -1249,9 +1257,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   requires the engine to have executed the ops (`blit_hw_done`), then times
   engine fills/copies.  `display blit sw` forces the software backend for
   recovery and `display blit auto` probes again.  When a backend supports
-  VRAM fill/copy and the framebuffer fits in the 16 MB LFB mapping (and is
-  not 32bpp RGBX, which would need a colour-byte swap), `vga_shadow_init()`
-  selects **direct VRAM** mode: a VRAM back buffer is allocated after the
+  VRAM fill/copy and the framebuffer fits in the 16 MB LFB mapping (not
+  32bpp RGBX, which would need a colour-byte swap), `vga_shadow_init()`
+  selects **direct VRAM** mode if the LFB is cached/WC (`paging_lfb_wc()` or
+  the ION alias) or, for a 16 bpp screen, if the backend also advertises
+  `BLIT_CAP_VRAM_WINDOWS`; the Radeon 9200 on the MTRR-less Pentium 1 takes
+  the latter path even though its LFB is uncached: a VRAM back buffer is allocated after the
   visible framebuffer, the display surface stays the LFB, and the ring-3 WM
   maps the back buffer (`vga_wm_surface()`; `paging_map_vram_page()` matches
   the LFB cache type), while `wm_server_attach()` reports
@@ -1262,11 +1273,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   only the WM may call them), which clip and run the 2D engine on the back
   buffer, while text, antialiasing and non-VRAM canvas blits draw through
   the user mapping.  A backend that also advertises
-  `BLIT_CAP_VRAM_WINDOWS` (VIA does; the allocator keeps a page-allocated
-  free list so window surfaces are reused) stores each window's RGB565
-  front canvas in a VRAM surface when the screen is 16 bpp direct mode and
-  the width is a multiple of four (8-byte pitch matching the packed canvas
-  layout).  `SYS_WIN_PRESENT` copies only the damaged rect from the client's
+  `BLIT_CAP_VRAM_WINDOWS` (VIA and Radeon; both allocators keep a
+  page-allocated reusable free list) stores each window's RGB565 front
+  canvas in a VRAM surface when the screen is 16 bpp direct mode and the
+  surface pitch satisfies the engine alignment: a width multiple of four on
+  VIA (8-byte stride) and a multiple of 32 on Radeon (64-byte engine pitch).  `SYS_WIN_PRESENT` copies only the damaged rect from the client's
   RAM back buffer into that surface; the WM sees `wm_map_info.vram` and
   composites it with `SYS_GFX_CANVAS` (`struct wm_gfx_canvas`, syscall 145),
   which runs `blit_vram_copy()` on the engine from the window surface to
@@ -1280,8 +1291,19 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   and the dock/menus no longer flicker.  The software cursor's background
   save/restore reads and writes the display LFB in this mode.  Without a
   backend, or with a preserved shadow, everything stays on the original
-  RAM-shadow path.  `vga_target_damage()` is a no-op while the target is not
-  the screen.  `cpu.c` detects SSE2 (CPUID, with the EFLAGS ID-bit probe and
+  RAM-shadow path.  The screen info carries `wm_screen_info.uncached`
+  (`!vga_fb_lfb_wc()`), which sets `usurf.slow_vram` on the WM's screen
+  surface.  When CPU pixel writes would hit an uncached LFB (the Pentium 1
+  Radeon), the hot CPU compositor paths stage a scanline through a cached
+  row buffer (`uwm_row_load`/`uwm_row_store` in `uwm_blit.c`, 2048 words)
+  instead of doing uncached read-modify-write per pixel: constant-alpha run
+  blends (`uwm_blend_run_const`), cached icon sprite blits
+  (`uwm_sprite_blit`) and scaled app icons (`usurf_app_icon`).
+  `usurf_fill_round_alpha()` also collapses the opaque straight slab of a
+  rounded rectangle into one engine fill.  On the P5 (188 MHz, no SSE) an
+  uncached 16-bit read-modify-write is ~1 MB/s, so the buffering matters;
+  store fences (`sfence`) are emitted only when `cpu_has_sse2()` is true.
+  `vga_target_damage()` is a no-op while the target is not the screen.  `cpu.c` detects SSE2 (CPUID, with the EFLAGS ID-bit probe and
   the CR4.OSFXSR/OSXMMEXCPT enable, since the kernel is -mno-sse) and the
   software fill uses an SSE2 row store when it is there -- streaming
   (`movntdq`, one sfence per fill) for rows that do not fit the cache, which
@@ -5290,10 +5312,10 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     The blit backend framework (`blit.c`), the Cirrus BitBLT and VIA 2D drivers
     and the `gfxbench` GPU surface test add about 8 KB of text; `cirrus.o`,
     `via.o`, `blit.o`, `gpu.o`, `gfxbench.o`, `display.o`, `gfx.o`, `fbtext.o`,
-    `net.o`, `cursor.o`, `mtrr.o`, `bootcon.o`, `syscall.o` and `sys_wm.o`
-    build `-Oz` to keep the image at `_end 0x9bd00` (768 B below the `0x9C000`
-    wall; `.data` ends at `0x83ae8`, 1.3 KB below the next 4 KB BSS page
-    move).  VRAM
+    `net.o`, `cursor.o`, `mtrr.o`, `bootcon.o`, `syscall.o`, `sys_wm.o`, `ati.o`,
+    `paging.o` and `radeon.o` build `-Oz` to keep the image at `_end 0x9b040`
+    (4 KB below the `0x9C000` wall; `.data` ends at `0x86a8c`, 1396 B below
+    the next 4 KB BSS page move).  VRAM
     surfaces are page-aligned so the WM's user mapping starts at the same
     byte as the engine's base; the software cursor draws into the WM draw
     surface in direct mode and its `vga_fb_present_rect()` copies that rect
@@ -5314,7 +5336,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     buffers (3.5 KB, `asix.c`) and the netkexec receive/reply frames (3 KB,
     `netkexec.c`) to one page-allocated page each.  `make size` currently
     reports `_end` 0x9b040 (4 KB below the 0x9C000 wall), `.data` ending
-    ~2.2 KB below the next 4 KB BSS page.
+    1396 B below the next 4 KB BSS page (the Radeon 2D backend and paging
+    sit right below that boundary).
     The remaining limit is kernel code/buffers only.
 
 22. Browser limits: JavaScript runs inline and external classic scripts on
@@ -6172,9 +6195,14 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     no DTS: `power`/`cpufreq` report no supported PM, `cpuinfo` has no
     temperature and `idle auto` uses HLT.  The Radeon 9200 drives the
     1280x1024x16 desktop and the hardware cursor; its LFB at `0xF0000000` is
-    uncached because there are no MTRRs (`paging: LFB uncached`), so the
-    shadow flush is ~34 MB/s and a full frame ~76 ms.  The Cirrus GD5446 is
-    not the boot VGA.  The RTL8029AS is driven by `ne2000.c`.  The PIIX3
+    uncached because there are no MTRRs (`paging: LFB uncached`).  The
+    Radeon 2D engine is selected (`blit backend radeon`) and the desktop
+    runs in direct VRAM mode: fills/copies and window-canvas composition go
+    through the engine, window fronts live in VRAM when the width is a
+    multiple of 32, and the WM stage uncached CPU blends/icons through its
+    row buffer (`usurf.slow_vram`).  The software fallback (`display blit
+    sw`) still uses the RAM shadow flush at ~34 MB/s (~76 ms full frame).
+    The Cirrus GD5446 is not the boot VGA.  The RTL8029AS is driven by `ne2000.c`.  The PIIX3
     UHCI runs USB HID and, since the bulk queues exist, a full-speed USB
     stick or USB NIC (`usb0`, ~a megabyte per second); the bus is USB 1.1,
     so a 2.0/3.x stick enumerates at 12 Mb/s.  The PIIX3's element-pointer

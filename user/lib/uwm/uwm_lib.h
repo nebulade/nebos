@@ -26,6 +26,7 @@ struct usurf {
 	struct ufont_face *font;   /* NULL = 8x16 bitmap text */
 	int font_px;
 	int gpu;                   /* screen surface has 2D-engine fill/copy */
+	int slow_vram;             /* direct VRAM pixels are uncached: buffer rows */
 };
 
 struct uwm_canvas {
@@ -87,6 +88,12 @@ const unsigned char *usurf_app_icon_source(unsigned int icon);
 void uwm_blend_run_const(struct usurf *s, int x, int y, int w,
 			 unsigned int r, unsigned int g, unsigned int b,
 			 unsigned int alpha);
+
+/* Uncached-VRAM row staging shared by the slow CPU drawing paths. */
+#define UWM_ROW_MAX 2048
+void uwm_row_load(const struct usurf *s, int x, int y, int w);
+void uwm_row_store(struct usurf *s, int x, int y, int w);
+extern unsigned short uwm_rowbuf[UWM_ROW_MAX];
 
 /* A cached full-colour app icon, rendered at one size as premultiplied
  * RGBA.  The dock rebuilds a sprite only when the magnification changed

@@ -173,7 +173,7 @@
 					<tr><td>00:07.1</td><td><code>8086:7010</code></td><td>0101 IDE</td><td>PIIX3 IDE, <code>ide0</code> (<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ata.c" target="_blank" rel="noopener">ata.c</a>)</td></tr>
 					<tr><td>00:07.2</td><td><code>8086:7020</code></td><td>0C03 USB</td><td>PIIX3 UHCI (<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/uhci.c" target="_blank" rel="noopener">uhci.c</a>); HID only</td></tr>
 					<tr><td>00:08.0</td><td><code>1013:00B8</code></td><td>0300 display</td><td>Cirrus GD5446, a second adapter (not the boot VGA)</td></tr>
-					<tr><td>00:12.0</td><td><code>1002:5960</code></td><td>0300 display</td><td>Radeon 9200 / RV280, VBE 1280&times;1024&times;16 and the hardware cursor</td></tr>
+					<tr><td>00:12.0</td><td><code>1002:5960</code></td><td>0300 display</td><td>Radeon 9200 / RV280, VBE 1280&times;1024&times;16, hardware cursor and 2D engine</td></tr>
 					<tr><td>00:12.1</td><td><code>1002:5940</code></td><td>0380 display</td><td>RV280 secondary function, unused</td></tr>
 					<tr><td>00:13.0</td><td><code>10EC:8029</code></td><td>0200 network</td><td>RTL8029AS NE2000 (<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ne2000.c" target="_blank" rel="noopener">ne2000.c</a>)</td></tr>
 				</tbody>
@@ -188,8 +188,9 @@
 			sensor. The Radeon 9200 drives the desktop at 1280&times;1024&times;16;
 			without MTRRs its LFB at <code>0xF0000000</code> is uncached
 			(<code>paging: LFB uncached (no WC MTRR)</code>), which is the
-			software-flush worst case described on the
-			<a href="graphics.html#gpu">Graphics → GPU quirks</a> page. PS/2 is
+			uncached-LFB case handled by the Radeon 2D engine's direct-VRAM mode
+			and the WM's row-buffered CPU blends described on the
+			<a href="graphics.html#blit">Graphics → Blit backends</a> page. PS/2 is
 			the only input; the warm-reload IRQ12 loss that made the kworker
 			poll AUX bytes unconditionally was found on this board. Its ISA
 			slot holds a Creative Sound Blaster CT4170 (Vibra 16XV): the BIOS

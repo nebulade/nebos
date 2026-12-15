@@ -714,6 +714,8 @@ void vga_shadow_init(void)
 	}
 
 	if (!lfb_swap_rb &&
+	    ((paging_lfb_wc() || lfb_is_wc) ||
+	     (vga_fb_bpp_val == 16 && (blit->caps & BLIT_CAP_VRAM_WINDOWS))) &&
 	    (blit->caps & (BLIT_CAP_VRAM_FILL | BLIT_CAP_VRAM_COPY)) ==
 		    (BLIT_CAP_VRAM_FILL | BLIT_CAP_VRAM_COPY)) {
 		unsigned int bytes = vga_fb_pitch_val * vga_fb_h;
@@ -800,6 +802,34 @@ static unsigned int shadow_copy_damage(unsigned int max_bytes)
 		   call: leave it (rows already copied keep their progress). */
 		if (max_bytes && bytes > 0 && rect_bytes > max_bytes)
 			break;
+
+		/* A full-width rect has matching contiguous pitches: copy
+		   all rows in one rep movsl instead of one per scanline. */
+		if (!lfb_swap_rb && rx0 == 0 && rx1 == vga_fb_w &&
+		    vga_shadow_pitch == vga_fb_pitch_val &&
+		    (row_bytes & 3u) == 0 &&
+		    (!max_bytes || (!bytes && rect_bytes <= max_bytes))) {
+			unsigned int total = rect_bytes >> 2;
+			unsigned int tail = rect_bytes & 3u;
+			unsigned char *s = src + (unsigned long)d->y0 *
+					  vga_shadow_pitch;
+			unsigned char *t = dst + (unsigned long)d->y0 *
+					  vga_fb_pitch_val;
+
+			if (total)
+				vga_fb_copy_row(t, s, total);
+			if (tail) {
+				unsigned int k;
+
+				for (k = rect_bytes - tail; k < rect_bytes; k++)
+					t[k] = s[k];
+			}
+			bytes += rect_bytes;
+			damage_rects[i] = damage_rects[--damage_count];
+			if (max_bytes && bytes >= max_bytes)
+				break;
+			continue;
+		}
 
 		for (y = d->y0; y < d->y1; y++) {
 			unsigned char *s = src + (unsigned long)y * vga_shadow_pitch + rx0 * pb;

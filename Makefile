@@ -164,7 +164,7 @@ $(B)/kernel/reboot.o: OPT = -Oz
 $(B)/kernel/terminal.o: OPT = -Oz
 # The GPU blit backends and their shared dispatcher are cold except for the
 # actual engine register writes; the kernel is close to the low-memory wall.
-$(addprefix $(B)/kernel/,$(addsuffix .o,cirrus via blit gpu gfxbench display gfx fbtext net cursor mtrr syscall sys_wm)): OPT = -Oz
+$(addprefix $(B)/kernel/,$(addsuffix .o,ati paging cirrus via radeon blit gpu gfxbench display gfx fbtext net cursor mtrr syscall sys_wm)): OPT = -Oz
 # process.o is the largest -O2 object and not on a drawing path; -Oz keeps
 # the kernel under the 0x90000 wall now that S5/reset live in it.
 $(B)/kernel/process.o: OPT = -Oz
