@@ -2955,7 +2955,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `width`/`height` with `min`/`max` and `box-sizing: border-box`,
   `margin: 0 auto`, `calc(percent ± px)` in widths, margins/padding,
   heights and min/max, `overflow: hidden` box clipping, `white-space: nowrap`,
-  `position: relative`/`absolute`/`fixed`/`sticky`, `right`/`bottom`,
+  `position: relative`/`absolute`/`fixed`/`sticky`, `left`/`right`/
+  `top`/`bottom` (pixels or percentages; percentage offsets resolve against
+  the containing block width/height at layout time, fixed uses the viewport
+  and relative top/bottom uses the containing block's definite height),
   `z-index`, `transform: translate`/`scale`/`rotate` with
   `transform-origin` (paint-time box and inline-image transforms), flex rows
   with `justify-content` (including `space-evenly`)/`align-items`, CSS grid
@@ -3085,7 +3088,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   pass, and `start`/`center`/`end` items shrink to their content width (a
   login form's button, a centred logo).  Absolute/fixed children of a flex
   container are out of flow (`layout_out_of_flow()`, shared with block
-  layout), not items.  `justify-content: space-*` makes a row of even two
+  layout), not items.  An empty in-flow flex item with no box of its own
+  (`flex_empty_box()`: no width/min-width/height/background/border/padding/
+  margin and only out-of-flow or empty children) takes zero width instead
+  of the 8 px minimum, so Pankow's external SaveIndicator wrapper stays in
+  the row and its absolutely positioned icon anchors to the button's right
+  edge.  `justify-content: space-*` makes a row of even two
   plain inline items.  A box placed by `bottom` without a height uses its
   measured height, and a fixed box without `left`/`right` keeps its static
   x.  The page layout spans the full viewport (`page_gutter` is 0: the
@@ -5287,10 +5295,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     keep shortening the lines of a later, unrelated block are cleared at the
     end of their container.  `@media` width
     blocks are evaluated against the canvas width at page-parse time, so a
-    window resize does not re-evaluate them until the next load.  An
-    absolutely positioned box placed by `bottom` without an explicit
-    height, or by a percentage `left` inside a nested positioned box, can
-    land at the wrong place (the store's navbar search box).  `font-size`
+    window resize does not re-evaluate them until the next load.
+    Percentage `left`/`right`/`top`/`bottom` offsets resolve against the
+    containing block width/height instead of the viewport at parse time, so
+    an indicator with `top:50%; right:-2em; transform:translateY(-50%)`
+    centres beside its control.  `font-size`
     maps to real pixel sizes
     (8..48), `font-weight` selects the bold face, `font-style: italic`
     selects the italic face, `font-family: monospace` selects Liberation

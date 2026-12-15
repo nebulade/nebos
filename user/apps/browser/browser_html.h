@@ -195,6 +195,7 @@ struct br_style {
 				     * BR_GRID_FIXED + N: N equal columns */
 	unsigned char pos;          /* 0 static, 1 absolute, 2 fixed, 3 relative */
 	unsigned char left_set, top_set, right_set, bottom_set;
+	unsigned char left_pct, top_pct, right_pct, bottom_pct;
 	signed short left, top, right, bottom;
 	signed short z_index;
 	unsigned char z_set;

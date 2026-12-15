@@ -390,7 +390,7 @@ struct lay {
 	int line_frac;  /* sub-pixel remainder (1/100 px) of the line flow y */
 	int line_left, line_right;
 	int parent_top;
-	int cb_left, cb_right, cb_top;  /* containing block for absolute boxes */
+	int cb_left, cb_right, cb_top, cb_bottom; /* containing block for absolute boxes */
 	int cb_h;       /* definite content height of the containing block for
 			 * percentage heights; 0 = indefinite (auto) */
 	int run_x;
@@ -419,6 +419,7 @@ static int flex_item_width(struct lay *l, unsigned int n,
 			   const struct br_style *cs, int avail);
 static int flex_clamp_w(const struct br_style *cs, int w, int avail);
 static int flex_wants_row(unsigned int parent, const struct br_style *pst);
+static int flex_empty_box(unsigned int n, const struct br_style *cs);
 
 struct hit {
 	int x, y, w, h;
@@ -1886,11 +1887,24 @@ static int js_host_computed(unsigned int node, const char *property,
 		int set = name[0] == 't' ? st.top_set :
 			  name[0] == 'l' ? st.left_set :
 			  name[0] == 'r' ? st.right_set : st.bottom_set;
+		int pct = name[0] == 't' ? st.top_pct :
+			  name[0] == 'l' ? st.left_pct :
+			  name[0] == 'r' ? st.right_pct : st.bottom_pct;
 		int v = name[0] == 't' ? st.top :
 			name[0] == 'l' ? st.left :
 			name[0] == 'r' ? st.right : st.bottom;
 
-		if (set)
+		if (set && pct) {
+			int av = v < 0 ? -v : v;
+
+			if (av % 100 == 0)
+				snprintf(buf, cap, "%s%d%%",
+					 v < 0 ? "-" : "", av / 100);
+			else
+				snprintf(buf, cap, "%s%d.%02d%%",
+					 v < 0 ? "-" : "", av / 100,
+					 av % 100);
+		} else if (set)
 			snprintf(buf, cap, "%dpx", v);
 		else
 			snprintf(buf, cap, "auto");
@@ -8789,6 +8803,23 @@ static int style_width_px(const struct br_style *st, int base)
 	return 0;
 }
 
+/* Position offsets: 0 left, 1 top, 2 right, 3 bottom.  Percentage values
+ * are stored in hundredths of a percent and resolve against the containing
+ * block width (left/right) or height (top/bottom) during layout. */
+static int style_offset_px(const struct br_style *st, int which, int base)
+{
+	int v;
+	unsigned char pct;
+
+	switch (which) {
+	case 0: v = st->left; pct = st->left_pct; break;
+	case 1: v = st->top; pct = st->top_pct; break;
+	case 2: v = st->right; pct = st->right_pct; break;
+	default: v = st->bottom; pct = st->bottom_pct; break;
+	}
+	return pct ? base * v / 10000 : v;
+}
+
 static int style_height_px(const struct br_style *st, int base)
 {
 	if (st->height_kind == 1)
@@ -10402,6 +10433,8 @@ static void inline_box_run_layout(unsigned int node,
 	il->cb_left = x;
 	il->cb_right = x + w;
 	il->cb_top = y;
+	il->cb_bottom = y + (node < BR_MAX_NODES && block_h[node] ?
+			     (int)block_h[node] : 0);
 	il->align = st->align;
 	il->depth = 0;
 	il->space_pending = 0;
@@ -13016,13 +13049,13 @@ static void paint_abs_pseudo(unsigned int node, const struct br_style *st,
 	x = bx + bl;
 	y = by + bt;
 	if (ps.left_set)
-		x += ps.left;
+		x += style_offset_px(&ps, 0, inner_w);
 	else if (ps.right_set)
-		x += inner_w - ps.right - pw;
+		x += inner_w - style_offset_px(&ps, 2, inner_w) - pw;
 	if (ps.top_set)
-		y += ps.top;
+		y += style_offset_px(&ps, 1, inner_h);
 	else if (ps.bottom_set)
-		y += inner_h - ps.bottom - ph;
+		y += inner_h - style_offset_px(&ps, 3, inner_h) - ph;
 	if (ps.transform_set) {
 		int tx = ps.tx, ty = ps.ty;
 
@@ -13290,7 +13323,7 @@ static void layout_block(struct lay *l, unsigned int node,
 	int ovf_pushed = 0;
 	int saved_parent_top = l->parent_top;
 	int saved_cb_left = l->cb_left, saved_cb_right = l->cb_right;
-	int saved_cb_top = l->cb_top;
+	int saved_cb_top = l->cb_top, saved_cb_bottom = l->cb_bottom;
 	int top, l0, r0;
 	int flow_y, flow_left, flow_right, positioned, relative, sticky, shifted;
 	int cbw, ml, mr, bl, br, pl, pr, bt, bb, pt, pb;
@@ -13332,18 +13365,31 @@ static void layout_block(struct lay *l, unsigned int node,
 	shifted = relative || sticky || st->transform_set;
 	if (positioned) {
 		int def_w = st->width_kind == 1 ? st->width : -1;
+		int cbw_pos = st->pos == 2 ? page_rect.w - page_gutter :
+			      flow_right - flow_left;
+		int cbh_pos = st->pos == 2 ? page_rect.h :
+			      (l->cb_bottom > l->cb_top ?
+			       l->cb_bottom - l->cb_top : 0);
+		int loff = st->left_set ?
+			   style_offset_px(st, 0, cbw_pos) : 0;
+		int roff = st->right_set ?
+			   style_offset_px(st, 2, cbw_pos) : 0;
+		int toff = st->top_set ?
+			   style_offset_px(st, 1, cbh_pos) : 0;
+		int boff = st->bottom_set ?
+			   style_offset_px(st, 3, cbh_pos) : 0;
 
 		if (st->pos == 2) {
 			int avail_w = page_rect.w - page_gutter;
 
 			if (st->right_set && def_w >= 0)
-				l->left = page_rect.x + avail_w - st->right -
+				l->left = page_rect.x + avail_w - roff -
 					  def_w;
 			else if (!st->left_set && !st->right_set)
 				l->left = flow_left;    /* static position */
 			else
 				l->left = page_rect.x +
-					  (st->left_set ? st->left : 0);
+					  (st->left_set ? loff : 0);
 			l->right = def_w >= 0 ? l->left + def_w :
 				   st->width_kind == 2 ?
 				   l->left + avail_w * (int)st->width / 100 :
@@ -13352,36 +13398,38 @@ static void layout_block(struct lay *l, unsigned int node,
 			 * height is the measured one. */
 			if (st->bottom_set && st->height_kind)
 				l->y = page_rect.y + page_rect.h -
-				      st->bottom -
+				      boff -
 				      style_height_px(st, page_rect.w);
 			else if (st->bottom_set && !st->top_set &&
 				 block_h[node])
 				l->y = page_rect.y + page_rect.h -
-				      st->bottom - (int)block_h[node] -
+				      boff - (int)block_h[node] -
 				      mp_px(st, 0, avail_w) -
 				      mp_px(st, 2, avail_w);
 			else
 				l->y = page_rect.y +
-				      (st->top_set ? st->top : 0);
+				      (st->top_set ? toff : 0);
 		} else {
-			int left = flow_left + (st->left_set ? st->left : 0);
+			int left = flow_left +
+				   (st->left_set ? loff : 0);
 			unsigned int parent = doc.nodes[node].parent;
+			int cbh = cbh_pos > 0 ? cbh_pos :
+				  (parent < BR_MAX_NODES ?
+				   (int)block_h[parent] : 0);
 
 			if (st->right_set && def_w >= 0)
-				left = flow_right - st->right - def_w;
+				left = flow_right - roff - def_w;
 			l->left = left;
 			l->right = def_w >= 0 ? left + def_w :
 						flow_right +
-						(st->left_set ? st->left : 0);
-			l->y = flow_y + (st->top_set ? st->top : 0);
-			if (st->bottom_set && st->height_kind &&
-			    parent < BR_MAX_NODES && block_h[parent] > 0)
-				l->y = flow_y + block_h[parent] - st->bottom -
+						(st->left_set ? loff : 0);
+			l->y = flow_y + (st->top_set ? toff : 0);
+			if (st->bottom_set && st->height_kind && cbh > 0)
+				l->y = flow_y + cbh - boff -
 				      style_height_px(st, old_right - old_left);
 			else if (st->bottom_set && !st->top_set &&
-				 parent < BR_MAX_NODES && block_h[parent] > 0 &&
-				 block_h[node] > 0)
-				l->y = flow_y + block_h[parent] - st->bottom -
+				 cbh > 0 && block_h[node] > 0)
+				l->y = flow_y + cbh - boff -
 				      (int)block_h[node] -
 				      mp_px(st, 0, old_right - old_left) -
 				      mp_px(st, 2, old_right - old_left);
@@ -13399,8 +13447,8 @@ static void layout_block(struct lay *l, unsigned int node,
 			int cb_r = st->pos == 2 ? page_rect.x +
 					page_rect.w - page_gutter : flow_right;
 			int avail = cb_r - cb_l -
-				    (st->left_set ? st->left :
-				     st->right_set ? st->right : 0);
+				    (st->left_set ? loff :
+				     st->right_set ? roff : 0);
 			int w = intrinsic_width(l->ui, node, st, 0,
 						cb_r - cb_l);
 
@@ -13416,7 +13464,7 @@ static void layout_block(struct lay *l, unsigned int node,
 				if (avail > 8 && w > avail)
 					w = avail;
 				if (st->right_set) {
-					l->right = cb_r - st->right;
+					l->right = cb_r - roff;
 					l->left = l->right - w;
 				} else {
 					l->right = l->left + w;
@@ -13439,10 +13487,17 @@ static void layout_block(struct lay *l, unsigned int node,
 		old_left = l->left;
 		old_right = l->right;
 	} else if (relative) {
-		rel_dx = st->left_set ? st->left :
-			 (st->right_set ? -st->right : 0);
-		rel_dy = st->top_set ? st->top :
-			 (st->bottom_set ? -st->bottom : 0);
+		int rbase_w = old_right - old_left;
+		int rbase_h = l->cb_h > 0 ? l->cb_h : 0;
+
+		rel_dx = st->left_set ?
+			 style_offset_px(st, 0, rbase_w) :
+			 (st->right_set ?
+			  -style_offset_px(st, 2, rbase_w) : 0);
+		rel_dy = st->top_set ?
+			 style_offset_px(st, 1, rbase_h) :
+			 (st->bottom_set ?
+			  -style_offset_px(st, 3, rbase_h) : 0);
 	}
 	if ((doc.nodes[node].tag == BR_TAG_INPUT ||
 	     doc.nodes[node].tag == BR_TAG_TEXTAREA ||
@@ -13482,7 +13537,8 @@ static void layout_block(struct lay *l, unsigned int node,
 	}
 	cbw = old_right - old_left;
 	if (cbw < 8) {
-		if (l->flex_item && cbw > 0)
+		if (l->flex_item &&
+		    (cbw > 0 || flex_empty_box(node, st)))
 			;
 		else
 			cbw = 8;
@@ -13650,12 +13706,14 @@ static void layout_block(struct lay *l, unsigned int node,
 	normal_top = top;
 	if (sticky) {
 		if (st->top_set) {
-			int stick = page_rect.y + st->top;
+			int stick = page_rect.y +
+				    style_offset_px(st, 1, page_rect.h);
 
 			if (normal_top < stick)
 				rel_dy += stick - normal_top;
 		} else if (st->bottom_set && block_h[node]) {
-			int stick = page_rect.y + page_rect.h - st->bottom -
+			int stick = page_rect.y + page_rect.h -
+				    style_offset_px(st, 3, page_rect.h) -
 				    block_h[node];
 
 			if (normal_top > stick)
@@ -13689,6 +13747,8 @@ static void layout_block(struct lay *l, unsigned int node,
 		l->cb_left = l0;
 		l->cb_right = r0;
 		l->cb_top = top;
+		l->cb_bottom = top + (node < BR_MAX_NODES ?
+				      (int)block_h[node] : 0);
 	}
 
 	if (l->draw && block_h[node] &&
@@ -14161,7 +14221,9 @@ static void layout_block(struct lay *l, unsigned int node,
 	 * an empty `position: fixed; top: 0; bottom: 0` box). */
 	if (!st->height_kind && st->pos == 2 && st->top_set &&
 	    st->bottom_set) {
-		int fh = page_rect.h - st->top - st->bottom - deco_h;
+		int fh = page_rect.h -
+			 style_offset_px(st, 1, page_rect.h) -
+			 style_offset_px(st, 3, page_rect.h) - deco_h;
 
 		if (content_h < fh)
 			content_h = fh;
@@ -14224,6 +14286,7 @@ static void layout_block(struct lay *l, unsigned int node,
 	l->cb_left = saved_cb_left;
 	l->cb_right = saved_cb_right;
 	l->cb_top = saved_cb_top;
+	l->cb_bottom = saved_cb_bottom;
 }
 
 
@@ -14768,6 +14831,42 @@ static unsigned int layout_float_group(struct lay *l, unsigned int first,
 	return n;
 }
 
+/* An empty in-flow box with no box of its own (Pankow's external
+ * SaveIndicator wrapper, which only hosts an absolutely positioned icon)
+ * has zero width in a flex row. */
+static int flex_empty_box(unsigned int n, const struct br_style *cs)
+{
+	unsigned int c;
+	int i;
+
+	if (cs->width_kind || cs->min_width_kind || cs->height_kind ||
+	    cs->min_height_kind || cs->has_bg || cs->bg_image)
+		return 0;
+	for (i = 0; i < 4; i++)
+		if (cs->border_w[i])
+			return 0;
+	for (i = 0; i < 8; i++)
+		if (mp_px(cs, i, 0) > 0)
+			return 0;
+	for (c = doc.nodes[n].first; c; c = doc.nodes[c].next) {
+		const struct br_node *nd = &doc.nodes[c];
+
+		if (nd->type == BR_NODE_TEXT) {
+			if (!text_node_blank(nd))
+				return 0;
+		} else if (nd->type == BR_NODE_ELEM) {
+			struct br_style ch;
+
+			br_style_for(&doc, c, cs, &ch);
+			if (ch.display == BR_DISPLAY_NONE ||
+			    ch.pos == 1 || ch.pos == 2)
+				continue;
+			return 0;
+		}
+	}
+	return 1;
+}
+
 static int flex_item_width(struct lay *l, unsigned int n,
 			   const struct br_style *cs, int avail)
 {
@@ -14813,6 +14912,12 @@ static int flex_item_width(struct lay *l, unsigned int n,
 	} else {
 		w = intrinsic_width(l->ui, n, cs, 0, avail);
 	}
+	/* An empty inline-block with no box of its own takes no room in the
+	 * row.  The minimum below would give it 8 px, make the parent
+	 * inline-flex wider than its flex item slot and force the row into
+	 * block flow. */
+	if (w <= 0 && flex_empty_box(n, cs))
+		return 0;
 	/* An explicit border-box width already includes padding and border
 	 * (Pankow's Font Awesome icons are `width:1.25em; padding-left:7px`
 	 * under `* { box-sizing:border-box }`; adding padding again made the
@@ -15401,7 +15506,8 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 						 avail);
 		if (it[idx].w > avail)
 			it[idx].w = avail;
-		if (it[idx].w < 1)
+		if (it[idx].w < 1 &&
+		    !flex_empty_box(it[idx].node, &cs))
 			it[idx].w = 1;
 	}
 	/* flex-shrink: with nowrap, items whose sum exceeds the line give
@@ -15628,7 +15734,9 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 			}
 			l->left = x;
 			l->right = x + it[start + k].w;
-			if (l->right <= l->left)
+			if (l->right <= l->left &&
+			    !(it[start + k].w == 0 &&
+			      flex_empty_box(node, &cs)))
 				l->right = l->left + 8;
 			l->y = row_top + yoff;
 			/* line_left too: a stale one from the previous item
@@ -17940,6 +18048,7 @@ static void layout_table(struct lay *l, unsigned int table,
 struct br_deferred {
 	unsigned int node;
 	int flow_y, flow_left, flow_right;
+	int cb_left, cb_right, cb_top, cb_bottom;
 	int parent_top;         /* the parent box top, for sticky clamping */
 	unsigned short link;
 	signed short z_index;
@@ -18165,6 +18274,10 @@ static int layout_out_of_flow(struct lay *l, unsigned int n,
 		deferred[ndeferred].flow_y = fy;
 		deferred[ndeferred].flow_left = fl;
 		deferred[ndeferred].flow_right = fr;
+		deferred[ndeferred].cb_left = l->cb_left;
+		deferred[ndeferred].cb_right = l->cb_right;
+		deferred[ndeferred].cb_top = l->cb_top;
+		deferred[ndeferred].cb_bottom = l->cb_bottom;
 		deferred[ndeferred].link = lk;
 		deferred[ndeferred].z_index = cs->z_index;
 		deferred[ndeferred].z_set = cs->z_set;
@@ -18179,6 +18292,10 @@ static int layout_out_of_flow(struct lay *l, unsigned int n,
 			cs->pos == 1 ? l->cb_left : l->left;
 		deferred[ndeferred].flow_right =
 			cs->pos == 1 ? l->cb_right : l->right;
+		deferred[ndeferred].cb_left = l->cb_left;
+		deferred[ndeferred].cb_right = l->cb_right;
+		deferred[ndeferred].cb_top = l->cb_top;
+		deferred[ndeferred].cb_bottom = l->cb_bottom;
 		deferred[ndeferred].link = lk;
 		deferred[ndeferred].z_index = cs->z_index;
 		deferred[ndeferred].z_set = cs->z_set;
@@ -18538,6 +18655,7 @@ static int measure_page(int left, int right)
 	l->cb_left = left;
 	l->cb_right = right;
 	l->cb_top = 0;
+	l->cb_bottom = layout_view_h;
 	l->depth = 0;
 	l->nruns = 0;
 	l->space_pending = 0;
@@ -18678,6 +18796,10 @@ static int paint_deferred_one(struct lay *l, const struct br_deferred *d)
 	l->left = d->flow_left;
 	l->right = d->flow_right;
 	l->y = d->flow_y;
+	l->cb_left = d->cb_left;
+	l->cb_right = d->cb_right;
+	l->cb_top = d->cb_top;
+	l->cb_bottom = d->cb_bottom;
 	l->parent_top = d->parent_top;
 	l->line_left = l->line_x = l->left;
 	l->run_x = l->left;
@@ -18701,7 +18823,7 @@ static int paint_deferred_one(struct lay *l, const struct br_deferred *d)
 			     mp_px(&st, 0, pr - page_rect.x) +
 			     mp_px(&st, 2, pr - page_rect.x);
 			y0 = page_rect.y + page_rect.h -
-			     st.bottom - ch;
+			     style_offset_px(&st, 3, page_rect.h) - ch;
 		} else if (d->node < BR_MAX_NODES &&
 			   layout_boxes[d->node].valid) {
 			/* Use the measured border box: a fixed popover with
@@ -18722,7 +18844,8 @@ static int paint_deferred_one(struct lay *l, const struct br_deferred *d)
 		 * and a full-width fill painted over the bar. */
 		if (st.left_set && !(d->node < BR_MAX_NODES &&
 				     layout_boxes[d->node].valid))
-			x0 = page_rect.x + st.left;
+			x0 = page_rect.x +
+			     style_offset_px(&st, 0, pr - page_rect.x);
 		else if (!st.right_set &&
 			 !(d->node < BR_MAX_NODES &&
 			   layout_boxes[d->node].valid))
@@ -18730,12 +18853,16 @@ static int paint_deferred_one(struct lay *l, const struct br_deferred *d)
 		if (st.width_kind == 1 &&
 		    !(d->node < BR_MAX_NODES && layout_boxes[d->node].valid)) {
 			if (st.right_set && !st.left_set)
-				x0 = pr - st.right - st.width;
+				x0 = pr -
+				     style_offset_px(&st, 2,
+						     pr - page_rect.x) -
+				     st.width;
 			x1 = x0 + st.width;
 		} else if (st.right_set &&
 			   !(d->node < BR_MAX_NODES &&
 			     layout_boxes[d->node].valid)) {
-			x1 = pr - st.right;
+			x1 = pr -
+			     style_offset_px(&st, 2, pr - page_rect.x);
 		}
 		/* The pre-fill moves with translate() like the
 		 * box: an off-canvas drawer parked at
@@ -18895,6 +19022,7 @@ static void render_flow(struct lay *l, int left, int right, int y0)
 	l->cb_left = left;
 	l->cb_right = right;
 	l->cb_top = y0;
+	l->cb_bottom = y0 + layout_view_h;
 	l->depth = 0;
 	l->nruns = 0;
 	l->space_pending = 0;

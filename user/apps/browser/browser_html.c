@@ -2981,6 +2981,7 @@ enum {
 	PROP_GRID_NCOLS, PROP_GRID_GAP, PROP_GRID_SLOT, PROP_GRID_AUTO,
 	PROP_POS, PROP_LEFT, PROP_TOP, PROP_LEFT_SET, PROP_TOP_SET,
 	PROP_RIGHT, PROP_BOTTOM, PROP_RIGHT_SET, PROP_BOTTOM_SET,
+	PROP_LEFT_PCT, PROP_TOP_PCT, PROP_RIGHT_PCT, PROP_BOTTOM_PCT,
 	PROP_ZINDEX, PROP_ZSET,
 	PROP_TRANSFORM_X, PROP_TRANSFORM_Y, PROP_TRANSFORM_SET,
 	PROP_TRANSFORM_PAINT, PROP_SCALE_X, PROP_SCALE_Y, PROP_ROTATE,
@@ -7643,7 +7644,30 @@ static void parse_decls(struct br_doc *d, const char *s,
 
 			if (!(vend - vstart >= 4 &&
 			      ci_eq_n(s + vstart, "auto", 4))) {
-				int v = parse_len(s + vstart, vend - vstart, &pos);
+				const char *vt = s + vstart;
+				unsigned int vl = vend - vstart, q = 0, qp;
+				signed short h100;
+				int v, pct = 0;
+
+				/* Keep percentages as hundredths of a percent:
+				 * top/left/bottom/right resolve against the
+				 * containing block in layout, not the viewport
+				 * width at parse time (SaveIndicator's
+				 * top:50% used to land 50vw down the page). */
+				if (parse_fixed_100(vt, vl, &q, &h100)) {
+					qp = q;
+					while (qp < vl && is_space(vt[qp]))
+						qp++;
+					if (qp < vl && vt[qp] == '%') {
+						v = h100;
+						pct = 1;
+						pos = qp + 1;
+					}
+				}
+				if (!pct) {
+					pos = 0;
+					v = parse_len(vt, vl, &pos);
+				}
 
 				/* `unset`/`initial` leave pos at 0; they must clear
 				 * the offset, not set it to zero.  Pankow's menu
@@ -7667,6 +7691,12 @@ static void parse_decls(struct br_doc *d, const char *s,
 							 which == 2 ? PROP_RIGHT_SET :
 								      PROP_BOTTOM_SET),
 					 1, important);
+				decl_add(out, nout,
+					 (unsigned char)(which == 0 ? PROP_LEFT_PCT :
+							 which == 1 ? PROP_TOP_PCT :
+							 which == 2 ? PROP_RIGHT_PCT :
+								      PROP_BOTTOM_PCT),
+					 pct, important);
 			}
 		} else if (str_eq(prop, "z-index")) {
 			unsigned int q = vstart;
@@ -11662,6 +11692,18 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl,
 	case PROP_BOTTOM_SET:
 		st->bottom_set = (unsigned char)(dcl->val != 0);
 		break;
+	case PROP_LEFT_PCT:
+		st->left_pct = (unsigned char)(dcl->val != 0);
+		break;
+	case PROP_TOP_PCT:
+		st->top_pct = (unsigned char)(dcl->val != 0);
+		break;
+	case PROP_RIGHT_PCT:
+		st->right_pct = (unsigned char)(dcl->val != 0);
+		break;
+	case PROP_BOTTOM_PCT:
+		st->bottom_pct = (unsigned char)(dcl->val != 0);
+		break;
 	case PROP_ZINDEX:
 		st->z_index = dcl->val;
 		break;
@@ -11919,6 +11961,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	out->aspect_w = out->aspect_h = 0;
 	out->pos = out->left_set = out->top_set = 0;
 	out->right_set = out->bottom_set = 0;
+	out->left_pct = out->top_pct = out->right_pct = out->bottom_pct = 0;
 	out->left = out->top = out->right = out->bottom = 0;
 	out->z_index = 0;
 	out->z_set = 0;
