@@ -412,26 +412,47 @@ static void dma_program(unsigned int ch, unsigned int phys, unsigned int bytes)
 	dma_unmask(ch);
 }
 
-/* Current byte offset inside the bounce buffer (0..SB_BOUNCE_BYTES-1). */
+static unsigned int dma_raw_addr(unsigned short a, unsigned short ff)
+{
+	unsigned int lo, hi;
+
+	port_outb(ff, 0x00);
+	lo = port_inb(a);
+	hi = port_inb(a);
+	return (hi << 8) | lo;
+}
+
+/* Current byte offset inside the bounce buffer (0..SB_BOUNCE_BYTES-1).
+ *
+ * The 8237 has no atomic 16-bit current-address read: while the DSP is
+ * fetching at 44.1 kHz stereo the low byte changes between the two port
+ * reads and a torn sample can look up to 256 bytes (or a full bounce
+ * wrap) off.  sb_limits() uses this position to overwrite already-fetched
+ * bounce bytes; a torn read makes it overwrite bytes the card has not
+ * fetched yet and is heard as a skip/click.  Take two samples and accept
+ * only a pair that advanced by at most a few DMA units (the card moves
+ * less than one unit during the reads). */
 static unsigned int dma_offset(void)
 {
 	unsigned int ch = dma_xfer_chan();
 	unsigned short a = dma_addr_port(ch);
-	unsigned int lo, hi, cur, off;
+	unsigned short ff = dma_ff_port(ch);
+	unsigned int prev, cur, off, i;
 
-	port_outb(dma_ff_port(ch), 0x00);
-	lo = port_inb(a);
-	hi = port_inb(a);
-	cur = (hi << 8) | lo;
-	if (dma_is_high) {
-		unsigned int words = (cur - base_addr_reg) & 0xFFFF;
-		off = words * 2;
-	} else {
+	prev = dma_raw_addr(a, ff);
+	for (i = 0; i < 16; i++) {
+		cur = dma_raw_addr(a, ff);
 		off = (cur - base_addr_reg) & 0xFFFF;
+		if (dma_is_high)
+			off *= 2;
+		if (((cur - prev) & 0xFFFF) <= 4 &&
+		    off < SB_BOUNCE_BYTES)
+			return off;
+		prev = cur;
 	}
-	if (off >= SB_BOUNCE_BYTES)
-		off = 0;
-	return off;
+	/* No stable pair (should not happen): keep the previous position
+	 * rather than jumping the bounce copy pointer. */
+	return last_dma_off;
 }
 
 /* ---- PCM ring and bounce buffer ---- */
@@ -605,10 +626,12 @@ static void sb_limits(unsigned int civ, unsigned int valid)
 	/* `valid` is the number of complete 4 KB periods queued ahead of our
 	 * current ring position.  Never let the copy pointer run a full
 	 * bounce buffer ahead of playback (it would overwrite the bytes the
-	 * card is about to fetch). */
+	 * card is about to fetch).  Keep a small guard behind the sampled
+	 * DMA pointer so a poll racing the fetch cannot overwrite a byte the
+	 * card is about to read. */
 	target = consumed + valid * AUDIO_PERIOD_BYTES;
-	if (target > consumed + SB_BOUNCE_BYTES)
-		target = consumed + SB_BOUNCE_BYTES;
+	if (target > consumed + SB_BOUNCE_BYTES - 256u)
+		target = consumed + SB_BOUNCE_BYTES - 256u;
 	fill_bounce_until(target);
 }
 

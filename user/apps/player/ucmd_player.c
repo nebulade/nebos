@@ -32,7 +32,6 @@
 #define FILE_MAX (64u * 1024u * 1024u)
 #define CHUNK    AFILE_MAX_FRAME  /* frames decoded per feed */
 #define RMAX     (AFILE_MAX_FRAME * 6)   /* 8 kHz -> 48 kHz upsample */
-#define RESERVE  8192u        /* ring bytes kept free for one feed */
 
 static struct ngui ui;
 static struct ngui_slider seek_slider, vol_slider;
@@ -308,107 +307,96 @@ static void stop_play(void)
 	ngui_invalidate(&ui);
 }
 
-/* Queue decoded audio while the kernel ring has room. */
+/* Queue one decoded chunk.  SYS_AUDIO_WRITE blocks while the 128 KB ring
+ * is full, just like the CLI player, so the ring stays topped up and the
+ * write itself paces the loop to real time.  A previous non-blocking
+ * version only fed when 8 KB was free; with one 4608-byte MP3 frame per
+ * 10 ms pass the ring slowly drained and underflowed every few seconds
+ * on the Pentium 1. */
 static void feed(void)
 {
-	struct sys_audio_info info;
-	unsigned int room, n, i;
+	unsigned int n, i;
+	int got;
+	unsigned int outn;
 
 	if (!playing || !have_file || !out_open)
 		return;
-	if (u_syscall2(SYS_AUDIO_CTL, SYS_AUDIO_INFO, (int)&info) <= 0)
+	got = afile_read(&af, obuf, CHUNK);
+	if (got <= 0) {
+		playing = 0;
+		pos = af.total_frames;
+		set_status("End of file", 0);
+		ngui_invalidate(&ui);
 		return;
-	room = info.ring > info.queued ? info.ring - info.queued : 0;
-	/* A bounded amount per pass keeps the window responsive: the UI is
-	 * redrawn between chunks instead of blocking through the whole file. */
-	{
-		unsigned int budget = 4;
-
-		while (room >= RESERVE && budget--) {
-		int got = afile_read(&af, obuf, CHUNK);
-		unsigned int outn;
-
-		if (got <= 0) {
+	}
+	if (af.rate != rs_src) {
+		/* An MP3 frame changed the rate: reopen. */
+		close_stream();
+		if (open_device(af.rate) != 0) {
 			playing = 0;
-			pos = af.total_frames;
-			set_status("End of file", 0);
-			ngui_invalidate(&ui);
+			set_status("Audio device lost", 1);
 			return;
 		}
-		if (af.rate != rs_src) {
-			/* An MP3 frame changed the rate: reopen. */
-			close_stream();
-			if (open_device(af.rate) != 0) {
-				playing = 0;
-				set_status("Audio device lost", 1);
-				return;
-			}
+	}
+	n = (unsigned int)got;
+	if (af.rate == (unsigned int)out_rate) {
+		for (i = 0; i < n; i++) {
+			obuf[i * 2] = obuf[i * af.channels];
+			obuf[i * 2 + 1] = af.channels > 1
+				? obuf[i * af.channels + 1]
+				: obuf[i * af.channels];
 		}
-		n = (unsigned int)got;
-		if (af.rate == (unsigned int)out_rate) {
-			for (i = 0; i < n; i++) {
-				obuf[i * 2] = obuf[i * af.channels];
-				obuf[i * 2 + 1] = af.channels > 1
-					? obuf[i * af.channels + 1]
-					: obuf[i * af.channels];
-			}
-			if (u_syscall2(SYS_AUDIO_WRITE, (int)obuf,
-				       (int)(n * 4)) < 0) {
-				playing = 0;
-				set_status("Audio write failed", 1);
-				return;
-			}
-			outn = n;
-		} else {
-			/* Linear resample to the device rate; read from
-			 * obuf and write rbuf, the two must not alias. */
-			unsigned int o = 0;
-
-			if (!rs_have) {
-				rs_pl = obuf[0];
-				rs_pr = af.channels > 1 ? obuf[1] : obuf[0];
-				rs_have = 1;
-				rbuf[0] = rs_pl;
-				rbuf[1] = rs_pr;
-				o = 1;
-			}
-			for (i = 0; i < n && o < RMAX; i++) {
-				short l = obuf[i * af.channels];
-				short r = af.channels > 1
-					? obuf[i * af.channels + 1] : l;
-
-				while (rs_acc < 65536 && o < RMAX) {
-					unsigned int f = rs_acc;
-					long long dl = (long long)l - rs_pl;
-					long long dr = (long long)r - rs_pr;
-
-					rbuf[o * 2] = (short)(rs_pl +
-						(int)((dl * f) >> 16));
-					rbuf[o * 2 + 1] = (short)(rs_pr +
-						(int)((dr * f) >> 16));
-					o++;
-					rs_acc += rs_step;
-				}
-				rs_acc -= 65536;
-				rs_pl = l;
-				rs_pr = r;
-			}
-			outn = o;
-			if (u_syscall2(SYS_AUDIO_WRITE, (int)rbuf,
-				       (int)(outn * 4)) < 0) {
-				playing = 0;
-				set_status("Audio write failed", 1);
-				return;
-			}
+		if (u_syscall2(SYS_AUDIO_WRITE, (int)obuf,
+			       (int)(n * 4)) < 0) {
+			playing = 0;
+			set_status("Audio write failed", 1);
+			return;
 		}
-		pos += n;
-		if (u_syscall2(SYS_AUDIO_CTL, SYS_AUDIO_INFO, (int)&info) > 0)
-			room = info.ring > info.queued ?
-			       info.ring - info.queued : 0;
-		else
-			room = 0;
+		outn = n;
+	} else {
+		/* Linear resample to the device rate; read from obuf and
+		 * write rbuf, the two must not alias. */
+		unsigned int o = 0;
+
+		if (!rs_have) {
+			rs_pl = obuf[0];
+			rs_pr = af.channels > 1 ? obuf[1] : obuf[0];
+			rs_have = 1;
+			rbuf[0] = rs_pl;
+			rbuf[1] = rs_pr;
+			o = 1;
+		}
+		for (i = 0; i < n && o < RMAX; i++) {
+			short l = obuf[i * af.channels];
+			short r = af.channels > 1
+				? obuf[i * af.channels + 1] : l;
+
+			while (rs_acc < 65536 && o < RMAX) {
+				unsigned int f = rs_acc;
+				long long dl = (long long)l - rs_pl;
+				long long dr = (long long)r - rs_pr;
+
+				rbuf[o * 2] = (short)(rs_pl +
+					(int)((dl * f) >> 16));
+				rbuf[o * 2 + 1] = (short)(rs_pr +
+					(int)((dr * f) >> 16));
+				o++;
+				rs_acc += rs_step;
+			}
+			rs_acc -= 65536;
+			rs_pl = l;
+			rs_pr = r;
+		}
+		outn = o;
+		if (u_syscall2(SYS_AUDIO_WRITE, (int)rbuf,
+			       (int)(outn * 4)) < 0) {
+			playing = 0;
+			set_status("Audio write failed", 1);
+			return;
 		}
 	}
+	(void)outn;
+	pos += n;
 }
 
 /* ---- drawing ---- */
@@ -540,6 +528,7 @@ void _start(const char *arg)
 {
 	struct win_info wi;
 	struct sys_audio_info info;
+	unsigned int progress_ms = 0;
 	int quit = 0;
 
 	if (u_win_create(PLAYER_W, PLAYER_H, "Player", &wi) != 0) {
@@ -613,9 +602,20 @@ void _start(const char *arg)
 			status_until = 0;
 			ngui_invalidate(&ui);
 		}
-		/* Keep the progress moving while playing even without input. */
-		if (playing && !want)
-			ngui_invalidate(&ui);
+		/* The time/slider only advances once per second: redraw then
+		 * instead of repainting the whole 560x300 window on every
+		 * pass (the full redraw plus diff cost more than the decode
+		 * time on the Pentium 1 and starved the audio feed). */
+		if (playing && have_file) {
+			unsigned int now = u_ticks_ms();
+
+			if (!progress_ms || now - progress_ms >= 1000u) {
+				progress_ms = now;
+				ngui_invalidate(&ui);
+			}
+		} else {
+			progress_ms = 0;
+		}
 		u_sleep_ms(10);
 	}
 	close_stream();

@@ -2747,6 +2747,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   32 KiB bounce buffer inside one 64 KiB page, runs it in auto-init mode and
   refills it from the ring behind playback as `sb_pos()` follows the 8237
   current address and `sb_limits()` copies the valid periods ahead.  The
+  8237 has no atomic 16-bit current-address read, so `dma_offset()` takes two
+  samples and accepts only a pair that advanced by at most a few DMA units
+  (a torn read at 44.1 kHz stereo made `sb_limits()` overwrite bytes the card
+  had not fetched yet, heard as clicks); `sb_limits()` also keeps a 256-byte
+  guard behind the sampled pointer.  The
   card's IRQ stays masked at the PIC; the 16-bit IRQ latch is acknowledged
   by reading `base+0x0F` on each wrap.  The 5-bit master/PCM mixer registers
   `0x30..0x33` are set from the 0..100 volume, sample rate is clamped to
@@ -2989,9 +2994,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `user/lib/audio/afile.c` (WAV PCM 8/16-bit mono/stereo and MP3 via minimp3,
   with the MP3 frame index) from the heap buffer that `u_read_file` filled
   in 16 KB chunks (a disk-backed track no longer stalls the rest of the
-  system while it loads).  It feeds the kernel ring from the main loop in
-  bounded chunks so the window keeps redrawing; a seek flushes the ring
-  (`SYS_AUDIO_STOP`) and restarts the decoder at the target frame.  Opening a
+  system while it loads).  Each main-loop pass decodes one chunk and writes
+  it with `SYS_AUDIO_WRITE`, which blocks while the ring is full and paces
+  the loop to real time (an earlier non-blocking reserve check let the ring
+  drain under the 10 ms passes on the Pentium 1); the window repaints only
+  when the displayed second advances or input/status changes, not every
+  pass, so the full-window redraw does not starve the feed.  A seek flushes
+  the ring (`SYS_AUDIO_STOP`) and restarts the decoder at the target frame.  Opening a
   file auto-plays it, and the Files app opens `.mp3`/`.wav` entries with it.
   Keys: Space play/pause, `S` stop, Left/Right seek 5 s, Up/Down volume 5%,
   Esc closes.  Pause stops the stream and re-seeks on resume, so the position

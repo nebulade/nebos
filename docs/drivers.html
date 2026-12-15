@@ -964,6 +964,17 @@
 			gameport or MPU-401 support yet.
 		</p>
 		<p>
+			The 8237 has no atomic 16-bit current-address read. At 44.1&nbsp;kHz
+			stereo a torn low/high sample made the bounce copy overwrite bytes
+			the card had not fetched yet, heard as clicks in MP3 playback.
+			<code>dma_offset()</code> now takes two samples and accepts only a
+			pair that advanced by at most a few DMA units, and <code>sb_limits()</code>
+			keeps a 256-byte guard behind the sampled pointer. The GUI
+			<code>player</code> likewise writes one decoded chunk per pass with
+			blocking <code>SYS_AUDIO_WRITE</code> and repaints only when the
+			displayed second changes, keeping the ring full on the Pentium&nbsp;1.
+		</p>
+		<p>
 			Ring-3 reaches the stream through <code>SYS_AUDIO_CTL</code>
 			(info/open/set-rate/volume/stop/tone/close) and
 			<code>SYS_AUDIO_WRITE</code>; the owner's death stops the DMA
