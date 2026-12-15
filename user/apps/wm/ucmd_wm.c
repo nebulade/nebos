@@ -1511,32 +1511,157 @@ static void clamp_geom(struct uwin *u, int *x, int *y)
 		*y = maxy;
 }
 
+static unsigned long rect_area(int x, int y, unsigned int w, unsigned int h)
+{
+	(void)x;
+	(void)y;
+	return (unsigned long)w * (unsigned long)h;
+}
+
+static unsigned long rect_union_area(int ax, int ay, unsigned int aw,
+				     unsigned int ah, int bx, int by,
+				     unsigned int bw, unsigned int bh)
+{
+	int x0 = ax < bx ? ax : bx;
+	int y0 = ay < by ? ay : by;
+	int ax1 = ax + (int)aw, ay1 = ay + (int)ah;
+	int bx1 = bx + (int)bw, by1 = by + (int)bh;
+	int x1 = ax1 > bx1 ? ax1 : bx1;
+	int y1 = ay1 > by1 ? ay1 : by1;
+
+	return (unsigned long)(x1 - x0) * (unsigned long)(y1 - y0);
+}
+
+static void rect_union_bounds(struct wm_rect *dst, int x, int y,
+			      unsigned int w, unsigned int h)
+{
+	int x0 = dst->x < x ? dst->x : x;
+	int y0 = dst->y < y ? dst->y : y;
+	int x1 = dst->x + (int)dst->w > x + (int)w ?
+		 dst->x + (int)dst->w : x + (int)w;
+	int y1 = dst->y + (int)dst->h > y + (int)h ?
+		 dst->y + (int)dst->h : y + (int)h;
+
+	dst->x = x0;
+	dst->y = y0;
+	dst->w = (unsigned int)(x1 - x0);
+	dst->h = (unsigned int)(y1 - y0);
+}
+
+/* Collect screen damage.  Duplicates/contained rects are dropped, touching
+ * or overlapping rects merge when the bounding box does not cost extra
+ * pixels, and when the list is full the pair with the smallest added area is
+ * coalesced instead of folding everything into one giant rectangle. */
 static void add_rect(struct wm_present_info *p, int x, int y,
 		     unsigned int w, unsigned int h)
 {
+	unsigned int i, j;
+	unsigned long area, best;
+	int bi, bj, bnew, nx1, ny1;
+
 	if (w == 0 || h == 0)
 		return;
-	if (p->count < 4) {
+	if (p->count > WM_PRESENT_RECT_MAX)
+		p->count = WM_PRESENT_RECT_MAX;
+	nx1 = x + (int)w;
+	ny1 = y + (int)h;
+	for (i = 0; i < p->count; i++) {
+		const struct wm_rect *r = &p->rect[i];
+
+		if (x >= r->x && y >= r->y && nx1 <= r->x + (int)r->w &&
+		    ny1 <= r->y + (int)r->h)
+			return;
+	}
+	/* Drop existing rects wholly contained in the new one. */
+	for (i = 0; i < p->count; ) {
+		const struct wm_rect *r = &p->rect[i];
+
+		if (r->x >= x && r->y >= y &&
+		    r->x + (int)r->w <= nx1 &&
+		    r->y + (int)r->h <= ny1) {
+			for (j = i; j + 1 < p->count; j++)
+				p->rect[j] = p->rect[j + 1];
+			p->count--;
+			continue;
+		}
+		i++;
+	}
+	area = rect_area(x, y, w, h);
+	/* Free merge: the union bounding box is no larger than the two
+	 * pieces, so the merge only removes duplicate copy work and a list
+	 * slot. */
+	for (i = 0; i < p->count; i++) {
+		struct wm_rect *r = &p->rect[i];
+		unsigned long a2 = rect_area(r->x, r->y, r->w, r->h);
+
+		if (rect_union_area(x, y, w, h, r->x, r->y, r->w, r->h) <=
+		    area + a2) {
+			rect_union_bounds(r, x, y, w, h);
+			return;
+		}
+	}
+	if (p->count < WM_PRESENT_RECT_MAX) {
 		p->rect[p->count].x = x;
 		p->rect[p->count].y = y;
 		p->rect[p->count].w = w;
 		p->rect[p->count].h = h;
 		p->count++;
-	} else {
-		/* Four is enough for normal updates; fold the rest into the
-		 * last rect rather than dropping pixels. */
-		int x0 = p->rect[3].x, y0 = p->rect[3].y;
-		int x1 = x0 + (int)p->rect[3].w, y1 = y0 + (int)p->rect[3].h;
-		int nx1 = x + (int)w, ny1 = y + (int)h;
+		return;
+	}
+	/* List full: coalesce the pair (including the new rect) whose union
+	 * adds the fewest pixels. */
+	best = (unsigned long)~0ul;
+	bi = bj = -1;
+	bnew = 0;
+	for (i = 0; i < p->count; i++) {
+		const struct wm_rect *a = &p->rect[i];
+		unsigned long ai = rect_area(a->x, a->y, a->w, a->h);
 
-		if (x < x0) x0 = x;
-		if (y < y0) y0 = y;
-		if (nx1 > x1) x1 = nx1;
-		if (ny1 > y1) y1 = ny1;
-		p->rect[3].x = x0;
-		p->rect[3].y = y0;
-		p->rect[3].w = (unsigned int)(x1 - x0);
-		p->rect[3].h = (unsigned int)(y1 - y0);
+		for (j = i + 1; j < p->count; j++) {
+			const struct wm_rect *b = &p->rect[j];
+			unsigned long aj = rect_area(b->x, b->y, b->w, b->h);
+			unsigned long ua = rect_union_area(a->x, a->y, a->w,
+							   a->h, b->x, b->y,
+							   b->w, b->h);
+			unsigned long waste = ua > ai + aj ? ua - ai - aj : 0;
+
+			if (waste < best) {
+				best = waste;
+				bi = (int)i;
+				bj = (int)j;
+				bnew = 0;
+			}
+		}
+		{
+			unsigned long ua = rect_union_area(a->x, a->y, a->w,
+							   a->h, x, y, w, h);
+			unsigned long waste = ua > ai + area ?
+					      ua - ai - area : 0;
+
+			if (waste < best) {
+				best = waste;
+				bi = (int)i;
+				bj = -1;
+				bnew = 1;
+			}
+		}
+	}
+	if (bnew) {
+		rect_union_bounds(&p->rect[bi], x, y, w, h);
+		return;
+	}
+	if (bi >= 0 && bj >= 0) {
+		rect_union_bounds(&p->rect[bi], p->rect[bj].x,
+				  p->rect[bj].y, p->rect[bj].w,
+				  p->rect[bj].h);
+		for (j = (unsigned int)bj; j + 1 < p->count; j++)
+			p->rect[j] = p->rect[j + 1];
+		p->count--;
+		p->rect[p->count].x = x;
+		p->rect[p->count].y = y;
+		p->rect[p->count].w = w;
+		p->rect[p->count].h = h;
+		p->count++;
 	}
 }
 

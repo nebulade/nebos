@@ -251,10 +251,13 @@ int ngui_begin(struct ngui *ui)
 	unsigned int now;
 	unsigned int motion_interval, hot_interval;
 	int want = ui->dirty;
+	int other = want ? 1 : 0;
+	int motion = 0;
 	int i, k;
 
 	ui->dirty = 0;
 	ui->frame_dmg_n = 0;
+	ui->frame_motion_only = 0;
 	ui->pressed = ui->released = 0;
 	ui->right_pressed = ui->right_released = 0;
 	ui->clicked = 0;
@@ -281,10 +284,12 @@ int ngui_begin(struct ngui *ui)
 				ui->h = (int)wi.height;
 			}
 			want = 1;
+			other = 1;
 		} else if (wi.fb && wi.fb != (void *)ui->px) {
 			ngui_release(ui);
 			ui->px = (unsigned short *)wi.fb;
 			want = 1;
+			other = 1;
 		}
 	}
 
@@ -304,8 +309,10 @@ int ngui_begin(struct ngui *ui)
 	if (u_win_scroll(&ws) == 1) {
 		ui->scroll_x = ws.dx;
 		ui->scroll_y = ws.dy;
-		if (ws.dx || ws.dy)
+		if (ws.dx || ws.dy) {
 			want = 1;
+			other = 1;
+		}
 	} else {
 		ui->scroll_x = ui->scroll_y = 0;
 	}
@@ -332,6 +339,7 @@ int ngui_begin(struct ngui *ui)
 		} else if (ev.type == WIN_EV_CLOSE) {
 			ui->close_requested = 1;
 			want = 1;
+			other = 1;
 		} else if (ev.type == WIN_EV_POINTER_UP) {
 			unsigned int b = ev.button ? ev.button :
 				(~ev.buttons & 3);
@@ -355,6 +363,7 @@ int ngui_begin(struct ngui *ui)
 			break;
 		key_push(ui, k);
 		want = 1;
+		other = 1;
 	}
 	if (ui->win_select >= 0)
 		u_win_select(-1);
@@ -372,12 +381,14 @@ int ngui_begin(struct ngui *ui)
 	if (ui->anim_at && (int)(now - ui->anim_at) >= 0) {
 		ui->anim_at = 0;
 		want = 1;
+		other = 1;
 	}
 	if (ui->focus) {
 		if (now - ui->last_blink >= 500) {
 			ui->last_blink = now;
 			ui->caret_on = !ui->caret_on;
 			want = 1;
+			other = 1;
 		}
 	} else {
 		ui->caret_on = 1;
@@ -392,6 +403,7 @@ int ngui_begin(struct ngui *ui)
 
 	if (ui->inside != ui->last_inside) {
 		want = 1;
+		motion = 1;
 		ui->motion_pending = 0;
 		ui->motion_ms = now;
 	} else if ((ui->inside || ui->held) &&
@@ -409,6 +421,7 @@ int ngui_begin(struct ngui *ui)
 			ui->motion_ms = now;
 			ui->motion_pending = 0;
 			want = 1;
+			motion = 1;
 		} else if (ui->inside && ui->hot_painted_valid &&
 			   ngui_rect_contains(&ui->hot_painted,
 					      ui->mouse_x, ui->mouse_y)) {
@@ -418,6 +431,7 @@ int ngui_begin(struct ngui *ui)
 				ui->motion_ms = now;
 				ui->motion_pending = 0;
 				want = 1;
+				motion = 1;
 			}
 		} else {
 			ui->motion_pending = 1;
@@ -426,6 +440,7 @@ int ngui_begin(struct ngui *ui)
 				ui->motion_ms = now;
 				ui->motion_pending = 0;
 				want = 1;
+				motion = 1;
 			}
 		}
 	} else if (ui->motion_pending &&
@@ -433,19 +448,26 @@ int ngui_begin(struct ngui *ui)
 		ui->motion_ms = now;
 		ui->motion_pending = 0;
 		want = 1;
+		motion = 1;
 	}
-	if (ui->focused != ui->last_focused)
+	if (ui->focused != ui->last_focused) {
 		want = 1;
+		other = 1;
+	}
 	ui->last_mouse_x = ui->mouse_x;
 	ui->last_mouse_y = ui->mouse_y;
 	ui->last_inside = ui->inside;
 	ui->last_focused = ui->focused;
 
 	if (ui->pressed || ui->released || ui->right_pressed ||
-	    ui->right_released)
+	    ui->right_released) {
 		want = 1;
+		other = 1;
+	}
 	if (want)
 		ui->motion_pending = 0;
+	ui->frame_motion_only = want && !other && motion &&
+				!ui->buttons && !ui->held;
 	/* The widgets of the frame record the regions they paint hovered;
 	 * whatever stays unrecorded keeps the old repaint-on-motion
 	 * behaviour.  Reset for every call, not only a requested frame: an

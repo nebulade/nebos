@@ -209,9 +209,14 @@
 			the display LFB with the engine's two-surface copy
 			(<code>blit_present_rect()</code>) before redrawing the software cursor,
 			so partial redraws are never visible and the dock and menus stay
-			stable.  The boot console is disabled when the WM attaches so late log
-			lines cannot overwrite the first frame; machines without a backend or
-			with the shadow fallback keep the original path.
+			stable.  <code>wm_present_info</code> carries up to
+			<code>WM_PRESENT_RECT_MAX</code> (16) rectangles; the WM's
+			<code>add_rect()</code> drops contained duplicates, merges
+			overlapping or touching rects with no extra pixel cost, and when
+			full coalesces the pair with the smallest added area.  The boot
+			console is disabled when the WM attaches so late log lines cannot
+			overwrite the first frame; machines without a backend or with the
+			shadow fallback keep the original path.
 		</p>
 		<p>
 			The software fill uses an SSE2 row store when the CPU supports it.
@@ -839,7 +844,11 @@
 			frame full and skips the full-window diff and shadow copy, presenting
 			the whole canvas directly; the next non-scroll frame refreshes the
 			shadow.  On the VIA boards that makes a scroll step one client
-			RAM-to-VRAM copy plus the engine window and display copies. In
+			RAM-to-VRAM copy plus the engine window and display copies. `ngui_begin()` reports
+			<code>frame_motion_only</code> for hover-only frames; Files then
+			damages only the old/new hot rects and old/new toolbar tooltip, and
+			netmenu adds slider-row hints for brightness/volume drags, avoiding
+			a full-window diff and shadow copy on those frames. In
 			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont.c" target="_blank" rel="noopener">ufont.c</a>
 			the 26.6 advance of codepoints below 256 is cached per face and pixel
 			size (the measurement path previously divided by <code>upem</code> for

@@ -1122,10 +1122,15 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   and presents only the bounding rectangle of changed pixels, or nothing when
   the frame is identical; allocation failure falls back to a full present.
   An app that knows its damage can call `ngui_damage_rect()` after
-  `ngui_begin()` (up to four rects): `ngui_present_frame()` then presents and
+  `ngui_begin()` (up to eight rects): `ngui_present_frame()` then presents and
   shadow-copies exactly those rects instead of scanning the whole canvas
-  (more than four, or an ngui dropdown popup painted after the widgets,
-  falls back to the diff).
+  (more than eight, or an ngui dropdown popup painted after the widgets,
+  falls back to the diff).  `ngui_begin()` sets `ui->frame_motion_only` when
+  a frame was requested solely by pointer motion (no dirty state, key,
+  button, scroll, timer or focus change); Files uses that to damage only the
+  old/new hot rects and its old/new toolbar tooltip, and netmenu uses it
+  plus slider-row damage hints for brightness/volume drags, avoiding a
+  full-window `repe cmpsl` diff and shadow copy on those frames.
   When a scroll pane's offset changes from the last drawn frame (wheel,
   page keys, scrollbar drag, ensure-visible, or a direct offset change caught
   in `ngui_scroll_begin()`/`ngui_scroll_end()`), `ngui_scroll` sets
@@ -1329,14 +1334,19 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   formats, backends without the capability and allocation failures keep
   the original RAM front canvas and the mapped-canvas CPU path;
   `wm_server_map()` also maps VRAM front canvases so the CPU fallback still
-  works.  `wm_server_present()` then copies each present rectangle from
-  the back buffer to the display LFB with `blit_present_rect()` (the
-  engine's two-surface copy; a CPU row fallback if the engine fails) before
-  redrawing the software cursor, so partial redraws never reach the display
-  and the dock/menus no longer flicker.  The software cursor's background
-  save/restore reads and writes the display LFB in this mode.  Without a
-  backend, or with a preserved shadow, everything stays on the original
-  RAM-shadow path.  The screen info carries `wm_screen_info.uncached`
+  works.  `wm_present_info` carries up to `WM_PRESENT_RECT_MAX` (16)
+  rectangles; the userland `add_rect()` coalesces duplicate/contained/
+  touching rects with zero pixel waste and, when the list is full, merges
+  the pair with the smallest added bounding-box area instead of folding
+  everything into one giant rect.  `wm_server_present()` copies each
+  present rectangle from the back buffer to the display LFB with
+  `blit_present_rect()` (the engine's two-surface copy; a CPU row fallback
+  if the engine fails) before redrawing the software cursor, so partial
+  redraws never reach the display and the dock/menus do not flicker.  The
+  software cursor's background save/restore reads and writes the display
+  LFB in this mode.  Without a backend, or with a preserved shadow,
+  everything stays on the original RAM-shadow path.  The screen info
+  carries `wm_screen_info.uncached`
   (`!vga_fb_lfb_wc()`), which sets `usurf.slow_vram` on the WM's screen
   surface.  When CPU pixel writes would hit an uncached LFB (the Pentium 1
   Radeon), the hot CPU compositor paths stage a scanline through a cached

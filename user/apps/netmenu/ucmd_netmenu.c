@@ -49,6 +49,10 @@ static unsigned int last_status;
 static int action_pid;
 static unsigned int action_deadline;
 static const char *action_fail = "Action failed";
+/* Damage hints for the hover-only / slider-drag frames. */
+static struct ngui_rect slider_dmg[2];
+static unsigned int slider_dmg_n;
+static int force_full_next;
 
 static unsigned int s_len(const char *s)
 {
@@ -129,6 +133,7 @@ static void set_status(const char *msg, int err)
 	status[i] = '\0';
 	status_error = err;
 	status_until = msg && msg[0] ? u_ticks_ms() + STATUS_MS : 0;
+	force_full_next = 1;
 	ngui_invalidate(&ui);
 }
 
@@ -304,6 +309,8 @@ static void draw_brightness(struct ngui_rect r)
 		int got = u_backlight_set(v);
 
 		brightness = got >= 0 ? got : v;
+		if (slider_dmg_n < 2)
+			slider_dmg[slider_dmg_n++] = r;
 	}
 }
 
@@ -328,6 +335,8 @@ static void draw_volume(struct ngui_rect r)
 		int got = u_syscall3(SYS_AUDIO_CTL, SYS_AUDIO_VOLUME, v, 0);
 
 		volume = got >= 0 ? got : v;
+		if (slider_dmg_n < 2)
+			slider_dmg[slider_dmg_n++] = r;
 	}
 }
 
@@ -577,25 +586,47 @@ void _start(const char *arg)
 	for (;;) {
 		static int first_frame = 1;
 		unsigned int now_ms = u_ticks_ms();
+		int full = force_full_next;
 
+		force_full_next = 0;
 		if (now_ms - last_status >= 1000) {
 			last_status = now_ms;
 			load_status();
 			ngui_invalidate(&ui);
+			full = 1;
 		}
 		if (status_until && (int)(now_ms - status_until) >= 0) {
 			status[0] = '\0';
 			status_until = 0;
 			ngui_invalidate(&ui);
+			full = 1;
 		}
 		if (action_pid > 0 &&
 		    (!u_alive((unsigned int)action_pid) ||
 		     (int)(now_ms - action_deadline) >= 0)) {
 			action_pid = 0;
 			set_status(action_fail, 1);
+			full = 1;
 		}
 		if (ngui_begin(&ui)) {
+			struct ngui_rect old_hot = ui.hot_painted;
+			int old_hot_valid = ui.hot_painted_valid;
+
+			slider_dmg_n = 0;
 			draw();
+			if (!full && !ui.frame_full &&
+			    !(ui.pressed || ui.released || ui.right_pressed ||
+			      ui.right_released || ui.clicked) &&
+			    (ui.frame_motion_only || slider_dmg_n)) {
+				unsigned int di;
+
+				if (old_hot_valid)
+					ngui_damage_rect(&ui, old_hot);
+				if (ui.hot_region_valid)
+					ngui_damage_rect(&ui, ui.hot_region);
+				for (di = 0; di < slider_dmg_n; di++)
+					ngui_damage_rect(&ui, slider_dmg[di]);
+			}
 			ngui_end(&ui);
 			if (first_frame) {
 				first_frame = 0;

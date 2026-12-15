@@ -179,6 +179,9 @@ static unsigned int last_click_ms;
 static char tip_label[32];
 static struct ngui_rect tip_rect;
 static int tip_valid;
+/* Actual tooltip rectangle drawn last frame, for hover-only damage hints. */
+static struct ngui_rect tip_shown_rect, tip_prev_rect;
+static int tip_shown_valid, tip_prev_valid;
 
 /* ---- tiny freestanding string helpers ---- */
 
@@ -1766,6 +1769,8 @@ static void draw_tooltip(void)
 	ngui_fill_round_rect(&ui, r, 4, 4, 4, 4, ui.theme.panel);
 	ngui_frame_round(&ui, r, 4, 4, 4, 4, 1, ui.theme.border);
 	ngui_text(&ui, r.x + 7, r.y + 3, tip_label, ui.theme.text);
+	tip_shown_rect = r;
+	tip_shown_valid = 1;
 }
 
 static int tb_button(struct ngui *g, unsigned int id, struct ngui_rect r,
@@ -2584,6 +2589,7 @@ static void draw(struct ngui *g, unsigned int *action)
 	int side_w;
 
 	tip_valid = 0;
+	tip_shown_valid = 0;
 	tip_label[0] = '\0';
 	drop_path[0] = '\0';
 
@@ -2878,6 +2884,19 @@ void _start(const char *arg)
 		if (ngui_begin(&ui)) {
 			draw(&ui, &action);
 			handle_keys(&ui, &action);
+			if (ui.frame_motion_only) {
+				if (ui.hot_painted_valid)
+					ngui_damage_rect(&ui, ui.hot_painted);
+				if (ui.hot_region_valid)
+					ngui_damage_rect(&ui, ui.hot_region);
+				if (tip_prev_valid)
+					ngui_damage_rect(&ui, tip_prev_rect);
+				if (tip_shown_valid)
+					ngui_damage_rect(&ui,
+							 tip_shown_rect);
+			}
+			tip_prev_rect = tip_shown_rect;
+			tip_prev_valid = tip_shown_valid;
 			ngui_end(&ui);
 		} else {
 			ngui_end_ex(&ui, 0);

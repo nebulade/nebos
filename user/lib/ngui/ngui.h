@@ -340,12 +340,17 @@ struct ngui {
 	 * window is new, so present the whole canvas and skip the shadow
 	 * diff/copy (the next non-scroll frame refreshes the shadow). */
 	int frame_full;
+	/* 1 when this frame was requested solely by pointer motion (hover),
+	 * with no dirty state, key, button, scroll, timer or focus change.
+	 * Apps can then supply damage hints covering the old/new hot rects
+	 * (and any hover tooltip) instead of a full-window diff. */
+	int frame_motion_only;
 	/* Explicit damage rectangles for this frame (ngui_damage_rect()).
 	 * When non-empty and the shadow is valid, ngui_end_ex() presents and
 	 * refreshes only these rectangles instead of scanning the whole
-	 * canvas for the changed bounding box.  More than four rectangles
+	 * canvas for the changed bounding box.  More than eight rectangles
 	 * falls back to the normal diff. */
-#define NGUI_FRAME_DMG_MAX 4
+#define NGUI_FRAME_DMG_MAX 8
 	struct ngui_rect frame_dmg[NGUI_FRAME_DMG_MAX];
 	int frame_dmg_n;
 

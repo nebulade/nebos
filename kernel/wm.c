@@ -1848,7 +1848,7 @@ int wm_server_present(const struct wm_present_info *in)
 
 	if (!wm_server_is_wm() || !wm_frame_active || !in)
 		return -1;
-	for (i = 0; i < in->count && i < 4; i++) {
+	for (i = 0; i < in->count && i < WM_PRESENT_RECT_MAX; i++) {
 		int x0 = in->rect[i].x;
 		int y0 = in->rect[i].y;
 		int x1 = x0 + (int)in->rect[i].w;

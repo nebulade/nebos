@@ -271,10 +271,11 @@ struct wm_rect {
 	unsigned int w, h;
 };
 
+#define WM_PRESENT_RECT_MAX 16
 struct wm_present_info {
-	unsigned int count;        /* 0..4 */
+	unsigned int count;        /* 0..WM_PRESENT_RECT_MAX */
 	unsigned int immediate;    /* 1: flush now (drag); 0: budgeted */
-	struct wm_rect rect[4];
+	struct wm_rect rect[WM_PRESENT_RECT_MAX];
 };
 
 struct wm_geom {
