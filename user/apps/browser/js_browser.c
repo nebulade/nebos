@@ -2111,13 +2111,8 @@ static void node_queryselectorall(js_State *state)
 	push_query_results(state, node + 1, js_tostring(state, 1));
 }
 
-static void node_getrect(js_State *state)
+static void push_rect_object(js_State *state, int x, int y, int w, int h)
 {
-	unsigned int node = node_of(js_currentfunctiondata(state));
-	int x = 0, y = 0, w = 0, h = 0;
-
-	if (host.rect)
-		host.rect(node, &x, &y, &w, &h);
 	js_newobject(state);
 	js_pushnumber(state, x); js_setproperty(state, -2, "x");
 	js_pushnumber(state, y); js_setproperty(state, -2, "y");
@@ -2127,6 +2122,31 @@ static void node_getrect(js_State *state)
 	js_pushnumber(state, y + h); js_setproperty(state, -2, "bottom");
 	js_pushnumber(state, w); js_setproperty(state, -2, "width");
 	js_pushnumber(state, h); js_setproperty(state, -2, "height");
+}
+
+static void node_getrect(js_State *state)
+{
+	unsigned int node = node_of(js_currentfunctiondata(state));
+	int x = 0, y = 0, w = 0, h = 0;
+
+	if (host.rect)
+		host.rect(node, &x, &y, &w, &h);
+	push_rect_object(state, x, y, w, h);
+}
+
+/* Element.getClientRects(): one border box for a laid-out element, none for
+ * display:none / unrendered nodes.  Focus traps and dialog libraries use
+ * `el.getClientRects().length` to test visibility. */
+static void node_getrects(js_State *state)
+{
+	unsigned int node = node_of(js_currentfunctiondata(state));
+	int x = 0, y = 0, w = 0, h = 0;
+
+	js_newarray(state);
+	if (host.rect && host.rect(node, &x, &y, &w, &h)) {
+		push_rect_object(state, x, y, w, h);
+		js_setindex(state, -2, 0);
+	}
 }
 
 static void node_noop(js_State *state)
@@ -2637,10 +2657,8 @@ static int node_has(js_State *state, void *p, const char *name)
 		{ push_func_data(state, "dispatchEvent", node_dispatchevent, 1, node + 1); return 1; }
 	if (!strcmp(name, "getBoundingClientRect"))
 		{ push_func_data(state, "getBoundingClientRect", node_getrect, 0, node + 1); return 1; }
-	if (!strcmp(name, "getClientRects")) {
-		js_newarray(state);
-		return 1;
-	}
+	if (!strcmp(name, "getClientRects"))
+		{ push_func_data(state, "getClientRects", node_getrects, 0, node + 1); return 1; }
 	if (!strcmp(name, "offsetWidth") || !strcmp(name, "offsetHeight") ||
 	    !strcmp(name, "clientWidth") || !strcmp(name, "clientHeight") ||
 	    !strcmp(name, "scrollWidth") || !strcmp(name, "scrollHeight")) {

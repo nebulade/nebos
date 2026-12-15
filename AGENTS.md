@@ -3456,7 +3456,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `style` (`cssText`, property get/set and `getPropertyValue`/
   `setProperty`/`removeProperty`), `innerHTML` (fragment parser in
   `browser_html.c`), `textContent`/`nodeValue`, child/sibling/parent
-  traversal, `matches` and `getBoundingClientRect` (real block/table/
+  traversal, `matches`, `getBoundingClientRect` and `getClientRects` (a
+  real rect, or an empty list for unrendered nodes; block/table/
   absolute/image boxes; an inline span, or an inline-block that stays in
   the text line, is the union of its placed line runs, built in
   `flush_line()` from each run's owning box, one line-box tall per line;
@@ -3543,8 +3544,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   pattern, email/url syntax, number min/max; `reportValidity` shows no
   bubble; the dashboard's domain dialog calls it on every input),
   `fetch`/`Request`/`Response`/`Headers`, `XMLHttpRequest`, `URL`/
-  `URLSearchParams`, `TextEncoder`/`TextDecoder`, `btoa`/`atob`, `Blob`/
-  `File`/`FormData` (urlencoded only), `AbortController`,
+  `URLSearchParams`, `TextEncoder`/`TextDecoder`, `btoa`/`atob`, binary-
+  chunk `Blob`/`File` (typed-array parts, byte-accurate `size`, `slice`,
+  `arrayBuffer`/`text`), `FormData` (urlencoded only), `AbortController`,
   `localStorage`/`sessionStorage` (a Proxy, so `localStorage.token = x`
   works), `crypto.getRandomValues`/`randomUUID`/`subtle.digest("SHA-256")`
   (PKCE; `queueMicrotask` uses the engine's Promise captured at startup,

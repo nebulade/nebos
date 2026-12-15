@@ -156,6 +156,8 @@ function bytesOf(b) {
 	if (b instanceof ArrayBuffer) return new Uint8Array(b);
 	if (ArrayBuffer.isView(b))
 		return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+	if (typeof Blob !== "undefined" && b instanceof Blob)
+		return blobToBytes(b._chunks);
 	return utf8(b);
 }
 function unutf8(u) {
@@ -497,28 +499,91 @@ class Headers {
 }
 def("Headers", Headers);
 
+function blobChunks(p) {
+	if (p instanceof Blob) return p._chunks;
+	if (p instanceof ArrayBuffer || ArrayBuffer.isView(p)) {
+		var src = p instanceof ArrayBuffer ? new Uint8Array(p) :
+			new Uint8Array(p.buffer, p.byteOffset, p.byteLength);
+		if (!src.byteLength) return [];
+		var copy = new Uint8Array(src.byteLength);
+		copy.set(src);
+		return [copy];
+	}
+	var s = String(p);
+	return s ? [utf8(s)] : [];
+}
+function blobSize(chunks) {
+	var n = 0, i;
+	for (i = 0; i < chunks.length; i++)
+		n += chunks[i].byteLength;
+	return n;
+}
+function blobToBytes(chunks) {
+	var out = new Uint8Array(blobSize(chunks)), off = 0, i;
+	for (i = 0; i < chunks.length; i++) {
+		out.set(chunks[i], off);
+		off += chunks[i].byteLength;
+	}
+	return out;
+}
+function blobText(chunks) {
+	if (!chunks.length) return "";
+	if (chunks.length === 1) return unutf8(chunks[0]);
+	return unutf8(blobToBytes(chunks));
+}
 function partText(p) {
 	if (typeof p === "string") return p;
-	if (p instanceof Blob) return p._s;
+	if (p instanceof Blob) return blobText(p._chunks);
 	if (p instanceof ArrayBuffer || ArrayBuffer.isView(p))
 		return unutf8(bytesOf(p));
 	return String(p);
 }
 class Blob {
 	constructor(parts, opts) {
-		this._s = (parts || []).map(partText).join("");
+		this._chunks = [];
+		var a = parts || [], i, j, cs;
+		for (i = 0; i < a.length; i++) {
+			cs = blobChunks(a[i]);
+			for (j = 0; j < cs.length; j++)
+				if (cs[j].byteLength) this._chunks.push(cs[j]);
+		}
 		this.type = (opts && opts.type) || "";
 	}
-	get size() { return utf8(this._s).length; }
-	text() { return Promise.resolve(this._s); }
-	arrayBuffer() { return Promise.resolve(utf8(this._s).buffer); }
-	slice(a, b, t) { return new Blob([this._s.slice(a, b)], { type: t }); }
+	get size() { return blobSize(this._chunks); }
+	text() { return Promise.resolve(blobText(this._chunks)); }
+	arrayBuffer() {
+		var b = blobToBytes(this._chunks);
+		return Promise.resolve(b.buffer);
+	}
+	slice(a, b, t) {
+		var n = blobSize(this._chunks), start, end, out = new Blob([], { type: t }),
+		    off = 0, i, c, s, e;
+		start = a === undefined ? 0 : Number(a);
+		end = b === undefined ? n : Number(b);
+		if (isNaN(start)) start = 0;
+		if (isNaN(end)) end = 0;
+		if (start < 0) start = Math.max(n + start, 0); else start = Math.min(start, n);
+		if (end < 0) end = Math.max(n + end, 0); else end = Math.min(end, n);
+		if (end <= start) return out;
+		for (i = 0; i < this._chunks.length; i++) {
+			c = this._chunks[i];
+			s = Math.max(0, start - off);
+			e = Math.min(c.byteLength, end - off);
+			if (e > s)
+				out._chunks.push(new Uint8Array(c.buffer,
+					c.byteOffset + s, e - s));
+			off += c.byteLength;
+			if (off >= end) break;
+		}
+		return out;
+	}
 }
 class File extends Blob {
 	constructor(parts, name, opts) {
 		super(parts, opts);
 		this.name = String(name);
 		this.lastModified = (opts && opts.lastModified) || Date.now();
+		this.webkitRelativePath = "";
 	}
 }
 def("Blob", Blob);
@@ -752,7 +817,7 @@ function send(method, url, headers, body) {
 		ct = "application/x-www-form-urlencoded;charset=UTF-8";
 	} else if (body instanceof Blob) {
 		if (!ct) ct = body.type;
-		body = body._s;
+		body = blobText(body._chunks);
 	} else if (body != null && typeof body !== "string") {
 		body = partText(body);
 	} else if (typeof body === "string" && !ct) {
