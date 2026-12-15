@@ -11300,8 +11300,13 @@ static int flex_wants_row(unsigned int parent, const struct br_style *pst)
 			continue;
 		/* `justify-content: space-between` spreads even two plain
 		 * inline items (a "Password ... Reset password" label row)
-		 * across the line; inline flow would set them side by side. */
+		 * across the line; inline flow would set them side by side.
+		 * A single inline child still needs the flex formatting
+		 * context when alignment/justification is set (the avatar
+		 * initials in a centred inline-flex circle). */
 		if (++items >= 2 && pst->justify >= 3)
+			return 1;
+		if (pst->justify || pst->align_items)
 			return 1;
 		if (cs.display != BR_DISPLAY_INLINE || cs.flex_grow ||
 		    cs.width_kind || cs.has_bg ||

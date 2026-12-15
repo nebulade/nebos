@@ -3069,8 +3069,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   height grow to the line (`flex_stretch_h[]`, set by the measure pass:
   before the item is laid out when the height is definite, else once the
   line is known); `align-items` parses `flex-start`/`start`/`baseline` as 3,
-  separate from stretch (0).  Flex items with an inline display are
-  blockified, and a `max-height` clamps the content height (`lay.cb_h`) that
+  separate from stretch (0).  A row with explicit `justify-content` or
+  `align-items` uses the flex formatting context even for a single plain
+  inline child (`inline-flex` avatar circles centre their initials), and
+  flex items with an inline display are blockified; a `max-height` clamps
+  the content height (`lay.cb_h`) that
   percentage-height children see, so tagesschau's header event box does not
   hand its flex button the page height.  `flex-direction: row-reverse` (also from the
   `flex-flow` shorthand, `br_style.flex_rev`) reverses each line's items and
