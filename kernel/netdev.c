@@ -12,6 +12,7 @@
 #include "r8168.h"
 #include "rndis.h"
 #include "tcp.h"
+#include "3c900.h"
 #include "via_rhine.h"
 #include "wifi.h"
 #include "wifi_fw.h"
@@ -22,6 +23,7 @@ static const struct netdev *const netdev_drivers[] = {
 	&r8168_netdev,
 	&e100_netdev,
 	&via_rhine_netdev,
+	&c900_netdev,
 	&ne2000_netdev,
 	&asix_netdev,
 	&rndis_netdev,
@@ -380,5 +382,5 @@ void program_netdev_main(const char *arg)
 	if (mgmt && mgmt != netdev_active())
 		print_netdev("mgmt   ", mgmt);
 	if (!(arg && *arg))
-		io_putstr("netdev: use netdev asix|rndis|e1000e|r8168|e100|via_rhine|ne2000\n");
+		io_putstr("netdev: use netdev asix|rndis|e1000e|r8168|e100|via_rhine|3c900|ne2000\n");
 }

@@ -1848,7 +1848,17 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   and MII auto-negotiation over the chip's MDIO with the auto-poller
   stopped around each access; every wait is a bounded port-0x80 loop, not
   `get_ticks_ms()`, because the probe also runs from an interrupts-off
-  syscall), `ne2000.c`
+  syscall), `3c900.c` 3Com EtherLink XL PCI 3C900/3C900-COMBO (`10b7:9000`/
+  `9001`, the original 3C90x "Boomerang"; the Combo card's 15-pin D-sub is
+  its legacy AUI port, not a joystick port): I/O BAR0 (64 bytes), global
+  reset with `0x04` (EEPROM reload), EEPROM MAC from words 10-12 (words 0-2
+  fallback, then a local MAC), forced 10BASE-T (`xcvrSelect` 0 + W4
+  `Media_10TP`), one synchronous TX download descriptor polled via
+  `DnListPtr` and a 16-entry RX upload ring polled via `UpPktStatus` in
+  page-allocated lowmem, `TxFreeThresh` 6, TxStatus stack drained on
+  `TxComplete` (underrun/jabber reset, overflow/16-collision re-enable),
+  link beat from W4 `Media_LnkBeat`, interrupts masked, `c900_stop()`
+  disables RX/TX and clears the list pointers before kexec, `ne2000.c`
   RTL8029AS (PCI, the Pentium 1 board's `10EC:8029`; also ISA/QEMU), `asix.c`
   AX88772 USB Ethernet (bulk over the USB
   core, so an EHCI/xHCI dongle is usable; the ID table also carries the
@@ -5246,10 +5256,12 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     piece's source when the movement overlaps.
     The SB16 backend pushed the image into the wall; the RNDIS device state
     (8.7 KB of USB bounce buffers, `rndis.c`) moved from BSS to three
-    page-allocated lowmem pages in `rndis_register()`.  `make size` currently
-    reports `_end` 0x9aa40 (5.5 KB below the 0x9C000 wall), `.data` ending
-    632 B below the next 4 KB BSS page, so a few hundred bytes of code/string
-    growth would move the BSS page by 4 KB again.
+    page-allocated lowmem pages in `rndis_register()`.  The 3C900 driver
+    (`3c900.c`) adds its page-allocated rings and code with no BSS growth;
+    `make size` currently reports `_end` 0x9ba80 (1.4 KB below the 0x9C000
+    wall), `.data` ending 372 B below the next 4 KB BSS page, so a few
+    hundred bytes of code/string growth would move the BSS page by 4 KB
+    again.
     The remaining limit is kernel code/buffers only.
 
 22. Browser limits: JavaScript runs inline and external classic scripts on
