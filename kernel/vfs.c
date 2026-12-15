@@ -176,42 +176,101 @@ static void fat_op_release_file(struct vfs_mount *m, struct vfs_file *f)
 	f->size = 0;
 }
 
-/* ---- fd API (open/read/close) ---- */
+/* ---- fd API (open/read/write/truncate/close) ---- */
+
+static int fat_err(int r)
+{
+	switch (r) {
+	case -2:          return VFS_EIO;
+	case FAT_ENOSPC:  return VFS_ENOSPC;
+	case FAT_EEXIST:  return VFS_EEXIST;
+	case FAT_EISDIR:  return VFS_EISDIR;
+	case FAT_ESTALE:  return VFS_ESTALE;
+	default:          return VFS_EINVAL;
+	}
+}
 
 static int fat_op_open(struct vfs_mount *m, const char *path,
-		       struct vfs_handle *h)
+		       unsigned int flags, struct vfs_handle *h)
 {
 	unsigned int dir;
 	char name[FAT_NAME_MAX + 1];
-	int r, is_dir = 0;
+	int r;
 
 	r = fat_resolve_path(&m->fs, path, &dir, name);
 	if (r == -2)
 		return VFS_EIO;
 	if (r != 0)
 		return VFS_ENOENT;
-	r = fat_open_in(&m->fs, dir, name, &h->u.fat.first, &h->size, &is_dir);
-	if (r == -2)
-		return VFS_EIO;
-	if (r != 0)
+	fat_cache_clear();
+	r = fat_handle_open(&m->fs, &h->u.fat, dir, name, flags);
+	if (r == 0) {
+		h->size = h->u.fat.size;
+		h->is_dir = (unsigned int)h->u.fat.is_dir;
+		return 0;
+	}
+	if (r == -1)
 		return VFS_ENOENT;
-	h->is_dir = (unsigned int)is_dir;
-	if (h->is_dir)
-		h->size = 0;
-	h->u.fat.cur = h->u.fat.first;
-	h->u.fat.cur_off = 0;
-	return 0;
+	return fat_err(r);
 }
 
 static int fat_op_read(struct vfs_mount *m, struct vfs_handle *h,
 		       unsigned int off, void *buf, unsigned int len)
 {
-	int r = fat_read_at(&m->fs, h->u.fat.first, h->size,
-			    &h->u.fat.cur, &h->u.fat.cur_off, off, buf, len);
+	int r = fat_handle_read(&m->fs, &h->u.fat, off, buf, len);
 
-	if (r == -2)
-		return VFS_EIO;
-	return r;
+	if (r >= 0) {
+		h->size = h->u.fat.size;
+		h->is_dir = (unsigned int)h->u.fat.is_dir;
+		return r;
+	}
+	return fat_err(r);
+}
+
+static int fat_op_write(struct vfs_mount *m, struct vfs_handle *h,
+			unsigned int off, const void *buf, unsigned int len)
+{
+	int r;
+
+	fat_cache_clear();
+	r = fat_handle_write(&m->fs, &h->u.fat, off, buf, len);
+	if (r >= 0) {
+		h->size = h->u.fat.size;
+		return r;
+	}
+	return fat_err(r);
+}
+
+static int fat_op_truncate(struct vfs_mount *m, struct vfs_handle *h,
+			   unsigned int size)
+{
+	int r;
+
+	fat_cache_clear();
+	r = fat_handle_truncate(&m->fs, &h->u.fat, size);
+	if (r == 0) {
+		h->size = h->u.fat.size;
+		return 0;
+	}
+	return fat_err(r);
+}
+
+static int fat_op_fstat(struct vfs_mount *m, struct vfs_handle *h,
+			unsigned int *size, int *is_dir)
+{
+	int r;
+
+	fat_cache_clear();
+	r = fat_handle_refresh(&m->fs, &h->u.fat);
+	if (r != 0)
+		return fat_err(r);
+	h->size = h->u.fat.size;
+	h->is_dir = (unsigned int)h->u.fat.is_dir;
+	if (size)
+		*size = h->size;
+	if (is_dir)
+		*is_dir = (int)h->is_dir;
+	return 0;
 }
 
 static void fat_op_close(struct vfs_mount *m, struct vfs_handle *h)
@@ -256,6 +315,7 @@ static int fat_op_unlink(struct vfs_mount *m, const char *path)
 		return VFS_EIO;
 	if (r != 0)
 		return VFS_ENOENT;
+	vfs_mount_changed(m);
 	return 0;
 }
 
@@ -308,6 +368,7 @@ static int fat_op_rename(struct vfs_mount *m, const char *from, const char *to)
 		if (r != 0)
 			return VFS_EINVAL;
 	}
+	vfs_mount_changed(m);
 	return 0;
 }
 
@@ -476,6 +537,9 @@ static const struct fs_ops fat_ops = {
 	.stat = fat_op_stat,
 	.open = fat_op_open,
 	.read = fat_op_read,
+	.write = fat_op_write,
+	.truncate = fat_op_truncate,
+	.fstat = fat_op_fstat,
 	.close = fat_op_close,
 	.write_file = fat_op_write_file,
 	.unlink = fat_op_unlink,
@@ -559,13 +623,14 @@ static void ramfs_op_release_file(struct vfs_mount *m, struct vfs_file *f)
 /* fd API: the pack is immutable between kexec replaces, and the mount
  * generation catches a ramfs_replace() that does happen. */
 static int ramfs_op_open(struct vfs_mount *m, const char *path,
-			 struct vfs_handle *h)
+			 unsigned int flags, struct vfs_handle *h)
 {
 	const void *data;
 	unsigned int size = 0;
 	struct ramfs_dirent e;
 
 	(void)m;
+	(void)flags;
 	if (path[0] == '\0') {
 		h->is_dir = 1;
 		h->u.ram.data = 0;
@@ -1374,36 +1439,67 @@ void vfs_mount_changed(struct vfs_mount *m)
 		m->gen++;
 }
 
-int vfs_open_handle(struct vfs_handle *h, struct vfs_mount *m, const char *rel)
+int vfs_open_handle(struct vfs_handle *h, struct vfs_mount *m,
+		    const char *rel, unsigned int flags)
 {
 	unsigned int idx, i;
-	int r;
+	int r, writable;
 
 	if (!h || !m || !m->ops)
+		return VFS_EINVAL;
+	if ((flags & ~(unsigned int)(SYS_O_ACCMODE | SYS_O_CREAT |
+				     SYS_O_EXCL | SYS_O_TRUNC |
+				     SYS_O_APPEND)) != 0)
+		return VFS_EINVAL;
+	if ((flags & SYS_O_ACCMODE) == 3)
+		return VFS_EINVAL;
+	writable = (flags & SYS_O_ACCMODE) != SYS_O_RDONLY;
+	if ((flags & SYS_O_TRUNC) && !writable)
 		return VFS_EINVAL;
 	idx = (unsigned int)(m - vfs_mounts);
 	if (idx >= vfs_mount_count || idx >= VFS_MAX_MOUNTS)
 		return VFS_EINVAL;
 	if (!m->ops->open || !m->ops->read)
 		return VFS_EINVAL;
+	if (m->ro && (writable || (flags & (SYS_O_CREAT | SYS_O_TRUNC))))
+		return VFS_EROFS;
 	h->mount = VFS_FD_FREE;
 	h->gen = m->gen;
 	h->pos = 0;
 	h->size = 0;
 	h->is_dir = 0;
+	h->flags = flags;
 	{
 		unsigned char *b = (unsigned char *)&h->u;
 
 		for (i = 0; i < sizeof(h->u); i++)
 			b[i] = 0;
 	}
-	r = m->ops->open(m, rel, h);
+	r = m->ops->open(m, rel, flags, h);
 	if (r != 0) {
 		h->mount = VFS_FD_FREE;
 		return r;
 	}
 	h->mount = idx;
 	h->gen = m->gen;
+	if (h->is_dir && (writable || (flags & SYS_O_TRUNC))) {
+		h->mount = VFS_FD_FREE;
+		return VFS_EISDIR;
+	}
+	if (flags & SYS_O_TRUNC) {
+		if (!m->ops->truncate) {
+			h->mount = VFS_FD_FREE;
+			return VFS_EINVAL;
+		}
+		r = m->ops->truncate(m, h, 0);
+		if (r != 0) {
+			if (m->ops->close)
+				m->ops->close(m, h);
+			h->mount = VFS_FD_FREE;
+			return r;
+		}
+		h->size = 0;
+	}
 	return 0;
 }
 
@@ -1415,22 +1511,94 @@ int vfs_read_handle(struct vfs_handle *h, unsigned int off, void *buf,
 	if (!vfs_handle_valid(h))
 		return VFS_ESTALE;
 	m = &vfs_mounts[h->mount];
+	if ((h->flags & SYS_O_ACCMODE) == SYS_O_WRONLY)
+		return VFS_EBADF;
 	if (h->is_dir)
-		return VFS_EINVAL;
-	if (off >= h->size || !len)
+		return VFS_EISDIR;
+	if (!len)
 		return 0;
-	if (len > h->size - off)
-		len = h->size - off;
 	if (!m->ops->read)
 		return VFS_EINVAL;
+	/* The backend clamps to the current file size after refreshing its
+	 * metadata, so a handle sees growth done through another handle. */
 	return m->ops->read(m, h, off, buf, len);
+}
+
+int vfs_write_handle(struct vfs_handle *h, unsigned int off,
+		     const void *buf, unsigned int len)
+{
+	struct vfs_mount *m;
+	int r;
+
+	if (!vfs_handle_valid(h))
+		return VFS_ESTALE;
+	m = &vfs_mounts[h->mount];
+	if ((h->flags & SYS_O_ACCMODE) == SYS_O_RDONLY)
+		return VFS_EBADF;
+	if (h->is_dir)
+		return VFS_EISDIR;
+	if (m->ro)
+		return VFS_EROFS;
+	if (!len)
+		return 0;
+	if (off > 0xFFFFFFFFu - len)
+		return VFS_EFBIG;
+	if (!m->ops->write)
+		return VFS_EINVAL;
+	r = m->ops->write(m, h, off, buf, len);
+	if (r > 0 && off + (unsigned int)r > h->size)
+		h->size = off + (unsigned int)r;
+	return r;
+}
+
+int vfs_truncate_handle(struct vfs_handle *h, unsigned int size)
+{
+	struct vfs_mount *m;
+	int r;
+
+	if (!vfs_handle_valid(h))
+		return VFS_ESTALE;
+	m = &vfs_mounts[h->mount];
+	if ((h->flags & SYS_O_ACCMODE) == SYS_O_RDONLY)
+		return VFS_EBADF;
+	if (h->is_dir)
+		return VFS_EISDIR;
+	if (m->ro)
+		return VFS_EROFS;
+	if (!m->ops->truncate)
+		return VFS_EINVAL;
+	r = m->ops->truncate(m, h, size);
+	if (r == 0)
+		h->size = size;
+	return r;
+}
+
+int vfs_stat_handle(struct vfs_handle *h, unsigned int *size, int *is_dir)
+{
+	struct vfs_mount *m;
+	int r;
+
+	if (!vfs_handle_valid(h))
+		return VFS_ESTALE;
+	m = &vfs_mounts[h->mount];
+	if (m->ops->fstat) {
+		r = m->ops->fstat(m, h, size, is_dir);
+		if (r != 0)
+			return r;
+	}
+	if (size)
+		*size = h->size;
+	if (is_dir)
+		*is_dir = (int)h->is_dir;
+	return 0;
 }
 
 void vfs_close_handle(struct vfs_handle *h)
 {
 	if (!h)
 		return;
-	if (vfs_handle_valid(h) && vfs_mounts[h->mount].ops->close)
+	if (h->mount < vfs_mount_count && h->mount < VFS_MAX_MOUNTS &&
+	    vfs_mounts[h->mount].ops && vfs_mounts[h->mount].ops->close)
 		vfs_mounts[h->mount].ops->close(&vfs_mounts[h->mount], h);
 	h->mount = VFS_FD_FREE;
 }

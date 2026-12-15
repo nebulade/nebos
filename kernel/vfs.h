@@ -6,6 +6,7 @@
 
 #include "blkdev.h"
 #include "fat.h"
+#include "syscall.h"
 
 /* Largest file the shell will load from a filesystem into a kernel buffer.
  * The buffer is allocated from the kernel heap (not a static BSS array), so a
@@ -21,35 +22,34 @@ struct vfs_file {
 	unsigned int size;
 };
 
-/* Open file handles (SYS_OPEN/READ/PREAD/SEEK...).  A handle is a cursor
+/* Open file handles (SYS_OPEN/READ/WRITE/SEEK/...).  A handle is a cursor
  * into one file: the mount slot and its generation identify the filesystem,
- * `pos` is the implicit read position, and the union holds whatever the
- * backend needs to continue a sequential read without re-resolving the path
- * (the FAT cluster cursor is what makes chunked reads affordable -- a
- * stateless ranged read would walk the cluster chain from the start every
- * time).  Handles live in a per-process table (VFS_FD_MAX entries), are not
+ * `pos` is the implicit read/write position, `flags` keeps the access mode
+ * and append/creation flags, and the union holds whatever the backend needs
+ * to identify the file and continue sequential I/O without re-resolving the
+ * path.  Handles live in a per-process table (VFS_FD_MAX entries), are not
  * inherited by children, and die with the process. */
 #define VFS_FD_MAX 16
 #define VFS_FD_FREE 0xFFFFFFFFu
 
 struct vfs_handle {
 	unsigned int mount;     /* index into vfs_mounts, or VFS_FD_FREE */
-	unsigned int gen;       /* mount generation at open (remount/share write) */
-	unsigned int pos;       /* current read position */
+	unsigned int gen;       /* mount generation at open (remount/share rewrite) */
+	unsigned int pos;       /* current implicit file position */
 	unsigned int size;
 	unsigned int is_dir;
+	unsigned int flags;     /* SYS_O_* at open */
 	union {
-		struct {
-			unsigned int first;     /* first cluster */
-			unsigned int cur;       /* cluster holding cur_off */
-			unsigned int cur_off;   /* file offset of that cluster */
-		} fat;
+		struct fat_handle fat;
 		struct {
 			unsigned int ino;
 		} ext;
 		struct {
-			const void *data;       /* borrowed pointer (RAM mounts) */
+			const void *data;       /* borrowed pointer (ramfs) */
 		} ram;
+		struct {
+			unsigned int id;        /* stable entry id (/share) */
+		} share;
 	} u;
 };
 
@@ -71,6 +71,11 @@ struct vfs_dirent {
 #define VFS_EROFS  (-4)
 #define VFS_ENOSPC (-5)
 #define VFS_ESTALE (-6)   /* the mount was remounted/changed under the handle */
+#define VFS_EEXIST (-7)
+#define VFS_EISDIR (-8)
+#define VFS_ENOTDIR (-9)
+#define VFS_EFBIG  (-10)
+#define VFS_EBADF  (-11)
 
 /* Per-filesystem operations.  Paths are relative to the mount (no leading
  * '/'); "" is the mount root.  Implementations never print; list_dir returns
@@ -84,13 +89,22 @@ struct fs_ops {
 	void (*release_file)(struct vfs_mount *m, struct vfs_file *f);
 	int (*stat)(struct vfs_mount *m, const char *path,
 		    unsigned int *size, int *is_dir);
-	/* Open/read/close for the fd API.  open() resolves the path and fills
-	 * size/is_dir/u; read() reads `len` bytes at an absolute offset and
-	 * may update the handle's backend cursor; close() releases it. */
-	int (*open)(struct vfs_mount *m, const char *path,
+	/* Open/read/write/truncate/close for the fd API.  open() resolves the
+	 * path, applies create/exclusive semantics from the SYS_O_* flags and
+	 * fills size/is_dir/u; read() and write() act at an absolute offset
+	 * and may update the handle's backend cursor and size; truncate()
+	 * changes size; fstat() refreshes size/is_dir from the backend;
+	 * close() releases any backend state. */
+	int (*open)(struct vfs_mount *m, const char *path, unsigned int flags,
 		    struct vfs_handle *h);
 	int (*read)(struct vfs_mount *m, struct vfs_handle *h,
 		    unsigned int off, void *buf, unsigned int len);
+	int (*write)(struct vfs_mount *m, struct vfs_handle *h,
+		     unsigned int off, const void *buf, unsigned int len);
+	int (*truncate)(struct vfs_mount *m, struct vfs_handle *h,
+			unsigned int size);
+	int (*fstat)(struct vfs_mount *m, struct vfs_handle *h,
+		     unsigned int *size, int *is_dir);
 	void (*close)(struct vfs_mount *m, struct vfs_handle *h);
 	int (*write_file)(struct vfs_mount *m, const char *path,
 			  const void *buf, unsigned int len);
@@ -201,9 +215,14 @@ void vfs_release_file(struct vfs_mount *m, struct vfs_file *f);
  * remount, format or /share rewrite between two chunks fails with
  * VFS_ESTALE instead of reading through a stale mount.  The caller holds the
  * fs section (sys_fs_enter) around each call. */
-int vfs_open_handle(struct vfs_handle *h, struct vfs_mount *m, const char *rel);
+int vfs_open_handle(struct vfs_handle *h, struct vfs_mount *m,
+		    const char *rel, unsigned int flags);
 int vfs_read_handle(struct vfs_handle *h, unsigned int off, void *buf,
 		    unsigned int len);
+int vfs_write_handle(struct vfs_handle *h, unsigned int off,
+		     const void *buf, unsigned int len);
+int vfs_truncate_handle(struct vfs_handle *h, unsigned int size);
+int vfs_stat_handle(struct vfs_handle *h, unsigned int *size, int *is_dir);
 void vfs_close_handle(struct vfs_handle *h);
 /* 1 when the handle's mount is still the one it was opened on. */
 int vfs_handle_valid(const struct vfs_handle *h);

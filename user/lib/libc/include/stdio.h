@@ -1,8 +1,8 @@
 /* Minimal stdio for ring-3 commands.
  *
- * The file layer is read-only and whole-file for now; see libc/stdio_file.c
- * for the fd-layer TODO.  stdout/stderr are console streams.
- */
+ * fopen() uses the kernel fd API (see libc/stdio_file.c), so read, write,
+ * seek and append modes work on any VFS file.  stdout/stderr are console
+ * streams and stdin is EOF. */
 #ifndef LIBC_STDIO_H
 #define LIBC_STDIO_H
 

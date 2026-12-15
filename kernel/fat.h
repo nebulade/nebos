@@ -8,6 +8,7 @@
 #define FAT_H
 
 #include "blkdev.h"
+#include "syscall.h"
 
 #define FAT_NAME_MAX 255
 
@@ -50,6 +51,40 @@ int fat_list_dir(fat_fs_t *fs, unsigned int dir_cluster, fat_root_callback_t cal
 /* Read a file by name (long or short) in a directory. */
 int fat_read_file_in(fat_fs_t *fs, unsigned int dir_cluster, const char *name,
 		     void *buf, unsigned int max_len);
+
+/* Open-handle state for the fd API.  The name + parent directory identify the
+ * entry; the remaining fields are refreshed from the directory on every
+ * operation so two handles to the same file stay coherent. */
+struct fat_handle {
+	unsigned int dir;
+	char name[FAT_NAME_MAX + 1];
+	unsigned int first;
+	unsigned int size;
+	unsigned int cur;       /* read cluster cursor */
+	unsigned int cur_off;
+	int is_dir;
+};
+
+/* fd-API error extensions (the older functions use -1/-2 only). */
+#define FAT_ENOSPC  (-3)
+#define FAT_EEXIST  (-4)
+#define FAT_EISDIR  (-5)
+#define FAT_ESTALE  (-6)
+
+/* Open (and with SYS_O_CREAT create) a file entry for the fd API. */
+int fat_handle_open(fat_fs_t *fs, struct fat_handle *h,
+		    unsigned int dir_cluster, const char *name,
+		    unsigned int flags);
+/* Re-read the directory entry into h (size/first/is_dir). */
+int fat_handle_refresh(fat_fs_t *fs, struct fat_handle *h);
+int fat_handle_read(fat_fs_t *fs, struct fat_handle *h,
+		    unsigned int off, void *buf, unsigned int len);
+/* Returns the bytes written (possibly short on ENOSPC), or a negative error
+ * (FAT_ENOSPC when nothing could be written). */
+int fat_handle_write(fat_fs_t *fs, struct fat_handle *h,
+		     unsigned int off, const void *buf, unsigned int len);
+int fat_handle_truncate(fat_fs_t *fs, struct fat_handle *h,
+			unsigned int size);
 
 /* Resolve one entry for the fd API: first cluster, size and directory flag. */
 int fat_open_in(fat_fs_t *fs, unsigned int dir_cluster, const char *name,

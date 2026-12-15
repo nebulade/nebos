@@ -158,6 +158,11 @@ static int sys_err(int vfs_err)
 	case VFS_EROFS:  return SYS_EROFS;
 	case VFS_ENOSPC: return SYS_ENOSPC;
 	case VFS_ESTALE: return SYS_ESTALE;
+	case VFS_EEXIST: return SYS_EEXIST;
+	case VFS_EISDIR: return SYS_EISDIR;
+	case VFS_ENOTDIR: return SYS_ENOTDIR;
+	case VFS_EFBIG:  return SYS_EFBIG;
+	case VFS_EBADF:  return SYS_EBADF;
 	default:         return SYS_EINVAL;
 	}
 }
@@ -244,7 +249,7 @@ int sys_read_file(const char *path, void *buf, unsigned int max)
 	return r;
 }
 
-/* ---- open file handles (SYS_OPEN/READ/SEEK/CLOSE/FSTAT) ---- */
+/* ---- open file handles (SYS_OPEN/READ/WRITE/SEEK/CLOSE/FSTAT/...) ---- */
 
 static struct vfs_handle *fd_table(int create)
 {
@@ -278,23 +283,13 @@ static struct vfs_handle *fd_lookup(int fd)
 int sys_open(const char *path, unsigned int flags)
 {
 	struct vfs_mount *m;
-	struct vfs_handle h;
 	struct vfs_handle *t;
 	char rel[VFS_PATH_MAX];
 	unsigned int i;
 	int r;
 
-	(void)flags;      /* read-only for now */
 	if (!path)
 		return SYS_EINVAL;
-	r = sys_fs_begin(path, &m, rel, sizeof(rel));
-	if (r != 0)
-		return r;
-	r = vfs_open_handle(&h, m, rel);
-	sys_fs_exit();
-	if (r != 0)
-		return sys_err(r);
-
 	t = fd_table(1);
 	if (!t)
 		return SYS_EINVAL;
@@ -303,13 +298,18 @@ int sys_open(const char *path, unsigned int flags)
 			break;
 	if (i >= VFS_FD_MAX)
 		return SYS_EINVAL;
-	t[i] = h;
+	r = sys_fs_begin(path, &m, rel, sizeof(rel));
+	if (r != 0)
+		return r;
+	r = vfs_open_handle(&t[i], m, rel, flags);
+	sys_fs_exit();
+	if (r != 0)
+		return sys_err(r);
 	return (int)i;
 }
 
-/* The common tail of SYS_READ: `off` is the absolute file
- * offset.  One short syscall per call, so a chunked reader bounds how long
- * the BKL can be held. */
+/* One short syscall per call, so a chunked reader/writer bounds how long the
+ * BKL can be held.  `off` is the absolute file offset. */
 static int read_handle_at(struct vfs_handle *h, unsigned int off, void *buf,
 			  unsigned int len)
 {
@@ -341,6 +341,91 @@ int sys_read(int fd, void *buf, unsigned int len)
 	return r;
 }
 
+int sys_write(int fd, const void *buf, unsigned int len)
+{
+	struct vfs_handle *h = fd_lookup(fd);
+	unsigned int off;
+	int r;
+
+	if (!h)
+		return SYS_EBADF;
+	if (!len)
+		return 0;
+	if (!paging_user_range_ok(current_proc()->cr3, (unsigned int)buf,
+				  len, 0))
+		return SYS_EINVAL;
+	sys_fs_enter();
+	if (!vfs_handle_valid(h)) {
+		r = SYS_ESTALE;
+	} else {
+		off = h->pos;
+		if (h->flags & SYS_O_APPEND) {
+			unsigned int size = 0;
+			int sr = vfs_stat_handle(h, &size, 0);
+
+			if (sr != 0) {
+				r = sys_err(sr);
+				goto write_out;
+			}
+			off = size;
+			h->pos = size;
+		}
+		r = vfs_write_handle(h, off, buf, len);
+		if (r < 0) {
+			r = sys_err(r);
+		} else if (r > 0) {
+			h->pos = off + (unsigned int)r;
+		}
+	}
+write_out:
+	sys_fs_exit();
+	return r;
+}
+
+static int rw_request(const struct sys_rw *in, int write)
+{
+	struct process *p = current_proc();
+	struct sys_rw req;
+	struct vfs_handle *h;
+	int r;
+
+	if (!p || !in)
+		return SYS_EINVAL;
+	if (!paging_user_range_ok(p->cr3, (unsigned int)in, sizeof(req), 0))
+		return SYS_EINVAL;
+	req.fd = in->fd;
+	req.buf = in->buf;
+	req.len = in->len;
+	req.off = in->off;
+	if (!req.len)
+		return 0;
+	if (!paging_user_range_ok(p->cr3, (unsigned int)req.buf, req.len,
+				  write ? 0 : 1))
+		return SYS_EINVAL;
+	h = fd_lookup(req.fd);
+	if (!h)
+		return SYS_EBADF;
+	sys_fs_enter();
+	if (write)
+		r = vfs_write_handle(h, req.off, req.buf, req.len);
+	else
+		r = vfs_read_handle(h, req.off, req.buf, req.len);
+	sys_fs_exit();
+	if (r < 0)
+		return sys_err(r);
+	return r;
+}
+
+int sys_pread(const struct sys_rw *in)
+{
+	return rw_request(in, 0);
+}
+
+int sys_pwrite(const struct sys_rw *in)
+{
+	return rw_request(in, 1);
+}
+
 int sys_seek(int fd, int off, int whence)
 {
 	struct vfs_handle *h = fd_lookup(fd);
@@ -358,10 +443,27 @@ int sys_seek(int fd, int off, int whence)
 		return SYS_EINVAL;
 	if (np < 0)
 		return SYS_EINVAL;
-	if (np > (long long)h->size)
-		np = (long long)h->size;
+	/* The return value is a signed int, matching the 32-bit VFS size
+	 * fields; positions beyond 2 GiB need a new ABI call. */
+	if (np > 0x7FFFFFFFll)
+		return SYS_EFBIG;
 	h->pos = (unsigned int)np;
 	return (int)h->pos;
+}
+
+int sys_ftruncate(int fd, unsigned int size)
+{
+	struct vfs_handle *h = fd_lookup(fd);
+	int r;
+
+	if (!h)
+		return SYS_EBADF;
+	sys_fs_enter();
+	r = vfs_truncate_handle(h, size);
+	sys_fs_exit();
+	if (r < 0)
+		return sys_err(r);
+	return 0;
 }
 
 int sys_close(int fd)
@@ -379,8 +481,8 @@ int sys_close(int fd)
 int sys_fstat(int fd, struct sys_stat *out)
 {
 	struct vfs_handle *h;
-	struct vfs_mount *m;
-	int r = 0;
+	unsigned int size = 0;
+	int is_dir = 0, r = 0;
 
 	if (!out || !paging_user_range_ok(current_proc()->cr3,
 					  (unsigned int)out, sizeof(*out), 1))
@@ -389,13 +491,13 @@ int sys_fstat(int fd, struct sys_stat *out)
 	if (!h)
 		return SYS_EBADF;
 	sys_fs_enter();
-	if (!vfs_handle_valid(h)) {
-		r = SYS_ESTALE;
+	r = vfs_stat_handle(h, &size, &is_dir);
+	if (r != 0) {
+		r = sys_err(r);
 	} else {
-		m = &vfs_mounts[h->mount];
-		out->size = h->size;
-		out->is_dir = h->is_dir;
-		out->ro = (unsigned int)m->ro;
+		out->size = size;
+		out->is_dir = (unsigned int)is_dir;
+		out->ro = (unsigned int)vfs_mounts[h->mount].ro;
 	}
 	sys_fs_exit();
 	return r;
@@ -438,7 +540,7 @@ int sys_fs_load_file(const char *path, struct vfs_file *out)
 	r = sys_fs_begin(path, &m, rel, sizeof(rel));
 	if (r != 0)
 		return r;
-	r = vfs_open_handle(&h, m, rel);
+	r = vfs_open_handle(&h, m, rel, SYS_O_RDONLY);
 	sys_fs_exit();
 	if (r != 0)
 		return sys_err(r);

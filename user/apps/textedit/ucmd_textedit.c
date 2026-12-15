@@ -17,6 +17,10 @@
  * The first argument is a path to open (relative paths resolve against the
  * inherited cwd); a missing file becomes the document's save path. */
 
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+
 #include "ucmd_lib.h"
 #include "ngui.h"
 
@@ -128,6 +132,20 @@ static void set_status(const char *msg, int error)
 	ngui_invalidate(&ui);
 }
 
+static int sys_errno(int e)
+{
+	switch (e) {
+	case ENOENT:  return SYS_ENOENT;
+	case ENODEV:  return SYS_ENODEV;
+	case EROFS:   return SYS_EROFS;
+	case ENOSPC:  return SYS_ENOSPC;
+	case EISDIR:  return SYS_EISDIR;
+	case EINVAL:  return SYS_EINVAL;
+	case EFBIG:   return SYS_EFBIG;
+	default:      return SYS_EIO;
+	}
+}
+
 static const char *read_error(int r)
 {
 	switch (r) {
@@ -223,9 +241,27 @@ static const char *load_file(const char *path, int allow_new)
 		return "That is a directory";
 	if (st.size > TE_MAX)
 		return "File is larger than 256 KB";
-	n = u_read_file(path, text, TE_MAX);
-	if (n < 0)
-		return read_error(n);
+	{
+		int fd = open(path, O_RDONLY);
+
+		if (fd < 0)
+			return read_error(sys_errno(errno));
+		n = 0;
+		while (n < (int)TE_MAX) {
+			ssize_t got = read(fd, text + n, TE_MAX - (unsigned int)n);
+
+			if (got < 0) {
+				int e = sys_errno(errno);
+
+				close(fd);
+				return read_error(e);
+			}
+			if (got == 0)
+				break;
+			n += (int)got;
+		}
+		close(fd);
+	}
 
 	/* Normalize CRLF and lone CR to LF; the editor and save path use LF. */
 	j = 0;
@@ -262,7 +298,29 @@ static const char *save_file(const char *path)
 		return "No path given";
 	if (s_len(path) >= TE_PATH_MAX)
 		return "Path is too long";
-	r = u_write_file(path, text, area.len);
+	{
+		int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		unsigned int done = 0;
+
+		if (fd < 0)
+			return write_error(sys_errno(errno));
+		r = 0;
+		while (done < area.len) {
+			ssize_t wr = write(fd, text + done, area.len - done);
+
+			if (wr < 0) {
+				r = sys_errno(errno);
+				break;
+			}
+			if (wr == 0) {
+				r = SYS_EWRITE;
+				break;
+			}
+			done += (unsigned int)wr;
+		}
+		if (close(fd) < 0 && r == 0)
+			r = SYS_EIO;
+	}
 	if (r != 0)
 		return write_error(r);
 	s_copy(doc_path, path, sizeof(doc_path));

@@ -109,6 +109,11 @@ void format_putdec(unsigned int v)
 	printf("%u", v);
 }
 
+void vfs_mount_changed(struct vfs_mount *m)
+{
+	(void)m;
+}
+
 void bkl_lock(void)
 {
 }
@@ -263,6 +268,95 @@ int main(void)
 		check(big[0] == 0x5A && big[200000] == 0x5A, "read big data");
 		free(big);
 		check(ext_ops.unlink(&m, "big.bin") == 0, "unlink big");
+	}
+
+	/* fd API: partial writes, holes, truncate and extent conversion. */
+	{
+		struct vfs_handle h, h2;
+		unsigned char tmp[4096];
+		unsigned char *blk = malloc(8192);
+		unsigned int k;
+
+		memset(&h, 0, sizeof(h));
+		memset(&h2, 0, sizeof(h2));
+		check(ext_ops.open(&m, "h.bin", SYS_O_CREAT | SYS_O_RDWR,
+				   &h) == 0, "fd create");
+		memset(&h2, 0, sizeof(h2));
+		check(ext_ops.open(&m, "h.bin", SYS_O_CREAT | SYS_O_EXCL,
+				   &h2) == VFS_EEXIST, "fd excl");
+		memset(&h2, 0, sizeof(h2));
+		check(ext_ops.open(&m, "h.bin", SYS_O_RDWR, &h2) == 0,
+		      "fd open second");
+		check(ext_ops.write(&m, &h, 0, "hello", 5) == 5,
+		      "fd write head");
+		check(ext_ops.write(&m, &h, 10, "world", 5) == 5,
+		      "fd write past eof");
+		memset(tmp, 0, 32);
+		check(ext_ops.read(&m, &h, 0, tmp, 32) == 15,
+		      "fd read size");
+		check(!memcmp(tmp, "hello\0\0\0\0\0world", 15),
+		      "fd zero gap");
+		memset(blk, 0, 8192);
+		for (k = 0; k < 8192; k++)
+			blk[k] = (unsigned char)(k * 3 + 7);
+		check(ext_ops.write(&m, &h, 4090, blk, 20) == 20,
+		      "fd write across blocks");
+		check(ext_ops.truncate(&m, &h, 4100) == 0,
+		      "fd truncate shrink");
+		memset(tmp, 0xEE, sizeof(tmp));
+		check(ext_ops.read(&m, &h, 4090, tmp, 10) == 10 &&
+		      tmp[0] == blk[0] && tmp[9] == blk[9],
+		      "fd read after shrink");
+		check(ext_ops.truncate(&m, &h, 4200) == 0,
+		      "fd truncate grow");
+		memset(tmp, 0xEE, 128);
+		check(ext_ops.read(&m, &h, 4100, tmp, 100) == 100,
+		      "fd read grown");
+		for (k = 0; k < 100; k++)
+			if (tmp[k]) break;
+		check(k == 100, "fd truncate grow zeros");
+		check(ext_ops.fstat(&m, &h2, &k, 0) == 0 && k == 4200,
+		      "fd fstat sees size");
+		check(ext_ops.write(&m, &h2, 1, "E", 1) == 1,
+		      "fd second handle write");
+		memset(tmp, 0, 8);
+		check(ext_ops.read(&m, &h, 0, tmp, 5) == 5 &&
+		      !memcmp(tmp, "hEllo", 5), "fd coherence");
+		check(ext_ops.truncate(&m, &h, 0) == 0,
+		      "fd truncate zero");
+
+		/* Start with a whole-file write (extent-mapped inode), then
+		 * partially overwrite and extend it through the fd path. */
+		for (k = 0; k < 8192; k++)
+			blk[k] = (unsigned char)(k ^ 0x5A);
+		check(ext_ops.write_file(&m, "conv.bin", blk, 8192) == 0,
+		      "conv write whole");
+		memset(&h, 0, sizeof(h));
+		check(ext_ops.open(&m, "conv.bin", SYS_O_RDWR, &h) == 0,
+		      "conv open");
+		check(ext_ops.write(&m, &h, 100, "XYZ", 3) == 3,
+		      "conv overwrite extent file");
+		check(ext_ops.write(&m, &h, 9000, "END", 3) == 3,
+		      "conv extend extent file");
+		memset(blk, 0, 8192);
+		check(ext_ops.read(&m, &h, 0, blk, 8192) == 8192,
+		      "conv read back");
+		check(blk[100] == 'X' && blk[102] == 'Z' &&
+		      blk[99] == (unsigned char)(99 ^ 0x5A) &&
+		      blk[103] == (unsigned char)(103 ^ 0x5A),
+		      "conv overwrite data");
+		memset(blk, 0xEE, 4096);
+		check(ext_ops.read(&m, &h, 8192, blk, 808) == 808,
+		      "conv read gap");
+		for (k = 0; k < 808; k++)
+			if (blk[k]) break;
+		check(k == 808, "conv gap zeros");
+		check(ext_ops.read(&m, &h, 9000, tmp, 3) == 3 &&
+		      !memcmp(tmp, "END", 3), "conv tail data");
+		check(ext_ops.fstat(&m, &h, &k, 0) == 0 && k == 9003,
+		      "conv size");
+		check(ext_ops.unlink(&m, "conv.bin") == 0, "conv unlink");
+		free(blk);
 	}
 
 	/* Remount and read the persisted file. */

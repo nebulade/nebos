@@ -38,6 +38,7 @@ extern int errno;
 #define ENOSYS          38
 #define EOVERFLOW       75
 #define EOPNOTSUPP      95
+#define ESTALE         116
 #define ENAMETOOLONG    36
 
 #endif

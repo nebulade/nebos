@@ -1,7 +1,7 @@
 /* Formatted output for the ring-3 libc.
  *
  * The formatting core is syscall-free; stdio_file.c supplies console streams
- * and read-only whole-file FILE objects.  Float formatting uses the exact
+ * and fd-backed FILE objects.  Float formatting uses the exact
  * decimal decomposition in dtoa.c, then rounds at the requested precision. */
 
 #include <stdio.h>

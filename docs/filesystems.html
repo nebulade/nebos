@@ -459,21 +459,27 @@
 			the stable <code>SYS_E*</code> values.
 		</p>
 		<p>
-			The stream-oriented half is the read-only handle API:
-			<code>SYS_OPEN</code> (138, path + <code>SYS_O_RDONLY</code>)
-			returns a handle in a per-process table of
-			<code>VFS_FD_MAX</code> = 16, <code>SYS_READ</code> (139) and
-			<code>SYS_SEEK</code> (140) move through the file,
-			<code>SYS_FSTAT</code> (142) returns its size, directory flag and the
-			mount's read-only state, and <code>SYS_CLOSE</code> (141) releases
-			it. The table is allocated from the kernel heap on the first open,
-			handles are not inherited by children, and the reaper closes them.
-			A handle keeps the mount slot, the mount generation, the position and
-			a backend cursor — for FAT the cluster that holds the next offset, so
-			a 16&nbsp;KB chunk does not walk the cluster chain from the file start
-			again. Every read revalidates the generation; a remount, a format or
-			a <code>/share</code> rewrite bumps it and the next read answers
-			<code>SYS_ESTALE</code> (reopen the path). The backends are
+			The stream-oriented half is the POSIX-style handle API:
+			<code>SYS_OPEN</code> (138, path plus <code>SYS_O_*</code> access,
+			create, truncate and append flags) returns a handle in a per-process
+			table of <code>VFS_FD_MAX</code> = 16; <code>SYS_READ</code> (139),
+			<code>SYS_WRITE</code> (147), <code>SYS_SEEK</code> (140) and
+			<code>SYS_CLOSE</code> (141) move through the file, and
+			<code>SYS_FTRUNCATE</code> (148) resizes it. <code>SYS_PREAD</code>/
+			<code>SYS_PWRITE</code> (149/150) take a <code>struct sys_rw</code>
+			(fd, buffer, length, offset) and do not move the handle position.
+			<code>SYS_SEEK</code> may pass EOF; a later write zero-fills the gap.
+			<code>SYS_FSTAT</code> (142) refreshes and returns the current size,
+			directory flag and mount read-only state. The table is allocated
+			from the kernel heap on the first open, handles are not inherited by
+			children, and the reaper closes them. A handle keeps the mount slot
+			and generation, flags, position and a backend identity — a FAT
+			directory/name plus cluster cursor, an ext inode, or a stable
+			<code>/share</code> entry id. FAT and ext re-read metadata per
+			operation, so handles see each other's writes; content writes keep the
+			mount generation, while a remount, format, unlink, rename or rmdir
+			bumps it and stale handles answer <code>SYS_ESTALE</code> (reopen the
+			path). POSIX unlink-while-open is not supported. The backends are
 			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/fat.c" target="_blank" rel="noopener">fat.c</a>,
 			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ext.c" target="_blank" rel="noopener">ext.c</a>,
 			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/vfs.c" target="_blank" rel="noopener">vfs.c</a>

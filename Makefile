@@ -164,7 +164,7 @@ $(B)/kernel/reboot.o: OPT = -Oz
 $(B)/kernel/terminal.o: OPT = -Oz
 # The GPU blit backends and their shared dispatcher are cold except for the
 # actual engine register writes; the kernel is close to the low-memory wall.
-$(addprefix $(B)/kernel/,$(addsuffix .o,ati paging cirrus via radeon blit gpu gfxbench display gfx fbtext net cursor mtrr syscall sys_wm vfs ext extformat gpt rtl8821au iwl_trans iwl_mvm iwl_dvm wifi usb usbmsc ehci uhci ohci xhci asix rndis e100 r8168 via_rhine 3c900 ne2000 install lspci peek dbg)): OPT = -Oz
+$(addprefix $(B)/kernel/,$(addsuffix .o,ati paging cirrus via radeon blit gpu gfxbench display gfx fbtext net cursor mtrr syscall sys_wm vfs ext extformat gpt rtl8821au iwl_trans iwl_mvm iwl_dvm wifi usb usbmsc ehci uhci ohci xhci asix rndis e100 r8168 via_rhine 3c900 ne2000 install lspci peek dbg fat share sys_fs ramfs sys_info)): OPT = -Oz
 # process.o is the largest -O2 object and not on a drawing path; -Oz keeps
 # the kernel under the 0x90000 wall now that S5/reset live in it.
 $(B)/kernel/process.o: OPT = -Oz
@@ -436,7 +436,7 @@ UL = $(B)/user/lib
 # --gc-sections drops unused functions from the members that are pulled.
 LIBC_OBJS = $(addprefix $(UL)/libc/,malloc.o string.o strdup.o stdlib.o \
             ucmd_mem.o setjmp.o errno.o div64.o dtoa.o stdio.o \
-            stdio_file.o math.o time.o)
+            stdio_file.o fd.o math.o time.o)
 LIBC_A = $(UL)/libc/libc.a
 $(filter-out %/setjmp.o,$(LIBC_OBJS)): OPT = -Os
 $(filter-out %/setjmp.o,$(LIBC_OBJS)): XFLAGS = $(SECTION_CFLAGS) -fno-builtin $(LIBC_INC)
@@ -580,11 +580,12 @@ $(U)/apps/%.elf: $(U)/apps/%.o $(UCMD_LD)
 	$(OBJCOPY) --strip-all $@ $@
 
 # Objects that were always compiled without the libc headers.
-$(call app,edit).o $(call app,textedit).o $(call app,wm).o \
+$(call app,edit).o $(call app,wm).o \
 $(call app,mines).o \
 $(call app,solitaire).o $(call app,starship).o $(U)/apps/gallery/gallery.o \
 $(U)/apps/hello/hello.o: XFLAGS =
 $(call app,textedit).o $(call app,solitaire).o $(call app,starship).o: OPT = -Os
+$(call app,textedit).o: XFLAGS = $(LIBC_INC)
 # Both link with --gc-sections; the section-per-function build lets the pack
 # drop their unreachable helpers (the rootfs cap is tight).
 $(call app,wm).o: XFLAGS = $(SECTION_CFLAGS)

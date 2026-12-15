@@ -2213,6 +2213,380 @@ static int ext_inode_write_data(struct ext_fs *fs, struct ext_inode *in,
 	return 0;
 }
 
+/* Free only the metadata nodes of an extent tree (not the data blocks).
+ * node_blk==0 means the inline root in `root`. */
+static int ext_free_extent_meta(struct ext_fs *fs, unsigned int node_blk,
+				unsigned int depth, const unsigned char *root)
+{
+	unsigned int entries, max, i;
+
+	if (depth == 0) {
+		if (node_blk)
+			return ext_free_run(fs, node_blk, 1);
+		return 0;
+	}
+	if (node_blk) {
+		if (ext_read_block(fs, node_blk, ext_buf_b) != 0)
+			return VFS_EIO;
+		root = ext_buf_b;
+	}
+	if (!root || ext_rd16(root) != EXT_EXTENT_MAGIC ||
+	    ext_rd16(root + 6) != depth)
+		return VFS_EIO;
+	entries = ext_rd16(root + 2);
+	max = ext_rd16(root + 4);
+	if (entries > max || max > (fs->block_size - 12) / 12)
+		return VFS_EIO;
+	for (i = 0; i < entries; i++) {
+		unsigned int child;
+		int r;
+
+		if (node_blk) {
+			if (ext_read_block(fs, node_blk, ext_buf_b) != 0)
+				return VFS_EIO;
+			root = ext_buf_b;
+		}
+		child = ext_rd32(root + 12 + i * 12 + 4);
+		if (ext_rd16(root + 12 + i * 12 + 8))
+			return VFS_EIO;
+		if (!child)
+			continue;
+		r = ext_free_extent_meta(fs, child, depth - 1, 0);
+		if (r != 0)
+			return r;
+	}
+	if (node_blk)
+		return ext_free_run(fs, node_blk, 1);
+	return 0;
+}
+
+/* Convert an extent-based inode to the direct/indirect block-map form so
+ * random writes and truncation can allocate or free individual blocks.  The
+ * data blocks stay where they are; only the old extent-tree metadata is
+ * released. */
+static int ext_inode_to_blockmap(struct ext_fs *fs, struct ext_inode *in)
+{
+	struct ext_inode orig;
+	unsigned long long size;
+	unsigned int nblocks, lblk = 0, meta = 0, depth;
+	unsigned char *p;
+	int r;
+
+	if (!(in->flags & EXT_EXTENTS_FL))
+		return 0;
+	ext_memcopy(&orig, in, sizeof(orig));
+	p = (unsigned char *)orig.block;
+	if (ext_rd16(p) != EXT_EXTENT_MAGIC)
+		return VFS_EIO;
+	depth = ext_rd16(p + 6);
+	size = ext_inode_size_of(&orig);
+	if ((size + fs->block_size - 1) >> fs->block_shift > 0xFFFFFFFFull)
+		return VFS_EFBIG;
+	nblocks = (unsigned int)((size + fs->block_size - 1) >>
+				 fs->block_shift);
+	ext_memzero(in->block, sizeof(in->block));
+	in->flags &= ~EXT_EXTENTS_FL;
+	in->blocks_lo = 0;
+	in->blocks_hi = 0;
+	while (lblk < nblocks) {
+		unsigned int run = 1, phys, avail, i;
+		int unwritten = 0;
+		int mr = ext_map_block(fs, &orig, lblk, &run, &unwritten);
+
+		if (mr < 0)
+			return mr;
+		phys = (unsigned int)mr;
+		if (!phys) {
+			lblk++;
+			continue;
+		}
+		avail = run;
+		if (avail > nblocks - lblk)
+			avail = nblocks - lblk;
+		for (i = 0; i < avail; i++) {
+			if (unwritten) {
+				ext_memzero(ext_buf_a, fs->block_size);
+				fs->dir_buf_valid = 0;
+				if (ext_write_block(fs, phys + i,
+						    ext_buf_a) != 0)
+					return VFS_EIO;
+			}
+			r = ext_set_block(fs, in, lblk + i, phys + i, &meta);
+			if (r != 0)
+				return r;
+			in->blocks_lo += fs->sectors_per_block;
+		}
+		lblk += avail;
+	}
+	if (meta) {
+		unsigned int sectors = meta * fs->sectors_per_block;
+
+		if (in->blocks_lo > 0xFFFFFFFFu - sectors)
+			return VFS_EFBIG;
+		in->blocks_lo += sectors;
+	}
+	return ext_free_extent_meta(fs, 0, depth, (const unsigned char *)orig.block);
+}
+
+/* Clear one logical block pointer from a block-map inode.  Indirect blocks
+ * stay allocated (and counted) as reusable slack. */
+static int ext_clear_block(struct ext_fs *fs, struct ext_inode *in,
+			   unsigned int lblk)
+{
+	unsigned int per = fs->block_size / 4;
+	unsigned int top, mid;
+
+	if (lblk < 12) {
+		in->block[lblk] = 0;
+		return 0;
+	}
+	lblk -= 12;
+	if (lblk < per) {
+		if (!in->block[12])
+			return 0;
+		if (ext_read_block(fs, in->block[12], ext_buf_b) != 0)
+			return VFS_EIO;
+		ext_put32(ext_buf_b + lblk * 4, 0);
+		return ext_write_block(fs, in->block[12], ext_buf_b);
+	}
+	lblk -= per;
+	if (lblk < per * per) {
+		unsigned int i1 = lblk / per, i2 = lblk % per;
+
+		if (!in->block[13])
+			return 0;
+		if (ext_read_block(fs, in->block[13], ext_buf_b) != 0)
+			return VFS_EIO;
+		top = ext_rd32(ext_buf_b + i1 * 4);
+		if (!top)
+			return 0;
+		if (ext_read_block(fs, top, ext_buf_b) != 0)
+			return VFS_EIO;
+		ext_put32(ext_buf_b + i2 * 4, 0);
+		return ext_write_block(fs, top, ext_buf_b);
+	}
+	lblk -= per * per;
+	if (lblk >= per * per * per)
+		return VFS_EINVAL;
+	{
+		unsigned int i1 = lblk / (per * per);
+		unsigned int i2 = (lblk / per) % per, i3 = lblk % per;
+
+		if (!in->block[14])
+			return 0;
+		if (ext_read_block(fs, in->block[14], ext_buf_b) != 0)
+			return VFS_EIO;
+		top = ext_rd32(ext_buf_b + i1 * 4);
+		if (!top)
+			return 0;
+		if (ext_read_block(fs, top, ext_buf_b) != 0)
+			return VFS_EIO;
+		mid = ext_rd32(ext_buf_b + i2 * 4);
+		if (!mid)
+			return 0;
+		if (ext_read_block(fs, mid, ext_buf_b) != 0)
+			return VFS_EIO;
+		ext_put32(ext_buf_b + i3 * 4, 0);
+		return ext_write_block(fs, mid, ext_buf_b);
+	}
+}
+
+/* Zero a byte range in the logical file, skipping holes (they already read
+ * as zero). */
+static int ext_inode_zero_range(struct ext_fs *fs, const struct ext_inode *in,
+				unsigned long long off, unsigned long long len)
+{
+	while (len) {
+		unsigned int lblk = (unsigned int)(off >> fs->block_shift);
+		unsigned int boff = (unsigned int)(off & (fs->block_size - 1));
+		unsigned int run = 1, phys, n;
+		int unwritten = 0, r;
+
+		if (off >> 32)
+			return VFS_EINVAL;
+		r = ext_map_block(fs, in, lblk, &run, &unwritten);
+		if (r < 0)
+			return r;
+		phys = (unsigned int)r;
+		n = fs->block_size - boff;
+		if (n > len)
+			n = (unsigned int)len;
+		if (phys && !unwritten) {
+			if (boff == 0 && n == fs->block_size) {
+				ext_memzero(ext_buf_a, fs->block_size);
+				fs->dir_buf_valid = 0;
+				if (ext_write_block(fs, phys, ext_buf_a) != 0)
+					return VFS_EIO;
+			} else {
+				unsigned int i;
+
+				if (ext_read_block(fs, phys, ext_buf_a) != 0)
+					return VFS_EIO;
+				for (i = 0; i < n; i++)
+					ext_buf_a[boff + i] = 0;
+				fs->dir_buf_valid = 0;
+				if (ext_write_block(fs, phys, ext_buf_a) != 0)
+					return VFS_EIO;
+			}
+		}
+		off += n;
+		len -= n;
+	}
+	return 0;
+}
+
+/* Write len bytes at an absolute offset into an inode.  On a partial failure
+ * (typically ENOSPC) returns the bytes already committed and updates the
+ * inode's size accordingly. */
+static int ext_inode_write_at(struct ext_fs *fs, struct ext_inode *in,
+			      unsigned int off, const void *buf,
+			      unsigned int len)
+{
+	const unsigned char *src = (const unsigned char *)buf;
+	unsigned int done = 0;
+	int r;
+
+	r = ext_inode_to_blockmap(fs, in);
+	if (r != 0)
+		return r;
+	while (done < len) {
+		unsigned int cur = off + done;
+		unsigned int lblk = cur >> fs->block_shift;
+		unsigned int boff = cur & (fs->block_size - 1);
+		unsigned int run = 1, phys, n, meta = 0;
+		int unwritten = 0;
+
+		r = ext_map_block(fs, in, lblk, &run, &unwritten);
+		if (r < 0)
+			break;
+		phys = (unsigned int)r;
+		if (!phys) {
+			unsigned int got = 0, newblk = 0;
+
+			r = ext_alloc_run(fs, 1, &newblk, &got);
+			if (r < 0)
+				break;
+			if (!r) {
+				r = VFS_ENOSPC;
+				break;
+			}
+			ext_memzero(ext_buf_a, fs->block_size);
+			fs->dir_buf_valid = 0;
+			if (ext_write_block(fs, newblk, ext_buf_a) != 0) {
+				ext_free_run(fs, newblk, 1);
+				r = VFS_EIO;
+				break;
+			}
+			r = ext_set_block(fs, in, lblk, newblk, &meta);
+			if (r != 0) {
+				ext_free_run(fs, newblk, 1);
+				break;
+			}
+			in->blocks_lo += fs->sectors_per_block +
+					 meta * fs->sectors_per_block;
+			phys = newblk;
+			unwritten = 0;
+		}
+		n = fs->block_size - boff;
+		if (n > len - done)
+			n = len - done;
+		if (boff == 0 && n == fs->block_size) {
+			if (ext_write_block(fs, phys, src + done) != 0) {
+				r = VFS_EIO;
+				break;
+			}
+		} else {
+			if (ext_read_block(fs, phys, ext_buf_a) != 0) {
+				r = VFS_EIO;
+				break;
+			}
+			ext_memcopy(ext_buf_a + boff, src + done, n);
+			fs->dir_buf_valid = 0;
+			if (ext_write_block(fs, phys, ext_buf_a) != 0) {
+				r = VFS_EIO;
+				break;
+			}
+		}
+		done += n;
+	}
+	if (done) {
+		unsigned long long old_size = ext_inode_size_of(in);
+		unsigned long long end = (unsigned long long)off + done;
+		unsigned short hi;
+		unsigned int lo;
+
+		if (end > old_size) {
+			lo = (unsigned int)end;
+			hi = (unsigned short)(end >> 32);
+			in->size_lo = lo;
+			in->size_hi = hi;
+		}
+		return (int)done;
+	}
+	return r;
+}
+
+static int ext_inode_truncate(struct ext_fs *fs, struct ext_inode *in,
+			      unsigned int newsize)
+{
+	unsigned long long oldsize = ext_inode_size_of(in);
+	unsigned int oldn, newn, lblk;
+	int r;
+
+	if (oldsize == newsize)
+		return 0;
+	r = ext_inode_to_blockmap(fs, in);
+	if (r != 0)
+		return r;
+	oldsize = ext_inode_size_of(in);
+	oldn = (unsigned int)((oldsize + fs->block_size - 1) >>
+			      fs->block_shift);
+	newn = (unsigned int)((newsize + fs->block_size - 1) >>
+			      fs->block_shift);
+	if (newsize < oldsize) {
+		if (newsize & (fs->block_size - 1)) {
+			unsigned long long end = (unsigned long long)
+				((newsize | (fs->block_size - 1)) + 1);
+
+			if (end > oldsize)
+				end = oldsize;
+			if (end > newsize) {
+				r = ext_inode_zero_range(fs, in, newsize,
+							 end - newsize);
+				if (r != 0)
+					return r;
+			}
+		}
+		for (lblk = newn; lblk < oldn; lblk++) {
+			unsigned int run = 1, phys;
+			int unwritten = 0;
+
+			r = ext_map_block(fs, in, lblk, &run, &unwritten);
+			if (r < 0)
+				return r;
+			phys = (unsigned int)r;
+			if (phys && !unwritten) {
+				r = ext_free_run(fs, phys, 1);
+				if (r != 0)
+					return r;
+				if (in->blocks_lo >= fs->sectors_per_block)
+					in->blocks_lo -= fs->sectors_per_block;
+			}
+			r = ext_clear_block(fs, in, lblk);
+			if (r != 0)
+				return r;
+		}
+	} else if (newsize > oldsize) {
+		r = ext_inode_zero_range(fs, in, oldsize,
+					 newsize - oldsize);
+		if (r != 0)
+			return r;
+	}
+	in->size_lo = newsize;
+	in->size_hi = 0;
+	return 0;
+}
+
 static int ext_inode_link_adjust(struct ext_fs *fs, unsigned int ino,
 				 int delta)
 {
@@ -2516,8 +2890,10 @@ static int ext_op_unlink(struct vfs_mount *m, const char *path)
 		r = ext_inode_release(fs, ino, &in);
 	else
 		r = ext_inode_write(fs, ino, &in, 0);
-	if (r == 0)
+	if (r == 0) {
 		ext_sb_sync(fs);
+		vfs_mount_changed(m);
+	}
 	return r;
 }
 
@@ -2616,6 +2992,7 @@ static int ext_op_rmdir(struct vfs_mount *m, const char *path)
 	ext_inode_link_adjust(fs, pino, -1);
 	ext_dir_used_dirs(fs, ino, -1);
 	ext_sb_sync(fs);
+	vfs_mount_changed(m);
 	return 0;
 }
 
@@ -2693,13 +3070,67 @@ static int ext_op_rename(struct vfs_mount *m, const char *from, const char *to)
 		ext_inode_link_adjust(fs, tpino, 1);
 	}
 	ext_sb_sync(fs);
+	vfs_mount_changed(m);
 	return 0;
 }
 
-/* ---- fd API (open/read/close) ---- */
+/* ---- fd API (open/read/write/truncate/close) ---- */
+
+static int ext_open_file(struct ext_fs *fs, const char *path,
+			 unsigned int flags, unsigned int *ino_out,
+			 struct ext_inode *in_out)
+{
+	struct ext_inode pdir, in;
+	char name[EXT_NAME_MAX + 1];
+	unsigned int pino, ino;
+	int r;
+
+	r = ext_parent_read(fs, path, &pino, name, sizeof(name), &pdir);
+	if (r != 0)
+		return r;
+	r = ext_find_in_dir(fs, &pdir, name, &ino);
+	if (r == 0) {
+		if ((flags & SYS_O_CREAT) && (flags & SYS_O_EXCL))
+			return VFS_EEXIST;
+		if (ext_inode_read(fs, ino, &in) != 0)
+			return VFS_EIO;
+		if (ext_inode_is_link(&in)) {
+			unsigned int target;
+
+			if (ext_resolve(fs, path, &target) != 0)
+				return VFS_ENOENT;
+			if (target == ino)
+				return VFS_EINVAL;
+			ino = target;
+			if (ext_inode_read(fs, ino, &in) != 0)
+				return VFS_EIO;
+		}
+		if (!ext_inode_is_dir(&in) && !ext_inode_is_reg(&in))
+			return VFS_EINVAL;
+		*ino_out = ino;
+		*in_out = in;
+		return 0;
+	}
+	if (r != VFS_ENOENT)
+		return r;
+	if (!(flags & SYS_O_CREAT))
+		return VFS_ENOENT;
+	r = ext_inode_create(fs, 0100644, 1, &ino, &in);
+	if (r != 0)
+		return r;
+	r = ext_dir_add(fs, &pdir, name, ino, 1);
+	if (r != 0) {
+		ext_inode_release(fs, ino, &in);
+		return r;
+	}
+	ext_sb_sync(fs);
+	*ino_out = ino;
+	*in_out = in;
+	return 0;
+}
 
 static int ext_op_open(struct vfs_mount *m, const char *path,
-		       struct vfs_handle *h)
+		       unsigned int flags, struct vfs_handle *h)
 {
 	struct ext_fs *fs = m->ext;
 	struct ext_inode in;
@@ -2709,15 +3140,18 @@ static int ext_op_open(struct vfs_mount *m, const char *path,
 
 	if (!fs || !fs->mounted)
 		return VFS_EIO;
-	r = ext_resolve(fs, path, &ino);
+	r = ext_open_file(fs, path, flags, &ino, &in);
 	if (r != 0)
 		return r;
-	if (ext_inode_read(fs, ino, &in) != 0)
-		return VFS_EIO;
 	size = ext_inode_size_of(&in);
 	h->u.ext.ino = ino;
 	h->is_dir = ext_inode_is_dir(&in) ? 1 : 0;
-	h->size = (h->is_dir || size > 0xFFFFFFFFull) ? 0 : (unsigned int)size;
+	if (h->is_dir)
+		h->size = 0;
+	else if (size > 0xFFFFFFFFull)
+		h->size = 0xFFFFFFFFu;
+	else
+		h->size = (unsigned int)size;
 	return 0;
 }
 
@@ -2726,6 +3160,7 @@ static int ext_op_read(struct vfs_mount *m, struct vfs_handle *h,
 {
 	struct ext_fs *fs = m->ext;
 	struct ext_inode in;
+	unsigned long long size;
 	int r;
 
 	if (!fs || !fs->mounted)
@@ -2734,10 +3169,91 @@ static int ext_op_read(struct vfs_mount *m, struct vfs_handle *h,
 	 * living in the handle, which keeps the per-process fd table small. */
 	if (ext_inode_read(fs, h->u.ext.ino, &in) != 0)
 		return VFS_EIO;
+	size = ext_inode_size_of(&in);
+	h->size = (ext_inode_is_dir(&in) || size > 0xFFFFFFFFull) ?
+		  (ext_inode_is_dir(&in) ? 0 : 0xFFFFFFFFu) : (unsigned int)size;
 	r = ext_read_data(fs, &in, off, buf, len);
 	if (r < 0)
 		return r;
 	return r;
+}
+
+static int ext_op_write(struct vfs_mount *m, struct vfs_handle *h,
+			unsigned int off, const void *buf, unsigned int len)
+{
+	struct ext_fs *fs = m->ext;
+	struct ext_inode in;
+	unsigned long long size;
+	int r;
+
+	if (!fs || !fs->mounted)
+		return VFS_EIO;
+	if (!fs->writable)
+		return VFS_EROFS;
+	if (ext_inode_read(fs, h->u.ext.ino, &in) != 0)
+		return VFS_ESTALE;
+	if (ext_inode_is_dir(&in))
+		return VFS_EISDIR;
+	if (!ext_inode_is_reg(&in))
+		return VFS_EINVAL;
+	r = ext_inode_write_at(fs, &in, off, buf, len);
+	if (r < 0)
+		return r;
+	if (ext_inode_write(fs, h->u.ext.ino, &in, 0) != 0)
+		return VFS_EIO;
+	ext_sb_sync(fs);
+	size = ext_inode_size_of(&in);
+	h->size = size > 0xFFFFFFFFull ? 0xFFFFFFFFu : (unsigned int)size;
+	return r;
+}
+
+static int ext_op_truncate(struct vfs_mount *m, struct vfs_handle *h,
+			   unsigned int size)
+{
+	struct ext_fs *fs = m->ext;
+	struct ext_inode in;
+	int r;
+
+	if (!fs || !fs->mounted)
+		return VFS_EIO;
+	if (!fs->writable)
+		return VFS_EROFS;
+	if (ext_inode_read(fs, h->u.ext.ino, &in) != 0)
+		return VFS_ESTALE;
+	if (ext_inode_is_dir(&in))
+		return VFS_EISDIR;
+	if (!ext_inode_is_reg(&in))
+		return VFS_EINVAL;
+	r = ext_inode_truncate(fs, &in, size);
+	if (r != 0)
+		return r;
+	if (ext_inode_write(fs, h->u.ext.ino, &in, 0) != 0)
+		return VFS_EIO;
+	ext_sb_sync(fs);
+	h->size = size;
+	return 0;
+}
+
+static int ext_op_fstat(struct vfs_mount *m, struct vfs_handle *h,
+			unsigned int *size, int *is_dir)
+{
+	struct ext_fs *fs = m->ext;
+	struct ext_inode in;
+	unsigned long long sz;
+
+	if (!fs || !fs->mounted)
+		return VFS_EIO;
+	if (ext_inode_read(fs, h->u.ext.ino, &in) != 0)
+		return VFS_ESTALE;
+	sz = ext_inode_size_of(&in);
+	h->is_dir = ext_inode_is_dir(&in) ? 1 : 0;
+	h->size = h->is_dir ? 0 :
+		  (sz > 0xFFFFFFFFull ? 0xFFFFFFFFu : (unsigned int)sz);
+	if (size)
+		*size = h->size;
+	if (is_dir)
+		*is_dir = (int)h->is_dir;
+	return 0;
 }
 
 static void ext_op_close(struct vfs_mount *m, struct vfs_handle *h)
@@ -2754,6 +3270,9 @@ const struct fs_ops ext_ops = {
 	.stat = ext_op_stat,
 	.open = ext_op_open,
 	.read = ext_op_read,
+	.write = ext_op_write,
+	.truncate = ext_op_truncate,
+	.fstat = ext_op_fstat,
 	.close = ext_op_close,
 	.write_file = ext_op_write_file,
 	.unlink = ext_op_unlink,

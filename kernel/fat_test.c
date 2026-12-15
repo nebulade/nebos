@@ -447,6 +447,65 @@ int main(void)
 		free(big);
 	}
 
+	/* fd API: partial writes, seeks past EOF, zero gaps and truncate. */
+	{
+		struct fat_handle h, h2;
+		unsigned int rootdir;
+		unsigned char *tmp = malloc(4096);
+		unsigned int k;
+
+		memset(tmp, 0, 4096);
+		check(fat_resolve_dir(&fs, "", &rootdir) == 0, "fd resolve root");
+		check(fat_handle_open(&fs, &h, rootdir, "fd test.bin",
+				      SYS_O_CREAT | SYS_O_RDWR) == 0,
+		      "fd create");
+		check(fat_handle_open(&fs, &h2, rootdir, "fd test.bin",
+				      SYS_O_CREAT | SYS_O_EXCL) == FAT_EEXIST,
+		      "fd excl");
+		check(fat_handle_write(&fs, &h, 0, "hello", 5) == 5,
+		      "fd write head");
+		check(fat_handle_write(&fs, &h, 10, "world", 5) == 5,
+		      "fd write past eof");
+		memset(tmp, 0, 32);
+		check(fat_handle_read(&fs, &h, 0, tmp, 32) == 15,
+		      "fd read size");
+		check(!memcmp(tmp, "hello\0\0\0\0\0world", 15),
+		      "fd zero gap");
+		for (k = 0; k < 64; k++)
+			tmp[k] = (unsigned char)(0xA0 + k);
+		check(fat_handle_write(&fs, &h, 2040, tmp, 64) == 64,
+		      "fd write across cluster");
+		check(fat_handle_truncate(&fs, &h, 2050) == 0,
+		      "fd truncate shrink");
+		memset(tmp, 0xEE, 32);
+		check(fat_handle_read(&fs, &h, 2040, tmp, 10) == 10 &&
+		      tmp[0] == 0xA0 && tmp[9] == 0xA9,
+		      "fd read after shrink");
+		check(fat_handle_read(&fs, &h, 2050, tmp, 10) == 0,
+		      "fd read past new eof");
+		check(fat_handle_truncate(&fs, &h, 2100) == 0,
+		      "fd truncate grow");
+		memset(tmp, 0xEE, 64);
+		check(fat_handle_read(&fs, &h, 2050, tmp, 50) == 50,
+		      "fd read grown");
+		for (k = 0; k < 50; k++)
+			if (tmp[k]) break;
+		check(k == 50, "fd truncate grow zeros");
+		check(fat_handle_refresh(&fs, &h2) == 0 && h2.size == 2100,
+		      "fd second handle sees size");
+		check(fat_handle_read(&fs, &h2, 0, tmp, 5) == 5 &&
+		      !memcmp(tmp, "hello", 5), "fd second handle reads");
+		check(fat_handle_write(&fs, &h2, 1, "E", 1) == 1,
+		      "fd second handle write");
+		memset(tmp, 0, 8);
+		check(fat_handle_read(&fs, &h, 0, tmp, 5) == 5 &&
+		      !memcmp(tmp, "hEllo", 5), "fd coherence");
+		check(fat_handle_truncate(&fs, &h, 0) == 0 &&
+		      fat_handle_refresh(&fs, &h2) == 0 && h2.size == 0,
+		      "fd truncate zero");
+		free(tmp);
+	}
+
 	{
 		struct list_check lc;
 		unsigned int rootdir;

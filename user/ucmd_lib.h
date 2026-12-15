@@ -682,7 +682,7 @@ static inline int u_stat(const char *path, struct sys_stat *out)
 	return u_syscall2(SYS_FS_STAT, (int)path, (int)out);
 }
 
-/* ---- open file handles ---- */
+/* ---- open file handles (POSIX-style fd API) ---- */
 static inline int u_open(const char *path, unsigned int flags)
 {
 	return u_syscall2(SYS_OPEN, (int)path, (int)flags);
@@ -691,6 +691,11 @@ static inline int u_open(const char *path, unsigned int flags)
 static inline int u_read(int fd, void *buf, unsigned int len)
 {
 	return u_syscall3(SYS_READ, fd, (int)buf, (int)len);
+}
+
+static inline int u_write(int fd, const void *buf, unsigned int len)
+{
+	return u_syscall3(SYS_WRITE, fd, (int)buf, (int)len);
 }
 
 static inline int u_seek(int fd, int off, int whence)
@@ -708,16 +713,51 @@ static inline int u_fstat(int fd, struct sys_stat *out)
 	return u_syscall2(SYS_FSTAT, fd, (int)out);
 }
 
-/* Positional read.  The syscall ABI has three arguments, so this is a seek
- * followed by a read: it moves the handle's position, so a caller must not
- * interleave it with u_read() on the same handle. */
-static inline int u_pread(int fd, unsigned int off, void *buf, unsigned int len)
+static inline int u_ftruncate(int fd, unsigned int size)
 {
-	int r = u_seek(fd, (int)off, SYS_SEEK_SET);
+	return u_syscall2(SYS_FTRUNCATE, fd, (int)size);
+}
 
-	if (r < 0)
-		return r;
-	return u_read(fd, buf, len);
+/* Positional read/write: does not move the handle position. */
+static inline int u_pread(int fd, unsigned int off, void *buf,
+			  unsigned int len)
+{
+	struct sys_rw rq;
+
+	rq.fd = fd;
+	rq.buf = buf;
+	rq.len = len;
+	rq.off = off;
+	return u_syscall1(SYS_PREAD, (int)&rq);
+}
+
+static inline int u_pwrite(int fd, unsigned int off, const void *buf,
+			   unsigned int len)
+{
+	struct sys_rw rq;
+
+	rq.fd = fd;
+	rq.buf = (void *)buf;
+	rq.len = len;
+	rq.off = off;
+	return u_syscall1(SYS_PWRITE, (int)&rq);
+}
+
+/* Write the whole buffer unless a short write or error interrupts it. */
+static inline int u_write_all(int fd, const void *buf, unsigned int len)
+{
+	unsigned int done = 0;
+
+	while (done < len) {
+		int r = u_write(fd, (const char *)buf + done, len - done);
+
+		if (r < 0)
+			return r;
+		if (!r)
+			return SYS_EWRITE;
+		done += (unsigned int)r;
+	}
+	return 0;
 }
 
 /* Whole file in bounded chunks: each SYS_READ is one short filesystem
@@ -756,7 +796,15 @@ static inline int u_read_file(const char *path, void *buf, unsigned int max)
 static inline int u_write_file(const char *path, const void *buf,
 			       unsigned int len)
 {
-	return u_syscall3(SYS_WRITE_FILE, (int)path, (int)buf, (int)len);
+	int fd, r;
+
+	fd = u_open(path, SYS_O_WRONLY | SYS_O_CREAT | SYS_O_TRUNC);
+	if (fd < 0)
+		return fd;
+	r = u_write_all(fd, buf, len);
+	if (u_close(fd) < 0 && r >= 0)
+		r = SYS_EIO;
+	return r;
 }
 
 /* Persist the time zone the way Settings and `tz` do: /data/TZ.CFG when the

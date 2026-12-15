@@ -219,12 +219,18 @@
 			<code>snprintf</code>, <code>sprintf</code> and
 			<code>vfprintf</code> share an exact decimal float formatter
 			(<code>%f/%e/%g</code>, width/precision), and
-			<code>fopen("rb")</code> provides read-only whole-file
-			<code>FILE</code> objects with <code>fread</code>/<code>fseek</code>/
-			<code>ftell</code>/<code>fclose</code>. stdout and stderr are
-			console streams; stdin is EOF. There is no kernel fd layer yet: the
-			<code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/libc/stdio_file.c" target="_blank" rel="noopener">stdio_file.c</a></code> TODO records the future
-			<code>SYS_OPEN/READ/WRITE/LSEEK/CLOSE</code> replacement.</li>
+			<code>fopen</code> provides fd-backed
+			<code>FILE</code> objects (<code>r</code>/<code>w</code>/<code>a</code>
+			and <code>+</code> modes, unbuffered) with
+			<code>fread</code>/<code>fwrite</code>/<code>fseek</code>/
+			<code>ftell</code>/<code>fclose</code>/<code>fileno</code>. The shared
+			<code><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/libc/fd.c" target="_blank" rel="noopener">fd.c</a></code>
+			layer and <code>fcntl.h</code>/<code>unistd.h</code> expose
+			<code>open</code>/<code>read</code>/<code>write</code>/<code>lseek</code>/
+			<code>close</code>/<code>pread</code>/<code>pwrite</code>/
+			<code>ftruncate</code> with errno; <code>textedit</code> load/save and
+			the <code>files</code> copy path use them. stdout and stderr are
+			console streams; stdin is EOF.</li>
 			<li><strong>time.</strong> <code>time</code>, <code>gmtime(_r)</code>,
 			<code>localtime(_r)</code>, <code>mktime</code>, <code>timegm</code>,
 			<code>strftime</code> (including <code>%z</code>/<code>%Z</code>),
@@ -244,12 +250,11 @@
 			double-rounding implementation, not a full fdlibm.</li>
 			<li><strong>Limits.</strong> No threads or locking, no
 			<code>free()</code>-to-page unmap, and requests near 128 MB fail
-			because headers are charged against the same arena. The file layer
-			is read-only and whole-file (4 MB cap); the kernel's read-only fd
-			layer (<code>SYS_OPEN</code>/<code>READ</code>/<code>SEEK</code>/
-			<code>CLOSE</code>/<code>FSTAT</code>) exists but the libc
-			<code>FILE</code> layer is still whole-file, and there is no write
-			mode yet. There is no IANA zoneinfo database: a zone
+			because headers are charged against the same arena. The fd layer is
+			per process (16 handles, no inheritance/dup), positions and sizes are
+			32-bit (2 GiB seek ceiling), writes are synchronous with no
+			<code>fsync</code>, and unlink/rename invalidates open handles
+			instead of deferred unlink. There is no IANA zoneinfo database: a zone
 			is a fixed offset plus one recurring POSIX DST rule, and there is no
 			<code>long double</code>/<code>%a</code> support.</li>
 			<li><strong>Tests.</strong> <code>make test-libc</code> covers the
@@ -342,7 +347,7 @@
 				</thead>
 				<tbody>
 					<tr><td>Console &amp; time</td><td>1–4, 56, 69, 104–105, 134–135</td><td>putstr, ticks, sleep, exit, local/RTC time/date get/set, time zone and local RTC write</td></tr>
-					<tr><td>Files</td><td>5–11, 48, 98, 138–142</td><td>whole-file read/write, list, unlink, mkdir/rmdir, mounts, cwd, stat, and the read-only handle API (<code>SYS_OPEN</code>, <code>SYS_READ</code>, <code>SYS_SEEK</code>, <code>SYS_CLOSE</code>, <code>SYS_FSTAT</code>)</td></tr>
+					<tr><td>Files</td><td>5–11, 48, 98, 138–142, 147–150</td><td>whole-file read/write, list, unlink, mkdir/rmdir, mounts, cwd, stat, and the handle API (<code>SYS_OPEN</code>, <code>SYS_READ</code>, <code>SYS_WRITE</code>, <code>SYS_SEEK</code>, <code>SYS_CLOSE</code>, <code>SYS_FSTAT</code>, <code>SYS_FTRUNCATE</code>, <code>SYS_PREAD</code>, <code>SYS_PWRITE</code>)</td></tr>
 					<tr><td>System info</td><td>12–16, 49–51, 91–92, 102–103, 107</td><td>memory, E820, mouse, storage, blkdev, procinfo, cursor, CPU temp, sensors, EC sensors, Chrome EC sensors, AC/battery</td></tr>
 					<tr><td>Network</td><td>17–47, 106</td><td>NIC config/acquire, raw frames, DHCP/DNS/NTP, TCP client, ARP, cwd</td></tr>
 					<tr><td>Window &amp; WM</td><td>55, 57–72, 80, 83–87, 109</td><td>key poll, WM attach/info/map/present/create_term, window create/present/input/resize/scroll</td></tr>
@@ -365,17 +370,18 @@
 			</table>
 		</div>
 		<p>
-			Whole-file calls remain (and are what most commands use), but
-			the read-only handle API is what streams: <code>SYS_OPEN</code>
-			(path, flags) returns a handle in a 16-entry per-process table,
-			<code>SYS_READ</code>/<code>SYS_SEEK</code> walk it,
-			<code>SYS_FSTAT</code> reports size, directory flag and the
-			read-only mount, and <code>SYS_CLOSE</code> releases it. Handles
-			are not inherited by children and the kernel closes them when the
-			process dies; every read revalidates the mount generation, so a
-			remount, format or <code>/share</code> rewrite between two reads
-			answers <code>SYS_ESTALE</code> instead of reading through a stale
-			mount. A chunked reader therefore holds the kernel lock for one
+			Whole-file calls remain, but the handle API is what streams:
+			<code>SYS_OPEN</code> (path, <code>SYS_O_*</code> flags) returns a
+			handle in a 16-entry per-process table, <code>SYS_READ</code>/
+			<code>SYS_WRITE</code>/<code>SYS_SEEK</code>/<code>SYS_FTRUNCATE</code>
+			operate on it, <code>SYS_PREAD</code>/<code>SYS_PWRITE</code> act at
+			an explicit offset, and <code>SYS_FSTAT</code> reports the refreshed
+			size, directory flag and mount read-only state. Handles are not
+			inherited by children and the kernel closes them when the process
+			dies; every operation revalidates the mount generation, so a
+			remount, format or unlink/rename between two calls answers
+			<code>SYS_ESTALE</code> instead of touching a stale file. A chunked
+			reader therefore holds the kernel lock for one
 			chunk, not for the whole file: <code>u_read_file()</code> reads
 			16&nbsp;KB per call (every whole-file caller gets that for free,
 			including the browser's local pages, <code>view</code>,

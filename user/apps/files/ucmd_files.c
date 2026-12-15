@@ -10,6 +10,9 @@
  * new-empty-file actions.  The toolbar is icon-only, with hover labels. */
 
 #include <stdlib.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include "ucmd_lib.h"
 #include "ngui.h"
@@ -1143,23 +1146,70 @@ static int dest_exists(const char *path)
 	return u_stat(path, &st) == 0;
 }
 
+static int copy_errno(int e)
+{
+	switch (e) {
+	case ENOENT:  return SYS_ENOENT;
+	case ENODEV:  return SYS_ENODEV;
+	case EROFS:   return SYS_EROFS;
+	case ENOSPC:  return SYS_ENOSPC;
+	case EISDIR:  return SYS_EISDIR;
+	case EINVAL:  return SYS_EINVAL;
+	case EFBIG:   return SYS_EFBIG;
+	default:      return SYS_EIO;
+	}
+}
+
 static int copy_file(const char *src, const char *dst, unsigned int size)
 {
-	unsigned char *buf;
-	int n, r;
+	unsigned char buf[16384];
+	unsigned int left = size;
+	int in, out, r = 0;
 
 	if (size > FM_COPY_MAX)
 		return SYS_ENOSPC;
-	buf = (unsigned char *)malloc(size ? size : 1);
-	if (!buf)
-		return SYS_ENOSPC;
-	n = u_read_file(src, buf, size);
-	if (n < 0 || (unsigned int)n != size) {
-		free(buf);
-		return n < 0 ? n : SYS_EIO;
+	in = open(src, O_RDONLY);
+	if (in < 0)
+		return copy_errno(errno);
+	out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (out < 0) {
+		r = copy_errno(errno);
+		close(in);
+		return r;
 	}
-	r = u_write_file(dst, buf, size);
-	free(buf);
+	while (left) {
+		unsigned int want = left < sizeof(buf) ? left : (unsigned int)sizeof(buf);
+		ssize_t got = read(in, buf, want);
+		unsigned int done = 0;
+
+		if (got < 0) {
+			r = copy_errno(errno);
+			break;
+		}
+		if (got == 0) {
+			r = SYS_EIO;
+			break;
+		}
+		while (done < (unsigned int)got) {
+			ssize_t wr = write(out, buf + done, (unsigned int)got - done);
+
+			if (wr < 0) {
+				r = copy_errno(errno);
+				break;
+			}
+			if (wr == 0) {
+				r = SYS_EWRITE;
+				break;
+			}
+			done += (unsigned int)wr;
+		}
+		if (r != 0)
+			break;
+		left -= (unsigned int)got;
+	}
+	close(in);
+	if (close(out) < 0 && r == 0)
+		r = SYS_EIO;
 	return r;
 }
 

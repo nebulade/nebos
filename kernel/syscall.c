@@ -77,6 +77,14 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 		return sys_open((const char *)a1, (unsigned int)a2);
 	case SYS_READ:
 		return sys_read(a1, (void *)a2, (unsigned int)a3);
+	case SYS_WRITE:
+		return sys_write(a1, (const void *)a2, (unsigned int)a3);
+	case SYS_FTRUNCATE:
+		return sys_ftruncate(a1, (unsigned int)a2);
+	case SYS_PREAD:
+		return sys_pread((const struct sys_rw *)a1);
+	case SYS_PWRITE:
+		return sys_pwrite((const struct sys_rw *)a1);
 	case SYS_SEEK:
 		return sys_seek(a1, a2, a3);
 	case SYS_CLOSE:

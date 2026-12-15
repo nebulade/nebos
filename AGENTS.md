@@ -1625,17 +1625,30 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   whole-file read/write, index-based directory listing, mount listing,
   unlink/mkdir/rmdir/rename (writes to the ramfs return a read-only error;
   a rename across mounts returns `SYS_EXDEV` and the Files app turns that
-  into a copy + delete).  It also owns the read-only handle API
-  (`SYS_OPEN`/`SYS_READ`/`SYS_SEEK`/`SYS_CLOSE`/`SYS_FSTAT`, 138–142): a
-  per-process table of `VFS_FD_MAX` (16) handles, allocated from the kernel
-  heap on first use and closed by the reaper.  A handle stores the mount slot
-  and its generation, the file size/position and a backend cursor (the FAT
-  cluster the next read continues in), so a chunked reader does not walk the
-  cluster chain again per chunk; a remount, format or `/share` rewrite bumps
-  the mount generation and the next read returns `SYS_ESTALE` instead of
-  reading through a stale mount.  Handles are not inherited by children, are
-  not seekable past the size and have no write mode yet (`SYS_OPEN` flags
-  must be `SYS_O_RDONLY`).  `SYS_RENAME` (131) renames a file or directory
+  into a copy + delete).  It also owns the handle API (`SYS_OPEN`/`READ`/
+  `WRITE`/`SEEK`/`CLOSE`/`FSTAT`/`FTRUNCATE`/`PREAD`/`PWRITE`, 138–142 and
+  147–150): a per-process table of `VFS_FD_MAX` (16) handles, allocated from
+  the kernel heap on first use and closed by the reaper.  `SYS_OPEN` takes
+  `SYS_O_RDONLY`/`WRONLY`/`RDWR` plus `CREAT`/`EXCL`/`TRUNC`/`APPEND`;
+  `SYS_WRITE` writes at the implicit position, `SYS_PREAD`/`SYS_PWRITE` take
+  a `struct sys_rw` (fd, buf, len, off) and leave the position alone, and
+  `SYS_FTRUNCATE` resizes.  `SYS_SEEK` may move past EOF (a later write
+  zero-fills the gap); positions and sizes are 32-bit with a 2 GiB seek
+  ceiling.  A handle stores the mount slot and its generation, the flags,
+  the size/position and a backend identity (FAT directory/name plus cluster
+  cursor, ext inode, `/share` stable entry id).  FAT and ext re-read their
+  metadata per operation and `/share` keeps stable ids, so two handles see
+  each other's writes without a page cache.  A remount, format, unlink,
+  rename or rmdir bumps the mount generation; stale handles return
+  `SYS_ESTALE` instead of touching freed FAT chains or ext inodes.  Handles
+  are not inherited by children; unlink-while-open (POSIX deferred unlink)
+  is not supported.  The FAT and ext backends implement partial `write` and
+  `truncate` (FAT allocates/extends/trims clusters and zeroes gaps; ext
+  converts an extent-based inode to the direct/indirect block map when it
+  needs per-block allocation and keeps holes sparse); `/share` reallocates
+  its page run in place and content writes keep the entry id/mount
+  generation.  Whole-file `SYS_WRITE_FILE` remains for old path-based
+  callers.  `SYS_RENAME` (131) renames a file or directory
   within one mount, including a cross-directory move (a moved FAT
   directory's `..` entry is updated; `/share` rewrites the whole path
   prefix), and refuses a directory move into its own subtree.  A file
@@ -2884,7 +2897,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   limits/inttypes/alloca), `user/lib/libc/malloc.c`, `user/lib/libc/string.c`, `user/lib/libc/strdup.c`,
   `user/lib/libc/stdlib.c`, `user/lib/libc/ucmd_mem.c`, `user/lib/libc/setjmp.S`, `user/lib/libc/errno.c`,
   `user/lib/libc/div64.c`, `user/lib/libc/dtoa.c`, `user/lib/libc/stdio.c`, `user/lib/libc/stdio_file.c`,
-  `user/lib/libc/math.c`, `user/lib/libc/time.c`, linked as `libc.a` only into commands that
+  `user/lib/libc/fd.c` (POSIX-style `open`/`read`/`write`/`lseek`/`close`/
+  `pread`/`pwrite`/`ftruncate`, headers `fcntl.h` and `unistd.h`, translating
+  `SYS_E*` to errno), `user/lib/libc/math.c`, `user/lib/libc/time.c`, linked as `libc.a` only into commands that
   reference it.  `malloc` is a boundary-tag first-fit allocator with
   immediate coalescing: 16-byte aligned, `calloc` zeroes, `realloc` grows in
   place when the next block is free, and the heap maps 64 KB lazily then
@@ -2893,9 +2908,13 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   arena for page-scoped apps such as the browser.  There are no threads, so
   there is no lock; application code uses this heap, and the libc backend is
   the only caller of `SYS_MEM_*`.  `stdio` provides integer/string/float
-  `printf`/`snprintf`/`sprintf` formatting and a read-only whole-file `FILE`
-  (`fopen("rb")`, `fread`, `fseek`, `ftell`, `fclose`; stdout/stderr are
-  console streams; stdin is EOF).  `time` uses `SYS_RTC_GET`/`SYS_RTC_SET`
+  `printf`/`snprintf`/`sprintf` formatting and an fd-backed `FILE`
+  (`fopen` with `r`/`w`/`a` and `+` modes, `fread`, `fwrite`, `fseek`,
+  `ftell`, `fclose`, `fileno`; stdout/stderr are console streams; stdin is
+  EOF).  `ucmd_lib.h` wraps the new syscalls as `u_write`/`u_ftruncate`/
+  `u_pread`/`u_pwrite`/`u_write_all`, and `u_write_file()` now opens/truncates,
+  writes in chunks and closes through the fd API; apps use the shared libc
+  wrappers (`textedit` load/save, `files` copy, `fopen`).  `time` uses `SYS_RTC_GET`/`SYS_RTC_SET`
   with UTC `gmtime`/`timegm` and 64-bit `time_t`; `localtime`/`localtime_r`
   apply the kernel's zone (`SYS_TZ` op 0) through the shared
   `common/tz.c` engine, cached per process and revalidated at most once a
@@ -5762,16 +5781,17 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     8×16 bitmap font, while ngui text fields use the proportional face and
     `ngui_text_area` uses the mono face.
 
-27. Ring-3 stdio/time/math limits: `FILE` is read-only and whole-file
-    (4 MB cap) and still built on `SYS_READ_FILE`; the read-only kernel fd
-    layer exists (`SYS_OPEN`/`SYS_READ`/`SYS_SEEK`/`SYS_CLOSE`/`SYS_FSTAT`,
-    16 handles per process, `SYS_ESTALE` after a remount), but there is no
-    write mode (`SYS_OPEN` is read-only), no directory handles beyond
-    `SYS_FSTAT`'s flags and no `dup`/`pread` (a positional read is
-    `SYS_SEEK` + `SYS_READ`, exposed as `u_pread()`; it moves the handle's
-    position), and `stdin` is EOF.  The TODO is in `user/lib/libc/stdio_file.c`; writable files and
-    streaming writes need `SYS_OPEN` write flags plus
-    `SYS_WRITE` and the FAT/ext write paths.  `time` keeps the UTC clock in 64-bit `time_t` (RTC range
+27. Ring-3 stdio/time/math limits: the fd layer supports 16 handles per
+    process (`SYS_OPEN`/`READ`/`WRITE`/`SEEK`/`CLOSE`/`FSTAT`/`FTRUNCATE`/
+    `PREAD`/`PWRITE`), `SYS_O_CREAT`/`EXCL`/`TRUNC`/`APPEND`, partial writes,
+    and writes/truncates on FAT, ext4-lite and `/share` (`ramfs` is read-only).
+    `FILE` is unbuffered (each `fwrite` is a syscall) and `stdin` is EOF;
+    directory handles stay read-only metadata (file I/O on them is
+    `SYS_EISDIR`), there is no `dup`/`fork` inheritance, no `fsync` (writes
+    are synchronous), no POSIX unlink-while-open (unlink/rename invalidates
+    open handles on that mount with `SYS_ESTALE`), and positions/sizes are
+    32-bit (the signed `SYS_SEEK` offset limits seeks to 2 GiB).  File
+    offsets are not 64-bit; larger files need a separate ABI change.  `time` keeps the UTC clock in 64-bit `time_t` (RTC range
     1970-2069) and applies the kernel's POSIX TZ zone in
     `localtime`/`mktime`; there is no IANA zoneinfo/tzdata database, only a
     fixed offset plus one recurring DST rule (no historical transitions, no

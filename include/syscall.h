@@ -394,22 +394,49 @@ struct sys_screen {
 #define SYS_EXDEV   (-9)     /* rename/move across different filesystems */
 #define SYS_EBADF   (-10)    /* no such open file handle */
 #define SYS_ESTALE  (-11)    /* the mount changed under the handle (remount,
-			      * format, /share rewrite): reopen the path */
+			      * format, unlink/rename): reopen the path */
+#define SYS_EEXIST  (-12)    /* O_CREAT|O_EXCL and the path already exists */
+#define SYS_EISDIR  (-13)    /* file I/O on a directory */
+#define SYS_ENOTDIR (-14)    /* a path component is not a directory */
+#define SYS_EFBIG   (-15)    /* offset/file size beyond the 32-bit VFS limit */
 
-/* ---- open file handles (SYS_OPEN/READ/SEEK/CLOSE/FSTAT) ----
- * SYS_OPEN is read-only for now (`flags` must be SYS_O_RDONLY); the fd is
- * 0..SYS_FD_MAX-1 and negative values are SYS_E*.  Handles are per process,
- * not inherited by children, and closed by the kernel when the process dies.
- * Reads are ordinary short syscalls: a caller that wants to keep the system
- * responsive and show progress reads in chunks (u_read_file uses 32 KB).
- * A positional read is SYS_SEEK + SYS_READ (the target's u_pread helper). */
+/* ---- open file handles (SYS_OPEN/READ/WRITE/SEEK/CLOSE/FSTAT/...) ----
+ * SYS_OPEN flags select read/write access and creation/truncation; the fd
+ * is 0..SYS_FD_MAX-1 and negative values are SYS_E*.  Handles are per
+ * process, not inherited by children, and closed by the kernel when the
+ * process dies.  Reads and writes are ordinary short syscalls: a caller that
+ * wants to keep the system responsive and show progress uses bounded chunks.
+ * SYS_SEEK may move past EOF; a later write zero-fills the gap.  Positions
+ * and file sizes are 32-bit (SYS_SEEK's signed offset gives a 2 GiB practical
+ * seek ceiling).  SYS_PREAD/SYS_PWRITE act at an explicit offset without
+ * moving the handle position. */
 #define SYS_OPEN   138  /* (const char *path, unsigned int flags) -> fd/<0 */
 #define SYS_READ   139  /* (int fd, void *buf, unsigned int len) -> bytes/0/<0 */
 #define SYS_SEEK   140  /* (int fd, int off, int whence) -> new position/<0 */
 #define SYS_CLOSE  141  /* (int fd) -> 0/<0 */
 #define SYS_FSTAT  142  /* (int fd, struct sys_stat *out) -> 0/<0 */
+#define SYS_WRITE  147  /* (int fd, const void *buf, unsigned int len) -> bytes/<0 */
+#define SYS_FTRUNCATE 148 /* (int fd, unsigned int size) -> 0/<0 */
+#define SYS_PREAD  149  /* (const struct sys_rw *in) -> bytes/<0 */
+#define SYS_PWRITE 150  /* (const struct sys_rw *in) -> bytes/<0 */
 
-#define SYS_O_RDONLY   0
+/* SYS_PREAD/SYS_PWRITE request: offset-capable I/O with the 3-argument
+ * syscall ABI. */
+struct sys_rw {
+	int fd;
+	void *buf;
+	unsigned int len;
+	unsigned int off;
+};
+
+#define SYS_O_RDONLY   0x0
+#define SYS_O_WRONLY   0x1
+#define SYS_O_RDWR     0x2
+#define SYS_O_ACCMODE  0x3
+#define SYS_O_CREAT    0x40
+#define SYS_O_EXCL     0x80
+#define SYS_O_TRUNC    0x100
+#define SYS_O_APPEND   0x200
 #define SYS_SEEK_SET   0
 #define SYS_SEEK_CUR   1
 #define SYS_SEEK_END   2

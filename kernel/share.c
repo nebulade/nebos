@@ -14,14 +14,36 @@
 
 struct share_ent {
 	char path[SHARE_PATH_MAX];
-	unsigned int base;     /* first page, 0 when the file is empty */
+	unsigned int base;     /* first page, 0 when the file has no pages */
 	unsigned int size;
+	unsigned int cap;      /* allocated bytes (page multiple) */
+	unsigned int id;       /* stable identity for open handles */
 	unsigned int is_dir;
 };
 
 static struct share_ent *ents;
 static unsigned int ent_count;
 static unsigned int used_bytes;
+static unsigned int next_id = 1;
+
+static unsigned int share_new_id(void)
+{
+	unsigned int id = next_id++;
+
+	if (!id)
+		id = next_id++;
+	return id;
+}
+
+static int id_lookup(unsigned int id)
+{
+	unsigned int i;
+
+	for (i = 0; i < ent_count; i++)
+		if (ents[i].id == id)
+			return (int)i;
+	return -1;
+}
 
 static int s_eq(const char *a, const char *b)
 {
@@ -123,9 +145,9 @@ static int lookup(const char *path)
 	return -1;
 }
 
-static void free_data(unsigned int base, unsigned int size)
+static void free_data(unsigned int base, unsigned int cap)
 {
-	unsigned int pages = (size + 0xFFFu) >> 12;
+	unsigned int pages = (cap + 0xFFFu) >> 12;
 	unsigned int i;
 
 	if (!base)
@@ -136,7 +158,7 @@ static void free_data(unsigned int base, unsigned int size)
 
 static void remove_ent(unsigned int idx)
 {
-	free_data(ents[idx].base, ents[idx].size);
+	free_data(ents[idx].base, ents[idx].cap);
 	used_bytes -= ents[idx].size;
 	ent_count--;
 	if (idx != ent_count)
@@ -240,7 +262,7 @@ static int share_op_write_file(struct vfs_mount *m, const char *path,
 			       const void *buf, unsigned int len)
 {
 	char parent[SHARE_PATH_MAX];
-	unsigned int base = 0, old_size = 0;
+	unsigned int base = 0, cap = 0, old_size = 0;
 	int idx, pidx;
 
 	(void)m;
@@ -269,29 +291,33 @@ static int share_op_write_file(struct vfs_mount *m, const char *path,
 		base = mm_alloc_pages(pages);
 		if (!base)
 			return VFS_ENOSPC;
+		cap = pages * 4096u;
 		mem_copy((void *)base, buf, len);
 	}
 
 	if (idx < 0) {
 		if (ent_count >= SHARE_MAX_ENTRIES) {
-			free_data(base, len);
+			free_data(base, cap);
 			return VFS_ENOSPC;
 		}
 		idx = (int)ent_count++;
 		s_copy(ents[idx].path, path, sizeof(ents[idx].path));
 		ents[idx].base = 0;
 		ents[idx].size = 0;
+		ents[idx].cap = 0;
+		ents[idx].id = share_new_id();
 		ents[idx].is_dir = 0;
 	}
 
-	free_data(ents[idx].base, ents[idx].size);
+	free_data(ents[idx].base, ents[idx].cap);
 	used_bytes -= ents[idx].size;
 	ents[idx].base = base;
+	ents[idx].cap = cap;
 	ents[idx].size = len;
 	ents[idx].is_dir = 0;
 	used_bytes += len;
-	/* Open handles borrow the page(s) above; a rewrite invalidates them. */
-	vfs_mount_changed(m);
+	/* Content writes keep the entry id (and mount generation) stable so
+	 * open handles stay coherent. */
 	return 0;
 }
 
@@ -346,6 +372,8 @@ static int share_op_mkdir(struct vfs_mount *m, const char *path)
 	s_copy(ents[i].path, path, sizeof(ents[i].path));
 	ents[i].base = 0;
 	ents[i].size = 0;
+	ents[i].cap = 0;
+	ents[i].id = share_new_id();
 	ents[i].is_dir = 1;
 	vfs_mount_changed(m);
 	return 0;
@@ -450,38 +478,197 @@ static int share_op_rename(struct vfs_mount *m, const char *from, const char *to
 	return 0;
 }
 
-/* ---- fd API (open/read/close) ---- */
+/* ---- fd API (open/read/write/truncate/close) ---- */
 
 static int share_op_open(struct vfs_mount *m, const char *path,
-			 struct vfs_handle *h)
+			 unsigned int flags, struct vfs_handle *h)
 {
-	int idx;
+	char parent[SHARE_PATH_MAX];
+	unsigned int i;
+	int idx, pidx;
 
 	(void)m;
 	if (path[0] == '\0') {
 		h->is_dir = 1;
-		h->u.ram.data = 0;
+		h->u.share.id = 0;
 		return 0;
 	}
+	if (!path_ok(path))
+		return VFS_EINVAL;
 	idx = lookup(path);
-	if (idx < 0)
+	if (idx >= 0) {
+		if ((flags & SYS_O_CREAT) && (flags & SYS_O_EXCL))
+			return VFS_EEXIST;
+		h->is_dir = ents[idx].is_dir;
+		h->size = ents[idx].is_dir ? 0 : ents[idx].size;
+		h->u.share.id = ents[idx].id;
+		return 0;
+	}
+	if (!(flags & SYS_O_CREAT))
 		return VFS_ENOENT;
-	h->is_dir = ents[idx].is_dir;
-	h->size = ents[idx].is_dir ? 0 : ents[idx].size;
-	h->u.ram.data = ents[idx].is_dir ? 0 : (const void *)ents[idx].base;
+	parent_of(path, parent);
+	if (parent[0]) {
+		pidx = lookup(parent);
+		if (pidx < 0 || !ents[pidx].is_dir)
+			return VFS_EINVAL;
+	}
+	/* A path that is already a directory prefix cannot become a file. */
+	for (i = 0; i < ent_count; i++) {
+		unsigned int pl = s_len(path);
+
+		if (s_len(ents[i].path) > pl && ents[i].path[pl] == '/') {
+			unsigned int j;
+
+			for (j = 0; j < pl && ents[i].path[j] == path[j]; j++)
+				;
+			if (j == pl)
+				return VFS_EINVAL;
+		}
+	}
+	if (ent_count >= SHARE_MAX_ENTRIES)
+		return VFS_ENOSPC;
+	idx = (int)ent_count++;
+	s_copy(ents[idx].path, path, sizeof(ents[idx].path));
+	ents[idx].base = 0;
+	ents[idx].size = 0;
+	ents[idx].cap = 0;
+	ents[idx].id = share_new_id();
+	ents[idx].is_dir = 0;
+	h->is_dir = 0;
+	h->size = 0;
+	h->u.share.id = ents[idx].id;
 	return 0;
 }
 
 static int share_op_read(struct vfs_mount *m, struct vfs_handle *h,
 			 unsigned int off, void *buf, unsigned int len)
 {
+	int idx;
+
 	(void)m;
-	if (!h->u.ram.data || off >= h->size)
+	idx = id_lookup(h->u.share.id);
+	if (idx < 0)
+		return VFS_ESTALE;
+	if (ents[idx].is_dir)
+		return VFS_EISDIR;
+	h->size = ents[idx].size;
+	if (off >= ents[idx].size || !len)
 		return 0;
-	if (len > h->size - off)
-		len = h->size - off;
-	mem_copy(buf, (const unsigned char *)h->u.ram.data + off, len);
+	if (len > ents[idx].size - off)
+		len = ents[idx].size - off;
+	mem_copy(buf, (const unsigned char *)ents[idx].base + off, len);
 	return (int)len;
+}
+
+static int share_ensure_cap(unsigned int idx, unsigned int need)
+{
+	unsigned int pages, ncap, nbase;
+
+	if (need <= ents[idx].cap)
+		return 0;
+	pages = (need + 0xFFFu) >> 12;
+	ncap = pages * 4096u;
+	nbase = mm_alloc_pages(pages);
+	if (!nbase)
+		return VFS_ENOSPC;
+	if (ents[idx].base && ents[idx].size)
+		mem_copy((void *)nbase, (const void *)ents[idx].base,
+			 ents[idx].size);
+	free_data(ents[idx].base, ents[idx].cap);
+	ents[idx].base = nbase;
+	ents[idx].cap = ncap;
+	return 0;
+}
+
+static int share_op_write(struct vfs_mount *m, struct vfs_handle *h,
+			  unsigned int off, const void *buf, unsigned int len)
+{
+	int idx;
+	unsigned int old_size, new_size;
+	int r;
+
+	(void)m;
+	idx = id_lookup(h->u.share.id);
+	if (idx < 0)
+		return VFS_ESTALE;
+	if (ents[idx].is_dir)
+		return VFS_EISDIR;
+	if (off > 0xFFFFFFFFu - len)
+		return VFS_EFBIG;
+	old_size = ents[idx].size;
+	new_size = old_size;
+	if (off + len > new_size)
+		new_size = off + len;
+	if (used_bytes - old_size + new_size > SHARE_MAX_BYTES)
+		return VFS_ENOSPC;
+	if (new_size) {
+		r = share_ensure_cap((unsigned int)idx, new_size);
+		if (r != 0)
+			return r;
+	}
+	if (off > old_size)
+		{
+			unsigned char *p = (unsigned char *)ents[idx].base;
+			unsigned int k;
+
+			for (k = old_size; k < off; k++)
+				p[k] = 0;
+		}
+	mem_copy((unsigned char *)ents[idx].base + off, buf, len);
+	used_bytes = used_bytes - old_size + new_size;
+	ents[idx].size = new_size;
+	h->size = new_size;
+	return (int)len;
+}
+
+static int share_op_truncate(struct vfs_mount *m, struct vfs_handle *h,
+			     unsigned int size)
+{
+	int idx, r;
+	unsigned int old_size;
+
+	(void)m;
+	idx = id_lookup(h->u.share.id);
+	if (idx < 0)
+		return VFS_ESTALE;
+	if (ents[idx].is_dir)
+		return VFS_EISDIR;
+	old_size = ents[idx].size;
+	if (size > old_size) {
+		if (used_bytes - old_size + size > SHARE_MAX_BYTES)
+			return VFS_ENOSPC;
+		r = share_ensure_cap((unsigned int)idx, size);
+		if (r != 0)
+			return r;
+		{
+			unsigned char *p = (unsigned char *)ents[idx].base;
+			unsigned int k;
+
+			for (k = old_size; k < size; k++)
+				p[k] = 0;
+		}
+	}
+	used_bytes = used_bytes - old_size + size;
+	ents[idx].size = size;
+	h->size = size;
+	return 0;
+}
+
+static int share_op_fstat(struct vfs_mount *m, struct vfs_handle *h,
+			  unsigned int *size, int *is_dir)
+{
+	int idx = id_lookup(h->u.share.id);
+
+	(void)m;
+	if (idx < 0)
+		return VFS_ESTALE;
+	h->is_dir = ents[idx].is_dir;
+	h->size = ents[idx].is_dir ? 0 : ents[idx].size;
+	if (size)
+		*size = h->size;
+	if (is_dir)
+		*is_dir = (int)h->is_dir;
+	return 0;
 }
 
 static void share_op_close(struct vfs_mount *m, struct vfs_handle *h)
@@ -559,6 +746,9 @@ const struct fs_ops share_ops = {
 	.stat = share_op_stat,
 	.open = share_op_open,
 	.read = share_op_read,
+	.write = share_op_write,
+	.truncate = share_op_truncate,
+	.fstat = share_op_fstat,
 	.close = share_op_close,
 	.write_file = share_op_write_file,
 	.unlink = share_op_unlink,
