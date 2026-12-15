@@ -25,6 +25,7 @@
 #include <stdlib.h>
 
 unsigned short uwm_rowbuf[UWM_ROW_MAX];
+int uwm_slow_vram;
 
 static void row_copy(void *dst, const volatile void *src, unsigned int words,
 		     int align_dst)
@@ -306,6 +307,24 @@ static unsigned char *icon_expand(unsigned int icon)
 	return e;
 }
 
+static void sprite_bake_rgb(struct uwm_sprite *sp)
+{
+	unsigned int i, n = (unsigned int)sp->w * (unsigned int)sp->h;
+	const unsigned char *p = sp->px;
+	unsigned short *d = sp->rgb;
+
+	if (!d)
+		return;
+	for (i = 0; i < n; i++, p += 4, d++) {
+		if (p[3] == 255)
+			*d = (unsigned short)(((p[0] >> 3) << 11) |
+					      ((p[1] >> 2) << 5) |
+					      (p[2] >> 3));
+		else
+			*d = 0;
+	}
+}
+
 int uwm_sprite_build(struct uwm_sprite *sp, enum app_icon icon, int size)
 {
 	const unsigned char *src;
@@ -329,13 +348,41 @@ int uwm_sprite_build(struct uwm_sprite *sp, enum app_icon icon, int size)
 		if (!n) {
 			free(sp->px);
 			sp->px = 0;
+			free(sp->rgb);
+			sp->rgb = 0;
 			sp->cap = 0;
 			sp->w = sp->h = 0;
 			sp->icon = -1;
 			return 0;
 		}
 		sp->px = n;
+		if (uwm_slow_vram) {
+			unsigned short *r = (unsigned short *)realloc(sp->rgb,
+								      need * 2);
+
+			if (!r) {
+				free(sp->px);
+				sp->px = 0;
+				free(sp->rgb);
+				sp->rgb = 0;
+				sp->cap = 0;
+				sp->w = sp->h = 0;
+				sp->icon = -1;
+				return 0;
+			}
+			sp->rgb = r;
+		}
 		sp->cap = need;
+	} else if (uwm_slow_vram && !sp->rgb) {
+		sp->rgb = (unsigned short *)malloc(need * 2);
+		if (!sp->rgb) {
+			free(sp->px);
+			sp->px = 0;
+			sp->cap = 0;
+			sp->w = sp->h = 0;
+			sp->icon = -1;
+			return 0;
+		}
 	}
 
 	/* Two separable passes, matching the reference path in
@@ -418,6 +465,7 @@ int uwm_sprite_build(struct uwm_sprite *sp, enum app_icon icon, int size)
 
 		sp->w = sp->h = (unsigned short)size;
 		sp->icon = (int)icon;
+		sprite_bake_rgb(sp);
 		return 1;
 	}
 
@@ -474,7 +522,83 @@ int uwm_sprite_build(struct uwm_sprite *sp, enum app_icon icon, int size)
 
 	sp->w = sp->h = (unsigned short)size;
 	sp->icon = (int)icon;
+	sprite_bake_rgb(sp);
 	return 1;
+}
+
+/* Slow uncached-VRAM sprite blit: write fully opaque runs straight from the
+ * baked RGB565 image (no destination read), and load/blend/store only the
+ * antialiased edge runs. */
+static void sprite_blit_slow16(struct usurf *s, const struct uwm_sprite *sp,
+			       int x, int y, int x0, int y0, int x1, int y1)
+{
+	int dy;
+
+	for (dy = y0; dy < y1; dy++) {
+		unsigned int sofs = (unsigned int)(dy - y) * sp->w +
+				    (unsigned int)(x0 - x);
+		const unsigned char *p = sp->px + (unsigned long)sofs * 4u;
+		const unsigned short *rgb = sp->rgb + sofs;
+		unsigned short *drow = (unsigned short *)(s->px +
+					 (unsigned long)(unsigned int)dy * s->pitch);
+		int col = x0;
+
+		while (col < x1) {
+			int start;
+
+			while (col < x1 && p[3] == 0) {
+				col++;
+				p += 4;
+				rgb++;
+			}
+			if (col >= x1)
+				break;
+			start = col;
+			if (p[3] == 255) {
+				const unsigned short *src = rgb;
+				unsigned int n;
+
+				while (col < x1 && p[3] == 255) {
+					col++;
+					p += 4;
+					rgb++;
+				}
+				n = (unsigned int)(col - start);
+				usurf_pixels += n;
+				row_copy(drow + start, src, n, 1);
+			} else {
+				const unsigned char *pp = p;
+				unsigned short *d = uwm_rowbuf;
+				unsigned int n, k;
+
+				while (col < x1 && p[3] != 0 && p[3] != 255) {
+					col++;
+					p += 4;
+					rgb++;
+				}
+				n = (unsigned int)(col - start);
+				row_copy(uwm_rowbuf, drow + start, n, 0);
+				for (k = 0; k < n; k++, pp += 4, d++) {
+					unsigned int a = pp[3];
+					unsigned int sr = ((*d >> 11) & 0x1F) << 3;
+					unsigned int sg = ((*d >> 5) & 0x3F) << 2;
+					unsigned int sb = (*d & 0x1F) << 3;
+
+					usurf_pixels++;
+					sr = pp[0] + div255(sr * (255 - a) + 127);
+					sg = pp[1] + div255(sg * (255 - a) + 127);
+					sb = pp[2] + div255(sb * (255 - a) + 127);
+					if (sr > 255) sr = 255;
+					if (sg > 255) sg = 255;
+					if (sb > 255) sb = 255;
+					*d = (unsigned short)(((sr >> 3) << 11) |
+							      ((sg >> 2) << 5) |
+							      (sb >> 3));
+				}
+				row_copy(drow + start, uwm_rowbuf, n, 1);
+			}
+		}
+	}
 }
 
 void uwm_sprite_blit(struct usurf *s, const struct uwm_sprite *sp, int x, int y)
@@ -493,6 +617,10 @@ void uwm_sprite_blit(struct usurf *s, const struct uwm_sprite *sp, int x, int y)
 	if (y1 > (int)s->h) y1 = (int)s->h;
 	if (x1 <= x0 || y1 <= y0)
 		return;
+	if (s->bpp == 16 && s->slow_vram && sp->rgb) {
+		sprite_blit_slow16(s, sp, x, y, x0, y0, x1, y1);
+		return;
+	}
 
 	for (dy = y0; dy < y1; dy++) {
 		const unsigned char *p = sp->px +

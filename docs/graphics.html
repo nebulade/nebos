@@ -367,7 +367,16 @@
 			lose on the C3's 64&nbsp;KB L2) instead of an unpack/div255/pack
 			per pixel.  Together that is roughly 4&times; less drawing time
 			per animation frame (about 4&times; for the panel blend and
-			3.8&times; for the icon strip), which is what keeps the wave
+			3.8&times; for the icon strip).  On an uncached direct-VRAM
+			screen (<code>screen.slow_vram</code>, from
+			<code>wm_screen_info.uncached</code>) the dock folds its two
+			constant translucent panel layers into one equivalent fill,
+			bakes opaque RGB565 sprite runs so <code>uwm_sprite_blit()</code>
+			can store them without reading VRAM (blending only the
+			antialiased edges), quantizes magnified icon sizes to 4&nbsp;px
+			steps, and skips frames whose quantized geometry did not change.
+			Cached/WC and shadow-buffer targets keep the original renderer
+			and smooth 1&nbsp;px animation.  Together that is what keeps the wave
 			smooth on the Atom and Pentium M boards.
 		</p>
 		<p>

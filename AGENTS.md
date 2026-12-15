@@ -881,6 +881,18 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   per-channel output table, plus two small exact 16 bpp lookup tables
   (8 KB + 32 B) that stay in L1; that is roughly 4x less drawing time per
   animation frame (about 4x for the panel blend and 3.8x for the icon strip).
+  On an uncached direct-VRAM screen (`screen.slow_vram`, set from
+  `wm_screen_info.uncached`) the dock takes three extra slow-path
+  optimizations, while cached/shadow targets keep the original renderer:
+  the two constant translucent panel layers are folded into one equivalent
+  colour/alpha fill; `uwm_sprite_build()` also bakes an RGB565 copy of the
+  opaque pixels and `uwm_sprite_blit()` writes opaque runs straight from it
+  (no destination read, blending only the antialiased edge runs); and
+  magnified icon sizes are quantized to 4 px steps with a layout-changed
+  repaint check so a hover frame only redraws when the quantized geometry
+  actually changes (the dock still eases its scales every tick, but skips
+  identical frames).  Modern targets see the uncached flag off and keep the
+  1 px smooth animation and existing blit path.
   Clicking a running app
   focuses its window (matched by canvas title: `term`, `Files`, `Browser`,
   ...), otherwise it goes through the same launcher path as the start menu;
@@ -5329,7 +5341,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `via.o`, `blit.o`, `gpu.o`, `gfxbench.o`, `display.o`, `gfx.o`, `fbtext.o`,
     `net.o`, `cursor.o`, `mtrr.o`, `bootcon.o`, `syscall.o`, `sys_wm.o`, `ati.o`,
     `paging.o` and `radeon.o` build `-Oz` to keep the image at `_end 0x9b040`
-    (4 KB below the `0x9C000` wall; `.data` ends at `0x86b0c`, 1268 B below
+    (4 KB below the `0x9C000` wall; `.data` ends at `0x86aec`, 1300 B below
     the next 4 KB BSS page move).  VRAM
     surfaces are page-aligned so the WM's user mapping starts at the same
     byte as the engine's base; the software cursor draws into the WM draw
@@ -5351,7 +5363,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     buffers (3.5 KB, `asix.c`) and the netkexec receive/reply frames (3 KB,
     `netkexec.c`) to one page-allocated page each.  `make size` currently
     reports `_end` 0x9b040 (4 KB below the 0x9C000 wall), `.data` ending
-    1268 B below the next 4 KB BSS page (the Radeon 2D backend and paging
+    1300 B below the next 4 KB BSS page (the Radeon 2D backend and paging
     sit right below that boundary).
     The remaining limit is kernel code/buffers only.
 

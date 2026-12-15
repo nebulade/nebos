@@ -101,10 +101,15 @@ extern unsigned short uwm_rowbuf[UWM_ROW_MAX];
  * pixels and are just blitted. */
 struct uwm_sprite {
 	unsigned char *px;      /* premultiplied R,G,B,A, w*h pixels */
+	unsigned short *rgb;    /* RGB565 for fully opaque pixels (slow VRAM) */
 	unsigned int cap;       /* allocated pixels */
 	unsigned short w, h;
 	int icon;               /* cached icon id, -1 = empty */
 };
+
+/* Set by the WM when the screen is uncached direct VRAM.  Enables the
+ * aggressive sprite baking/slow paths for that target only. */
+extern int uwm_slow_vram;
 
 /* (Re)build `sp` for `icon` at size x size.  Returns 1 on success and 0 when
  * the bundle is unavailable or the allocation failed, so the caller can

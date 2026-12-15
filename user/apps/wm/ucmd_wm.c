@@ -393,6 +393,7 @@ static int dock_captured;
 static struct wm_rect dock_prev;
 static int dock_prev_valid;
 static unsigned int dock_last_paint_ms;
+static int dock_unpainted;
 
 static void bar_notice(const char *msg)
 {
@@ -3947,8 +3948,18 @@ static void dock_reflow(int base, int gap)
 
 	total = 2 * DOCK_PAD;
 	for (i = 0; i < DOCK_N; i++) {
-		dock.size[i] = (base * dock_scale[i] + DOCK_SCALE_ONE / 2) /
-			       DOCK_SCALE_ONE;
+		int sz = (base * dock_scale[i] + DOCK_SCALE_ONE / 2) /
+			 DOCK_SCALE_ONE;
+
+		/* On uncached VRAM, quantizing magnified icon sizes to 4 px
+		 * steps avoids rebuilding a scaled sprite (and repainting the
+		 * whole dock) on every animation frame. */
+		if (screen.slow_vram && sz > base) {
+			int d = sz - base;
+
+			sz = base + ((d + 2) & ~3);
+		}
+		dock.size[i] = sz;
 		total += dock.size[i];
 		if (i + 1 < DOCK_N)
 			total += dock_gap_after(i);
@@ -3985,11 +3996,31 @@ static int app_window_index(const struct sm_app *a)
 	return -1;
 }
 
+static int dock_layout_changed(const struct dock_layout *a,
+			       const struct dock_layout *b)
+{
+	int i;
+
+	if (a->panel_x != b->panel_x || a->panel_y != b->panel_y ||
+	    a->panel_w != b->panel_w || a->panel_h != b->panel_h ||
+	    a->panel_bottom != b->panel_bottom ||
+	    a->label_idx != b->label_idx || a->label_x != b->label_x ||
+	    a->label_y != b->label_y || a->label_w != b->label_w ||
+	    a->label_h != b->label_h)
+		return 1;
+	for (i = 0; i < DOCK_N; i++)
+		if (a->x[i] != b->x[i] || a->y[i] != b->y[i] ||
+		    a->size[i] != b->size[i])
+			return 1;
+	return 0;
+}
+
 static void dock_update(unsigned int mx, unsigned int my)
 {
 	int base, gap, i, bx;
 	int active, repaint = 0, moving = 0, still = 0;
 	int old_hover = dock_hover;
+	struct dock_layout old_layout;
 
 	base = dock_base_size(dock_gap_size());
 	gap = dock_gap_size();
@@ -4014,6 +4045,7 @@ static void dock_update(unsigned int mx, unsigned int my)
 	 * panel up to the tallest a scaled icon can grow, so climbing onto a
 	 * grown icon does not collapse it.  The first layout uses the scales
 	 * of the last frame, which is exactly what is on screen. */
+	old_layout = dock;
 	dock_reflow(base, gap);
 	active = (int)mx >= dock.panel_x &&
 		 (int)mx < dock.panel_x + dock.panel_w &&
@@ -4152,7 +4184,20 @@ static void dock_update(unsigned int mx, unsigned int my)
 		dock.visual.h = (unsigned int)(y1 - y0);
 	}
 
-	if (moving) {
+	if (screen.slow_vram) {
+		unsigned int now = u_ticks_ms();
+
+		if (dock_layout_changed(&old_layout, &dock))
+			dock_unpainted = 1;
+		if (repaint)
+			dock_unpainted = 0;
+		else if (dock_unpainted) {
+			if (!still || (int)(now - dock_last_paint_ms) >= 16) {
+				repaint = 1;
+				dock_unpainted = 0;
+			}
+		}
+	} else if (moving) {
 		unsigned int now = u_ticks_ms();
 
 		/* The WM loop runs at 100 Hz; cap the magnification redraw at
@@ -4174,15 +4219,58 @@ static void dock_draw(void)
 		return;
 	}
 	/* A 1 px rim and a translucent interior; the WM shadow below already
-	 * contains the wallpaper and windows, so this is a real overlay. */
-	usurf_fill_round_alpha(&screen, dock.panel_x, dock.panel_y,
-			       dock.panel_w, dock.panel_h, 16,
-			       0x46506Cu, 190);
-	if (dock.panel_w > 2 && dock.panel_h > 2)
-		usurf_fill_round_alpha(&screen, dock.panel_x + 1,
-				       dock.panel_y + 1, dock.panel_w - 2,
-				       dock.panel_h - 2, 15,
-				       0x181C28u, 205);
+	 * contains the wallpaper and windows, so this is a real overlay.  On
+	 * uncached VRAM the two constant source-over layers are folded into
+	 * one colour/alpha and painted in a single pass. */
+	if (screen.slow_vram) {
+		static unsigned int comb_rgb;
+		static unsigned int comb_a;
+		static int comb_ready;
+
+		if (!comb_ready) {
+			unsigned int c1 = 0x46506Cu, a1 = 190;
+			unsigned int c2 = 0x181C28u, a2 = 205;
+			unsigned int r1 = (c1 >> 16) & 0xFF;
+			unsigned int g1 = (c1 >> 8) & 0xFF;
+			unsigned int b1 = c1 & 0xFF;
+			unsigned int r2 = (c2 >> 16) & 0xFF;
+			unsigned int g2 = (c2 >> 8) & 0xFF;
+			unsigned int b2 = c2 & 0xFF;
+			unsigned int pr1 = (r1 * a1 + 127) / 255;
+			unsigned int pg1 = (g1 * a1 + 127) / 255;
+			unsigned int pb1 = (b1 * a1 + 127) / 255;
+			unsigned int oa = a2 + (a1 * (255 - a2) + 127) / 255;
+			unsigned int pr = (r2 * a2 + 127) / 255 +
+					  (pr1 * (255 - a2) + 127) / 255;
+			unsigned int pg = (g2 * a2 + 127) / 255 +
+					  (pg1 * (255 - a2) + 127) / 255;
+			unsigned int pb = (b2 * a2 + 127) / 255 +
+					  (pb1 * (255 - a2) + 127) / 255;
+			unsigned int rr = oa ? (pr * 255 + oa / 2) / oa : 0;
+			unsigned int rg = oa ? (pg * 255 + oa / 2) / oa : 0;
+			unsigned int rb = oa ? (pb * 255 + oa / 2) / oa : 0;
+
+			if (rr > 255) rr = 255;
+			if (rg > 255) rg = 255;
+			if (rb > 255) rb = 255;
+			comb_rgb = (rr << 16) | (rg << 8) | rb;
+			comb_a = oa;
+			comb_ready = 1;
+		}
+		usurf_fill_round_alpha(&screen, dock.panel_x, dock.panel_y,
+				       dock.panel_w, dock.panel_h, 16,
+				       comb_rgb, comb_a);
+	} else {
+		usurf_fill_round_alpha(&screen, dock.panel_x, dock.panel_y,
+				       dock.panel_w, dock.panel_h, 16,
+				       0x46506Cu, 190);
+		if (dock.panel_w > 2 && dock.panel_h > 2)
+			usurf_fill_round_alpha(&screen, dock.panel_x + 1,
+					       dock.panel_y + 1,
+					       dock.panel_w - 2,
+					       dock.panel_h - 2, 15,
+					       0x181C28u, 205);
+	}
 
 	{
 		int sx = dock.x[DOCK_N - 1] -
@@ -4229,6 +4317,7 @@ static void dock_mark_drawn(void)
 	dock_prev = dock.visual;
 	dock_prev_valid = 1;
 	dock_dirty = 0;
+	dock_unpainted = 0;
 	dock_last_paint_ms = u_ticks_ms();
 }
 
@@ -4754,6 +4843,7 @@ void _start(const char *arg)
 	usurf_init(&screen, si.fb, si.width, si.height, si.pitch, si.bpp);
 	screen.gpu = si.gpu;
 	screen.slow_vram = si.uncached;
+	uwm_slow_vram = screen.slow_vram;
 	usurf_font_attach(&screen, "/ramfs/fonts/sans.ttf", 14);
 	fbw = si.width;
 	fbh = si.height;
