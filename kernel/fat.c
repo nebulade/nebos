@@ -518,8 +518,15 @@ static int fat_read_span(fat_fs_t *fs, unsigned int lba, unsigned int boff,
 	unsigned int i;
 
 	lba += fs->part_lba;
-	if (boff & (SECTOR_SIZE - 1)) {
-		unsigned int skip = boff & (SECTOR_SIZE - 1);
+	/* A sector-aligned offset inside the cluster still skips whole
+	 * sectors; only the sub-sector remainder takes the staging path
+	 * below.  Ignoring this made a read that starts mid-cluster repeat
+	 * the cluster's first sector (u_read_file's 16 KB chunks repeated
+	 * every other 16 KB of a 32 KB-cluster file). */
+	lba += boff / SECTOR_SIZE;
+	boff %= SECTOR_SIZE;
+	if (boff) {
+		unsigned int skip = boff;
 		unsigned int take = SECTOR_SIZE - skip;
 
 		if (take > n)
