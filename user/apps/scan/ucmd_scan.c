@@ -14,7 +14,7 @@
 #include "scan.h"
 
 #define SCAN_CHUNK 2048
-#define SCAN_SAVE_CHUNK 16384u
+#define SCAN_SAVE_CHUNK 8192u
 #define SCAN_IMG_MAX (64u * 1024u * 1024u)
 
 /* Buffer the whole scan in RAM first: writing 2 KB chunks straight to FAT

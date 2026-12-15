@@ -1892,18 +1892,35 @@ static int fat_cluster_at(fat_fs_t *fs, unsigned int first, unsigned int off,
 }
 
 static int fat_write_region(fat_fs_t *fs, unsigned int first,
+			    unsigned int *cluster_io, unsigned int *coff_io,
 			    unsigned int off, const unsigned char *src,
 			    unsigned int len)
 {
 	unsigned int csize = fs->sectors_per_cluster * SECTOR_SIZE;
-	unsigned int cluster, coff, within;
+	unsigned int cluster = *cluster_io, coff = *coff_io, within;
 	int r;
 
 	if (!len)
 		return 0;
-	r = fat_cluster_at(fs, first, off, &cluster, &coff, csize);
-	if (r != 0)
-		return r;
+	if (cluster < 2 || off < coff || off >= coff + csize) {
+		if (cluster >= 2 && off >= coff + csize) {
+			while (off >= coff + csize) {
+				unsigned int next;
+
+				if (fat_entry_get(fs, cluster, &next) != 0)
+					return -2;
+				if (fat_is_eoc(fs, next))
+					return -2;
+				cluster = next;
+				coff += csize;
+			}
+		} else {
+			r = fat_cluster_at(fs, first, off, &cluster, &coff,
+					   csize);
+			if (r != 0)
+				return r;
+		}
+	}
 	within = off - coff;
 	while (len) {
 		unsigned int lba2, sect_off, n, adv;
@@ -1914,23 +1931,37 @@ static int fat_write_region(fat_fs_t *fs, unsigned int first,
 		       (cluster - 2) * fs->sectors_per_cluster +
 		       within / SECTOR_SIZE;
 		sect_off = within % SECTOR_SIZE;
+		if (sect_off == 0) {
+			unsigned int maxsec = (csize - within) / SECTOR_SIZE;
+			unsigned int nsec = len / SECTOR_SIZE;
+
+			if (nsec > maxsec)
+				nsec = maxsec;
+			if (nsec) {
+				unsigned int bytes = nsec * SECTOR_SIZE;
+
+				if (blk_write(fs->dev, fs->part_lba + lba2,
+					      src, nsec) != 0)
+					return -2;
+				src += bytes;
+				len -= bytes;
+				within += bytes;
+				goto next_cluster;
+			}
+		}
 		n = SECTOR_SIZE - sect_off;
 		if (n > len)
 			n = len;
-		if (sect_off == 0 && n == SECTOR_SIZE) {
-			if (blk_write(fs->dev, fs->part_lba + lba2, src, 1) != 0)
-				return -2;
-		} else {
-			if (fat_read_sector(fs, lba2) != 0)
-				return -2;
-			for (adv = 0; adv < n; adv++)
-				sector_buf[sect_off + adv] = src[adv];
-			if (fat_write_sector(fs, lba2) != 0)
-				return -2;
-		}
+		if (fat_read_sector(fs, lba2) != 0)
+			return -2;
+		for (adv = 0; adv < n; adv++)
+			sector_buf[sect_off + adv] = src[adv];
+		if (fat_write_sector(fs, lba2) != 0)
+			return -2;
 		src += n;
 		len -= n;
 		within += n;
+next_cluster:
 		if (within >= csize && len) {
 			unsigned int next;
 
@@ -1943,6 +1974,8 @@ static int fat_write_region(fat_fs_t *fs, unsigned int first,
 			within -= csize;
 		}
 	}
+	*cluster_io = cluster;
+	*coff_io = coff;
 	return 0;
 }
 
@@ -1994,22 +2027,47 @@ static int fat_zero_region(fat_fs_t *fs, unsigned int first,
 	return 0;
 }
 
+static void fat_handle_set_entry(struct fat_handle *h,
+				 const struct fat_entry *en)
+{
+	struct fat_slot s = en->slots[en->nslots - 1];
+	unsigned int i;
+
+	h->entry_lba = s.lba;
+	h->entry_off = s.offset;
+	for (i = 0; i < 11; i++)
+		h->short_name[i] = en->short_name[i];
+	h->attr = en->attr;
+	h->entry_valid = 1;
+}
+
+static int fat_slot_name_eq(const unsigned char *e,
+			    const unsigned char *name)
+{
+	for (unsigned int i = 0; i < 11; i++)
+		if (e[i] != name[i])
+			return 0;
+	return 1;
+}
+
 static int fat_handle_update_entry(fat_fs_t *fs, struct fat_handle *h,
 				   unsigned int first, unsigned int size)
 {
 	struct fat_entry en;
-	struct fat_slot s;
-	int r = fat_lookup(fs, h->dir, h->name, &en);
+	int r;
 
-	if (r == -2)
-		return -2;
-	if (r != 0)
-		return FAT_ESTALE;
-	if (en.attr & 0x10)
-		return FAT_EISDIR;
-	s = en.slots[en.nslots - 1];
-	return fat_short_slot_write(fs, s.lba, s.offset, en.short_name, en.attr,
-				    first, size);
+	if (!h->entry_valid) {
+		r = fat_lookup(fs, h->dir, h->name, &en);
+		if (r == -2)
+			return -2;
+		if (r != 0)
+			return FAT_ESTALE;
+		if (en.attr & 0x10)
+			return FAT_EISDIR;
+		fat_handle_set_entry(h, &en);
+	}
+	return fat_short_slot_write(fs, h->entry_lba, h->entry_off,
+				    h->short_name, h->attr, first, size);
 }
 
 static int fat_create_empty(fat_fs_t *fs, unsigned int dir_cluster,
@@ -2046,17 +2104,56 @@ int fat_handle_refresh(fat_fs_t *fs, struct fat_handle *h)
 
 	if (!fs || !fs->mounted || !h)
 		return -1;
+	if (h->entry_valid) {
+		unsigned char *e;
+
+		if (fat_read_sector(fs, h->entry_lba) != 0)
+			return -2;
+		e = sector_buf + h->entry_off;
+		if (e[0] != 0x00 && e[0] != 0xE5 &&
+		    fat_slot_name_eq(e, h->short_name)) {
+			unsigned int attr = e[11];
+			unsigned int cluster = dir_entry_cluster(fs, e);
+			unsigned int size = rd32le(e + 28);
+
+			h->attr = (unsigned char)attr;
+			if (attr & 0x10) {
+				h->is_dir = 1;
+				h->size = 0;
+				h->first = 0;
+				h->cur = 0;
+				h->cur_off = 0;
+				h->w_valid = 0;
+				return 0;
+			}
+			h->is_dir = 0;
+			if (h->first != cluster) {
+				h->first = cluster;
+				h->cur = cluster;
+				h->cur_off = 0;
+				h->w_valid = 0;
+			}
+			h->size = size;
+			if (h->cur < 2) {
+				h->cur = h->first;
+				h->cur_off = 0;
+			}
+			return 0;
+		}
+	}
 	r = fat_lookup(fs, h->dir, h->name, &en);
 	if (r == -2)
 		return -2;
 	if (r != 0)
 		return FAT_ESTALE;
+	fat_handle_set_entry(h, &en);
 	if (en.attr & 0x10) {
 		h->is_dir = 1;
 		h->size = 0;
 		h->first = 0;
 		h->cur = 0;
 		h->cur_off = 0;
+		h->w_valid = 0;
 		return 0;
 	}
 	h->is_dir = 0;
@@ -2064,6 +2161,7 @@ int fat_handle_refresh(fat_fs_t *fs, struct fat_handle *h)
 		h->first = en.cluster;
 		h->cur = en.cluster;
 		h->cur_off = 0;
+		h->w_valid = 0;
 	}
 	h->size = en.size;
 	if (h->cur < 2) {
@@ -2095,6 +2193,7 @@ int fat_handle_open(fat_fs_t *fs, struct fat_handle *h,
 	if (r == -2)
 		return -2;
 	if (r == 0) {
+		fat_handle_set_entry(h, &en);
 		if ((flags & SYS_O_CREAT) && (flags & SYS_O_EXCL))
 			return FAT_EEXIST;
 		if (en.attr & 0x10) {
@@ -2112,6 +2211,12 @@ int fat_handle_open(fat_fs_t *fs, struct fat_handle *h,
 	r = fat_create_empty(fs, dir_cluster, name);
 	if (r != 0)
 		return r;
+	r = fat_lookup(fs, dir_cluster, name, &en);
+	if (r == -2)
+		return -2;
+	if (r != 0)
+		return FAT_ESTALE;
+	fat_handle_set_entry(h, &en);
 	h->first = 0;
 	h->size = 0;
 	h->cur = 0;
@@ -2156,9 +2261,29 @@ int fat_handle_write(fat_fs_t *fs, struct fat_handle *h,
 	oldfirst = h->first;
 	oldsize = h->size;
 	first = oldfirst;
-	if (fat_chain_meta(fs, first, &oldcount, &last) != 0)
-		return -2;
-	count = oldcount;
+	if (!h->w_valid || h->w_first != first || h->w_size != oldsize) {
+		unsigned int last0 = 0;
+
+		if (fat_chain_meta(fs, first, &count, &last0) != 0)
+			return -2;
+		last = last0;
+		h->w_first = first;
+		h->w_size = oldsize;
+		h->w_count = count;
+		h->w_last = last;
+		h->w_valid = 1;
+		if (first >= 2 && count > 0) {
+			h->w_cur = last;
+			h->w_cur_off = (count - 1u) * csize;
+		} else {
+			h->w_cur = 0;
+			h->w_cur_off = 0;
+		}
+	} else {
+		count = h->w_count;
+		last = h->w_last;
+	}
+	oldcount = count;
 	if (off > 0xFFFFFFFFu - len) {
 		len = 0xFFFFFFFFu - off;
 		if (!len)
@@ -2172,7 +2297,12 @@ int fat_handle_write(fat_fs_t *fs, struct fat_handle *h,
 			r = fat_extend_chain(fs, &first, &count, &last, need);
 			if (r == -2) {
 				(void)fat_chain_trim(fs, &first, oldcount);
+				h->w_valid = 0;
 				return -2;
+			}
+			if (first >= 2 && h->w_cur < 2) {
+				h->w_cur = first;
+				h->w_cur_off = 0;
 			}
 		}
 	}
@@ -2180,6 +2310,7 @@ int fat_handle_write(fat_fs_t *fs, struct fat_handle *h,
 	cap = cap64 > 0xFFFFFFFFull ? 0xFFFFFFFFu : (unsigned int)cap64;
 	if (off >= cap) {
 		(void)fat_chain_trim(fs, &first, oldcount);
+		h->w_valid = 0;
 		return FAT_ENOSPC;
 	}
 	writable = len;
@@ -2187,25 +2318,36 @@ int fat_handle_write(fat_fs_t *fs, struct fat_handle *h,
 		writable = cap - off;
 	if (off > oldsize) {
 		r = fat_zero_region(fs, first, oldsize, off - oldsize);
-		if (r != 0)
+		if (r != 0) {
+			h->w_valid = 0;
 			return r;
+		}
 	}
-	r = fat_write_region(fs, first, off, (const unsigned char *)buf,
-			     writable);
-	if (r != 0)
+	r = fat_write_region(fs, first, &h->w_cur, &h->w_cur_off, off,
+			     (const unsigned char *)buf, writable);
+	if (r != 0) {
+		h->w_valid = 0;
 		return r;
+	}
 	new_size = oldsize;
 	if (off + writable > new_size)
 		new_size = off + writable;
 	if (new_size != oldsize || first != oldfirst) {
 		r = fat_handle_update_entry(fs, h, first, new_size);
-		if (r != 0)
+		if (r != 0) {
+			h->w_valid = 0;
 			return r;
+		}
 	}
 	h->first = first;
 	h->size = new_size;
 	h->cur = first;
 	h->cur_off = 0;
+	h->w_first = first;
+	h->w_size = new_size;
+	h->w_count = count;
+	h->w_last = last;
+	h->w_valid = 1;
 	if (writable < len)
 		return writable ? (int)writable : FAT_ENOSPC;
 	return (int)writable;
@@ -2264,6 +2406,7 @@ int fat_handle_truncate(fat_fs_t *fs, struct fat_handle *h,
 	h->size = size;
 	h->cur = first;
 	h->cur_off = 0;
+	h->w_valid = 0;
 	return 0;
 }
 

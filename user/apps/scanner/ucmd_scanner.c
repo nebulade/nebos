@@ -16,7 +16,7 @@
 #define SCANNER_W 640
 #define SCANNER_H 480
 #define SCAN_CHUNK 2048
-#define SCAN_SAVE_CHUNK 16384u
+#define SCAN_SAVE_CHUNK 8192u
 #define SCAN_IMG_MAX (64u * 1024u * 1024u)
 #define PREVIEW_FILE_CAP (16u * 1024u * 1024u)
 #define PREVIEW_ARENA_CAP (32u * 1024u * 1024u)
@@ -225,7 +225,10 @@ static int build_preview_small(unsigned int area_w, unsigned int area_h)
 	b.scale = scale;
 	b.bg = NGUI_RGB(46, 48, 54);
 	b.bg2 = NGUI_RGB(58, 60, 67);
-	b.flags = prev_img.alpha ? IMG_BLIT_CHECKER : 0;
+	/* Nearest-neighbour is plenty for a thumbnail and avoids the box
+	 * filter's per-source-pixel pass, which took seconds on the C3 every
+	 * time a resize invalidated this cache. */
+	b.flags = (prev_img.alpha ? IMG_BLIT_CHECKER : 0) | IMG_BLIT_FAST;
 	img_draw(&prev_img, &b);
 	if (prev_small)
 		free(prev_small);
@@ -375,8 +378,11 @@ static int load_preview(const char *path)
 		goto bad;
 	img_mem_init(&prev_mem, prev_arena, PREVIEW_ARENA_CAP);
 	opt.max_pixels = 0;
-	opt.max_w = 1280;
-	opt.max_h = 1280;
+	/* Prefer a 1/4 IDCT (the decoder needs both bounds below w/4 and h/4
+	 * to pick it); 420 px still yields up to ~640x880 for a 300 dpi page,
+	 * plenty for the pane even when resized. */
+	opt.max_w = 420;
+	opt.max_h = 420;
 	r = img_decode(prev_file, size, &opt, &prev_mem, &prev_img);
 	if (r != 0)
 		goto bad;
@@ -465,11 +471,9 @@ static void save_step(void)
 						  3u / scan_len);
 		if (progress_val > 99)
 			progress_val = 99;
-		if (u_ticks_ms() - last_progress_draw >= 100u) {
+		if (u_ticks_ms() - last_progress_draw >= 200u) {
 			last_progress_draw = u_ticks_ms();
 			set_status("Saving image...", 0);
-		} else {
-			ngui_invalidate(&ui);
 		}
 	}
 }

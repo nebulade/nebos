@@ -1668,7 +1668,12 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   the size/position and a backend identity (FAT directory/name plus cluster
   cursor, ext inode, `/share` stable entry id).  FAT and ext re-read their
   metadata per operation and `/share` keeps stable ids, so two handles see
-  each other's writes without a page cache.  A remount, format, unlink,
+  each other's writes without a page cache.  A FAT handle caches its short
+  directory-slot location (one sector read/write instead of a directory walk
+  per update) and its chain tail/sequential write cursor, so appending a
+  file in chunks extends the chain and updates the entry without re-walking
+  the whole chain each time; a changed size or chain identity resets the
+  cached cursor.  A remount, format, unlink,
   rename or rmdir bumps the mount generation; stale handles return
   `SYS_ESTALE` instead of touching freed FAT chains or ext inodes.  Handles
   are not inherited by children; unlink-while-open (POSIX deferred unlink)
@@ -6568,7 +6573,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `scan`/`scanner` are only in the full pack; a killed scan can leave a
     `.part` file and relies on the reaper releasing the session (no cancel
     HTTP request from the reaper).  Both frontends buffer the complete scan in
-    RAM (64 MB cap) and write the final file in 16 KB pieces with a yield
+    RAM (64 MB cap) and write the final file in 8 KB pieces with a yield
     between them; writing 2 KB chunks directly to FAT previously rewrote the
     directory entry/FAT metadata and stalled the system and audio.  A scan
     that exceeds 64 MB fails instead of streaming.  `scan_test` covers the

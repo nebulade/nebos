@@ -170,7 +170,7 @@ $(addprefix $(B)/kernel/,$(addsuffix .o,ati paging cirrus via radeon blit gpu gf
 $(B)/kernel/process.o: OPT = -Oz
 # Cold boot/exception and spawn helpers; -Oz keeps the loaded image inside the
 # 1024-sector P1 partition after the ring-3 USB client service was added.
-$(addprefix $(B)/kernel/,$(addsuffix .o,kernel elf kmalloc)): OPT = -Oz
+$(addprefix $(B)/kernel/,$(addsuffix .o,kernel elf kmalloc tty rtc)): OPT = -Oz
 
 # ---- Image size report ----------------------------------------------------
 #

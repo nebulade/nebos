@@ -475,8 +475,11 @@
 			children, and the reaper closes them. A handle keeps the mount slot
 			and generation, flags, position and a backend identity — a FAT
 			directory/name plus cluster cursor, an ext inode, or a stable
-			<code>/share</code> entry id. FAT and ext re-read metadata per
-			operation, so handles see each other's writes; content writes keep the
+			<code>/share</code> entry id. A FAT handle caches its short
+			directory-slot location and chain tail/sequential write cursor, so
+			writing a file in chunks does not walk the directory and cluster
+			chain on every update. FAT and ext re-read metadata per operation,
+			so handles see each other's writes; content writes keep the
 			mount generation, while a remount, format, unlink, rename or rmdir
 			bumps it and stale handles answer <code>SYS_ESTALE</code> (reopen the
 			path). POSIX unlink-while-open is not supported. The backends are

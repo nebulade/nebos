@@ -63,6 +63,23 @@ struct fat_handle {
 	unsigned int cur;       /* read cluster cursor */
 	unsigned int cur_off;
 	int is_dir;
+	/* Cached short directory slot: refresh and updates read/write one
+	 * sector instead of walking the whole directory for every chunk. */
+	unsigned int entry_lba;
+	unsigned int entry_off;
+	unsigned char short_name[11];
+	unsigned char attr;
+	int entry_valid;
+	/* Cached chain metadata and sequential write cursor.  Appending a
+	 * scan in chunks used to walk the whole cluster chain twice and
+	 * allocate one FAT entry at a time from scratch on every write. */
+	unsigned int w_first;
+	unsigned int w_size;
+	unsigned int w_count;
+	unsigned int w_last;
+	unsigned int w_cur;
+	unsigned int w_cur_off;
+	int w_valid;
 };
 
 /* fd-API error extensions (the older functions use -1/-2 only). */
