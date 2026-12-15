@@ -7,6 +7,7 @@
 #include "bootinfo.h"
 #include "cpu.h"
 #include "cros_ec.h"
+#include "gameport.h"
 #include "idle.h"
 #include "hotkey.h"
 #include "poweroff.h"
@@ -561,6 +562,8 @@ void kernel_main(void)
 	bootcon_puts("audio: init\n");
 	audio_init();
 	boot_trace("audio");
+	gameport_init();
+	boot_trace("gameport");
 	bootcon_puts("vga: init\n");
 	vga_shadow_init();
 	vga_fb_flush();

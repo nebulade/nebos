@@ -93,6 +93,7 @@
 					<tr><td>Audio</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ac97_via.c" target="_blank" rel="noopener">ac97_via.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ac97_ich.c" target="_blank" rel="noopener">ac97_ich.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sb16.c" target="_blank" rel="noopener">sb16.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/pcm.c" target="_blank" rel="noopener">pcm.c</a> <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/pcspk.c" target="_blank" rel="noopener">pcspk.c</a></td><td>PCI AC'97: VIA DXS (<code>1106:3059</code>, the EPIA's VT8237) and the Intel 82801 NABM layout (QEMU <code>-device AC97</code>); ISA Sound Blaster 16 / CT4170 Vibra 16XV (PnP, low-DMA 16-bit path); PIT channel 2 as a tone-only fallback</td><td>Polled DMA: the kworker advances the ring every 2 ms, no interrupts; one stream, 16-bit stereo, blocking writes</td></tr>
 					<tr><td>PS/2</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/mouse.c" target="_blank" rel="noopener">mouse.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/io.c" target="_blank" rel="noopener">io.c</a></td><td>i8042</td><td>IRQ 1 keyboard, IRQ 12 mouse; polling fallback</td></tr>
 					<tr><td>Touchpad</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/i2c.c" target="_blank" rel="noopener">i2c.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/touchpad.c" target="_blank" rel="noopener">touchpad.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/touchpad_gesture.c" target="_blank" rel="noopener">touchpad_gesture.c</a></td><td>LPSS DesignWare I2C; Elan <code>0x15</code>, Synaptics <code>0x2C</code></td><td>Polled input register every 25 ms; software tap and two-finger scroll gestures; no GPIO interrupt driver</td></tr>
+					<tr><td>Gameport</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/gameport.c" target="_blank" rel="noopener">gameport.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sb16.c" target="_blank" rel="noopener">sb16.c</a></td><td>ISA PnP at <code>0x201</code></td><td>On-demand 558 one-shot timing (four axes, four buttons); <code>joystick</code> command; no input-event API yet</td></tr>
 					<tr><td>Serial</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/serial.c" target="_blank" rel="noopener">serial.c</a></td><td>16550 UART, COM1</td><td>COM1 presence probe; PIT-polled receive ring, polled transmitter</td></tr>
 					<tr><td>Thermal</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/thermal.c" target="_blank" rel="noopener">thermal.c</a></td><td>Intel DTS MSR</td><td>Sampled once a second from the scheduler tick</td></tr>
 					<tr><td>Board sensors / EC</td><td><a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/it87.c" target="_blank" rel="noopener">it87.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/tpec.c" target="_blank" rel="noopener">tpec.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ec.c" target="_blank" rel="noopener">ec.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/cros_ec.c" target="_blank" rel="noopener">cros_ec.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ideapad.c" target="_blank" rel="noopener">ideapad.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sony.c" target="_blank" rel="noopener">sony.c</a>, <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/smbios.c" target="_blank" rel="noopener">smbios.c</a></td><td>Super I/O (IT87xx, VIA VT1211), ThinkPad H8 EC, Chrome OS EC, IdeaPad EC, Sony VAIO EC and thermal zone (temps, fans, battery, AC, switches)</td><td>Polled; EC battery-index/FIFO/page-selector writes and the IdeaPad OS handshake only (the Sony map is read-only)</td></tr>
@@ -193,9 +194,11 @@
 			poll AUX bytes unconditionally was found on this board. Its ISA
 			slot holds a Creative Sound Blaster CT4170 (Vibra 16XV): the BIOS
 			P&amp;P allocator (with <code>Plug &amp; Play O/S = No</code>)
-			assigns ports <code>0x220/0x330/0x388</code>, IRQ&nbsp;5 and low
-			DMA channels 1/3, and <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sb16.c" target="_blank" rel="noopener">sb16.c</a>
-			uses DMA&nbsp;1 for its translated 16-bit playback path.
+			assigns audio at ports <code>0x220/0x330/0x388</code>, IRQ&nbsp;5
+			and low DMA channels 1/3, and <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/sb16.c" target="_blank" rel="noopener">sb16.c</a>
+			uses DMA&nbsp;1 for its translated 16-bit playback path. Its
+			gameport is PnP logical device 1 at <code>0x201</code>
+			(<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/gameport.c" target="_blank" rel="noopener">gameport.c</a>).
 		</p>
 	</section>
 
@@ -750,6 +753,25 @@
 			report-descriptor parser and the Logitech DJ mouse report on the
 			host; headless regression tests inject mouse motion and keys
 			through QMP and verify the result with screen dumps.
+		</p>
+
+		<p>
+			The CT4170's PC gameport is a second ISA PnP logical device on the
+			card, at <code>0x201</code>. <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/gameport.c" target="_blank" rel="noopener">gameport.c</a>
+			finds it through the same PnP config access as the audio side, then
+			reads the standard 558 one-shot outputs and active-low button bits
+			on demand: writing <code>0xFF</code> to <code>0x201</code> starts the
+			axis timers, a port-read loop waits for each axis bit to drop, and
+			the loop rate is calibrated against the PIT millisecond clock so
+			the 3&nbsp;ms timeout and reported pulse widths do not depend on CPU
+			speed. It is aimed at the analog Microsoft SideWinder Standard
+			(part 96679, 3 axes and 2 buttons; Linux analog map <code>0x003b</code>:
+			X on axis 0, Y on axis 1, throttle on axis 3, buttons on port bits
+			4/5). <code>joystick [probe|read [n]]</code> prints X, Y, throttle,
+			the button mask and trigger/thumb bits (or <code>-</code> when no
+			stick produces a pulse); there is no
+			ring-3 input event or Gamepad API yet and no digital SideWinder
+			protocol.
 		</p>
 
 		<h3>I2C touchpad</h3>

@@ -7,6 +7,7 @@
 #include "audio.h"
 #include "backlight.h"
 #include "ec.h"
+#include "gameport.h"
 #include "snc.h"
 #include "mouse.h"
 #include "power.h"
@@ -92,6 +93,7 @@ static int cmd_sched(struct term *t, const char *args);
 static int cmd_reboot(struct term *t, const char *args);
 static int cmd_serial(struct term *t, const char *args);
 static int cmd_sound(struct term *t, const char *args);
+static int cmd_joystick(struct term *t, const char *args);
 
 /* Table order defines the `help` layout (printed as two columns).  Ring-3
  * commands are not listed here: they are files on the PATH. */
@@ -107,6 +109,7 @@ static const struct kcmd cmds[] = {
 	{ "gfxbench",   "gfxbench",                      CK_SPAWN, 0, program_gfxbench_main, 0, 0, 0 },
 	{ "backlight",  "backlight [0-100|up|down]",     CK_CUSTOM, 0, 0, 0, 0, cmd_backlight },
 	{ "sound",      "sound [info|tone <hz> [s]|volume N|stop|regs]", CK_CUSTOM, 0, 0, 0, 0, cmd_sound },
+	{ "joystick",   "joystick [probe|read [n]]",      CK_CUSTOM, 0, 0, 0, 0, cmd_joystick },
 	{ "pointer",    "pointer [speed|accel|scroll]", CK_CUSTOM, 0, 0, 0, 0, cmd_pointer },
 	{ "keytest",    "keytest",                       CK_CUSTOM, 0, 0, 0, 0, cmd_keytest },
 	{ "lsusb",      "lsusb",                         CK_SPAWN, 0, program_lsusb_main, 0, 0, 0 },
@@ -915,6 +918,85 @@ static int cmd_backlight(struct term *t, const char *args)
 /* Sound: bring-up and quick checks for the PCM device.  `tone` synthesises a
  * sine through the ring (or the PC speaker) and blocks until it has played,
  * which is how the codec/DMA path is verified on a serial-less board. */
+static void joy_put_axis(const struct joystick_state *st, unsigned int i)
+{
+	if (!(st->present_mask & (1u << i))) {
+		io_putchar('-');
+		return;
+	}
+	cmd_put_dec(st->axis_us[i]);
+	io_putstr("us");
+}
+
+static void joy_print_sample(const struct joystick_state *st)
+{
+	/* Microsoft SideWinder Standard (part 96679) wiring: X on axis 0,
+	 * Y on axis 1, throttle on axis 3 (axis 2 unused), trigger/thumb
+	 * buttons on port bits 4/5 -> buttons bits 0/1.  The analog map is
+	 * 0x003b (axes 0,1,3 + buttons A,B). */
+	io_putstr("joystick: X=");
+	joy_put_axis(st, 0);
+	io_putstr(" Y=");
+	joy_put_axis(st, 1);
+	io_putstr(" throttle=");
+	joy_put_axis(st, 3);
+	io_putstr(" buttons=0x");
+	cmd_put_hex(st->buttons, 1);
+	io_putstr(" (trigger ");
+	cmd_put_dec(st->buttons & 1u);
+	io_putstr(", thumb ");
+	cmd_put_dec((st->buttons >> 1) & 1u);
+	io_putstr(")");
+	if (!st->present_mask)
+		io_putstr(" (no axis pulses)");
+	io_putchar('\n');
+}
+
+static int cmd_joystick(struct term *t, const char *args)
+{
+	struct joystick_state st;
+	const char *rest = 0;
+	unsigned int count = 1, i;
+
+	(void)t;
+	if (gameport_init() != 0 || !gameport_present()) {
+		io_putstr("joystick: no gameport\n");
+		return 0;
+	}
+	if (arg_word(args, "read", &rest)) {
+		count = 10;
+		if (rest) {
+			unsigned int v = 0, digits = 0;
+
+			while (*rest == ' ')
+				rest++;
+			while (*rest >= '0' && *rest <= '9') {
+				v = v * 10u + (unsigned int)(*rest++ - '0');
+				digits = 1;
+			}
+			if (digits)
+				count = v;
+		}
+		if (count < 1)
+			count = 1;
+		if (count > 100)
+			count = 100;
+	} else if (*args && !arg_is(args, "probe")) {
+		io_putstr("joystick: usage joystick [probe|read [n]]\n");
+		return 0;
+	}
+	io_putstr("joystick: gameport 0x");
+	cmd_put_hex(gameport_io(), 3);
+	io_putchar('\n');
+	for (i = 0; i < count; i++) {
+		joystick_read(&st);
+		joy_print_sample(&st);
+		if (i + 1 < count)
+			process_sleep_ms(100);
+	}
+	return 0;
+}
+
 static int cmd_sound(struct term *t, const char *args)
 {
 	struct sys_audio_info info;

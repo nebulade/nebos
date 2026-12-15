@@ -2449,6 +2449,27 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   DesignWare component type, the private 0x200 and 0x204 reset registers, and
   the PMECTRLSTATUS before/after clear on failure.
   `mouseinfo` lists the Elan/Synaptics VID/PID.
+- **Gameport / joystick**: `gameport.c/h` and the `joystick` kernel command
+  bring up the CT4170's ISA PnP gameport.  The card exposes it as PnP logical
+  device 1 at port `0x201` (not the usually documented LD 3); the gameport
+  init scans the card's logical devices for a port in `0x200..0x207` and uses
+  `0x201` as the 558 read/trigger register.  `sb16.c` exports
+  `sb16_pnp_logdev(logdev, activate, ...)` and stores the CSN found by the
+  audio probe; `gameport_init()` logs the port at boot.  `joystick_read()`
+  triggers the four one-shots by writing `0xFF` to `0x201`, counts port reads
+  until each axis bit drops, and calibrates loops/ms against the PIT clock
+  (2 ms edge-to-edge) so the 3 ms timeout and displayed microseconds are
+  speed independent; the read runs with interrupts off for the pulse
+  measurement.  Buttons are the active-low upper nibble (stored active high).
+  `joystick [probe|read [n]]` prints `X` (axis 0), `Y` (axis 1),
+  `throttle` (axis 3; axis 2 is unused on this stick), the button mask and
+  trigger/thumb bits; the SideWinder Standard's Linux analog map is `0x003b`
+  (axes 0,1,3 + buttons on port bits 4,5), and its readings confirm that
+  map (axis 2 never pulses).  On the unpopulated gameport all axes print `-`
+  and buttons `0x0`.  The Microsoft SideWinder Standard (part 96679,
+  3-axis/2-button analog) is the intended stick.  There is no
+  ring-3 input API, window event or browser Gamepad integration yet; polling
+  is on demand only.
 - **USB**: `usb.c/h` — controller-agnostic core: device enumeration,
   descriptor parsing, hub recursion, bus scans, per-controller addresses, the
   hotplug watcher and the interrupt-IN consumers (mouse + keyboard).  It keeps
@@ -4220,7 +4241,7 @@ FADT and up to four SSDTs into `dir`, default `/share`, for a host AML
 disassembler), `ecdump [path]` (hex-dumps EC RAM 0x00..0xFF through the
 ACPI EC protocol and optionally writes the text to a file), `reboot`,
 `poweroff`,
-`display [blit sw|auto]`, `cpuinfo`, `mouseinfo`, `gfxbench`, `sound [info|tone <hz> [s]|volume <0-100>|stop|regs]`, `lsusb` (vendor/product/class names from `devids/devids.bin`), `touchpad [probe] [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional] [invert on|off]`, `lspci [filter]` (BARs and vendor/device/class names; the filter matches hex ids and names), `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `bootscan` (the live boot-log window with Boot/Serial/Scan tabs), `bootlog [save <path>]` (the boot console text), `seriallog save <path>|show` (the newest COM1 capture), `sched`, `format [-y] <device> [size] [ext4]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `ext4` writes the ext4-lite formatter instead of FAT; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; a target without the NebOS layout gets one created, BIOS-only; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
+`display [blit sw|auto]`, `cpuinfo`, `mouseinfo`, `gfxbench`, `sound [info|tone <hz> [s]|volume <0-100>|stop|regs]`, `joystick [probe|read [n]]`, `lsusb` (vendor/product/class names from `devids/devids.bin`), `touchpad [probe] [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional] [invert on|off]`, `lspci [filter]` (BARs and vendor/device/class names; the filter matches hex ids and names), `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `bootscan` (the live boot-log window with Boot/Serial/Scan tabs), `bootlog [save <path>]` (the boot console text), `seriallog save <path>|show` (the newest COM1 capture), `sched`, `format [-y] <device> [size] [ext4]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `ext4` writes the ext4-lite formatter instead of FAT; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; a target without the NebOS layout gets one created, BIOS-only; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
 `ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c2|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `date [-u] [+FORMAT]` (the local classic date line, UTC with `-u`, `%z`/`%Z` supported), `tz [list|<zone>|UTC+hh:mm|posix <SPEC>]` (show or set the time zone; saved to `/data/TZ.CFG`), `spin [ms]`, `membench` (ring-3 speed check: TSC, ALU, heap/BSS memcpy, syscall rates), `backlight [0-100|up|down]` (also `probe`), `keytest` (raw scancode tap), `help`, `clear`, `serial test`, `kexec`, `dbg`, `service [list|status <name>|start|stop|restart|kill <name>|logs <name>|logtail <name>|--gui]` (init's client; `websrv` is the first service and a shared TCP listener), `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), `textedit [file]` (Notepad-like plain-text editor; start menu/dock *Textedit*), `browser [url|file]` (disk app launcher; waits for the app so a terminal launch is foreground), and `chat [config-path]` (Cloudron Chat client).
 
 Network: `netinfo`, `netrecv`, `netsend`, `netip [a.b.c.d]`, `dhcp` (re-run the
@@ -5258,10 +5279,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     (8.7 KB of USB bounce buffers, `rndis.c`) moved from BSS to three
     page-allocated lowmem pages in `rndis_register()`.  The 3C900 driver
     (`3c900.c`) adds its page-allocated rings and code with no BSS growth;
-    `make size` currently reports `_end` 0x9ba80 (1.4 KB below the 0x9C000
-    wall), `.data` ending 372 B below the next 4 KB BSS page, so a few
-    hundred bytes of code/string growth would move the BSS page by 4 KB
-    again.
+    the gameport/joystick driver then moved the ASIX USB NIC's two DMA
+    buffers (3.5 KB, `asix.c`) and the netkexec receive/reply frames (3 KB,
+    `netkexec.c`) to one page-allocated page each.  `make size` currently
+    reports `_end` 0x9b040 (4 KB below the 0x9C000 wall), `.data` ending
+    ~2.2 KB below the next 4 KB BSS page.
     The remaining limit is kernel code/buffers only.
 
 22. Browser limits: JavaScript runs inline and external classic scripts on
@@ -6258,7 +6280,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     Intel HD Audio (the Yoga 720, AT3IONT-I and 970A-DS3P onboard codecs),
     USB audio and the pre-iwlwifi laptops have no driver, so those machines
     are silent apart from the PC-speaker tone.  The Sound Blaster path is
-    playback only: no recording, OPL/FM synthesis, gameport or MPU-401, and
+    playback only: no recording, OPL/FM synthesis or MPU-401; its CT4170
+    gameport is read by `gameport.c` for the analog SideWinder Standard
+    (`joystick` diagnostics only, no input-event API yet), and
     it leaves its IRQ masked and polls the 8237/auto-init buffer every 2 ms
     (so a kworker stall longer than the 32 KiB bounce window can gap).  One stream at a time, 16-bit signed
     little-endian stereo, no capture/recording, no mixer beyond Master and

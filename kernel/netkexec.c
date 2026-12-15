@@ -79,9 +79,26 @@
 #define ACK_INSTALLED    3
 #define ACK_INSTALL_FAIL 4
 
-static unsigned char rxbuf[1520];       /* one full Ethernet frame */
-static unsigned char replybuf[1520];
+#define NETKEXEC_BUF_MAX 1520
+/* One page-allocated lowmem page holds the receive and reply frame buffers
+ * (rx at 0, reply 64-byte aligned at 2048); keeps 3 KB out of BSS. */
+static unsigned char *rxbuf;
+static unsigned char *replybuf;
 static unsigned char ackbuf[12];
+
+static int netkexec_bufs(void)
+{
+	unsigned int p;
+
+	if (rxbuf)
+		return 0;
+	p = mm_alloc_page();
+	if (!p)
+		return -1;
+	rxbuf = (unsigned char *)p;
+	replybuf = rxbuf + 2048;
+	return 0;
+}
 
 /* Page-allocated staging for a payload transfer (freed after the swap). */
 static unsigned int pay_buf;
@@ -173,7 +190,7 @@ static int netkexec_poll_nd(const struct netdev *nd, int capture)
 	unsigned int n;
 
 	for (n = 0; n < 8; n++) {
-		int len = netdev_rx_frame(nd, rxbuf, sizeof(rxbuf));
+		int len = netdev_rx_frame(nd, rxbuf, NETKEXEC_BUF_MAX);
 
 		if (len < 0)
 			break;
@@ -193,7 +210,7 @@ static int netkexec_poll_nd(const struct netdev *nd, int capture)
 			int rlen = net_build_reply_dev(nd, rxbuf,
 						       (unsigned int)len,
 						       replybuf,
-						       sizeof(replybuf));
+						       NETKEXEC_BUF_MAX);
 			if (rlen > 0)
 				netdev_tx_frame(nd, replybuf, (unsigned int)rlen);
 		}
@@ -205,6 +222,8 @@ int netkexec_pending(void)
 {
 	const struct netdev *mgmt, *act;
 
+	if (!rxbuf && netkexec_bufs() != 0)
+		return 0;
 	if (kexec_busy || netdev_in_use() || net_stack_busy())
 		return 0;
 	if (have_header)
@@ -345,7 +364,7 @@ static int netkexec_recv(unsigned int stage_base)
 	 * (10 s) and the sender's own no-progress guard. */
 	unsigned int hard_deadline = get_ticks_ms() + 300000;
 
-	if (!nd)
+	if (!nd || netkexec_bufs() != 0)
 		return -1;
 	kexec_total = x_size;
 	kexec_progress = 0;
@@ -373,7 +392,7 @@ static int netkexec_recv(unsigned int stage_base)
 			continue;
 		}
 
-		len = netdev_rx_frame(nd, rxbuf, sizeof(rxbuf));
+		len = netdev_rx_frame(nd, rxbuf, NETKEXEC_BUF_MAX);
 		if (len < 0) {
 			/* Poll a short window before sleeping: the next
 			 * datagram of a healthy transfer is already on its way
@@ -406,7 +425,7 @@ static int netkexec_recv(unsigned int stage_base)
 				int rlen = net_build_reply_dev(nd, rxbuf,
 							       (unsigned int)len,
 							       replybuf,
-							       sizeof(replybuf));
+							       NETKEXEC_BUF_MAX);
 				if (rlen > 0)
 					netdev_tx_frame(nd, replybuf, (unsigned int)rlen);
 			}

@@ -53,6 +53,8 @@ static const unsigned short sb_ports[] = {
 	0x220, 0x240, 0x260, 0x280, 0x2A0, 0x2C0, 0x2E0,
 };
 
+static unsigned char pnp_csn;
+
 static unsigned short base;
 static unsigned int dsp_major, dsp_minor;
 static unsigned int irq_line = 0xFF, dma8_chan = 0xFF, dma16_chan = 0xFF;
@@ -209,7 +211,7 @@ struct pnp_sb {
 	unsigned char dma0, dma1;
 };
 
-static void pnp_read_sb(int csn, struct pnp_sb *out)
+static void pnp_read_sb(int csn, int logdev, struct pnp_sb *out)
 {
 	unsigned char a, p0h, p0l;
 
@@ -217,7 +219,7 @@ static void pnp_read_sb(int csn, struct pnp_sb *out)
 	out->csn = (unsigned char)csn;
 	pnp_write(0x03, (unsigned char)csn);  /* wake card by CSN */
 	delay_loops(20);
-	pnp_write(0x07, 0x00);                /* logical device 0: audio */
+	pnp_write(0x07, (unsigned char)logdev);
 	delay_loops(20);
 	a = pnp_read(0x30);
 	p0h = pnp_read(0x60);
@@ -229,8 +231,7 @@ static void pnp_read_sb(int csn, struct pnp_sb *out)
 	out->irq = pnp_read(0x70);
 	out->dma0 = pnp_read(0x74);
 	out->dma1 = pnp_read(0x75);
-	if ((a == 0 || a == 1) && out->port0 >= 0x200 && out->port0 <= 0x2E0 &&
-	    (out->port0 & 0x1F) == 0)
+	if (a == 0 || a == 1)
 		out->ok = 1;
 }
 
@@ -238,21 +239,77 @@ static int pnp_find(unsigned short want_port, struct pnp_sb *found)
 {
 	int csn;
 
+	pnp_csn = 0;
 	pnp_key();
 	pnp_write(0x00, (unsigned char)(PNP_RDP >> 2));
 	delay_loops(20);
 	for (csn = 1; csn <= 8; csn++) {
 		struct pnp_sb s;
 
-		pnp_read_sb(csn, &s);
+		pnp_read_sb(csn, 0, &s);
 		if (s.ok && s.port0 == want_port) {
 			*found = s;
+			pnp_csn = (unsigned char)csn;
 			pnp_write(0x02, 0x02);    /* return to wait-for-key */
 			return 0;
 		}
 	}
 	pnp_write(0x02, 0x02);
 	return -1;
+}
+
+int sb16_pnp_logdev(unsigned int logdev, int activate,
+		    struct sb16_pnp_dev *out)
+{
+	struct pnp_sb s;
+
+	if (!pnp_csn || !out)
+		return -1;
+	pnp_key();
+	pnp_write(0x00, (unsigned char)(PNP_RDP >> 2));
+	delay_loops(20);
+	pnp_read_sb(pnp_csn, (int)logdev, &s);
+	if (!s.ok) {
+		pnp_write(0x02, 0x02);
+		out->csn = s.csn;
+		out->active = s.active;
+		out->port0 = s.port0;
+		out->port1 = s.port1;
+		out->port2 = s.port2;
+		out->irq = s.irq;
+		out->dma0 = s.dma0;
+		out->dma1 = s.dma1;
+		return -1;
+	}
+	if (activate && s.active != 1) {
+		/* Select the logical device and give it its standard address
+		 * if the resource registers were left empty, then activate. */
+		pnp_write(0x03, pnp_csn);
+		delay_loops(20);
+		pnp_write(0x07, (unsigned char)logdev);
+		delay_loops(20);
+		if (s.port0 < 0x200 || s.port0 > 0x2E0 ||
+		    (s.port0 & 0x1F) != 0) {
+			pnp_write(0x60, 0x02);
+			pnp_write(0x61, 0x00);
+			delay_loops(20);
+		}
+		pnp_write(0x30, 1);
+		delay_loops(200);
+		pnp_read_sb(pnp_csn, (int)logdev, &s);
+	}
+	pnp_write(0x02, 0x02);
+	if (!s.ok)
+		return -1;
+	out->csn = s.csn;
+	out->active = s.active;
+	out->port0 = s.port0;
+	out->port1 = s.port1;
+	out->port2 = s.port2;
+	out->irq = s.irq;
+	out->dma0 = s.dma0;
+	out->dma1 = s.dma1;
+	return 0;
 }
 
 /* ---- 8237 ISA DMA ---- */

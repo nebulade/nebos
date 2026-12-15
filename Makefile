@@ -122,7 +122,7 @@ KERNEL_LINK_ORDER = vesa_stage entry kernel timer switch sched process init mm \
 	touchpad_gesture uhci ohci ehci xhci asix rndis iwl_trans iwl_mvm \
 	iwl_dvm wifi_fw rtl8821au wifi ccmp usb usbmsc hid_report usbhid lsusb panic \
 	bootcon blkdev sdhci ata ahci fatdetect gpt fatformat format ext extformat install vfs \
-	sys_fs sys_info sys_mem sys_net audio pcm ac97_core ac97_ich ac97_via sb16 pcspk sys_audio \
+	sys_fs sys_info sys_mem sys_net audio pcm ac97_core ac97_ich ac97_via sb16 gameport pcspk sys_audio \
 	idle kexec kexec_tramp dbg lspci peek \
 	ne2000 r8168 e1000e e100 via_rhine 3c900 netdev netmgr net netcore netkexec netlog dhcp dns ntp tcp \
 	acpi ioapic lapic smp ap_tramp_embed inflate ramfs share payload devids idsdb tz
@@ -138,12 +138,12 @@ KERNEL_OS = terminal disk fat ext extformat gpt nvidia nv50 uhci ohci ehci xhci 
 	peek ne2000 r8168 e100 via_rhine 3c900 blkdev fatdetect fatformat format install usbmsc dbg vfs \
 	wm sys_wm ideapad i2c touchpad hid_report usbhid tpec cros_ec thermal it87 \
 	sony smbios snc hotkey backlight tzconf \
-	audio pcm ac97_core ac97_ich ac97_via sb16 pcspk sys_audio \
+	audio pcm ac97_core ac97_ich ac97_via sb16 gameport pcspk sys_audio \
 	cirrus via blit gpu gfxbench fbtext net cursor mtrr
 $(addprefix $(B)/kernel/,$(addsuffix .o,$(KERNEL_OS))): OPT = -Os
 # The audio core is cold-ish code (probe, control, ring management) and the
 # floppy image is at its 1.44 MB wall; squeeze every byte.
-$(addprefix $(B)/kernel/,$(addsuffix .o,audio pcm ac97_core ac97_ich ac97_via sb16 pcspk sys_audio)): OPT = -Oz
+$(addprefix $(B)/kernel/,$(addsuffix .o,audio pcm ac97_core ac97_ich ac97_via sb16 gameport pcspk sys_audio)): OPT = -Oz
 # The visible window frame's geometry costs wm.o a few bytes at -Os, which
 # crosses the .data page boundary and moves the 4 KB-aligned BSS up a page.
 # -Oz keeps the kernel under the low-memory wall.

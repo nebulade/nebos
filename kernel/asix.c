@@ -19,6 +19,7 @@
 
 #include "asix.h"
 #include "io.h"
+#include "mm.h"
 #include "netdev.h"
 #include "timer.h"
 #include "usb.h"
@@ -125,8 +126,10 @@ static const struct asix_id asix_ids[] = {
 };
 
 static struct asix_dev dev;
-static unsigned char rx_buf[ASIX_RX_MAX] __attribute__((aligned(64)));
-static unsigned char tx_buf[ASIX_TX_MAX] __attribute__((aligned(64)));
+/* The two DMA buffers live in one page-allocated lowmem page (fits both,
+ * 64-byte aligned), keeping ~3.5 KB out of the kernel BSS. */
+static unsigned char *rx_buf;
+static unsigned char *tx_buf;
 static unsigned int rx_pos, rx_end;
 
 
@@ -346,7 +349,7 @@ static void put_mac(void)
 
 static int net_init(void)
 {
-	if (!dev.present)
+	if (!dev.present || !rx_buf)
 		return -1;
 	if (!dev.chip_ready && chip_init() < 0)
 		return -1;
@@ -366,7 +369,7 @@ static int net_rx(unsigned char *buf, unsigned int maxlen)
 	unsigned int hdr, len, i;
 	int n;
 
-	if (!dev.present)
+	if (!dev.present || !rx_buf)
 		return -1;
 
 	for (;;) {
@@ -607,5 +610,11 @@ static int device_probe(unsigned int ctrl, unsigned int addr,
 
 void asix_register(void)
 {
+	unsigned int p = mm_alloc_page();
+
+	if (!p)
+		return;
+	rx_buf = (unsigned char *)p;
+	tx_buf = rx_buf + ASIX_RX_MAX;
 	usb_register_device_probe(device_probe);
 }
