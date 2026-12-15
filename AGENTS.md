@@ -3753,7 +3753,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `offsetWidth`/`clientWidth` of an element without a laid-out box report
   the viewport width (Vue apps measure on mount and picked a phone layout
   for 0), and `window` gets a `resize` event after the first layout of a
-  scripted page and whenever the page width changes.  A geometry read
+  scripted page and whenever the page width changes.  The script viewport
+  (`window.innerWidth`/`innerHeight`, `documentElement.client*`) is the
+  page area below the toolbar and status bar, matching
+  `getBoundingClientRect()` and `position:fixed` (menus that flip upward
+  using `innerHeight` were a toolbar+status bar too low).  A geometry read
   after a DOM change (`offsetWidth`, `getBoundingClientRect`, ...) runs a
   synchronous layout first (`js_force_layout()`: measure + render into the
   page back buffer), like a browser's forced reflow.  The guard is a count
@@ -3772,7 +3776,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   hit-tested) so scripts can measure it; in-flow ones are still dropped.
   An absolute/fixed box with an auto width and one horizontal offset is
   shrink-to-fit, absolute/fixed children add nothing to a parent's
-  shrink-to-fit width and do not end a float row, and `<a href="">` is a
+  shrink-to-fit width and do not end a float row; percentage/calc widths
+  on form controls are treated as auto for intrinsic sizing (a filter
+  input's `calc(100% - 8px)` must not widen a fixed dropdown to the whole
+  viewport), and `<a href="">` is a
   link to the page itself.  A fixed box pinned by `top` and `bottom` with
   an auto height spans the viewport between them (a modal backdrop).
   **Opacity and transitions**: `opacity` is a 0..255 alpha

@@ -3090,8 +3090,15 @@ static void run_page_scripts(void)
 	host.media_state = js_host_media_state;
 	host.media_src_changed = js_host_media_src_changed;
 	host.page_url = page_url;
-	host.width = ui.w;
-	host.height = ui.h;
+	/* The script viewport is the page area, not the whole browser
+	 * window: window.inner* and documentElement.client* exclude the
+	 * toolbar and status bar, matching getBoundingClientRect() and
+	 * position:fixed.  Menus that measure innerHeight to flip upward
+	 * were placed a toolbar+status bar too low. */
+	host.width = page_rect.w > 0 ? page_rect.w : ui.w;
+	host.height = page_rect.h > 0 ? page_rect.h :
+		      (ui.h > BR_TOOLBAR_H + BR_STATUS_H ?
+		       ui.h - BR_TOOLBAR_H - BR_STATUS_H : ui.h);
 	if (js_browser_start(&doc, &host) != 0) {
 		js_host_status("JavaScript: out of memory", 1);
 		return;
@@ -14385,10 +14392,16 @@ static int intrinsic_width(struct ngui *ui, unsigned int node,
 		     nd->tag == BR_TAG_TEXTAREA) &&
 		    !s_eq(br_type(&doc, c), "hidden")) {
 			/* Form controls are replaced: CSS width applies even
-			 * when they are inline (add_form_run's sizes). */
+			 * when they are inline (add_form_run's sizes).
+			 * Percentage/calc widths are cyclic for intrinsic
+			 * sizing (the Pankow menu's calc(100% - 8px) filter
+			 * input must not resolve against the whole viewport
+			 * and blow the dropdown up to page width); treat
+			 * them as auto there. */
 			int fw;
 
-			if (cs.width_kind)
+			if (cs.width_kind == 1 ||
+			    (cs.width_kind == 3 && cs.width_calc_pct == 0))
 				fw = style_width_px(&cs, base);
 			else if (nd->tag == BR_TAG_INPUT)
 				fw = default_input_content_width(&cs, c);
