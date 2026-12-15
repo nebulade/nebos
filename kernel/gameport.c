@@ -21,6 +21,8 @@ static unsigned int gp_base;
 static int gp_ready;
 static unsigned int loops_per_ms;
 
+static void gameport_calibrate(void);
+
 int gameport_init(void)
 {
 	struct sb16_pnp_dev d;
@@ -47,6 +49,7 @@ int gameport_init(void)
 		return -1;
 	gp_base = (d.port0 == 0x200) ? 0x201 : d.port0;
 	gp_ready = 1;
+	gameport_calibrate();
 	serial_puts(SERIAL_COM1, "joystick: gameport ");
 	serial_puthex(SERIAL_COM1, gp_base);
 	serial_puts(SERIAL_COM1, " pnp csn ");
@@ -102,7 +105,7 @@ void joystick_read(struct joystick_state *st)
 	if (!gp_ready)
 		return;
 	if (!loops_per_ms)
-		gameport_calibrate();
+		loops_per_ms = 500;
 	timeout = loops_per_ms * JOY_TIMEOUT_US / 1000u;
 	if (timeout < 100u)
 		timeout = 100u;

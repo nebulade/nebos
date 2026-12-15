@@ -769,9 +769,11 @@
 			X on axis 0, Y on axis 1, throttle on axis 3, buttons on port bits
 			4/5). <code>joystick [probe|read [n]]</code> prints X, Y, throttle,
 			the button mask and trigger/thumb bits (or <code>-</code> when no
-			stick produces a pulse); there is no
-			ring-3 input event or Gamepad API yet and no digital SideWinder
-			protocol.
+			stick produces a pulse), and <code>SYS_JOYSTICK</code> (146) returns
+			the same snapshot to ring 3: the <code>starship</code> game uses X/Y
+			to steer, the throttle to set speed, the trigger to fire and the
+			thumb button for its shield. There is no generic ring-3 input event
+			or Gamepad API and no digital SideWinder protocol.
 		</p>
 
 		<h3>I2C touchpad</h3>

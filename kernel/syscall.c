@@ -5,6 +5,7 @@
 #include "backlight.h"
 #include "bootcon.h"
 #include "init.h"
+#include "gameport.h"
 #include "io.h"
 #include "kmalloc.h"
 #include "paging.h"
@@ -437,6 +438,33 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 		return sys_audio_ctl(a1, a2, a3);
 	case SYS_AUDIO_WRITE:
 		return sys_audio_write((const void *)a1, a2);
+	case SYS_JOYSTICK: {
+		struct sys_joystick *out = (struct sys_joystick *)a1;
+		struct joystick_state st;
+
+		if (!paging_user_range_ok(current_proc()->cr3,
+					  (unsigned int)a1, sizeof(*out), 1))
+			return SYS_EINVAL;
+		out->present = 0;
+		out->axes = 0;
+		out->x_us = 0;
+		out->y_us = 0;
+		out->throttle_us = 0;
+		out->buttons = 0;
+		if (gameport_init() == 0 && gameport_present()) {
+			joystick_read(&st);
+			out->present = 1;
+			out->axes = st.present_mask;
+			if (st.present_mask & 1u)
+				out->x_us = st.axis_us[0];
+			if (st.present_mask & 2u)
+				out->y_us = st.axis_us[1];
+			if (st.present_mask & 8u)
+				out->throttle_us = st.axis_us[3];
+			out->buttons = st.buttons;
+		}
+		return (int)out->present;
+	}
 	case SYS_WIN_KEY_WAIT:
 		return sys_win_key_wait((unsigned int)a1);
 	case SYS_WIN_RESIZE_SELF:

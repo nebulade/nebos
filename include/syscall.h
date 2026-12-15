@@ -783,6 +783,19 @@ struct sys_audio_tone {
 	unsigned int ms;
 };
 
+/* PC gameport / analog joystick snapshot (see kernel/gameport.c).  The
+ * SideWinder Standard's axes are X (bit 0), Y (bit 1) and throttle (bit 3);
+ * buttons bit 0 is the trigger and bit 1 the thumb button. */
+#define SYS_JOYSTICK      146 /* (struct sys_joystick *out) -> 1 present / 0 */
+struct sys_joystick {
+	unsigned int present;   /* gameport present and read succeeded */
+	unsigned int axes;      /* present axis pulse bits (0x0b on SideWinder) */
+	unsigned int x_us;
+	unsigned int y_us;
+	unsigned int throttle_us;
+	unsigned int buttons;   /* active-high, bit0 = trigger, bit1 = thumb */
+};
+
 int syscall_dispatch(int num, int a1, int a2, int a3);
 
 #endif

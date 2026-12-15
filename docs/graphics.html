@@ -295,7 +295,7 @@
 			application in the pack gets a row with its full-colour GNOME app
 			icon (the coloured letter tile remains only as a fallback) —
 			Terminal, Files, Web, Gallery, Chat, Clock, Textedit, Colors,
-			Mines, Cards, Disks, Tasks, Services, Settings and Date &amp; Time (a
+			Mines, Cards, Starship, Disks, Tasks, Services, Settings and Date &amp; Time (a
 			launcher for the Settings page) — the
 			pointer highlights the hovered row, and an outside press dismisses
 			the panel. Row height shrinks to keep the whole list inside the
@@ -748,7 +748,7 @@
 			multi-line text area, the modal file dialog, the Adwaita symbolic
 			icons (see <a href="#icons">UI icons</a>), a theme palette, layout
 			cut helpers and scrolling panes. It is linked into <code>files</code>, <code>textedit</code>,
-			<code>mines</code>, <code>solitaire</code>, <code>process</code>,
+			<code>mines</code>, <code>solitaire</code>, <code>starship</code>, <code>process</code>,
 			<code>chat</code>, <code>settings</code>, <code>netmenu</code> and
 			the real <code>gallery.elf</code>.
 		</p>
@@ -883,6 +883,10 @@
 			<div class="card">
 				<h3>solitaire</h3>
 				<p>Klondike with drag-and-drop, draw-one/three, scoring, animation and pixel-art cards on the canvas service, with an ngui toolbar, menu, status bar and help panel.</p>
+			</div>
+			<div class="card">
+				<h3>starship</h3>
+				<p>Small fake-3D wireframe space shooter driven by the analog SideWinder Standard on the CT4170 gameport (<code>SYS_JOYSTICK</code>): perspective starfield, asteroids and drones, centre-reticle hitscan laser, incoming enemy bolts, hull/shield/throttle HUD, X/Y steering, throttle speed, trigger fire and thumb shield, with synthesised laser and hit/explosion PCM sound effects through the kernel audio ring. Starts from the <em>Starship</em> start-menu entry or <code>starship</code>; keyboard fallback arrows/W/S/Space/B.</p>
 			</div>
 			<div class="card">
 				<h3>view</h3>
@@ -1062,7 +1066,7 @@
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont.c" target="_blank" rel="noopener">user/lib/ufont/ufont.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont_ttf.c" target="_blank" rel="noopener">user/lib/ufont/ufont_ttf.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont_draw.c" target="_blank" rel="noopener">user/lib/ufont/ufont_draw.c</a></code> — fixed-point TrueType text</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont_woff.c" target="_blank" rel="noopener">user/lib/ufont/ufont_woff.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont_woff2.c" target="_blank" rel="noopener">user/lib/ufont/ufont_woff2.c</a></code> — WOFF 1.0/2.0 to sfnt (browser only); <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/third_party/brotli" target="_blank" rel="noopener">third_party/brotli/</a></code> is the Brotli decoder</li>
 			<li><code>fonts/*.ttf</code> — Arimo / Liberation Mono / Noto Emoji subsets in the pack</li>
-			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/files/ucmd_files.c" target="_blank" rel="noopener">user/apps/files/ucmd_files.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/textedit/ucmd_textedit.c" target="_blank" rel="noopener">user/apps/textedit/ucmd_textedit.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/process/ucmd_process.c" target="_blank" rel="noopener">user/apps/process/ucmd_process.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/gallery/gallery.c" target="_blank" rel="noopener">user/apps/gallery/gallery.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/solitaire/ucmd_solitaire.c" target="_blank" rel="noopener">user/apps/solitaire/ucmd_solitaire.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/chat/ucmd_chat.c" target="_blank" rel="noopener">user/apps/chat/ucmd_chat.c</a></code></li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/files/ucmd_files.c" target="_blank" rel="noopener">user/apps/files/ucmd_files.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/textedit/ucmd_textedit.c" target="_blank" rel="noopener">user/apps/textedit/ucmd_textedit.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/process/ucmd_process.c" target="_blank" rel="noopener">user/apps/process/ucmd_process.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/gallery/gallery.c" target="_blank" rel="noopener">user/apps/gallery/gallery.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/solitaire/ucmd_solitaire.c" target="_blank" rel="noopener">user/apps/solitaire/ucmd_solitaire.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/starship/ucmd_starship.c" target="_blank" rel="noopener">user/apps/starship/ucmd_starship.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/chat/ucmd_chat.c" target="_blank" rel="noopener">user/apps/chat/ucmd_chat.c</a></code></li>
 			<li><code>user/lib/img/img*.c</code> — image codecs</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/ati.c" target="_blank" rel="noopener">kernel/ati.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/nvidia.c" target="_blank" rel="noopener">kernel/nvidia.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/intel.c" target="_blank" rel="noopener">kernel/intel.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/nv50.c" target="_blank" rel="noopener">kernel/nv50.c</a></code></li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/backlight.c" target="_blank" rel="noopener">kernel/backlight.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/backlight.h" target="_blank" rel="noopener">kernel/backlight.h</a></code> — Cherryview/VLV and Sunrise Point-LP PCH panel PWM, plus the Sony SNC fallback (<code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/snc.c" target="_blank" rel="noopener">kernel/snc.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/snc.h" target="_blank" rel="noopener">kernel/snc.h</a></code>)</li>

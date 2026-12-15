@@ -286,6 +286,7 @@ static const struct sm_app sm_apps[] = {
 	{ "Colors",      "/ramfs/bin/colors",   "",                     0xC85A5Au, 'P', SM_ACT_SPAWN,    APP_ICON_COLORS,   "colors" },
 	{ "Mines",       "/ramfs/bin/mines",    "",                     0x8C6CD2u, 'M', SM_ACT_SPAWN,    APP_ICON_MINES,    "mines" },
 	{ "Cards",       "/ramfs/bin/solitaire","",                     0x3CA08Cu, 'S', SM_ACT_SPAWN,    APP_ICON_CARDS,    "Solitaire" },
+	{ "Starship",    "/ramfs/bin/starship", "",                     0x2A789Au, 'S', SM_ACT_SPAWN,    APP_ICON_COUNT,    "Starship" },
 	{ "Disks",       "/ramfs/bin/disks",    "",                     0x5A8CC8u, 'D', SM_ACT_SPAWN,    APP_ICON_DISKS,    "Disks" },
 	{ "Tasks",       "/ramfs/bin/process",  "",                     0xE0B040u, 'P', SM_ACT_SPAWN,    APP_ICON_TASKS,    "Processes" },
 	{ "Services",    "/ramfs/bin/service",  "--gui",                0x9A6AC8u, 'V', SM_ACT_SPAWN,    APP_ICON_SERVICES, "Services" },

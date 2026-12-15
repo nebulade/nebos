@@ -560,7 +560,7 @@ UCMDS = cpuinfo ls cat save rm mkdir rmdir \
         netinfo netip netdns host dhcp \
         netsend netrecv ping pong netlog \
         netconsole netregs netloop netreset net100 netmac curl \
-        files view sensors powerinfo mines solitaire \
+        files view sensors powerinfo mines solitaire starship \
         date tz gallery websrv browser chat \
         wifi netmenu settings disks membench init service play player
 
@@ -582,9 +582,9 @@ $(U)/apps/%.elf: $(U)/apps/%.o $(UCMD_LD)
 # Objects that were always compiled without the libc headers.
 $(call app,edit).o $(call app,textedit).o $(call app,wm).o \
 $(call app,mines).o \
-$(call app,solitaire).o $(U)/apps/gallery/gallery.o \
+$(call app,solitaire).o $(call app,starship).o $(U)/apps/gallery/gallery.o \
 $(U)/apps/hello/hello.o: XFLAGS =
-$(call app,textedit).o $(call app,solitaire).o: OPT = -Os
+$(call app,textedit).o $(call app,solitaire).o $(call app,starship).o: OPT = -Os
 # Both link with --gc-sections; the section-per-function build lets the pack
 # drop their unreachable helpers (the rootfs cap is tight).
 $(call app,wm).o: XFLAGS = $(SECTION_CFLAGS)
@@ -641,6 +641,10 @@ $(call app,mines).elf: $(call app,mines).o $(NGUI_APP) $(UCMD_LD) $(LIBC_A)
 	$(ULINK)
 
 $(call app,solitaire).elf: $(call app,solitaire).o $(NGUI_APP) $(UCMD_LD) $(LIBC_A)
+	$(ULINK)
+
+# Starship: small fake-3D wireframe space game on the analog joystick.
+$(call app,starship).elf: $(call app,starship).o $(NGUI_APP) $(UCMD_LD) $(LIBC_A)
 	$(ULINK)
 
 $(call app,view).elf: $(call app,view).o $(IMGLIB_OBJS) $(INFLATE) $(NGUI_APP) $(UCMD_LD) $(LIBC_A)
@@ -1215,7 +1219,7 @@ PACK_FILES = $(foreach a,$(UCMDS),bin/$(a)=$(call app,$(a)).elf) \
 # (tz), audio playback carries minimp3 (play), and the two card games are
 # the largest self-contained GUI apps that are not part of the desktop's
 # core (solitaire, mines).  The gallery stays: it is the toolkit showcase.
-UCMDS_LITE_SKIP = tz play player solitaire mines
+UCMDS_LITE_SKIP = tz play player solitaire mines starship
 PACK_GALLERY_LITE = bin/gallery.app=gallery.elf
 PACK_FILES_LITE = $(foreach a,$(filter-out $(UCMDS_LITE_SKIP),$(UCMDS)),bin/$(a)=$(call app,$(a)).elf) \
              bin/hello=$(HELLO_ELF) \

@@ -192,7 +192,7 @@ make clean
   The floppy images append `rootfs.bin`, built the same way from
   `cmds-lite.pack` (everything but `firmware/*`, the cursor bundle,
   `install/kernel.bin`, `bin/browser.app`, `bin/play`, `bin/solitaire`,
-  `bin/mines` and the device tables of the name database), because the ~1 MB
+  `bin/mines`, `bin/starship` and the device tables of the name database), because the ~1 MB
   WiFi firmware, the ~500 KB gzip browser, minimp3 and the two ~30 KB/18 KB
   gzip card games do not fit a 1.44 MB floppy; a floppy boot runs the browser
   from `BROWSER` on `root.img` (the launcher tries `/share` first and then
@@ -206,7 +206,7 @@ make clean
   a new always-linked helper still needs a size check.  The kernel
   itself no longer carries the pack; the boot path loads it into RAM and
   `ramfs_init` takes a private copy (`bin/<name>` mounted at `/ramfs`).  The
-  full pack is ~4.27 MB gzip / ~10.02 MB raw (WiFi firmware, the device
+  full pack is ~4.31 MB gzip / ~10.09 MB raw (WiFi firmware, the device
   names and `sounds/welcome.wav`, and the browser's WOFF2/Brotli code); the
   raw pack cap is
   `RAMFS_MAX_DECOMPRESSED` (10 MB, `ramfs.c`),
@@ -837,7 +837,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   first row is the dim `Applications` caption and `theme.panel_alt` hover
   rows.  It lists every GUI app in the
   pack -- Terminal, Files, Web, Gallery, Chat, Clock, Textedit, Colors,
-  Mines, Cards, Disks, Tasks, Services, Settings and Date & Time (the last
+  Mines, Cards, Starship, Disks, Tasks, Services, Settings and Date & Time (the last
   opens the Settings Date & Time page) -- with its
   full-colour GNOME app icon and a hover highlight (the coloured letter tile
   is only the fallback when the icon bundle is absent), shrinks its row
@@ -2467,9 +2467,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   (axes 0,1,3 + buttons on port bits 4,5), and its readings confirm that
   map (axis 2 never pulses).  On the unpopulated gameport all axes print `-`
   and buttons `0x0`.  The Microsoft SideWinder Standard (part 96679,
-  3-axis/2-button analog) is the intended stick.  There is no
-  ring-3 input API, window event or browser Gamepad integration yet; polling
-  is on demand only.
+  3-axis/2-button analog) is the intended stick.  `SYS_JOYSTICK` (146)
+  returns `struct sys_joystick` (present, axes mask, X/Y/throttle
+  microseconds and active-high buttons) to ring 3 without blocking; the
+  `starship` game uses all of it.  Gameport calibration now runs once in
+  `gameport_init()` (boot, interrupts enabled); `joystick_read()` uses the
+  saved `loops_per_ms` so a syscall (which enters with IF=0) cannot spin on
+  the PIT clock.  There is no generic input event or browser Gamepad API;
+  polling is on demand.
 - **USB**: `usb.c/h` — controller-agnostic core: device enumeration,
   descriptor parsing, hub recursion, bus scans, per-controller addresses, the
   hotplug watcher and the interrupt-IN consumers (mouse + keyboard).  It keeps
@@ -2888,7 +2893,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `_start(const char *arg)` needs no crt0.  `ngui.c/h`, `ngui_file.c` and
   `ngui_dialog.c` are the shared userland GUI toolkit linked into `ucmd_files.c`,
   `ucmd_textedit.c`,
-  `ucmd_mines.c`, `ucmd_solitaire.c`, `ucmd_process.c` and the external
+  `ucmd_mines.c`, `ucmd_solitaire.c`, `ucmd_starship.c`, `ucmd_process.c` and the external
   `gallery.elf` (buttons, menu items, text fields with a disabled state, the
   multi-line `ngui_text_area`, the modal `ngui_file_dialog`, dialog windows, icons, layout
   cuts and scroll panes);
@@ -3005,6 +3010,32 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   calls `SYS_KILL`, which also kills the process's descendants.  Kernel
   threads and the monitor itself are protected (`sys_procinfo.kernel_thread`,
   `SYS_GETPID`); init is protected in the kernel.  Esc closes the window.
+- **Starship**: `ucmd_starship.c` (full pack only: `UCMDS_LITE_SKIP`, like
+  solitaire/mines) is the small fake-3D wireframe space shooter launched from
+  the start menu *Starship* entry or `starship`.  The camera/ship sits at
+  `(ship_x, ship_y)` looking down +Z; stars, asteroids and drone wireframes
+  project through a 320 focal length divide.  It reads `SYS_JOYSTICK` once
+  per frame: at launch (or C) a 500 ms centre capture averages X/Y while the
+  stick is held neutral; X/Y move the camera (longer pulse = right/up; the
+  raw SideWinder direction was inverted for a cockpit),
+  throttle maps 24..1100 us to 0..100% speed (260..1060 units/s), trigger
+  fires a hitscan laser at the centre reticle (175 ms cooldown, 110 ms beam;
+  nearest object within its screen radius is hit), thumb raises a shield
+  (drains 30/s, recharges 12/s, absorbs hull damage while energy remains).
+  Keyboard fallback: arrows steer, W/S throttle, Space fire, B shield
+  toggle, R restart, Esc quit; game over restarts on trigger/Space/R.
+  Asteroids/drones approach with throttle speed, drones fire aimed bolts
+  (720 units/s, collision within 38 world units), sector advances every
+  22 s and tightens spawn/fire rates.  Drawing bypasses ngui clipping with a
+  direct RGB565 line/pixel path into `ui->px`, presents a full-frame damage
+  rectangle each ~30 ms loop and keeps the HUD text in ngui's 10-11 px
+  proportional face.  The laser and hit/explosion effects are 8,192-frame
+  stereo PCM buffers (32 KiB each) synthesised in ring 3 at the actual device
+  rate with integer math (descending triangle chirp plus filtered-noise burst)
+  and queued through `SYS_AUDIO_OPEN`/`SYS_AUDIO_WRITE` only when the PCM ring
+  has room for the whole 32 KiB block (so the loop never blocks on audio);
+  firing waits 700 ms and retries if the startup chime still owns the device.
+  The ELF is ~46 KB text / ~28 KB gzip.
 - **Solitaire**: `ucmd_solitaire.c` (full pack only: the floppy lite pack
   omits it) — a Klondike game on the canvas service:
   green felt and the classic cards, with ngui chrome (a dark toolbar with
@@ -4241,7 +4272,7 @@ FADT and up to four SSDTs into `dir`, default `/share`, for a host AML
 disassembler), `ecdump [path]` (hex-dumps EC RAM 0x00..0xFF through the
 ACPI EC protocol and optionally writes the text to a file), `reboot`,
 `poweroff`,
-`display [blit sw|auto]`, `cpuinfo`, `mouseinfo`, `gfxbench`, `sound [info|tone <hz> [s]|volume <0-100>|stop|regs]`, `joystick [probe|read [n]]`, `lsusb` (vendor/product/class names from `devids/devids.bin`), `touchpad [probe] [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional] [invert on|off]`, `lspci [filter]` (BARs and vendor/device/class names; the filter matches hex ids and names), `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `bootscan` (the live boot-log window with Boot/Serial/Scan tabs), `bootlog [save <path>]` (the boot console text), `seriallog save <path>|show` (the newest COM1 capture), `sched`, `format [-y] <device> [size] [ext4]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `ext4` writes the ext4-lite formatter instead of FAT; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; a target without the NebOS layout gets one created, BIOS-only; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
+`display [blit sw|auto]`, `cpuinfo`, `mouseinfo`, `gfxbench`, `sound [info|tone <hz> [s]|volume <0-100>|stop|regs]`, `joystick [probe|read [n]]`, `starship`, `lsusb` (vendor/product/class names from `devids/devids.bin`), `touchpad [probe] [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional] [invert on|off]`, `lspci [filter]` (BARs and vendor/device/class names; the filter matches hex ids and names), `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `bootscan` (the live boot-log window with Boot/Serial/Scan tabs), `bootlog [save <path>]` (the boot console text), `seriallog save <path>|show` (the newest COM1 capture), `sched`, `format [-y] <device> [size] [ext4]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `ext4` writes the ext4-lite formatter instead of FAT; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; a target without the NebOS layout gets one created, BIOS-only; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
 `ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c2|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `date [-u] [+FORMAT]` (the local classic date line, UTC with `-u`, `%z`/`%Z` supported), `tz [list|<zone>|UTC+hh:mm|posix <SPEC>]` (show or set the time zone; saved to `/data/TZ.CFG`), `spin [ms]`, `membench` (ring-3 speed check: TSC, ALU, heap/BSS memcpy, syscall rates), `backlight [0-100|up|down]` (also `probe`), `keytest` (raw scancode tap), `help`, `clear`, `serial test`, `kexec`, `dbg`, `service [list|status <name>|start|stop|restart|kill <name>|logs <name>|logtail <name>|--gui]` (init's client; `websrv` is the first service and a shared TCP listener), `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), `textedit [file]` (Notepad-like plain-text editor; start menu/dock *Textedit*), `browser [url|file]` (disk app launcher; waits for the app so a terminal launch is foreground), and `chat [config-path]` (Cloudron Chat client).
 
 Network: `netinfo`, `netrecv`, `netsend`, `netip [a.b.c.d]`, `dhcp` (re-run the
@@ -5115,7 +5146,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    bytes), the 18 full-colour app icons, the pci.ids/usb.ids name bundle
    (1,531,755 bytes, ~0.5 MB gzip), the startup chime (91,434 bytes, ~82 KB
    gzip) and `install/kernel.bin` is
-   ~4.27 MB gzip (~447 KB under the cap), inflating to ~10.02 MB, which adds
+   ~4.31 MB gzip (~406 KB under the cap), inflating to ~10.09 MB, which adds
    about two seconds to the boot; the floppy lite pack is ~981 KB gzip
    (vendors and classes only, no device names) and deliberately omits the
    firmware, the cursor bundle, `install/kernel.bin`, `bin/tz`, the startup

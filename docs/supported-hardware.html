@@ -526,7 +526,7 @@
 					<tr>
 						<td>PC gameport / Microsoft SideWinder Standard (96679)</td>
 						<td><span class="tag amber">partial</span></td>
-						<td>ISA PnP gameport on the CT4170 (logical device 1 at <code>0x201</code>): standard 558 one-shot timing for four axes and four active-low buttons, calibrated against the PIT. <code>joystick [probe|read [n]]</code> reports X (axis 0), Y (axis 1), throttle (axis 3), the button mask and trigger/thumb bits; raw diagnostics only, no ring-3 input event or browser Gamepad API yet. Expected stick is the 3-axis/2-button analog SideWinder Standard; digital SideWinder protocol is not implemented.</td>
+						<td>ISA PnP gameport on the CT4170 (logical device 1 at <code>0x201</code>): standard 558 one-shot timing for four axes and four active-low buttons, calibrated against the PIT. <code>joystick [probe|read [n]]</code> reports X (axis 0), Y (axis 1), throttle (axis 3), the button mask and trigger/thumb bits; <code>SYS_JOYSTICK</code> exposes the readings to ring 3 (the <code>starship</code> game uses all axes and both buttons); raw readings only, no generic input-event or browser Gamepad API yet. Expected stick is the 3-axis/2-button analog SideWinder Standard; digital SideWinder protocol is not implemented.</td>
 					</tr>
 					<tr>
 						<td>PS/2 keyboard</td>
