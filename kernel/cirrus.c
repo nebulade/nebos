@@ -395,6 +395,7 @@ static void cirrus_vram_free(unsigned int off, unsigned int bytes)
 static const struct blit_hw cirrus_hw = {
 	"cirrus",
 	BLIT_CAP_VRAM_FILL | BLIT_CAP_VRAM_COPY | BLIT_CAP_VRAM_SURFACE,
+	8,
 	cirrus_vram_alloc,
 	cirrus_vram_free,
 	cirrus_fill_surface,

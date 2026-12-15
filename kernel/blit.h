@@ -26,7 +26,10 @@ struct gfx_canvas;
 struct blit_hw {
 	const char *name;
 	unsigned int caps;
-	/* Return the 8-byte-aligned VRAM byte offset (0 = failure). */
+	/* Required pitch alignment in bytes for VRAM surfaces (8 if zero). */
+	unsigned int pitch_align;
+	/* Return the VRAM byte offset (0 = failure); pitch is aligned to
+	 * pitch_align. */
 	unsigned int (*vram_alloc)(unsigned int w, unsigned int h,
 				   unsigned int bpp, unsigned int pitch,
 				   unsigned int bytes);

@@ -1282,8 +1282,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   (`radeon.c`: 16 bpp fill/copy through the BAR2 direct registers,
   `BLIT_CAP_VRAM_WINDOWS`, a page-allocated VRAM free list and the
   R200/RV280 hardware cursor; offscreen surfaces stay below the cursor
-  bitmap at the top of VRAM and require 64-byte-aligned engine pitch, so a
-  window front canvas needs a width multiple of 32).  A backend receives only
+  bitmap at the top of VRAM and require a 64-byte-aligned engine pitch,
+  which `blit_vram_surface()` pads the row stride to).  A backend receives only
   `fill_surface`/`copy_surface` and an
   offscreen VRAM allocator; the shared wrappers in `blit.c` clip the rect,
   dispatch on `surface.vram`/`vram_off` (RAM targets such as the WM shadow and
@@ -1314,18 +1314,22 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   the user mapping.  A backend that also advertises
   `BLIT_CAP_VRAM_WINDOWS` (VIA and Radeon; both allocators keep a
   page-allocated reusable free list) stores each window's RGB565 front
-  canvas in a VRAM surface when the screen is 16 bpp direct mode and the
-  surface pitch satisfies the engine alignment: a width multiple of eight on
-  VIA (16-byte/128-bit engine pitch; a width with `w & 7 == 4` falls back to
-  the RAM canvas because the engine shifts odd scan lines with an 8-byte
-  pitch) and a multiple of 32 on Radeon (64-byte engine pitch).  `SYS_WIN_PRESENT` copies only the damaged rect from the client's
-  RAM back buffer into that surface; the WM sees `wm_map_info.vram` and
-  composites it with `SYS_GFX_CANVAS` (`struct wm_gfx_canvas`, syscall 145),
-  which runs `blit_vram_copy()` on the engine from the window surface to
-  the WM back buffer.  Odd-width windows, 24/32 bpp modes, backends without
-  the capability and allocation failures keep the original RAM front
-  canvas and the mapped-canvas CPU path; `wm_server_map()` also maps VRAM
-  front canvases so the CPU fallback still works.  `wm_server_present()` then copies each present rectangle from
+  canvas in a VRAM surface when the screen is 16 bpp direct mode.
+  `blit_hw.pitch_align` states the backend's required row alignment (8 for
+  Cirrus, 16 for VIA's 128-bit pitch, 64 for Radeon), and
+  `blit_vram_surface()` pads the row stride to it: the padding tail is
+  never composited, while `SYS_WIN_PRESENT`, `wm_map_info.stride` and the
+  userland canvas copy use the real pitch.  This keeps every width on the
+  engine (including `w & 7 == 4`, whose 8-byte pitch the VIA engine would
+  otherwise shift on odd scan lines).  `SYS_WIN_PRESENT` copies only the
+  damaged rect from the client's RAM back buffer into that surface; the WM
+  sees `wm_map_info.vram` and composites it with `SYS_GFX_CANVAS`
+  (`struct wm_gfx_canvas`, syscall 145), which runs `blit_vram_copy()` on
+  the engine from the window surface to the WM back buffer.  Other pixel
+  formats, backends without the capability and allocation failures keep
+  the original RAM front canvas and the mapped-canvas CPU path;
+  `wm_server_map()` also maps VRAM front canvases so the CPU fallback still
+  works.  `wm_server_present()` then copies each present rectangle from
   the back buffer to the display LFB with `blit_present_rect()` (the
   engine's two-surface copy; a CPU row fallback if the engine fails) before
   redrawing the software cursor, so partial redraws never reach the display
@@ -6307,8 +6311,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     uncached because there are no MTRRs (`paging: LFB uncached`).  The
     Radeon 2D engine is selected (`blit backend radeon`) and the desktop
     runs in direct VRAM mode: fills/copies and window-canvas composition go
-    through the engine, window fronts live in VRAM when the width is a
-    multiple of 32, and the WM stage uncached CPU blends/icons through its
+    through the engine, window fronts live in VRAM with 64-byte-padded row
+    pitch, and the WM stage uncached CPU blends/icons through its
     row buffer (`usurf.slow_vram`).  The software fallback (`display blit
     sw`) still uses the RAM shadow flush at ~34 MB/s (~76 ms full frame).
     The Cirrus GD5446 is not the boot VGA.  The RTL8029AS is driven by `ne2000.c`.  The PIIX3

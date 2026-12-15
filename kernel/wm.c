@@ -424,10 +424,9 @@ static void wm_server_unmap_index(unsigned int idx)
 
 /* Window front canvas: prefer a VRAM surface on a direct-mode 16 bpp screen
  * so the WM composites it with a 2D-engine copy; otherwise a RAM gfx_canvas.
- * The width must be a multiple of four to keep the RGB565 stride at eight
- * bytes, matching gfx_canvas's tightly packed layout.  Backends with a
- * stricter pitch alignment reject the allocation: VIA needs a 16-byte
- * (128-bit) pitch, so a width with w & 7 == 4 stays on the RAM canvas. */
+ * Each VRAM surface has its backend-aligned row pitch, which may be padded
+ * past w * 2; the WM mappings and copies use that pitch, while all logical
+ * dimensions and clipped rectangles stay in pixels. */
 static int wm_front_alloc(struct gfx_canvas *c, struct surface *front,
 			  int *is_vram, unsigned int w, unsigned int h)
 {
@@ -435,18 +434,19 @@ static int wm_front_alloc(struct gfx_canvas *c, struct surface *front,
 	front->px = 0;
 	front->vram = 0;
 	if (vga_screen_direct() && vga_fb_bpp() == 16 &&
-	    (w & 3u) == 0 && (blit->caps & BLIT_CAP_VRAM_WINDOWS) &&
+	    (blit->caps & BLIT_CAP_VRAM_WINDOWS) &&
 	    blit_vram_surface(front, w, h, 16) == 0) {
-		if (front->pitch == w * 2u) {
+		if (front->pitch >= w * 2u &&
+		    (unsigned long)front->pitch * h <= WM_CONTENT_SLOT) {
 			c->px = (unsigned short *)front->px;
 			c->w = w;
 			c->h = h;
 			c->seq = 1;
 			c->drawn = 0;
 			if (blit_vram_fill(front, 0) != 0) {
-				unsigned int i;
+				unsigned int i, n = front->pitch * h / 2u;
 
-				for (i = 0; i < w * h; i++)
+				for (i = 0; i < n; i++)
 					c->px[i] = 0;
 			}
 			*is_vram = 1;
@@ -470,15 +470,18 @@ static void wm_front_free(struct gfx_canvas *c, struct surface *front,
 	gfx_free(c);
 }
 
-static void wm_copy_canvas_rect(unsigned short *dst, const unsigned short *src,
-				unsigned int w, unsigned int x, unsigned int y,
+static void wm_copy_canvas_rect(unsigned char *dst, unsigned int dst_pitch,
+				const unsigned char *src, unsigned int src_pitch,
+				unsigned int x, unsigned int y,
 				unsigned int rw, unsigned int rh)
 {
 	unsigned int row;
 
 	for (row = 0; row < rh; row++) {
-		unsigned short *d = dst + (unsigned long)(y + row) * w + x;
-		const unsigned short *s = src + (unsigned long)(y + row) * w + x;
+		unsigned short *d = (unsigned short *)(dst +
+			(unsigned long)(y + row) * dst_pitch) + x;
+		const unsigned short *s = (const unsigned short *)(src +
+			(unsigned long)(y + row) * src_pitch) + x;
 
 		if ((((unsigned long)d | (unsigned long)s) & 3) == 0 && rw >= 2) {
 			unsigned int n = rw >> 1;
@@ -738,7 +741,14 @@ int wm_server_win_present(const struct wm_win_present *in)
 	}
 
 	src = (const unsigned short *)win_va(w);
-	wm_copy_canvas_rect(w->canvas.px, src, w->canvas.w, x, y, rw, rh);
+	{
+		unsigned int dst_pitch = w->front_is_vram ? w->front_vram.pitch :
+					 w->canvas.w * 2u;
+
+		wm_copy_canvas_rect((unsigned char *)w->canvas.px, dst_pitch,
+				    (const unsigned char *)src, w->canvas.w * 2u,
+				    x, y, rw, rh);
+	}
 	if (w->front_is_vram && cpu_has_sse2())
 		__asm__ volatile ("sfence" ::: "memory");
 
@@ -1028,17 +1038,27 @@ static void wm_carry_canvas(const struct gfx_canvas *old,
 			__asm__ volatile ("sfence" ::: "memory");
 		return;
 	}
-	for (y = y0; y < y1; y++) {
-		const unsigned short *s = old->px +
-			(unsigned long)(y + dy) * old->w + (x0 + dx);
-		unsigned short *d = fresh->px +
-			(unsigned long)y * fresh->w + x0;
-		unsigned int n = (unsigned int)(x1 - x0);
+	{
+		unsigned int old_pitch = (old_vram && old_front) ?
+			old_front->pitch : old->w * 2u;
+		unsigned int fresh_pitch = (fresh_vram && fresh_front) ?
+			fresh_front->pitch : fresh->w * 2u;
 
-		__asm__ volatile ("cld; rep movsw"
-				  : "+D"(d), "+c"(n), "+S"(s)
-				  :
-				  : "memory");
+		for (y = y0; y < y1; y++) {
+			const unsigned short *s = (const unsigned short *)
+				((const unsigned char *)old->px +
+				 (unsigned long)(y + dy) * old_pitch) +
+				(x0 + dx);
+			unsigned short *d = (unsigned short *)
+				((unsigned char *)fresh->px +
+				 (unsigned long)y * fresh_pitch) + x0;
+			unsigned int n = (unsigned int)(x1 - x0);
+
+			__asm__ volatile ("cld; rep movsw"
+					  : "+D"(d), "+c"(n), "+S"(s)
+					  :
+					  : "memory");
+		}
 	}
 	if (fresh_vram && cpu_has_sse2())
 		__asm__ volatile ("sfence" ::: "memory");
@@ -1403,7 +1423,7 @@ int wm_server_map(unsigned int index, struct wm_map_info *out)
 	src = (const void *)g->px;
 	if (!src)
 		return -1;
-	stride = g->w * 2;
+	stride = w->front_is_vram ? w->front_vram.pitch : g->w * 2u;
 
 	if (w->mapped_kind == WM_KIND_GFX && w->mapped_gen == w->content_gen &&
 	    w->mapped_src == src) {
@@ -1418,7 +1438,7 @@ int wm_server_map(unsigned int index, struct wm_map_info *out)
 	}
 
 	wm_server_unmap_index(index);
-	pages = (g->w * g->h * 2 + PAGE_SIZE - 1) / PAGE_SIZE;
+	pages = (stride * g->h + PAGE_SIZE - 1) / PAGE_SIZE;
 	if (pages * PAGE_SIZE > WM_CONTENT_SLOT)
 		return -1;
 	va = WM_CONTENT_VA_BASE + index * WM_CONTENT_SLOT;

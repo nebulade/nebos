@@ -483,6 +483,7 @@ static const struct blit_hw via_hw = {
 	"via",
 	BLIT_CAP_VRAM_FILL | BLIT_CAP_VRAM_COPY | BLIT_CAP_VRAM_SURFACE |
 	BLIT_CAP_VRAM_WINDOWS,
+	16,
 	via_vram_alloc,
 	via_vram_free,
 	via_fill_surface,

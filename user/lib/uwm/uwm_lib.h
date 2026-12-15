@@ -30,8 +30,9 @@ struct usurf {
 };
 
 struct uwm_canvas {
-	const unsigned short *px;  /* RGB565, tightly packed */
+	const unsigned short *px;  /* RGB565, stride bytes per row */
 	unsigned int w, h;
+	unsigned int stride;       /* bytes per row (0 = w * 2) */
 };
 
 /* Pixels written by the compositor primitives; the WM uses it for stats. */

@@ -882,6 +882,7 @@ static void draw_popover_clip(unsigned int idx, int cx, int cy,
 		c.px = (const unsigned short *)u->map.va;
 		c.w = u->map.w;
 		c.h = u->map.h;
+		c.stride = u->map.stride ? u->map.stride : c.w * 2u;
 		if (c.w == cwid && c.h == chei) {
 			if (!draw_canvas_gpu(idx, w->x, w->y, cx, cy, cw, ch, &c))
 				usurf_canvas(&screen, &c, w->x, w->y,
@@ -948,6 +949,7 @@ static void draw_window_clip(unsigned int idx, int cx, int cy,
 		c.px = (const unsigned short *)u->map.va;
 		c.w = u->map.w;
 		c.h = u->map.h;
+		c.stride = u->map.stride ? u->map.stride : c.w * 2u;
 		if (c.w != content_w || c.h != content_h) {
 			fill_clip(content_x, cony, content_w, content_h,
 				  0x000000u, cx, cy, cw, ch);

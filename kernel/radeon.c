@@ -583,6 +583,7 @@ static const struct blit_hw radeon_hw = {
 	"radeon",
 	BLIT_CAP_VRAM_FILL | BLIT_CAP_VRAM_COPY | BLIT_CAP_VRAM_SURFACE |
 		BLIT_CAP_VRAM_WINDOWS,
+	64,
 	radeon_vram_alloc,
 	radeon_vram_free,
 	radeon_fill_surface,

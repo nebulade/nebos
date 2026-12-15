@@ -1024,6 +1024,7 @@ void usurf_canvas(struct usurf *s, const struct uwm_canvas *c,
 	int y;
 	int sx0 = 0, sy0 = 0;
 	int sx1 = (int)c->w, sy1 = (int)c->h;
+	unsigned int stride = c->stride ? c->stride : c->w * 2u;
 
 	if (cx > x0)
 		sx0 = cx - x0;
@@ -1038,8 +1039,10 @@ void usurf_canvas(struct usurf *s, const struct uwm_canvas *c,
 
 	usurf_pixels += (unsigned int)(sx1 - sx0) * (unsigned int)(sy1 - sy0);
 	for (y = sy0; y < sy1; y++) {
-		const unsigned short *src = c->px + (unsigned int)y * c->w +
-					    (unsigned int)sx0;
+		const unsigned short *src = (const unsigned short *)
+			((const unsigned char *)c->px +
+			 (unsigned long)(unsigned int)y * stride) +
+			(unsigned int)sx0;
 		unsigned int yy = (unsigned int)(y0 + y);
 		unsigned int xx = (unsigned int)(x0 + sx0);
 		unsigned char *row = s->px + (unsigned long)yy * s->pitch;

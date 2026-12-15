@@ -460,7 +460,7 @@ int blit_present_rect(int x, int y, unsigned int w, unsigned int h)
 int blit_vram_surface(struct surface *s, unsigned int w, unsigned int h,
 		      unsigned int bpp)
 {
-	unsigned int pb, pitch, bytes, off, lfb_off;
+	unsigned int pb, pitch, bytes, off, lfb_off, align;
 
 	if (!s || !hw || !(blit->caps & BLIT_CAP_VRAM_SURFACE) || !w || !h)
 		return -1;
@@ -470,7 +470,10 @@ int blit_vram_surface(struct surface *s, unsigned int w, unsigned int h,
 	pb = bpp == 16 ? 2 : bpp == 24 ? 3 : bpp == 32 ? 4 : 0;
 	if (!pb)
 		return -1;
-	pitch = (w * pb + 7u) & ~7u;
+	align = hw->pitch_align ? hw->pitch_align : 8u;
+	if (align & (align - 1u))
+		return -1;
+	pitch = (w * pb + align - 1u) & ~(align - 1u);
 	bytes = pitch * h;
 	off = hw->vram_alloc(w, h, bpp, pitch, bytes);
 	if (!off)

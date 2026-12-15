@@ -150,8 +150,8 @@
 			(<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/radeon.c" target="_blank" rel="noopener">radeon.c</a>,
 			16&nbsp;bpp fill/copy through the BAR2 direct registers, with a
 			page-allocated VRAM free list and the hardware cursor; its
-			engine pitch is 64-byte aligned, so a VRAM window front needs a
-			width multiple of 32).  A backend
+			engine pitch is 64-byte aligned, which the VRAM surface
+			allocator pads the row stride to).  A backend
 			supplies only <code>fill_surface</code>/<code>copy_surface</code> and
 			an offscreen VRAM allocator; the shared wrappers clip and dispatch on
 			whether the target surface is VRAM (<code>surface.vram</code>/
@@ -168,17 +168,19 @@
 			the 16 MB LFB mapping.  On backends that advertise window surfaces
 			(VIA and Radeon; both allocators have a reusable free list), each
 			window's RGB565 front canvas lives in such a surface when the screen
-			is 16&nbsp;bpp direct mode and the width matches the engine pitch
-			(a multiple of eight on VIA, whose pitch is 128-bit aligned,
-			of 32 on Radeon).  The client still
+			is 16&nbsp;bpp direct mode.  The row stride is padded to the backend's
+			required pitch alignment (8 bytes on Cirrus, 16 on VIA's 128-bit
+			pitch, 64 on Radeon); the padding tail is never visible, and
+			<code>SYS_WIN_PRESENT</code> and the mapped-canvas path use the real
+			pitch while all logical dimensions stay in pixels.  The client still
 			draws into its fast RAM back buffer; <code>SYS_WIN_PRESENT</code>
 			copies only the damaged rectangle into the VRAM front canvas, and the
 			WM composites that surface directly into its back buffer through
 			<code>SYS_GFX_CANVAS</code>
 			(<code>struct wm_gfx_canvas</code>, syscall 145) and
-			<code>blit_vram_copy()</code>.  Odd widths, other pixel formats,
-			backends without the capability and allocation failures fall back to
-			the original RAM front canvas and mapped CPU path.
+			<code>blit_vram_copy()</code>.  Other pixel formats, backends without
+			the capability and allocation failures fall back to the original RAM
+			front canvas and mapped CPU path.
 			When a backend supports VRAM fill/copy and the framebuffer fits
 			the 16 MB mapping (and is not 32bpp RGBX),
 			<code>vga_shadow_init()</code> allocates a VRAM back buffer after
@@ -1067,7 +1069,7 @@
 		<ul>
 			<li><strong>ATI Mach64.</strong> A CRTC fixup is applied after mode set. The legacy CRTC is skipped under UEFI.</li>
 			<li><strong>NVIDIA.</strong> VBE/GOP only; the kernel never touches the legacy VGA CRTC. On the ION, the framebuffer is stolen DRAM behind a BAR3 aperture; <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/nvidia.c" target="_blank" rel="noopener">nvidia.c</a> finds the stolen range and writes through a cached alias once a WC MTRR covers it. The nv50 display-engine probe is gated to the ION/nv50 chipsets so Maxwell parts (the GM206 GTX 960) are not poked through nv50 registers.  On AMD family 15h the WC MTRR path uses only a free variable entry, leaves <code>MTRRdefType</code> untouched and writes a zero high mask (the LFB is below 4 GB); this is validated on the 970A-DS3P.</li>
-			<li><strong>ATI Radeon 9200 (RV280).</strong> The Pentium 1 board has a Radeon 9200 (<code>1002:5960</code> plus the <code>5940</code> secondary function) driving the VBE 1280&times;1024&times;16 desktop, the Radeon hardware cursor and the BAR2 2D engine (<code>blit backend radeon</code>, <code>rendering: direct</code>); the onboard Cirrus GD5446 (<code>1013:00B8</code>) is a second adapter and not the boot VGA. The P54C has no MTRRs, so the LFB at <code>0xF0000000</code> is mapped uncached (an uncached 16-bit read-modify-write is ~1&nbsp;MB/s, while engine fills/copies run at over 1&nbsp;GB/s); the WM therefore keeps engine fills/copies/canvas blits and window fronts in VRAM where the engine pitch allows (width multiple of 32), and stages CPU blends/icons through its cached row buffer.  <code>display blit sw</code> keeps the RAM shadow fallback at ~34&nbsp;MB/s (~76&nbsp;ms full frame).</li>
+			<li><strong>ATI Radeon 9200 (RV280).</strong> The Pentium 1 board has a Radeon 9200 (<code>1002:5960</code> plus the <code>5940</code> secondary function) driving the VBE 1280&times;1024&times;16 desktop, the Radeon hardware cursor and the BAR2 2D engine (<code>blit backend radeon</code>, <code>rendering: direct</code>); the onboard Cirrus GD5446 (<code>1013:00B8</code>) is a second adapter and not the boot VGA. The P54C has no MTRRs, so the LFB at <code>0xF0000000</code> is mapped uncached (an uncached 16-bit read-modify-write is ~1&nbsp;MB/s, while engine fills/copies run at over 1&nbsp;GB/s); the WM therefore keeps engine fills/copies/canvas blits and window fronts in VRAM (with 64-byte-padded row pitch), and stages CPU blends/icons through its cached row buffer.  <code>display blit sw</code> keeps the RAM shadow fallback at ~34&nbsp;MB/s (~76&nbsp;ms full frame).</li>
 			<li><strong>Intel.</strong> The Ironlake-era path supports a hardware cursor where available; the software cursor is the common fallback. Cherryview/Braswell also exposes the panel backlight (below).</li>
 			<li><strong>UEFI.</strong> <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/vga.c" target="_blank" rel="noopener">vga.c</a></code> honours the RGBX flag and skips the VBE-only ATI CRTC reset and NVIDIA stolen-VRAM alias. <a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/mouse.c" target="_blank" rel="noopener">mouse.c</a> forces the software cursor.</li>
 		</ul>
