@@ -43,7 +43,7 @@
 #define BR_MAX_CONTENT   4096
 #define BR_TAG_MAX       128
 #define BR_RULE_HASH     1024
-#define BR_DECLS         48
+#define BR_DECLS         128
 #define BR_TITLE_MAX     96
 #define BR_MAX_SCRIPTS   96
 /* href/src values: google.com links its main script with a ~3.7 KB URL.
@@ -156,6 +156,7 @@ struct br_style {
 	signed char shadow_spread;
 	unsigned short shadow_c;
 	unsigned char has_bg;
+	unsigned char bg_alpha;     /* background-alpha: 0..255 (255 opaque) */
 	unsigned char bg_set;       /* author set background (colour or transparent) */
 	unsigned char font_px;      /* 8..48 */
 	unsigned short font_raw;    /* font-size before unit resolution */

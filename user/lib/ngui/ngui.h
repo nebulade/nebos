@@ -552,6 +552,10 @@ void ngui_text_px_face_utf8(struct ngui *ui, struct ufont_face *face,
 			    int x, int y, const char *s, unsigned int n,
 			    unsigned short color, int px, int bold,
 			    int italic, int mono);
+void ngui_text_px_face_utf8_ex(struct ngui *ui, struct ufont_face *face,
+			       int x, int y, const char *s, unsigned int n,
+			       unsigned short color, int px, int bold,
+			       int italic, int mono, int embolden);
 int ngui_text_ascent_face(struct ngui *ui, struct ufont_face *face, int px,
 			  int mono);
 int ngui_text_line_height_face(struct ngui *ui, struct ufont_face *face,

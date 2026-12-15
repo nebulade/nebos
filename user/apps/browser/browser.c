@@ -276,7 +276,10 @@ static unsigned int post_status_ttl;
 static unsigned char *image_io_buf;
 static struct ufont_face *font_faces[BR_MAX_FACES];
 /* [family id - 1][bold * 2 + italic] -> 1-based face id, 0 = built-in. */
-static unsigned char font_pick[BR_MAX_FACES][4];
+static unsigned char font_pick[BR_MAX_FACES][6];
+/* A 600/700 request whose family has only lighter faces is emboldened at
+ * draw time, as Chrome's synthetic bold does. */
+static unsigned char font_pick_synth[BR_MAX_FACES][6];
 #define image_file_buf (image_io_buf)
 #define image_comp_buf (image_io_buf + BR_IMG_FILE_MAX)
 #define BR_PAGE_COMP_MAX (2u * BR_IMG_FILE_MAX)
@@ -318,6 +321,7 @@ static int cancel_fetch;
 static int quit;
 
 static struct ngui_rect page_rect;
+static int page_gutter = 0;
 static unsigned short *page_backbuf;
 static int pagebuf_w, pagebuf_h;
 static int page_cache_valid;
@@ -352,6 +356,8 @@ struct lay_run {
 	unsigned int form;          /* node + 1, 0 = not a control */
 	unsigned char form_kind;
 	unsigned char form_disabled;
+	unsigned char lh_pct;       /* line-height % (unitless multiplier) */
+	unsigned short lh_px;       /* line-height px */
 	/* RUN_PBOX: background colour, background image and its placement
 	 * inside the iw x ih box (relative offsets, drawn size). */
 	unsigned char pb_has_bg;
@@ -370,6 +376,7 @@ struct lay {
 	int left, right;
 	int y;
 	int line_x, line_y, line_h;
+	int line_frac;  /* sub-pixel remainder (1/100 px) of the line flow y */
 	int line_left, line_right;
 	int parent_top;
 	int cb_left, cb_right, cb_top;  /* containing block for absolute boxes */
@@ -386,7 +393,21 @@ struct lay {
 	int nruns;
 	unsigned short box_owner;  /* node + 1 of the open inline box */
 	unsigned char flex_item;   /* laying out a flex/grid item's assigned box */
+	/* Margin-collapsing propagation between a block and its first/last
+	 * in-flow child (see block_outer_margins). */
+	unsigned pass_suppress_mt, pass_suppress_mb;
+	unsigned collapse_top_node, collapse_bottom_node;
 };
+
+static void inline_box_paint(unsigned int node, const struct br_style *st,
+			      int x, int w, int y, unsigned short href);
+static void layout_block(struct lay *l, unsigned int node,
+			 const struct br_style *st, int depth,
+			 unsigned short link);
+static int flex_item_width(struct lay *l, unsigned int n,
+			   const struct br_style *cs, int avail);
+static int flex_clamp_w(const struct br_style *cs, int w, int avail);
+static int flex_wants_row(unsigned int parent, const struct br_style *pst);
 
 struct hit {
 	int x, y, w, h;
@@ -1014,6 +1035,7 @@ static void heap_clear(void)
 	anim_reset();           /* also drops the page-heap alpha buffer */
 	memset(font_faces, 0, sizeof(font_faces));
 	memset(font_pick, 0, sizeof(font_pick));
+	memset(font_pick_synth, 0, sizeof(font_pick_synth));
 	font_npre = 0;          /* prefetched font bodies were in that heap */
 	ngui_font_detach(&ui);
 	svg_cache_clear();
@@ -1523,6 +1545,14 @@ static int js_host_form_set_value(unsigned int node, const char *value)
 	return 1;
 }
 
+static void form_sync_checked_attr(unsigned int node, int checked)
+{
+	if (checked)
+		br_set_attr(&doc, node, "checked", "", 0);
+	else
+		br_remove_attr(&doc, node, "checked");
+}
+
 static int js_host_form_set_checked(unsigned int node, int checked)
 {
 	struct form_state *fs;
@@ -1537,6 +1567,7 @@ static int js_host_form_set_checked(unsigned int node, int checked)
 	if (!fs)
 		return 0;
 	fs->checked = (unsigned char)(checked != 0);
+	form_sync_checked_attr(node, checked);
 	layout_valid = 0;
 	ngui_invalidate(&ui);
 	return 1;
@@ -1729,7 +1760,8 @@ static int js_host_computed(unsigned int node, const char *property,
 	} else if (!strcmp(name, "font-size")) {
 		snprintf(buf, cap, "%dpx", st.font_px);
 	} else if (!strcmp(name, "font-weight")) {
-		snprintf(buf, cap, "%s", st.bold ? "700" : "400");
+		snprintf(buf, cap, "%s", st.bold == 2 ? "500" :
+			 st.bold ? "700" : "400");
 	} else if (!strcmp(name, "font-style")) {
 		snprintf(buf, cap, "%s", st.italic ? "italic" : "normal");
 	} else if (!strcmp(name, "font-family")) {
@@ -6006,10 +6038,11 @@ static void load_font_faces(void)
 
 	memset(font_faces, 0, sizeof(font_faces));
 	memset(font_pick, 0, sizeof(font_pick));
+	memset(font_pick_synth, 0, sizeof(font_pick_synth));
 	if (n > BR_MAX_FACES)
 		n = BR_MAX_FACES;
 	font_prefetch(n);
-	for (pass = 0; pass < 4; pass++) {
+	for (pass = 0; pass < 5; pass++) {
 		for (id = 1; id <= n; id++) {
 			struct br_font_face_info fi;
 			int cls;
@@ -6018,14 +6051,17 @@ static void load_font_faces(void)
 				continue;
 			if (!fi.italic && fi.wmin <= 400 && fi.wmax >= 400)
 				cls = 0;
+			else if (!fi.italic && fi.wmin <= 500 &&
+				 fi.wmax >= 500)
+				cls = 1;
 			else if (!fi.italic && fi.wmin <= 700 &&
 				 fi.wmax >= 700)
-				cls = 1;
+				cls = 2;
 			else if (fi.italic && fi.wmin <= 400 &&
 				 fi.wmax >= 400)
-				cls = 2;
-			else
 				cls = 3;
+			else
+				cls = 4;
 			if (cls == pass)
 				font_faces[id - 1] = font_open_entry(id);
 		}
@@ -6036,8 +6072,10 @@ static void load_font_faces(void)
 
 		if (br_font_face_info(id, &fam) != 0 || fam.family_id != id)
 			continue;
-		for (combo = 0; combo < 4; combo++) {
-			unsigned int want = (combo & 2) ? 700u : 400u;
+		for (combo = 0; combo < 6; combo++) {
+			unsigned int cls = (unsigned int)(combo >> 1);
+			unsigned int want = cls == 1 ? 700u :
+					    cls == 2 ? 500u : 400u;
 			int italic = combo & 1, k, best = 0;
 			unsigned int best_score = 0;
 
@@ -6058,6 +6096,13 @@ static void load_font_faces(void)
 				}
 			}
 			font_pick[id - 1][combo] = (unsigned char)best;
+			if (best && want >= 600) {
+				struct br_font_face_info picked;
+
+				if (br_font_face_info(best, &picked) == 0 &&
+				    picked.wmax < 600)
+					font_pick_synth[id - 1][combo] = 1;
+			}
 		}
 	}
 	font_prefetch_free();    /* bodies of faces that were not opened */
@@ -8340,7 +8385,11 @@ static struct ufont_face *face_for(unsigned int family, int bold, int italic)
 
 	if (!family || family > BR_MAX_FACES)
 		return 0;
-	id = font_pick[family - 1][(bold ? 2 : 0) | (italic ? 1 : 0)];
+	{
+		int cls = bold == 2 ? 2 : bold ? 1 : 0;
+
+		id = font_pick[family - 1][(cls * 2) | (italic ? 1 : 0)];
+	}
 	return id ? font_faces[id - 1] : 0;
 }
 
@@ -8354,12 +8403,32 @@ static struct ufont_face *run_face(const struct lay_run *r)
 	return face_for(r->font_face, r->bold, r->italic);
 }
 
+static int face_synth_bold(unsigned int family, int bold, int italic)
+{
+	int cls;
+
+	if (!family || family > BR_MAX_FACES || bold != 1)
+		return 0;
+	cls = 1;
+	return font_pick_synth[family - 1][(cls * 2) | (italic ? 1 : 0)];
+}
+
+static int style_synth_bold(const struct br_style *st)
+{
+	return st ? face_synth_bold(st->font_face, st->bold, st->italic) : 0;
+}
+
+static int run_synth_bold(const struct lay_run *r)
+{
+	return r ? face_synth_bold(r->font_face, r->bold, r->italic) : 0;
+}
+
 static unsigned int face_text_width(struct ngui *gui,
 				    const struct br_style *st,
 				    const char *s, unsigned int n)
 {
 	return ngui_text_width_face_utf8(gui, style_face(st), s, n,
-					 st->font_px, st->bold, st->italic,
+					 st->font_px, st->bold == 1, st->italic,
 					 st->mono);
 }
 
@@ -8374,7 +8443,7 @@ static unsigned int run_text_width(struct ngui *gui,
 				   const char *s, unsigned int n)
 {
 	return ngui_text_width_face_utf8(gui, run_face(r), s, n, r->font_px,
-					 r->bold, r->italic, r->mono);
+					 r->bold == 1, r->italic, r->mono);
 }
 
 static int run_line_height(struct ngui *gui, const struct lay_run *r)
@@ -8682,7 +8751,7 @@ static void fill_transformed_rect(struct ngui *gui, struct ngui_rect box,
 	}
 	cx1 = page_rect.x > 0 ? page_rect.x : 0;
 	cy1 = page_rect.y > 0 ? page_rect.y : 0;
-	cx2 = page_rect.x + page_rect.w - 12;
+	cx2 = page_rect.x + page_rect.w - page_gutter;
 	cy2 = page_rect.y + page_rect.h;
 	if (cx2 > gui->w) cx2 = gui->w;
 	if (cy2 > gui->h) cy2 = gui->h;
@@ -8743,7 +8812,7 @@ static void draw_image_transformed(struct ngui *gui,
 	}
 	cx1 = page_rect.x > 0 ? page_rect.x : 0;
 	cy1 = page_rect.y > 0 ? page_rect.y : 0;
-	cx2 = page_rect.x + page_rect.w - 12;
+	cx2 = page_rect.x + page_rect.w - page_gutter;
 	cy2 = page_rect.y + page_rect.h;
 	if (cx2 > gui->w) cx2 = gui->w;
 	if (cy2 > gui->h) cy2 = gui->h;
@@ -8957,8 +9026,8 @@ static void draw_bg_image(struct lay *l, struct ngui_rect box,
 	cy1 = box.y > page_rect.y ? box.y : page_rect.y;
 	cx2 = box.x + box.w;
 	cy2 = box.y + box.h;
-	if (cx2 > page_rect.x + page_rect.w - 12)
-		cx2 = page_rect.x + page_rect.w - 12;
+	if (cx2 > page_rect.x + page_rect.w - page_gutter)
+		cx2 = page_rect.x + page_rect.w - page_gutter;
 	if (cy2 > page_rect.y + page_rect.h)
 		cy2 = page_rect.y + page_rect.h;
 	if (cx1 >= cx2 || cy1 >= cy2)
@@ -9020,12 +9089,14 @@ static void svg_paint_box(struct ngui *ui, unsigned int node,
  * ::before/::after box with a background (Infima's menu chevrons). */
 #define RUN_SVG (-3)
 #define RUN_PBOX (-4)
+#define RUN_IBOX (-5)
 
 static int run_width(const struct lay_run *r)
 {
 	if (r->img >= 0)
 		return r->iw;
-	if (r->img == -2 || r->img == RUN_SVG || r->img == RUN_PBOX)
+	if (r->img == -2 || r->img == RUN_SVG || r->img == RUN_PBOX ||
+	    r->img == RUN_IBOX)
 		return r->iw;
 	return (int)r->w;
 }
@@ -9057,38 +9128,114 @@ static void inline_box_add(const struct lay *l, unsigned int owner, int x,
 	int y = l->line_y;
 	int h = l->line_h ? l->line_h : 16;
 	int depth = 0;
+	int lw = l->right - l->left;
 
+	if (lw < 8)
+		lw = 8;
 	while (owner && owner <= BR_MAX_NODES && depth++ < 16) {
 		unsigned int node = owner - 1;
 		struct br_layout_box *b = &layout_boxes[node];
+		struct br_style st;
+		int bx = x, bw = w, by = y, bh = h;
 
+		style_for_node(node, &st);
+		{
+			int ldeco = st.border_w[3] + mp_px(&st, 7, lw);
+			int rdeco = st.border_w[1] + mp_px(&st, 5, lw);
+			int tdeco = st.border_w[0] + mp_px(&st, 4, lw);
+			int bdeco = st.border_w[2] + mp_px(&st, 6, lw);
+
+			if (ldeco || rdeco || tdeco || bdeco) {
+				int fl = face_line_height(l->ui, &st);
+
+				bx -= ldeco;
+				bw += ldeco + rdeco;
+				by = l->line_y + (h - fl) / 2 - tdeco;
+				bh = fl + tdeco + bdeco;
+			}
+		}
 		if (b->valid && inline_box_pass[node] == inline_box_pass_id &&
 		    (inline_box_flush[node] == inline_box_flush_id ||
-		     inline_box_y[node] < y)) {
+		     inline_box_y[node] < by)) {
 			int x1 = b->x + b->w, y1 = b->y + b->h;
 
-			if (x < b->x)
-				b->x = x;
-			if (y < b->y)
-				b->y = y;
-			if (x + w > x1)
-				x1 = x + w;
-			if (y + h > y1)
-				y1 = y + h;
+			if (bx < b->x)
+				b->x = bx;
+			if (by < b->y)
+				b->y = by;
+			if (bx + bw > x1)
+				x1 = bx + bw;
+			if (by + bh > y1)
+				y1 = by + bh;
 			b->w = x1 - b->x;
 			b->h = y1 - b->y;
 		} else {
-			b->x = x;
-			b->y = y;
-			b->w = w;
-			b->h = h;
+			b->x = bx;
+			b->y = by;
+			b->w = bw;
+			b->h = bh;
 			b->valid = 1;
 		}
 		inline_box_pass[node] = inline_box_pass_id;
 		inline_box_flush[node] = inline_box_flush_id;
-		inline_box_y[node] = y;
+		inline_box_y[node] = by;
 		owner = inline_box_parent[node];
 	}
+}
+
+/* Exact line height in 1/100 px for a style / laid-out text run.  CSS
+ * line-height values like 1.5 at 13px are fractional (19.5px); keeping the
+ * remainder in lay.line_frac makes long blocks (code, sidebar rows) track
+ * the browser instead of drifting a pixel every other line. */
+static int style_line_h100(struct lay *l, const struct br_style *st)
+{
+	int face = face_line_height(l->ui, st);
+	int h100 = face * 100;
+
+	if (st->line_h_px)
+		h100 = st->line_h_px * 100;
+	else if (st->line_h_pct)
+		h100 = st->font_px * st->line_h_pct;
+	if (h100 < 100)
+		h100 = 100;
+	return h100;
+}
+
+static int run_line_h100(struct lay *l, const struct lay_run *r)
+{
+	int face = ngui_text_line_height_face(l->ui, run_face(r),
+					      r->font_px, r->mono);
+	int h100 = face * 100;
+
+	if (r->lh_px)
+		h100 = r->lh_px * 100;
+	else if (r->lh_pct)
+		h100 = r->font_px * r->lh_pct;
+	if (h100 < 100)
+		h100 = 100;
+	(void)face;
+	return h100;
+}
+
+static int run_half_lead(struct lay *l, const struct lay_run *r)
+{
+	int face = run_line_height(l->ui, r);
+	int lead = run_line_h100(l, r) - face * 100;
+
+	if (lead == 0)
+		return 0;
+	if (lead > 0)
+		return (lead / 2 + 50) / 100;
+	lead = -lead;
+	return -((lead / 2 + 50) / 100);
+}
+
+static void lay_advance_h100(struct lay *l, int h100)
+{
+	int tot = l->y * 100 + l->line_frac + h100;
+
+	l->y = tot / 100;
+	l->line_frac = tot % 100;
 }
 
 static void flush_line(struct lay *l)
@@ -9113,8 +9260,16 @@ static void flush_line(struct lay *l)
 			int asc, desc;
 
 			if (r->img == -1) {
-				asc = run_ascent(l->ui, r);
-				desc = run_line_height(l->ui, r) - asc;
+				int face = run_line_height(l->ui, r);
+				int half = run_half_lead(l, r);
+
+				asc = run_ascent(l->ui, r) + half;
+				desc = face - run_ascent(l->ui, r) + half;
+				if (desc < 0)
+					desc = 0;
+			} else if (r->img == RUN_IBOX) {
+				asc = (int)r->pb_y;
+				desc = (int)r->ih - asc;
 				if (desc < 0)
 					desc = 0;
 			} else {
@@ -9132,6 +9287,9 @@ static void flush_line(struct lay *l)
 			if (r->img == -1)
 				r->dy = (signed short)(base_asc -
 						       run_ascent(l->ui, r));
+			else if (r->img == RUN_IBOX)
+				r->dy = (signed short)(base_asc -
+						       (int)r->pb_y);
 			else
 				r->dy = (signed short)(base_asc - (int)r->ih);
 		}
@@ -9153,6 +9311,101 @@ static void flush_line(struct lay *l)
 		x = l->line_right - total;
 	if (x < l->line_left)
 		x = l->line_left;
+	if (l->draw && vis && l->nruns > 0) {
+		/* Paint backgrounds/borders of inline boxes under the
+		 * line's text (Pankow's inline code chips, badges).  One
+		 * fragment per inline box on this line, outer boxes first. */
+		static unsigned int fnode[48];
+		static int fx0[48], fx1[48], ford[48];
+		int nf = 0, fx = x, fi, fj;
+
+		for (i = 0; i < l->nruns; i++) {
+			struct lay_run *r = &l->runs[i];
+			unsigned int owner = r->box;
+			int rw = run_width(r), chain = 0;
+
+			fx += r->gap;
+			while (owner && owner <= BR_MAX_NODES) {
+				unsigned int node = owner - 1;
+				int found = -1;
+
+				for (fi = 0; fi < nf; fi++)
+					if (fnode[fi] == node) {
+						found = fi;
+						break;
+					}
+				if (found < 0 && nf < 48) {
+					found = nf++;
+					fnode[found] = node;
+					fx0[found] = fx;
+					fx1[found] = fx + rw;
+					ford[found] = chain;
+				} else if (found >= 0) {
+					if (fx < fx0[found])
+						fx0[found] = fx;
+					if (fx + rw > fx1[found])
+						fx1[found] = fx + rw;
+					if (chain > ford[found])
+						ford[found] = chain;
+				}
+				owner = inline_box_parent[node];
+				chain++;
+			}
+			fx += rw;
+		}
+		/* Outer boxes (higher chain depth) first. */
+		for (fi = 1; fi < nf; fi++) {
+			unsigned int kn = fnode[fi];
+			int k0 = fx0[fi], k1 = fx1[fi], kd = ford[fi];
+			int pos = fi;
+
+			while (pos > 0 && ford[pos - 1] < kd) {
+				fnode[pos] = fnode[pos - 1];
+				fx0[pos] = fx0[pos - 1];
+				fx1[pos] = fx1[pos - 1];
+				ford[pos] = ford[pos - 1];
+				pos--;
+			}
+			fnode[pos] = kn;
+			fx0[pos] = k0;
+			fx1[pos] = k1;
+			ford[pos] = kd;
+		}
+		(void)fj;
+		for (fi = 0; fi < nf; fi++) {
+			struct br_style ist;
+			unsigned int node = fnode[fi];
+			int lw = l->right - l->left;
+			int pl, pr, pt, pb, bl, br, bt, bb, lh;
+			struct ngui_rect box;
+
+			if (lw < 8)
+				lw = 8;
+			style_for_node(node, &ist);
+			if (!ist.has_bg && !ist.bg_image &&
+			    !ist.border_w[0] && !ist.border_w[1] &&
+			    !ist.border_w[2] && !ist.border_w[3])
+				continue;
+			pl = mp_px(&ist, 7, lw);
+			pr = mp_px(&ist, 5, lw);
+			pt = mp_px(&ist, 4, lw);
+			pb = mp_px(&ist, 6, lw);
+			bl = ist.border_w[3];
+			br = ist.border_w[1];
+			bt = ist.border_w[0];
+			bb = ist.border_w[2];
+			lh = face_line_height(l->ui, &ist);
+			box.x = fx0[fi] - pl - bl;
+			box.w = (fx1[fi] - fx0[fi]) + pl + pr + bl + br;
+			box.y = l->line_y + (l->line_h - lh) / 2 - pt - bt;
+			box.h = lh + pt + pb + bt + bb;
+			form_paint_author(l->ui, box, &ist, 0);
+			/* Keep the shape order deterministic by painting
+			 * nested boxes here in document order; the common
+			 * inline code chip is a single box. */
+			(void)fj;
+		}
+	}
 	for (i = 0; i < l->nruns; i++) {
 		struct lay_run *r = &l->runs[i];
 		int w = run_width(r);
@@ -9172,26 +9425,78 @@ static void flush_line(struct lay *l)
 
 				if (r->form_kind == FORM_CHECKBOX ||
 				    r->form_kind == FORM_RADIO) {
-					ngui_fill_rect(l->ui, box, bg);
-					ngui_frame(l->ui, box,
-						   focused ? l->ui->theme.accent :
-						   l->ui->theme.border);
-					if (fs && fs->checked) {
-						struct ngui_rect dot = {
-							x + 4, ry + 4,
-							w > 8 ? w - 8 : 1,
-							hh > 8 ? hh - 8 : 1
-						};
+					struct br_style chk;
 
-						if (r->form_kind == FORM_RADIO)
-							ngui_fill_round_rect(
-								l->ui, dot, 4,
-								4, 4, 4,
-								l->ui->theme.accent);
-						else
-							ngui_fill_rect(l->ui,
-								dot,
-								l->ui->theme.accent);
+					style_for_node(node, &chk);
+					if (form_author_styled(&chk)) {
+						form_paint_author(l->ui, box, &chk,
+								  focused);
+						if (fs && fs->checked) {
+							unsigned short ink =
+								0xFFFF;
+							if (r->form_kind ==
+								    FORM_RADIO) {
+								int d = w < hh ? w : hh;
+								int dr = d * 9 / 19;
+								if (dr < 2)
+									dr = 2;
+								ngui_fill_round_rect(
+									l->ui,
+									(struct ngui_rect){
+										x + (w - dr) / 2,
+										ry + (hh - dr) / 2,
+										dr, dr},
+									dr / 2, dr / 2,
+									dr / 2, dr / 2,
+									ink);
+							} else {
+								int sw = w * 2 / 19;
+								int x0, y0, x1, y1, x2, y2;
+								if (sw < 1)
+									sw = 1;
+								x0 = x + w * 5 / 19;
+								y0 = ry + hh * 10 / 19;
+								x1 = x + w * 8 / 19;
+								y1 = ry + hh * 13 / 19;
+								x2 = x + w * 14 / 19;
+								y2 = ry + hh * 5 / 19;
+								ngui_line(l->ui, x0, y0,
+									  x1, y1, ink);
+								ngui_line(l->ui, x0 + 1,
+									  y0, x1 + 1,
+									  y1, ink);
+								ngui_line(l->ui, x1, y1,
+									  x2, y2, ink);
+								ngui_line(l->ui, x1 + 1,
+									  y1, x2 + 1,
+									  y2, ink);
+								(void)sw;
+							}
+						}
+					} else {
+						ngui_fill_rect(l->ui, box, bg);
+						ngui_frame(l->ui, box,
+							   focused ?
+							   l->ui->theme.accent :
+							   l->ui->theme.border);
+						if (fs && fs->checked) {
+							struct ngui_rect dot = {
+								x + 4, ry + 4,
+								w > 8 ? w - 8 : 1,
+								hh > 8 ? hh - 8 : 1
+							};
+
+							if (r->form_kind ==
+							    FORM_RADIO)
+								ngui_fill_round_rect(
+									l->ui, dot, 4,
+									4, 4, 4,
+									l->ui->theme.accent);
+							else
+								ngui_fill_rect(l->ui,
+									dot,
+									l->ui->theme.accent);
+						}
 					}
 				} else if (r->form_kind == FORM_RANGE) {
 					struct br_style rst;
@@ -9345,14 +9650,15 @@ static void flush_line(struct lay *l)
 						x + 1, ry + 1,
 						w > 2 ? w - 2 : 1,
 						hh > 2 ? hh - 2 : 1 });
-					ngui_text_px_face_utf8(l->ui,
+					ngui_text_px_face_utf8_ex(l->ui,
 							       run_face(r),
 							       tx - scroll,
 							       ry + (hh - r->font_px) / 2 - 1,
 							       txt, tl, fg,
 							       r->font_px,
-							       r->bold, r->italic,
-							       r->mono);
+							       r->bold == 1, r->italic,
+							       r->mono,
+							       run_synth_bold(r));
 					if (focused && fs && editable) {
 						int cw = 0;
 
@@ -9376,6 +9682,12 @@ static void flush_line(struct lay *l)
 							     r->font_px, 0, 0, 0);
 					}
 				}
+			} else if (r->img == RUN_IBOX) {
+				struct br_style bst;
+
+				style_for_node(r->off, &bst);
+				inline_box_paint(r->off, &bst, x, w,
+						 ry, r->href);
 			} else if (r->img == RUN_PBOX) {
 				struct ngui_rect bx = { x, ry, w, r->ih };
 
@@ -9414,11 +9726,12 @@ static void flush_line(struct lay *l)
 				ngui_frame(l->ui,
 					(struct ngui_rect){x, ry, w, hh},
 					l->ui->theme.border);
-				ngui_text_px_face_utf8(l->ui, run_face(r),
+				ngui_text_px_face_utf8_ex(l->ui, run_face(r),
 						       x + 6, ry + 2, r->lit,
 						       s_len(r->lit), r->color,
-						       r->font_px, r->bold,
-						       r->italic, r->mono);
+						       r->font_px, r->bold == 1,
+						       r->italic, r->mono,
+						       run_synth_bold(r));
 			} else if (r->img >= 0) {
 				struct br_image *bi = &images[r->img];
 				if (bi->state == 1 && r->transform_scale) {
@@ -9440,7 +9753,7 @@ static void flush_line(struct lay *l)
 					b.dst_h = l->ui->h;
 					b.clip_x = page_rect.x;
 					b.clip_y = page_rect.y;
-					b.clip_w = page_rect.w - 12;
+					b.clip_w = page_rect.w - page_gutter;
 					b.clip_h = page_rect.h;
 					img_clip_ui(l->ui, &b);
 					b.x = x;
@@ -9459,10 +9772,11 @@ static void flush_line(struct lay *l)
 						doc.text + r->off;
 				unsigned int n = r->has_lit ? s_len(r->lit) :
 						r->len;
-				ngui_text_px_face_utf8(l->ui, run_face(r), x,
+				ngui_text_px_face_utf8_ex(l->ui, run_face(r), x,
 						       ry, s, n, r->color,
-						       r->font_px, r->bold,
-						       r->italic, r->mono);
+						       r->font_px, r->bold == 1,
+						       r->italic, r->mono,
+						       run_synth_bold(r));
 				if (r->underline)
 					ngui_fill_rect(l->ui,
 						(struct ngui_rect){x,
@@ -9516,7 +9830,18 @@ static void flush_line(struct lay *l)
 			inline_box_add(l, r->box, x, w);
 		x += w;
 	}
-	l->y += l->line_h + 2;
+	{
+		int h100 = l->line_h * 100;
+
+		for (i = 0; i < l->nruns; i++)
+			if (l->runs[i].img == -1) {
+				int rh = run_line_h100(l, &l->runs[i]);
+
+				if (rh > h100)
+					h100 = rh;
+			}
+		lay_advance_h100(l, h100);
+	}
 	if (l->float_active && l->y >= l->float_bottom)
 		l->float_active = 0;
 	l->nruns = 0;
@@ -9580,6 +9905,8 @@ static void add_run(struct lay *l, unsigned int off, unsigned short len,
 		r->italic = st->italic;
 		r->mono = st->mono;
 		r->font_face = st->font_face;
+		r->lh_pct = st->line_h_pct;
+		r->lh_px = st->line_h_px;
 		/* A control with its own background is a button, not body copy;
 		 * an inherited link underline would strike through the fill. */
 		r->underline = st->underline && !st->has_bg;
@@ -9600,8 +9927,8 @@ static void add_run(struct lay *l, unsigned int off, unsigned short len,
 			lh = st->line_h_px;
 		else if (st->line_h_pct)
 			lh = st->font_px * st->line_h_pct / 100;
-		if (lh < face_line_height(l->ui, st))
-			lh = face_line_height(l->ui, st);
+		if (lh < 1)
+			lh = 1;
 		if (l->line_h < lh)
 			l->line_h = lh;
 	}
@@ -9859,6 +10186,114 @@ static void add_svg_run(struct lay *l, unsigned int node,
 		l->line_h = dh;
 }
 
+/* An inline-flex box (Pankow buttons, multiselects, button groups) stays
+ * in the text line as one replaced-style run.  A separate layout state
+ * paints/measures its subtree at the run's box without disturbing the
+ * parent line's run array. */
+static struct lay inline_box_state;
+
+static void inline_box_run_layout(unsigned int node,
+				  const struct br_style *st, int x, int w,
+				  int y, int draw, unsigned short href)
+{
+	struct lay *il = &inline_box_state;
+	int sav_ovf = layout_overflow_y;
+
+	memset(il, 0, sizeof(*il));
+	il->draw = draw;
+	il->ui = &ui;
+	il->left = x;
+	il->right = x + w;
+	il->y = y;
+	il->line_left = il->line_x = il->run_x = x;
+	il->line_right = x + w;
+	il->line_y = y;
+	il->line_h = 0;
+	il->parent_top = y;
+	il->cb_left = x;
+	il->cb_right = x + w;
+	il->cb_top = y;
+	il->align = st->align;
+	il->depth = 0;
+	il->space_pending = 0;
+	layout_block(il, node, st, 0, href);
+	layout_overflow_y = sav_ovf;
+}
+
+static void inline_box_paint(unsigned int node, const struct br_style *st,
+			      int x, int w, int y, unsigned short href)
+{
+	inline_box_run_layout(node, st, x, w, y, 1, href);
+}
+
+static void add_inline_box_run(struct lay *l, unsigned int node,
+			       const struct br_style *st, unsigned short href)
+{
+	struct lay_run *r;
+	int lw = l->line_right - l->line_left;
+	int ml, mr, mt, mb, w, box_h, h, ascent;
+
+	if (lw < 8)
+		lw = 8;
+	w = flex_clamp_w(st, flex_item_width(l, node, st, lw), lw);
+	if (w < 8)
+		w = 8;
+	ml = mp_px(st, 3, lw);
+	mr = mp_px(st, 1, lw);
+	mt = mp_px(st, 0, lw);
+	mb = mp_px(st, 2, lw);
+	if (ml < 0) ml = 0;
+	if (mr < 0) mr = 0;
+	if (mt < 0) mt = 0;
+	if (mb < 0) mb = 0;
+	if (!l->draw || block_h[node] == 0)
+		inline_box_run_layout(node, st, l->line_x, w, 0, 0, href);
+	box_h = block_h[node];
+	if (box_h <= 0)
+		box_h = st->font_px + 12;
+	h = box_h + mt + mb;
+	ascent = ngui_text_ascent_face(l->ui, style_face(st),
+				       st->font_px, st->mono);
+	if (ascent < 1)
+		ascent = st->font_px * 4 / 5;
+	ascent += mt + st->border_w[0] + mp_px(st, 4, lw);
+	if (l->line_x + ml + w > l->line_right &&
+	    (l->nruns > 0 || l->line_x > l->line_left))
+		flush_line(l);
+	if (l->nruns >= (int)(sizeof(l->runs) / sizeof(l->runs[0])))
+		flush_line(l);
+	if (l->nruns == 0 && l->line_x <= l->line_left) {
+		l->line_y = l->y;
+		l->line_h = 0;
+		start_line(l, st);
+	}
+	l->line_x += ml;
+	r = &l->runs[l->nruns++];
+	memset(r, 0, sizeof(*r));
+	r->box = l->box_owner;
+	r->gap = (short)(l->line_x - l->run_x);
+	r->off = node;
+	r->color = st->color;
+	r->href = href;
+	r->img = RUN_IBOX;
+	r->iw = (unsigned short)w;
+	r->ih = (unsigned short)h;
+	r->w = (unsigned short)w;
+	r->pb_y = (short)ascent;
+	r->font_px = st->font_px;
+	if (node < BR_MAX_NODES) {
+		layout_boxes[node].x = l->line_x;
+		layout_boxes[node].y = l->line_y;
+		layout_boxes[node].w = w;
+		layout_boxes[node].h = box_h;
+		layout_boxes[node].valid = 1;
+	}
+	l->line_x += w + mr;
+	l->run_x = l->line_x;
+	if (l->line_h < h)
+		l->line_h = h;
+}
+
 static int text_width(struct lay *l, const char *s, unsigned int n,
 		      const struct br_style *st)
 {
@@ -9903,7 +10338,11 @@ static void emit_word(struct lay *l, const char *s, unsigned int start,
 			(unsigned short)n, st, href, 0);
 		return;
 	}
-	if (l->line_x + w > l->line_right &&
+	/* Text runs carry integer pixel widths; Chrome lays words out with
+	 * fractional advances, so a long line can measure a few pixels
+	 * longer here.  Allow 4 px of slack before breaking a word, or lines
+	 * near the right edge wrap earlier than in the browser. */
+	if (l->line_x + w > l->line_right + 4 &&
 	    (l->nruns > 0 || l->line_x > l->line_left)) {
 		flush_line(l);
 		start_line(l, st);
@@ -9960,8 +10399,19 @@ static void emit_text(struct lay *l, const char *s, unsigned int len,
 				if (s[i] == '\r' && i + 1 < len &&
 				    s[i + 1] == '\n')
 					i++;
-				flush_line(l);
-				start_line(l, st);
+				if (l->nruns == 0 &&
+				    l->line_x <= l->line_left) {
+					/* An empty line in <pre> still takes a line box
+					 * (flush_line() returns without advancing). */
+					lay_advance_h100(l,
+						style_line_h100(l, st));
+					l->line_y = l->y;
+					l->line_h = 0;
+					start_line(l, st);
+				} else {
+					flush_line(l);
+					start_line(l, st);
+				}
 				i++;
 				continue;
 			}
@@ -10097,6 +10547,34 @@ static int form_author_styled(const struct br_style *st)
  * whose default align-items: stretch makes inputs full width. */
 static int form_fill_line;
 
+/* Chrome's intrinsic content width for a text input (20 characters of the
+ * system font at the control's font size; Pankow's SettingsItem relies on
+ * it for the flex row's left column width). */
+static int default_input_content_width(const struct br_style *st,
+				       unsigned node)
+{
+	const char *ty = br_type(&doc, node);
+
+	if (ty && s_eq(ty, "number") &&
+	    (br_find_attr(&doc, node, "min") ||
+	     br_find_attr(&doc, node, "max")))
+		return 95;
+	return st->font_px * 145 / 10;
+}
+
+static int control_line_height(struct lay *l, const struct br_style *st)
+{
+	int lh = face_line_height(l->ui, st);
+
+	if (st->line_h_px)
+		lh = st->line_h_px;
+	else if (st->line_h_pct)
+		lh = (st->font_px * st->line_h_pct + 50) / 100;
+	if (lh < 1)
+		lh = st->font_px;
+	return lh;
+}
+
 static void add_form_run(struct lay *l, unsigned int node,
 			 const struct br_style *st, unsigned short href)
 {
@@ -10162,6 +10640,13 @@ static void add_form_run(struct lay *l, unsigned int node,
 		st->border_w[1] + st->border_w[3];
 	pad_y = mp_px(st, 4, line_w) + mp_px(st, 6, line_w) +
 		st->border_w[0] + st->border_w[2];
+	if (kind == FORM_CHECKBOX || kind == FORM_RADIO) {
+		if (st->width_kind)
+			w = style_width_px(st, line_w) +
+			    (st->box_sizing ? 0 : pad_x);
+		if (st->height_kind == 1)
+			h = st->height + (st->box_sizing ? 0 : pad_y);
+	}
 	if (kind == FORM_BUTTON || kind == FORM_SUBMIT || kind == FORM_RESET) {
 		/* Buttons are border-box in every UA stylesheet: an
 		 * explicit width/height is the whole box. */
@@ -10179,7 +10664,7 @@ static void add_form_run(struct lay *l, unsigned int node,
 		if (st->height_kind == 1)
 			h = st->height;
 		else if (author)
-			h = st->font_px + 6 + pad_y;
+			h = control_line_height(l, st) + pad_y;
 		else
 			h = 22;
 	} else if (kind == FORM_TEXT || kind == FORM_PASSWORD ||
@@ -10192,13 +10677,16 @@ static void add_form_run(struct lay *l, unsigned int node,
 			w = style_width_px(st, line_w) + boxed;
 		else if (fill)
 			w = line_w - (l->line_x - l->line_left);
+		else if (author && kind != FORM_TEXTAREA)
+			w = default_input_content_width(st, node) +
+			    mp_px(st, 7, line_w) + mp_px(st, 5, line_w) +
+			    st->border_w[1] + st->border_w[3];
 		else
 			w = kind == FORM_TEXTAREA ? 180 : 120;
 		if (kind == FORM_TEXTAREA) {
 			const char *ra = br_find_attr(&doc, node, "rows");
 			int rows = 0;
-			int lh = st->line_h_px ? st->line_h_px :
-				 st->font_px * 5 / 4;
+			int lh = control_line_height(l, st);
 
 			while (ra && *ra >= '0' && *ra <= '9')
 				rows = rows * 10 + (*ra++ - '0');
@@ -10206,7 +10694,7 @@ static void add_form_run(struct lay *l, unsigned int node,
 				rows = 2;
 			h = author ? rows * lh + pad_y : 40;
 		} else if (author) {
-			h = st->font_px + 8 + pad_y;
+			h = control_line_height(l, st) + pad_y;
 		} else if (st->font_px + 8 > h) {
 			/* Taller fields for large text (min-height/padding
 			 * on login pages): keep the box around the glyphs. */
@@ -10298,6 +10786,208 @@ static void add_form_run(struct lay *l, unsigned int node,
 		l->line_h = h + mt + mb;
 }
 
+static unsigned short blend565(unsigned short dst, unsigned short src,
+				int a)
+{
+	int dr, dg, db, sr, sg, sb, r, g, b;
+
+	if (a <= 0)
+		return dst;
+	if (a >= 255)
+		return src;
+	dr = (dst >> 11) & 31;
+	dg = (dst >> 5) & 63;
+	db = dst & 31;
+	sr = (src >> 11) & 31;
+	sg = (src >> 5) & 63;
+	sb = src & 31;
+	r = (sr * a + dr * (255 - a) + 127) / 255;
+	g = (sg * a + dg * (255 - a) + 127) / 255;
+	b = (sb * a + db * (255 - a) + 127) / 255;
+	return (unsigned short)((r << 11) | (g << 5) | b);
+}
+
+static void fill_rect_alpha(struct ngui *ui, struct ngui_rect r,
+			    unsigned short color, int a)
+{
+	int x, y, x0, y0, x1, y1;
+
+	if (!ui || !ui->px || !ui->w || !ui->h || a <= 0 || r.w <= 0 ||
+	    r.h <= 0)
+		return;
+	if (a >= 255) {
+		ngui_fill_rect(ui, r, color);
+		return;
+	}
+	x0 = r.x; y0 = r.y; x1 = r.x + r.w; y1 = r.y + r.h;
+	if (ui->nclip > 0) {
+		struct ngui_rect c = ui->clip[ui->nclip - 1];
+
+		if (x0 < c.x) x0 = c.x;
+		if (y0 < c.y) y0 = c.y;
+		if (x1 > c.x + c.w) x1 = c.x + c.w;
+		if (y1 > c.y + c.h) y1 = c.y + c.h;
+	}
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 > ui->w) x1 = ui->w;
+	if (y1 > ui->h) y1 = ui->h;
+	for (y = y0; y < y1; y++) {
+		unsigned short *row = ui->px + (unsigned int)y * ui->w;
+
+		for (x = x0; x < x1; x++)
+			row[x] = blend565(row[x], color, a);
+	}
+}
+
+static void fill_round_rect_alpha(struct ngui *ui, struct ngui_rect r,
+				  int tl, int tr, int br, int bl,
+				  unsigned short color, int a)
+{
+	int x, y, x0, y0, x1, y1;
+
+	if (!ui || !ui->px || !ui->w || !ui->h || a <= 0 || r.w <= 0 ||
+	    r.h <= 0)
+		return;
+	if (!tl && !tr && !br && !bl) {
+		fill_rect_alpha(ui, r, color, a);
+		return;
+	}
+	x0 = r.x; y0 = r.y; x1 = r.x + r.w; y1 = r.y + r.h;
+	if (ui->nclip > 0) {
+		struct ngui_rect c = ui->clip[ui->nclip - 1];
+
+		if (x0 < c.x) x0 = c.x;
+		if (y0 < c.y) y0 = c.y;
+		if (x1 > c.x + c.w) x1 = c.x + c.w;
+		if (y1 > c.y + c.h) y1 = c.y + c.h;
+	}
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 > ui->w) x1 = ui->w;
+	if (y1 > ui->h) y1 = ui->h;
+	for (y = y0; y < y1; y++) {
+		unsigned short *row = ui->px + (unsigned int)y * ui->w;
+
+		for (x = x0; x < x1; x++) {
+			int cov = ngui_round_coverage(r, tl, tr, br, bl, x, y);
+			int aa;
+
+			if (!cov)
+				continue;
+			aa = a >= 255 ? cov * 255 / 32 :
+			     a * cov / 32;
+			row[x] = blend565(row[x], color, aa);
+		}
+	}
+}
+
+static int border_sides_differ(const struct br_style *st)
+{
+	int i, col = -1;
+
+	for (i = 0; i < 4; i++) {
+		if (!st->border_w[i])
+			continue;
+		if (col < 0)
+			col = st->border_c[i];
+		else if (st->border_c[i] != col)
+			return 1;
+	}
+	return 0;
+}
+
+/* Per-side border colours on a rounded box (Pankow's spinner: top/right
+ * opaque, bottom/left translucent).  The ring between the outer and inner
+ * rounded rects is split along the corner diagonals, as CSS does. */
+static int round_border_side_at(const struct ngui_rect *r, int tl, int tr,
+				int br, int bl, int bw[4], int x, int y)
+{
+	int x2 = x - r->x, y2 = y - r->y;
+	int lx = x2 * 2 + 1, ly = y2 * 2 + 1;
+	int W = r->w * 2, H = r->h * 2;
+
+	if (lx < tl * 2 && ly < tl * 2)
+		return ly < lx ? 0 : 3;
+	if (lx > W - tr * 2 && ly < tr * 2)
+		return ly < (W - lx) ? 0 : 1;
+	if (lx > W - br * 2 && ly > H - br * 2)
+		return (W - lx) < (H - ly) ? 1 : 2;
+	if (lx < bl * 2 && ly > H - bl * 2)
+		return lx < (H - ly) ? 3 : 2;
+	if (ly < bw[0] * 2)
+		return 0;
+	if (ly > H - bw[2] * 2)
+		return 2;
+	if (lx < bw[3] * 2)
+		return 3;
+	if (lx > W - bw[1] * 2)
+		return 1;
+	{
+		int dt = y2, db = r->h - 1 - y2;
+		int dl = x2, dxr = r->w - 1 - x2;
+		int m = dt, s = 0;
+
+		if (db < m) { m = db; s = 2; }
+		if (dl < m) { m = dl; s = 3; }
+		if (dxr < m) { s = 1; }
+		return s;
+	}
+}
+
+static void draw_round_border_sides(struct ngui *ui, struct ngui_rect r,
+				    int tl, int tr, int br, int bl,
+				    const struct br_style *st)
+{
+	int x, y, x0, y0, x1, y1, bw[4];
+	struct ngui_rect in;
+	int itl, itr, ibr, ibl;
+
+	if (!ui || !ui->px || r.w <= 0 || r.h <= 0)
+		return;
+	bw[0] = st->border_w[0]; bw[1] = st->border_w[1];
+	bw[2] = st->border_w[2]; bw[3] = st->border_w[3];
+	in.x = r.x + bw[3]; in.y = r.y + bw[0];
+	in.w = r.w - bw[3] - bw[1]; in.h = r.h - bw[0] - bw[2];
+	itl = tl - (bw[0] > bw[3] ? bw[0] : bw[3]); if (itl < 0) itl = 0;
+	itr = tr - (bw[0] > bw[1] ? bw[0] : bw[1]); if (itr < 0) itr = 0;
+	ibr = br - (bw[2] > bw[1] ? bw[2] : bw[1]); if (ibr < 0) ibr = 0;
+	ibl = bl - (bw[2] > bw[3] ? bw[2] : bw[3]); if (ibl < 0) ibl = 0;
+	x0 = r.x; y0 = r.y; x1 = r.x + r.w; y1 = r.y + r.h;
+	if (ui->nclip > 0) {
+		struct ngui_rect c = ui->clip[ui->nclip - 1];
+
+		if (x0 < c.x) x0 = c.x;
+		if (y0 < c.y) y0 = c.y;
+		if (x1 > c.x + c.w) x1 = c.x + c.w;
+		if (y1 > c.y + c.h) y1 = c.y + c.h;
+	}
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 > ui->w) x1 = ui->w;
+	if (y1 > ui->h) y1 = ui->h;
+	for (y = y0; y < y1; y++) {
+		unsigned short *row = ui->px + (unsigned int)y * ui->w;
+
+		for (x = x0; x < x1; x++) {
+			int outer = ngui_round_coverage(r, tl, tr, br, bl,
+							x, y);
+			int inner = 0, cov, side, aa;
+
+			if (in.w > 0 && in.h > 0)
+				inner = ngui_round_coverage(in, itl, itr,
+							    ibr, ibl, x, y);
+			cov = outer > inner ? outer - inner : 0;
+			if (!cov)
+				continue;
+			side = round_border_side_at(&r, tl, tr, br, bl,
+						    bw, x, y);
+			aa = cov * 255 / 32;
+			row[x] = blend565(row[x], st->border_c[side], aa);
+		}
+	}
+}
+
 /* Background, border and corner radius of an author-styled control, the
  * same decoration rules as a block box. */
 static void form_paint_author(struct ngui *ui, struct ngui_rect box,
@@ -10313,7 +11003,18 @@ static void form_paint_author(struct ngui *ui, struct ngui_rect box,
 	if (box.w <= 0 || box.h <= 0)
 		return;
 	if (rtl || rtr || rbr || rbl) {
-		if (bw > 0 && st->has_bg && st->border_c[0] != st->bg &&
+		int multi = border_sides_differ(st);
+
+		if (multi) {
+			if (st->has_bg)
+				fill_round_rect_alpha(ui, box, rtl, rtr, rbr,
+						       rbl, st->bg,
+						       st->bg_alpha);
+			if (st->border_w[0] || st->border_w[1] ||
+			    st->border_w[2] || st->border_w[3])
+				draw_round_border_sides(ui, box, rtl, rtr,
+							rbr, rbl, st);
+		} else if (bw > 0 && st->has_bg && st->border_c[0] != st->bg &&
 		    box.w > bw * 2 && box.h > bw * 2) {
 			struct ngui_rect in = { box.x + bw, box.y + bw,
 						box.w - bw * 2,
@@ -10321,14 +11022,15 @@ static void form_paint_author(struct ngui *ui, struct ngui_rect box,
 
 			ngui_fill_round_rect(ui, box, rtl, rtr, rbr, rbl,
 					     st->border_c[0]);
-			ngui_fill_round_rect(ui, in,
-					     rtl > bw ? rtl - bw : 0,
-					     rtr > bw ? rtr - bw : 0,
-					     rbr > bw ? rbr - bw : 0,
-					     rbl > bw ? rbl - bw : 0, st->bg);
+			fill_round_rect_alpha(ui, in,
+					       rtl > bw ? rtl - bw : 0,
+					       rtr > bw ? rtr - bw : 0,
+					       rbr > bw ? rbr - bw : 0,
+					       rbl > bw ? rbl - bw : 0, st->bg,
+					       st->bg_alpha);
 		} else if (st->has_bg) {
-			ngui_fill_round_rect(ui, box, rtl, rtr, rbr, rbl,
-					     st->bg);
+			fill_round_rect_alpha(ui, box, rtl, rtr, rbr, rbl,
+					       st->bg, st->bg_alpha);
 		} else if (bw > 0) {
 			ngui_frame_round(ui, box, rtl, rtr, rbr, rbl, bw,
 					 st->border_c[0]);
@@ -10336,7 +11038,7 @@ static void form_paint_author(struct ngui *ui, struct ngui_rect box,
 		return;
 	}
 	if (st->has_bg)
-		ngui_fill_rect(ui, box, st->bg);
+		fill_rect_alpha(ui, box, st->bg, st->bg_alpha);
 	if (st->border_w[0] || st->border_w[1] || st->border_w[2] ||
 	    st->border_w[3])
 		draw_border_box(ui, box, st);
@@ -11034,9 +11736,10 @@ static void svg_draw_text(struct ngui *ui, unsigned int node,
 				tx -= (int)tw / 2;
 			else if (anchor == BR_ALIGN_RIGHT)
 				tx -= (int)tw;
-			ngui_text_px_face_utf8(ui, style_face(&st), tx, ty,
-					       s, n, col, px, st.bold,
-					       st.italic, st.mono);
+			ngui_text_px_face_utf8_ex(ui, style_face(&st), tx, ty,
+					       s, n, col, px, st.bold == 1,
+					       st.italic, st.mono,
+					       style_synth_bold(&st));
 		} else {
 			svg_draw_text(ui, c, m, &st, ox, oy, depth + 1);
 		}
@@ -11501,7 +12204,7 @@ static void draw_image_block(struct lay *l, unsigned int node, int x, int y,
 		b.dst_h = l->ui->h;
 		b.clip_x = page_rect.x;
 		b.clip_y = page_rect.y;
-		b.clip_w = page_rect.w - 12;
+		b.clip_w = page_rect.w - page_gutter;
 		b.clip_h = page_rect.h;
 		img_clip_ui(l->ui, &b);
 		b.x = x;
@@ -11707,6 +12410,10 @@ static unsigned int alpha_snap_px;
 static unsigned short *rclip_buf[RCLIP_MAX];
 static unsigned int rclip_cap[RCLIP_MAX];
 static int rclip_depth;
+#define GROUP_ALPHA_MAX 4
+static unsigned short *ga_buf[GROUP_ALPHA_MAX];
+static unsigned int ga_cap[GROUP_ALPHA_MAX];
+static int ga_depth;
 
 static void anim_reset(void)
 {
@@ -11724,7 +12431,89 @@ static void anim_reset(void)
 			rclip_cap[i] = 0;
 		}
 		rclip_depth = 0;
+		for (i = 0; i < GROUP_ALPHA_MAX; i++) {
+			ga_buf[i] = 0;
+			ga_cap[i] = 0;
+		}
+		ga_depth = 0;
 	}
+}
+
+/* Group opacity for an in-flow box: snapshot its box, paint box and
+ * descendants normally, then blend the changed pixels back at `a`.
+ * Nested translucent boxes use separate slots. */
+static int group_alpha_begin(struct ngui *ui, struct ngui_rect box,
+			     struct ngui_rect *save, int *slot)
+{
+	int x0 = box.x, y0 = box.y, x1 = box.x + box.w, y1 = box.y + box.h;
+	unsigned int n;
+	int s, y;
+
+	if (!ui || !ui->px || !ui->w || !ui->h || ga_depth >= GROUP_ALPHA_MAX)
+		return 0;
+	if (ui->nclip > 0) {
+		struct ngui_rect c = ui->clip[ui->nclip - 1];
+
+		if (x0 < c.x) x0 = c.x;
+		if (y0 < c.y) y0 = c.y;
+		if (x1 > c.x + c.w) x1 = c.x + c.w;
+		if (y1 > c.y + c.h) y1 = c.y + c.h;
+	}
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 > ui->w) x1 = ui->w;
+	if (y1 > ui->h) y1 = ui->h;
+	if (x1 <= x0 || y1 <= y0)
+		return 0;
+	n = (unsigned int)(x1 - x0) * (unsigned int)(y1 - y0);
+	if (n > 2u * 1024u * 1024u)
+		return 0;
+	s = ga_depth;
+	if (ga_cap[s] < n) {
+		unsigned short *nb = (unsigned short *)malloc(n * 2u);
+
+		if (!nb)
+			return 0;
+		if (ga_buf[s])
+			free(ga_buf[s]);
+		ga_buf[s] = nb;
+		ga_cap[s] = n;
+	}
+	for (y = y0; y < y1; y++)
+		memcpy(ga_buf[s] + (unsigned int)(y - y0) *
+		       (unsigned int)(x1 - x0),
+		       ui->px + (unsigned int)y * ui->w + x0,
+		       (unsigned int)(x1 - x0) * 2u);
+	*save = (struct ngui_rect){x0, y0, x1 - x0, y1 - y0};
+	*slot = s;
+	ga_depth++;
+	return 1;
+}
+
+static void group_alpha_end(struct ngui *ui, int a, struct ngui_rect save,
+			    int slot)
+{
+	const unsigned short *old = ga_buf[slot];
+	int x, y;
+
+	if (!ui || !ui->px || a >= 255)
+		goto done;
+	for (y = save.y; y < save.y + save.h; y++) {
+		unsigned short *row = ui->px + (unsigned int)y * ui->w;
+
+		for (x = save.x; x < save.x + save.w; x++) {
+			unsigned short o = old[(unsigned int)(y - save.y) *
+				(unsigned int)save.w +
+				(unsigned int)(x - save.x)];
+			unsigned short n = row[x];
+
+			if (n != o)
+				row[x] = blend565(o, n, a);
+		}
+	}
+done:
+	if (ga_depth > slot)
+		ga_depth = slot;
 }
 
 static int alpha_begin(struct ngui_rect r)
@@ -12002,6 +12791,292 @@ static int table_centered(unsigned int node)
 	       doc.nodes[p].tag == BR_TAG_CENTER;
 }
 
+/* An absolutely positioned ::before/::after box (Pankow's switch knob:
+ * `span:before { position:absolute; bottom:2px; left:2px;
+ * height:calc(100% - 4px); aspect-ratio:1; border-radius:50% }`).  It is
+ * painted inside its positioned parent's padding box. */
+static void paint_abs_pseudo(unsigned int node, const struct br_style *st,
+			     int pe, int bx, int by, int bw, int bh)
+{
+	char buf[8];
+	struct br_style ps;
+	int pw, ph, x, y, rtl, rtr, rbr, rbl;
+	int bl = st->border_w[3], bt = st->border_w[0];
+	int inner_w = bw - bl - st->border_w[1];
+	int inner_h = bh - bt - st->border_w[2];
+
+	if (inner_w <= 0 || inner_h <= 0)
+		return;
+	if (br_pseudo(&doc, node, pe, st, &ps, buf, sizeof(buf)) != 0 ||
+	    ps.content != BR_CONTENT_EMPTY || ps.display == BR_DISPLAY_NONE ||
+	    (ps.pos != 1 && ps.pos != 2))
+		return;
+	ph = ps.height_kind ? style_height_px(&ps, inner_h) : 0;
+	pw = ps.width_kind ? style_width_px(&ps, inner_w) : 0;
+	if (pw <= 0 && ph > 0 && ps.aspect_w && ps.aspect_h)
+		pw = ph * (int)ps.aspect_w / (int)ps.aspect_h;
+	if (ph <= 0 && pw > 0 && ps.aspect_w && ps.aspect_h)
+		ph = pw * (int)ps.aspect_h / (int)ps.aspect_w;
+	if (pw <= 0 || ph <= 0 || pw > 512 || ph > 512)
+		return;
+	x = bx + bl;
+	y = by + bt;
+	if (ps.left_set)
+		x += ps.left;
+	else if (ps.right_set)
+		x += inner_w - ps.right - pw;
+	if (ps.top_set)
+		y += ps.top;
+	else if (ps.bottom_set)
+		y += inner_h - ps.bottom - ph;
+	if (ps.transform_set) {
+		int tx = ps.tx, ty = ps.ty;
+
+		if (ps.tx_pct)
+			tx = pw * st->tx / 100;
+		if (ps.ty_pct)
+			ty = ph * st->ty / 100;
+		x += tx;
+		y += ty;
+	}
+	rtl = css_radius(&ps, 0, pw, ph);
+	rtr = css_radius(&ps, 1, pw, ph);
+	rbr = css_radius(&ps, 2, pw, ph);
+	rbl = css_radius(&ps, 3, pw, ph);
+	{
+		struct ngui_rect r = {x, y, pw, ph};
+		int a = ps.has_bg ? ps.bg_alpha : 255;
+
+		if (ps.has_bg) {
+			if (rtl || rtr || rbr || rbl)
+				fill_round_rect_alpha(&ui, r, rtl, rtr, rbr, rbl,
+						       ps.bg, a);
+			else
+				fill_rect_alpha(&ui, r, ps.bg, a);
+		}
+		if (ps.border_w[0] || ps.border_w[1] ||
+		    ps.border_w[2] || ps.border_w[3]) {
+			if (rtl || rtr || rbr || rbl)
+				ngui_frame_round(&ui, r, rtl, rtr, rbr, rbl,
+						 ps.border_w[0],
+						 ps.border_c[0]);
+			else
+				draw_border_box(&ui, r, &ps);
+		}
+	}
+}
+
+static int collapse_vmargin(int a, int b);
+
+/* A child that suppresses margin collapsing: normal block boxes without
+ * a top/bottom border or padding, not an independent formatting context,
+ * and not a flex/grid item.  Mirrors CSS 2.1 8.3.1 for the common
+ * block-wrapper chains (Pankow wraps content in plain divs). */
+static int can_collapse_margin_top(int flex_item, unsigned node,
+				   const struct br_style *st, int cbw)
+{
+	unsigned tag = doc.nodes[node].tag;
+
+	if (flex_item || st->display != BR_DISPLAY_BLOCK)
+		return 0;
+	if (st->float_left || st->pos == 1 || st->pos == 2 ||
+	    st->overflow_hidden || st->overflow_scroll)
+		return 0;
+	if (tag == BR_TAG_HTML || tag == BR_TAG_BODY ||
+	    tag == BR_TAG_TABLE || tag == BR_TAG_THEAD ||
+	    tag == BR_TAG_TBODY || tag == BR_TAG_TFOOT ||
+	    tag == BR_TAG_TR || tag == BR_TAG_TD || tag == BR_TAG_TH ||
+	    tag == BR_TAG_INPUT || tag == BR_TAG_TEXTAREA ||
+	    tag == BR_TAG_SELECT || tag == BR_TAG_BUTTON)
+		return 0;
+	if (st->border_w[0] || mp_px(st, 4, cbw))
+		return 0;
+	return 1;
+}
+
+static int can_collapse_margin_bottom(int flex_item, unsigned node,
+				      const struct br_style *st, int cbw)
+{
+	if (!can_collapse_margin_top(flex_item, node, st, cbw))
+		return 0;
+	if (st->border_w[2] || mp_px(st, 6, cbw))
+		return 0;
+	if (st->height_kind || st->min_height_kind || st->max_height_kind)
+		return 0;
+	return 1;
+}
+
+static int margin_child_is_block(const struct br_node *nd,
+				 const struct br_style *cs)
+{
+	if (nd->type != BR_NODE_ELEM)
+		return 0;
+	if (cs->display == BR_DISPLAY_BLOCK)
+		return 1;
+	if (!cs->inline_flex &&
+	    (cs->display == BR_DISPLAY_FLEX ||
+	     cs->display == BR_DISPLAY_GRID))
+		return 1;
+	return 0;
+}
+
+static int margin_text_blank(const struct br_node *nd)
+{
+	const char *t = doc.text + nd->text_off;
+	unsigned int i;
+
+	for (i = 0; i < nd->text_len; i++)
+		if (t[i] != ' ' && t[i] != '\t' && t[i] != '\n' &&
+		    t[i] != '\r')
+			return 0;
+	return 1;
+}
+
+/* Effective outer top/bottom margin of a block box after collapsing its
+ * margins with its first/last in-flow child chain.  top_node/bottom_node
+ * identify the direct child whose outer margin was absorbed here, so the
+ * layout can suppress it inside this box. */
+struct block_margin {
+	int mt, mb;
+	unsigned top_node, bottom_node;
+};
+
+static int collapse_first_margin(struct lay *l, unsigned node,
+				 const struct br_style *st, int cbw,
+				 int depth, int *out_mt, unsigned *out_node)
+{
+	unsigned c;
+
+	if (depth > 16)
+		return 0;
+	for (c = doc.nodes[node].first; c; c = doc.nodes[c].next) {
+		struct br_node *nd = &doc.nodes[c];
+		struct br_style cs;
+		int mt;
+
+		if (nd->type == BR_NODE_COMMENT)
+			continue;
+		if (nd->type == BR_NODE_TEXT) {
+			if (margin_text_blank(nd))
+				continue;
+			return 0;
+		}
+		br_style_for(&doc, c, st, &cs);
+		if (cs.display == BR_DISPLAY_NONE)
+			continue;
+		if (cs.float_left || cs.pos == 1 || cs.pos == 2 ||
+		    cs.pos == 4)
+			continue;
+		if (!margin_child_is_block(nd, &cs))
+			return 0;
+		mt = mp_px(&cs, 0, cbw);
+		if (can_collapse_margin_top(l->flex_item, c, &cs, cbw)) {
+			int child_mt;
+			unsigned cn;
+
+			if (collapse_first_margin(l, c, &cs, cbw,
+						  depth + 1, &child_mt,
+						  &cn))
+				mt = collapse_vmargin(mt, child_mt);
+		}
+		*out_mt = mt;
+		*out_node = c;
+		return 1;
+	}
+	return 0;
+}
+
+static int collapse_last_margin(struct lay *l, unsigned node,
+				const struct br_style *st, int cbw,
+				int depth, int *out_mb, unsigned *out_node)
+{
+	unsigned c, last = 0;
+	struct br_node *last_nd = 0;
+	struct br_style last_cs;
+	int have_last = 0;
+
+	if (depth > 16)
+		return 0;
+	memset(&last_cs, 0, sizeof(last_cs));
+	for (c = doc.nodes[node].first; c; c = doc.nodes[c].next) {
+		struct br_node *nd = &doc.nodes[c];
+		struct br_style cs;
+
+		if (nd->type == BR_NODE_COMMENT)
+			continue;
+		if (nd->type == BR_NODE_TEXT) {
+			if (margin_text_blank(nd))
+				continue;
+			return 0;
+		}
+		br_style_for(&doc, c, st, &cs);
+		if (cs.display == BR_DISPLAY_NONE)
+			continue;
+		if (cs.float_left || cs.pos == 1 || cs.pos == 2 ||
+		    cs.pos == 4)
+			continue;
+		if (!margin_child_is_block(nd, &cs))
+			return 0;
+		last = c;
+		last_nd = nd;
+		last_cs = cs;
+		have_last = 1;
+	}
+	if (!have_last)
+		return 0;
+	{
+		int mb = mp_px(&last_cs, 2, cbw);
+
+		if (can_collapse_margin_bottom(l->flex_item, last,
+					       &last_cs, cbw)) {
+			int child_mb;
+			unsigned cn;
+
+			if (collapse_last_margin(l, last, &last_cs, cbw,
+						 depth + 1, &child_mb,
+						 &cn))
+				mb = collapse_vmargin(mb, child_mb);
+		}
+		*out_mb = mb;
+		*out_node = last;
+		(void)last_nd;
+		return 1;
+	}
+}
+
+static void block_outer_margins(struct lay *l, unsigned node,
+				const struct br_style *st, int cbw,
+				struct block_margin *out)
+{
+	int mt = mp_px(st, 0, cbw), mb = mp_px(st, 2, cbw);
+	unsigned tn = 0, bn = 0;
+
+	if (can_collapse_margin_top(l->flex_item, node, st, cbw)) {
+		int cmt;
+		unsigned cn;
+
+		if (collapse_first_margin(l, node, st, cbw, 0, &cmt,
+					  &cn)) {
+			mt = collapse_vmargin(mt, cmt);
+			tn = cn;
+		}
+	}
+	if (can_collapse_margin_bottom(l->flex_item, node, st, cbw)) {
+		int cmb;
+		unsigned cn;
+
+		if (collapse_last_margin(l, node, st, cbw, 0, &cmb,
+					 &cn)) {
+			mb = collapse_vmargin(mb, cmb);
+			bn = cn;
+		}
+	}
+	out->mt = mt;
+	out->mb = mb;
+	out->top_node = tn;
+	out->bottom_node = bn;
+}
+
 static void layout_block(struct lay *l, unsigned int node,
 			 const struct br_style *st, int depth,
 			 unsigned short link)
@@ -12030,15 +13105,23 @@ static void layout_block(struct lay *l, unsigned int node,
 	int definite_w = 0;
 	int normal_top = 0;
 	int rel_dx = 0, rel_dy = 0;
+	int outer_mt = 0, outer_mb = 0;
+	unsigned collapse_tn = 0, collapse_bn = 0;
+	unsigned sup_mt = l->pass_suppress_mt;
+	unsigned sup_mb = l->pass_suppress_mb;
 	int clip_pushed = 0;
 	struct ngui_rect clip_rect;
 	int rc_slot = -1;
 	struct ngui_rect rc_save, rc_box;
 	int rc_tl = 0, rc_tr = 0, rc_br = 0, rc_bl = 0;
+	int op_a = 255, op_slot = -1;
+	struct ngui_rect op_save, op_box;
 
 	/* A DOM level costs about two depth units (layout_block ->
 	 * layout_children), so 48 covers a ~24-level page.  Real news pages
 	 * nest a teaser 12+ levels deep; the old 24 skipped its text. */
+	l->pass_suppress_mt = 0;
+	l->pass_suppress_mb = 0;
 	if (depth > 48 || st->display == BR_DISPLAY_NONE)
 		return;
 	/* Flush the parent's pending inline line before a block/positioned
@@ -12057,7 +13140,7 @@ static void layout_block(struct lay *l, unsigned int node,
 		int def_w = st->width_kind == 1 ? st->width : -1;
 
 		if (st->pos == 2) {
-			int avail_w = page_rect.w - 12;
+			int avail_w = page_rect.w - page_gutter;
 
 			if (st->right_set && def_w >= 0)
 				l->left = page_rect.x + avail_w - st->right -
@@ -12120,7 +13203,7 @@ static void layout_block(struct lay *l, unsigned int node,
 		     (!st->left_set && !st->right_set))) {
 			int cb_l = st->pos == 2 ? page_rect.x : flow_left;
 			int cb_r = st->pos == 2 ? page_rect.x +
-					page_rect.w - 12 : flow_right;
+					page_rect.w - page_gutter : flow_right;
 			int avail = cb_r - cb_l -
 				    (st->left_set ? st->left :
 				     st->right_set ? st->right : 0);
@@ -12154,7 +13237,7 @@ static void layout_block(struct lay *l, unsigned int node,
 		 * containing block's width so it stays one line and
 		 * overflows (off-screen) like in a real browser. */
 		if (def_w < 0 && l->right - l->left < 8) {
-			int avail = st->pos == 2 ? page_rect.w - 12 :
+			int avail = st->pos == 2 ? page_rect.w - page_gutter :
 				    flow_right - flow_left;
 
 			l->right = l->left + (avail > 8 ? avail : 8);
@@ -12167,26 +13250,6 @@ static void layout_block(struct lay *l, unsigned int node,
 		rel_dy = st->top_set ? st->top :
 			 (st->bottom_set ? -st->bottom : 0);
 	}
-	if (st->transform_set || (st->tr_mask & BR_TR_TRANSFORM) ||
-	    (render_pass && anim_has(node))) {
-		int tx = st->tx, ty = st->ty;
-
-		/* translate(0, -25%): a percentage of the element's own
-		 * box (the measure pass's height, the flow width). */
-		if (st->tx_pct)
-			tx = (old_right - old_left) * st->tx / 100;
-		if (st->ty_pct)
-			ty = node < BR_MAX_NODES ? block_h[node] * st->ty / 100
-						 : 0;
-		if (!st->transform_set)
-			tx = ty = 0;
-		tx = anim_value(node, ANIM_TX, tx, st);
-		ty = anim_value(node, ANIM_TY, ty, st);
-		rel_dx += tx;
-		rel_dy += ty;
-		if (tx || ty)
-			shifted = 1;
-	}
 	if ((doc.nodes[node].tag == BR_TAG_INPUT ||
 	     doc.nodes[node].tag == BR_TAG_TEXTAREA ||
 	     doc.nodes[node].tag == BR_TAG_SELECT ||
@@ -12195,20 +13258,51 @@ static void layout_block(struct lay *l, unsigned int node,
 		if (doc.nodes[node].tag == BR_TAG_INPUT &&
 		    s_eq(br_type(&doc, node), "hidden"))
 			return;
+		/* A visually hidden 1x1 control (`clip:rect(0 0 0 0)` on a
+		 * Pankow switch input) must not paint a stray dash. */
+		if (st->pos && st->width_kind == 1 && st->height_kind == 1 &&
+		    st->width <= 2 && st->height <= 2)
+			return;
 		/* Reached as a block-level box (a flex item): the control
 		 * fills the box the caller assigned, and its line is flushed
 		 * here; flex layout resets the run list for the next item, so
 		 * a queued run would never be drawn. */
-		form_fill_line = 1;
-		add_form_run(l, node, st, link);
-		form_fill_line = 0;
-		flush_line(l);
+		{
+			int y0 = l->y;
+
+			form_fill_line = 1;
+			add_form_run(l, node, st, link);
+			form_fill_line = 0;
+			flush_line(l);
+			if (!l->draw && node < BR_MAX_NODES) {
+				int h = l->y - y0;
+
+				if (h < 0)
+					h = 0;
+				if (h > 65535)
+					h = 65535;
+				block_h[node] = (unsigned short)h;
+			}
+		}
 		return;
 	}
 	cbw = old_right - old_left;
-	if (cbw < 8)
-		cbw = 8;
-	l->y += mp_px(st, 0, cbw);
+	if (cbw < 8) {
+		if (l->flex_item && cbw > 0)
+			;
+		else
+			cbw = 8;
+	}
+	{
+		struct block_margin bm;
+
+		block_outer_margins(l, node, st, cbw, &bm);
+		outer_mt = sup_mt ? 0 : bm.mt;
+		outer_mb = sup_mb ? 0 : bm.mb;
+		collapse_tn = bm.top_node;
+		collapse_bn = bm.bottom_node;
+	}
+	l->y += outer_mt;
 	top = l->y;
 	ml = mp_px(st, 3, cbw);
 	mr = mp_px(st, 1, cbw);
@@ -12253,7 +13347,8 @@ static void layout_block(struct lay *l, unsigned int node,
 		content_w = cbw - ml - mr - deco_w;
 		/* An inline-flex box is shrink-to-fit, not a full-width
 		 * block: Pankow's icon button stretched across the page. */
-		if (st->display == BR_DISPLAY_FLEX && st->inline_flex) {
+		if (st->display == BR_DISPLAY_FLEX && st->inline_flex &&
+		    !l->flex_item) {
 			int iw = intrinsic_width(l->ui, node, st, 0, cbw);
 
 			if (iw > 0 && iw < content_w)
@@ -12288,8 +13383,10 @@ static void layout_block(struct lay *l, unsigned int node,
 			definite_w = 1;
 		}
 	}
-	if (content_w < 8)
+	if (content_w < 8 && !(l->flex_item && cbw < 8))
 		content_w = 8;
+	if (content_w < 0)
+		content_w = 0;
 	if (definite_w) {
 		int free_w = cbw - ml - mr - deco_w - content_w;
 
@@ -12330,8 +13427,32 @@ static void layout_block(struct lay *l, unsigned int node,
 	}
 	l0 = old_left + ml;
 	r0 = l0 + deco_w + content_w;
-	if (r0 < l0 + 8)
+	if (r0 < l0 + 8 && !(l->flex_item && cbw < 8))
 		r0 = l0 + 8;
+	if (r0 < l0)
+		r0 = l0;
+	if (st->transform_set || (st->tr_mask & BR_TR_TRANSFORM) ||
+	    (render_pass && anim_has(node))) {
+		int tx = st->tx, ty = st->ty;
+
+		/* translate percentages are relative to the used border box
+		 * (including min-width), not the pre-clamp width.  Pankow's
+		 * absolute dialog uses left:50% + translateX(-50%): using
+		 * the tentatively shrink-to-fit width put it 90 px off-centre. */
+		if (st->tx_pct)
+			tx = (r0 - l0) * st->tx / 100;
+		if (st->ty_pct)
+			ty = node < BR_MAX_NODES ? block_h[node] * st->ty / 100
+						 : 0;
+		if (!st->transform_set)
+			tx = ty = 0;
+		tx = anim_value(node, ANIM_TX, tx, st);
+		ty = anim_value(node, ANIM_TY, ty, st);
+		rel_dx += tx;
+		rel_dy += ty;
+		if (tx || ty)
+			shifted = 1;
+	}
 	normal_top = top;
 	if (sticky) {
 		if (st->top_set) {
@@ -12377,6 +13498,17 @@ static void layout_block(struct lay *l, unsigned int node,
 	}
 
 	if (l->draw && block_h[node] &&
+	    (st->opacity < 255 || (render_pass && anim_has(node)))) {
+		op_a = anim_value(node, ANIM_OP, st->opacity, st);
+		if (op_a > 0 && op_a < 255) {
+			op_box = (struct ngui_rect){l0, top, r0 - l0,
+						    block_h[node]};
+			if (!group_alpha_begin(l->ui, op_box, &op_save,
+					       &op_slot))
+				op_slot = -1;
+		}
+	}
+	if (l->draw && block_h[node] &&
 	    top < page_rect.y + page_rect.h &&
 	    top + block_h[node] > page_rect.y &&
 	    !(skip_root_bg && (doc.nodes[node].tag == BR_TAG_HTML ||
@@ -12396,7 +13528,20 @@ static void layout_block(struct lay *l, unsigned int node,
 			if (st->has_bg)
 				fill_transformed_rect(l->ui, box, st->bg, st);
 		} else if (rtl || rtr || rbr || rbl) {
-			if (st->has_bg) {
+			int multi = border_sides_differ(st);
+
+			if (multi) {
+				if (st->has_bg)
+					fill_round_rect_alpha(l->ui, box, rtl,
+							      rtr, rbr, rbl,
+							      st->bg,
+							      st->bg_alpha);
+				if (st->border_w[0] || st->border_w[1] ||
+				    st->border_w[2] || st->border_w[3])
+					draw_round_border_sides(l->ui, box,
+								rtl, rtr,
+								rbr, rbl, st);
+			} else if (st->has_bg) {
 				int bw = st->border_w[0];
 
 				if (bw > 0 && !st->border_t[0] &&
@@ -12414,13 +13559,15 @@ static void layout_block(struct lay *l, unsigned int node,
 					ngui_fill_round_rect(l->ui, box, rtl,
 							     rtr, rbr, rbl,
 							     st->border_c[0]);
-					ngui_fill_round_rect(l->ui, inner,
-							     itl, itr, ibr,
-							     ibl, st->bg);
+					fill_round_rect_alpha(l->ui, inner,
+							       itl, itr, ibr,
+							       ibl, st->bg,
+							       st->bg_alpha);
 				} else {
-					ngui_fill_round_rect(l->ui, box, rtl,
-							     rtr, rbr, rbl,
-							     st->bg);
+					fill_round_rect_alpha(l->ui, box, rtl,
+							      rtr, rbr, rbl,
+							      st->bg,
+							      st->bg_alpha);
 				}
 			} else if (st->border_w[0] && !st->border_t[0]) {
 				ngui_frame_round(l->ui, box, rtl, rtr, rbr,
@@ -12435,13 +13582,20 @@ static void layout_block(struct lay *l, unsigned int node,
 						    rbr, rbl);
 		} else {
 			if (st->has_bg)
-				ngui_fill_rect(l->ui, box, st->bg);
+				fill_rect_alpha(l->ui, box, st->bg,
+						st->bg_alpha);
 			if (st->bg_image)
 				draw_bg_image(l, box, node, st);
 			if (st->border_w[0] || st->border_w[1] ||
 			    st->border_w[2] || st->border_w[3])
 				draw_border_box(l->ui, box, st);
 		}
+	}
+	if (l->draw && block_h[node] && node < BR_MAX_NODES) {
+		paint_abs_pseudo(node, st, 1, l0, top, r0 - l0,
+				 block_h[node]);
+		paint_abs_pseudo(node, st, 2, l0, top, r0 - l0,
+				 block_h[node]);
 	}
 	if (l->draw && doc.nodes[node].tag == BR_TAG_IMG)
 		draw_image_block(l, node, l0 + bl + pl, top + bt + pt,
@@ -12507,7 +13661,7 @@ static void layout_block(struct lay *l, unsigned int node,
 	}
 	l->left = l0 + bl + pl;
 	l->right = l->left + content_w;
-	if (l->right < l->left + 8)
+	if (l->right < l->left + 8 && !(l->flex_item && cbw < 8))
 		l->right = l->left + 8;
 	l->align = st->align;
 	l->line_left = l->left;
@@ -12523,12 +13677,7 @@ static void layout_block(struct lay *l, unsigned int node,
 		l->line_y = l->y;
 	}
 
-	if (doc.nodes[node].tag == BR_TAG_HR) {
-		if (l->draw)
-			ngui_fill_rect(l->ui, (struct ngui_rect){l->left,
-				 l->y + 2, l->right - l->left, 1}, BR_GRAY);
-		l->y += 8;
-	} else if (doc.nodes[node].tag == BR_TAG_VIDEO) {
+	if (doc.nodes[node].tag == BR_TAG_VIDEO) {
 		int vw = l->right - l->left;
 		int vh;
 
@@ -12620,11 +13769,12 @@ static void layout_block(struct lay *l, unsigned int node,
 				int mw = (int)face_text_width(l->ui, st, m,
 							      s_len(m));
 
-				ngui_text_px_face_utf8(l->ui, style_face(st),
+				ngui_text_px_face_utf8_ex(l->ui, style_face(st),
 						       l->left - mw - 6, l->y,
 						       m, s_len(m), st->color,
-						       st->font_px, st->bold,
-						       st->italic, st->mono);
+						       st->font_px, st->bold == 1,
+						       st->italic, st->mono,
+						       style_synth_bold(st));
 			}
 		}
 		/* This box's definite content height, for its children's
@@ -12679,6 +13829,8 @@ static void layout_block(struct lay *l, unsigned int node,
 			}
 			layout_overflow_y = top + bt + pt;
 		}
+		l->collapse_top_node = collapse_tn;
+		l->collapse_bottom_node = collapse_bn;
 		if (doc.nodes[node].tag == BR_TAG_TR)
 			layout_table_row(l, node, st, depth + 1, link);
 		else if (doc.nodes[node].tag == BR_TAG_TABLE &&
@@ -12699,6 +13851,8 @@ static void layout_block(struct lay *l, unsigned int node,
 	if (rc_slot >= 0)
 		round_clip_end(l->ui, rc_box, rc_tl, rc_tr, rc_br, rc_bl,
 			       rc_save, rc_slot);
+	if (op_slot >= 0)
+		group_alpha_end(l->ui, op_a, op_save, op_slot);
 	overflow_bottom = l->y;
 	if (st->overflow_hidden) {
 		int scroll_bottom = overflow_bottom;
@@ -12859,7 +14013,7 @@ static void layout_block(struct lay *l, unsigned int node,
 	l->left = old_left;
 	l->right = old_right;
 	l->align = old_align;
-	l->y += mp_px(st, 2, cbw);
+	l->y += outer_mb;
 	if (!l->draw) {
 		if (box_h > 65535)
 			box_h = 65535;
@@ -12943,6 +14097,8 @@ static int intrinsic_width(struct ngui *ui, unsigned int node,
 			const char *t = doc.text + nd->text_off;
 			unsigned int tn = nd->text_len;
 
+			if (flex_row && tn > 0 && line_w > 0)
+				line_w += pst->grid_gap;
 			if (doc.nodes[node].tag == BR_TAG_PRE) {
 				IW_ADD((int)face_text_width(ui, pst, t, tn));
 			} else {
@@ -12978,6 +14134,15 @@ static int intrinsic_width(struct ngui *ui, unsigned int node,
 		if (cs.display == BR_DISPLAY_NONE || cs.pos == 1 ||
 		    cs.pos == 2)
 			continue;
+		if (flex_row && line_w > 0)
+			line_w += pst->grid_gap;
+		/* Flex items are blockified, so width/height on an inline
+		 * <span> child (a switch track) counts toward the container's
+		 * intrinsic width just as it does during layout. */
+		if (flex_items &&
+		    (cs.display == BR_DISPLAY_INLINE ||
+		     cs.display == BR_DISPLAY_INLINE_BLOCK))
+			cs.display = BR_DISPLAY_BLOCK;
 		if (nd->tag == BR_TAG_BR) {
 			if (line_w > max_w)
 				max_w = line_w;
@@ -13039,20 +14204,32 @@ static int intrinsic_width(struct ngui *ui, unsigned int node,
 		    !s_eq(br_type(&doc, c), "hidden")) {
 			/* Form controls are replaced: CSS width applies even
 			 * when they are inline (add_form_run's sizes). */
-			int fw = cs.width_kind ? style_width_px(&cs, base) :
-				 nd->tag == BR_TAG_TEXTAREA ? 180 : 120;
+			int fw;
 
+			if (cs.width_kind)
+				fw = style_width_px(&cs, base);
+			else if (nd->tag == BR_TAG_INPUT)
+				fw = default_input_content_width(&cs, c);
+			else
+				fw = nd->tag == BR_TAG_TEXTAREA ? 180 : 120;
 			if (s_eq(br_type(&doc, c), "checkbox") ||
 			    s_eq(br_type(&doc, c), "radio"))
 				fw = 16;
-			if (flex_items && !flex_row)
-				IW_FLUSH((fw > 0 ? fw : 120) +
-					 mp_px(&cs, 3, base) + mp_px(&cs, 1, base) +
-					 mp_px(&cs, 7, base) + mp_px(&cs, 5, base));
-			else
-				IW_ADD((fw > 0 ? fw : 120) +
-					  mp_px(&cs, 3, base) + mp_px(&cs, 1, base) +
-					  mp_px(&cs, 7, base) + mp_px(&cs, 5, base));
+			if (fw < 0)
+				fw = 0;
+			{
+				int tot = fw +
+					mp_px(&cs, 3, base) +
+					mp_px(&cs, 1, base) +
+					mp_px(&cs, 7, base) +
+					mp_px(&cs, 5, base) +
+					cs.border_w[1] + cs.border_w[3];
+
+				if (flex_items && !flex_row)
+					IW_FLUSH(tot);
+				else
+					IW_ADD(tot);
+			}
 			continue;
 		}
 		if (nd->tag == BR_TAG_SVG) {
@@ -13397,8 +14574,10 @@ static int flex_item_width(struct lay *l, unsigned int n,
 	struct br_node *nd = &doc.nodes[n];
 
 	(void)l;
-	int w;
+	int w, deco;
 
+	deco = mp_px(cs, 7, avail) + mp_px(cs, 5, avail) +
+	       cs->border_w[1] + cs->border_w[3];
 	if (cs->width_kind == 2 || cs->width_kind == 3)
 		w = style_width_px(cs, avail);
 	else if (cs->width_kind == 1)
@@ -13417,19 +14596,34 @@ static int flex_item_width(struct lay *l, unsigned int n,
 		   nd->tag == BR_TAG_TEXTAREA) {
 		/* A control has no content to measure: its default size
 		 * (a search field in a filter bar). */
-		w = nd->tag == BR_TAG_TEXTAREA ? 180 : 150;
+		if (nd->tag == BR_TAG_INPUT)
+			w = default_input_content_width(cs, n);
+		else
+			w = nd->tag == BR_TAG_TEXTAREA ? 180 : 150;
+	} else if (nd->tag == BR_TAG_SVG) {
+		/* Inline SVG icon as a flex item: Chrome sizes it to the
+		 * available width keeping the viewBox ratio (the eye icon
+		 * inside Pankow's 30 px password reveal button). */
+		int sb = cs->width_kind ? style_width_px(cs, avail) : avail;
+		int sw, sh;
+
+		svg_cb_h = 0;
+		svg_size(n, cs, sb > 8 ? sb : 8, &sw, &sh);
+		w = sw > 0 ? sw : 16;
 	} else {
 		w = intrinsic_width(l->ui, n, cs, 0, avail);
 	}
-	/* Explicit widths are content-box sizes; the flex item's outer width
-	 * must include padding, borders and margins. */
-	w += mp_px(cs, 7, avail);
-	w += mp_px(cs, 5, avail);
-	w += mp_px(cs, 3, avail);
-	w += mp_px(cs, 1, avail);
-	w += cs->border_w[1] + cs->border_w[3];
-	if (w < 24)
-		w = 24;
+	/* An explicit border-box width already includes padding and border
+	 * (Pankow's Font Awesome icons are `width:1.25em; padding-left:7px`
+	 * under `* { box-sizing:border-box }`; adding padding again made the
+	 * single-select label clip its text). */
+	if (!cs->width_kind || !cs->box_sizing)
+		w += deco;
+	w += mp_px(cs, 3, avail) + mp_px(cs, 1, avail);
+	if (w < 8 && !(cs->width_kind == 1 && cs->width < 8))
+		w = 8;
+	if (w < 1)
+		w = 1;
 	if (w > avail)
 		w = avail;
 	return w;
@@ -13537,7 +14731,9 @@ static void inline_row_place(struct lay *l, unsigned int n,
 	int colw, h;
 
 	br_style_for(&doc, n, pst, &cs);
-	colw = flex_item_width(l, n, &cs, row->right - row->left);
+	colw = flex_clamp_w(&cs,
+			    flex_item_width(l, n, &cs, row->right - row->left),
+			    row->right - row->left);
 	/* A few pixels of slack keep a single long token (boot.S) from
 	 * wrapping at the exact content width.  A flex container (a
 	 * button) sizes itself; the slack only made it 8 px wider. */
@@ -13698,7 +14894,10 @@ static unsigned int layout_inline_blocks(struct lay *l, unsigned int first,
 			if (ms.display != BR_DISPLAY_INLINE_BLOCK &&
 			    !(ms.display == BR_DISPLAY_FLEX && ms.inline_flex))
 				break;
-			cw = flex_item_width(l, m, &ms, row.right - row.left) + 8;
+			cw = flex_clamp_w(&ms,
+					  flex_item_width(l, m, &ms,
+							  row.right - row.left),
+					  row.right - row.left) + 8;
 			if (cw > row.right - row.left)
 				cw = row.right - row.left;
 			tw += cw + (cnt ? 4 : 0);
@@ -13794,6 +14993,27 @@ static int flex_limit_w(const struct br_style *cs, int which_max, int avail)
 		w += mp_px(cs, 7, avail) + mp_px(cs, 5, avail) +
 		     cs->border_w[1] + cs->border_w[3];
 	return w + mp_px(cs, 3, avail) + mp_px(cs, 1, avail);
+}
+
+/* CSS flex automatic minimum size (min-width:auto) for an item with visible
+ * overflow: it cannot shrink below its min-content width. */
+static int flex_auto_min_w(struct lay *l, unsigned int node,
+			   const struct br_style *cs, int avail)
+{
+	int w, deco;
+
+	if (cs->min_width_kind || cs->overflow_hidden || cs->overflow_scroll ||
+	    cs->display == BR_DISPLAY_INLINE)
+		return -1;
+	iw_min = 1;
+	w = intrinsic_width(l->ui, node, cs, 0, avail);
+	iw_min = 0;
+	deco = mp_px(cs, 7, avail) + mp_px(cs, 5, avail) +
+	       cs->border_w[1] + cs->border_w[3];
+	if (!cs->width_kind || !cs->box_sizing)
+		w += deco;
+	w += mp_px(cs, 3, avail) + mp_px(cs, 1, avail);
+	return w;
 }
 
 static int flex_clamp_w(const struct br_style *cs, int w, int avail)
@@ -13923,7 +15143,7 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 	 * mic + lens buttons) is still a row when its items fit; only a
 	 * narrow one that would overflow or squeeze growing items falls
 	 * back to block flow. */
-	if (avail < 160 && fixed + grow_need > avail) {
+	if (avail < 160 && fixed + grow_need > avail && !pst->inline_flex) {
 		layout_children(l, parent, pst, depth, link);
 		return;
 	}
@@ -13981,8 +15201,8 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 						 avail);
 		if (it[idx].w > avail)
 			it[idx].w = avail;
-		if (it[idx].w < 8)
-			it[idx].w = 8;
+		if (it[idx].w < 1)
+			it[idx].w = 1;
 	}
 	/* flex-shrink: with nowrap, items whose sum exceeds the line give
 	 * space back in proportion to their size (Cubby's 280px sidebar next
@@ -14008,6 +15228,13 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 				mn = flex_limit_w(&cs, 0, avail);
 				if (mn < 0)
 					mn = 0;
+				{
+					int am = flex_auto_min_w(l,
+						it[idx].node, &cs, avail);
+
+					if (am > mn)
+						mn = am;
+				}
 				if (it[idx].w > mn)
 					weight += it[idx].w;
 			}
@@ -14021,6 +15248,13 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 				mn = flex_limit_w(&cs, 0, avail);
 				if (mn < 0)
 					mn = 0;
+				{
+					int am = flex_auto_min_w(l,
+						it[idx].node, &cs, avail);
+
+					if (am > mn)
+						mn = am;
+				}
 				if (it[idx].text || it[idx].w <= mn)
 					continue;
 				d = (int)((long)excess * it[idx].w / weight);
@@ -14095,9 +15329,18 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 		}
 		for (k = 0; k < count; k++) {
 			int node = (int)it[start + k].node;
-			int h = node ? block_h[node] :
-				face_line_height(l->ui, pst);
+			int h;
 
+			if (!node) {
+				h = face_line_height(l->ui, pst);
+			} else {
+				struct br_style cs;
+
+				br_style_for(&doc, (unsigned int)node, pst, &cs);
+				h = block_h[node] +
+				    mp_px(&cs, 0, avail) +
+				    mp_px(&cs, 2, avail);
+			}
 			if (h > row_h)
 				row_h = h;
 		}
@@ -14172,18 +15415,20 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 			{
 				int ai = cs.align_self ? cs.align_self - 1 :
 					 pst->align_items;
+				int outer_h = block_h[node] +
+					      mp_px(&cs, 0, avail) +
+					      mp_px(&cs, 2, avail);
 
-				if (l->draw && ai && row_h > block_h[node]) {
+				if (l->draw && ai && row_h > outer_h) {
 					if (ai == 1)
-						yoff = (row_h -
-							block_h[node]) / 2;
+						yoff = (row_h - outer_h) / 2;
 					else if (ai == 2)
-						yoff = row_h - block_h[node];
+						yoff = row_h - outer_h;
 				}
 			}
 			l->left = x;
 			l->right = x + it[start + k].w;
-			if (l->right < l->left + 8)
+			if (l->right <= l->left)
 				l->right = l->left + 8;
 			l->y = row_top + yoff;
 			/* line_left too: a stale one from the previous item
@@ -14204,11 +15449,7 @@ static void layout_flex_children(struct lay *l, unsigned int parent,
 					     it[start + k].link);
 				l->flex_item = (unsigned char)was_flex;
 			}
-			{
-				/* Both passes: a form control item has no
-				 * block_h of its own, so the draw pass would
-				 * otherwise end a row of only an <input> at
-				 * height 0 and pull the content below up. */
+			if (!l->draw) {
 				int h = l->y - row_top;
 
 				if (h > row_h)
@@ -15583,6 +16824,63 @@ static void layout_grid_body(struct lay *l, unsigned int parent,
 	}
 }
 
+/* Iterate a table's rows through its optional thead/tbody/tfoot sections:
+ * Pankow's tables put every <tr> inside <thead>/<tbody>, and measuring only
+ * direct <tr> children gave each section (and each row) its own widths. */
+struct table_row_iter {
+	unsigned int outer, sec;
+	int in_sec;
+};
+
+static void table_row_iter_init(struct table_row_iter *it, unsigned int table)
+{
+	it->outer = doc.nodes[table].first;
+	it->sec = 0;
+	it->in_sec = 0;
+}
+
+static unsigned int table_row_iter_next(struct table_row_iter *it)
+{
+	for (;;) {
+		unsigned int n;
+
+		if (it->in_sec) {
+			n = it->sec;
+			if (n) {
+				it->sec = doc.nodes[n].next;
+				if (doc.nodes[n].type == BR_NODE_ELEM &&
+				    doc.nodes[n].tag == BR_TAG_TR)
+					return n;
+				continue;
+			}
+			it->in_sec = 0;
+		}
+		n = it->outer;
+		if (!n)
+			return 0;
+		it->outer = doc.nodes[n].next;
+		if (doc.nodes[n].type != BR_NODE_ELEM)
+			continue;
+		if (doc.nodes[n].tag == BR_TAG_TR)
+			return n;
+		if (doc.nodes[n].tag == BR_TAG_THEAD ||
+		    doc.nodes[n].tag == BR_TAG_TBODY ||
+		    doc.nodes[n].tag == BR_TAG_TFOOT) {
+			it->in_sec = 1;
+			it->sec = doc.nodes[n].first;
+		}
+	}
+}
+
+static unsigned int table_of_row(unsigned int row)
+{
+	unsigned int p = doc.nodes[row].parent;
+
+	while (p && p < doc.nnode && doc.nodes[p].tag != BR_TAG_TABLE)
+		p = doc.nodes[p].parent;
+	return p;
+}
+
 /* Column widths are the widest cell in each column across every row, so all
  * rows line up.  The table model is still deliberately basic: no colspan,
  * border-collapse or percentage columns. */
@@ -15601,12 +16899,14 @@ static void table_columns_compute(struct lay *l, unsigned int table,
 		rmin[c] = 0;
 	}
 	/* Intrinsic widths of single-column cells. */
-	for (r = doc.nodes[table].first; r; r = doc.nodes[r].next) {
+	{
+		struct table_row_iter ti;
+
+		table_row_iter_init(&ti, table);
+		while ((r = table_row_iter_next(&ti)) != 0) {
 		struct br_node *rn = &doc.nodes[r];
 		int col = 0;
 
-		if (rn->type != BR_NODE_ELEM || rn->tag != BR_TAG_TR)
-			continue;
 		for (c = rn->first; c; c = doc.nodes[c].next) {
 			struct br_node *cn = &doc.nodes[c];
 			struct br_style cs;
@@ -15652,14 +16952,17 @@ static void table_columns_compute(struct lay *l, unsigned int table,
 				cols = col + span;
 			col += span;
 		}
+		}
 	}
 	/* A colspan cell only has to be as wide as the sum of its columns. */
-	for (r = doc.nodes[table].first; r; r = doc.nodes[r].next) {
+	{
+		struct table_row_iter ti;
+
+		table_row_iter_init(&ti, table);
+		while ((r = table_row_iter_next(&ti)) != 0) {
 		struct br_node *rn = &doc.nodes[r];
 		int col = 0;
 
-		if (rn->type != BR_NODE_ELEM || rn->tag != BR_TAG_TR)
-			continue;
 		for (c = rn->first; c; c = doc.nodes[c].next) {
 			struct br_node *cn = &doc.nodes[c];
 			struct br_style cs;
@@ -15693,14 +16996,17 @@ static void table_columns_compute(struct lay *l, unsigned int table,
 			}
 			col += span;
 		}
+		}
 	}
 	/* Explicit and percentage widths override intrinsic widths. */
-	for (r = doc.nodes[table].first; r; r = doc.nodes[r].next) {
+	{
+		struct table_row_iter ti;
+
+		table_row_iter_init(&ti, table);
+		while ((r = table_row_iter_next(&ti)) != 0) {
 		struct br_node *rn = &doc.nodes[r];
 		int col = 0;
 
-		if (rn->type != BR_NODE_ELEM || rn->tag != BR_TAG_TR)
-			continue;
 		for (c = rn->first; c; c = doc.nodes[c].next) {
 			struct br_node *cn = &doc.nodes[c];
 			struct br_style cs;
@@ -15729,6 +17035,7 @@ static void table_columns_compute(struct lay *l, unsigned int table,
 				}
 			}
 			col += span;
+		}
 		}
 	}
 	for (c = 0; c < (unsigned int)cols; c++) {
@@ -15894,7 +17201,7 @@ static void layout_table_row(struct lay *l, unsigned int row,
 		layout_children(l, row, pst, depth, link);
 		return;
 	}
-	table_columns(l, doc.nodes[row].parent, pst, avail, raw, 12, &cols,
+	table_columns(l, table_of_row(row), pst, avail, raw, 12, &cols,
 		      &total);
 	if (cols < 2 || total <= 0) {
 		int c;
@@ -15954,6 +17261,13 @@ static void layout_table_row(struct lay *l, unsigned int row,
 		l->left = prefix[start];
 		l->right = l->left + w;
 		l->y = y;
+		if (l->draw && block_h[row] > block_h[cell[n]]) {
+			/* Table cells default to vertical-align: middle.  Center
+			 * the cell's natural box in the row height measured by the
+			 * measure pass (Pankow's text cells sit lower next to a
+			 * taller button cell). */
+			l->y += ((int)block_h[row] - (int)block_h[cell[n]]) / 2;
+		}
 		l->line_left = l->line_x = l->left;
 		l->run_x = l->left;
 		l->line_y = l->y;
@@ -15991,14 +17305,12 @@ static int table_active;
 
 static int table_has_rowspan(unsigned int table)
 {
+	struct table_row_iter ti;
 	unsigned int r, c;
 
-	for (r = doc.nodes[table].first; r; r = doc.nodes[r].next) {
-		struct br_node *rn = &doc.nodes[r];
-
-		if (rn->type != BR_NODE_ELEM || rn->tag != BR_TAG_TR)
-			continue;
-		for (c = rn->first; c; c = doc.nodes[c].next) {
+	table_row_iter_init(&ti, table);
+	while ((r = table_row_iter_next(&ti)) != 0) {
+		for (c = doc.nodes[r].first; c; c = doc.nodes[c].next) {
 			struct br_node *cn = &doc.nodes[c];
 
 			if (cn->type == BR_NODE_ELEM &&
@@ -16044,11 +17356,12 @@ static void layout_table(struct lay *l, unsigned int table,
 	}
 	table_active = 1;
 
-	for (r = doc.nodes[table].first;
-	     r && nrows < TBL_MAX_ROWS; r = doc.nodes[r].next) {
-		struct br_node *rn = &doc.nodes[r];
+	{
+		struct table_row_iter ti;
 
-		if (rn->type == BR_NODE_ELEM && rn->tag == BR_TAG_TR)
+		table_row_iter_init(&ti, table);
+		while ((r = table_row_iter_next(&ti)) != 0 &&
+		       nrows < TBL_MAX_ROWS)
 			rows[nrows++] = r;
 	}
 	if (!nrows) {
@@ -16529,6 +17842,8 @@ static void emit_pseudo(struct lay *l, unsigned int node,
 	unsigned int i = 0;
 	int block, space_w;
 
+	if (ps.pos == 1 || ps.pos == 2)
+		return;         /* painted by paint_abs_pseudo() */
 	if (!n && ps.content == BR_CONTENT_EMPTY &&
 	    ps.display != BR_DISPLAY_NONE) {
 		emit_pseudo_box(l, st, &ps, link);
@@ -16689,15 +18004,20 @@ static void layout_inline_box(struct lay *l, unsigned int node,
 	 * baseline).  The run gap is signed so the next run can move left. */
 	if (cs->display == BR_DISPLAY_INLINE) {
 		int lw = l->right - l->left;
+		int padl, padr;
 
 		if (lw < 8)
 			lw = 8;
 		ml = mp_px(cs, 3, lw);
 		mr = mp_px(cs, 1, lw);
-		if (ml > 0 && l->line_x + ml > l->line_right &&
+		padl = cs->border_w[3] + mp_px(cs, 7, lw);
+		padr = cs->border_w[1] + mp_px(cs, 5, lw);
+		if (ml + padl > 0 && l->line_x + ml + padl > l->line_right &&
 		    (l->nruns > 0 || l->line_x > l->line_left))
 			flush_line(l);
-		l->line_x += ml;
+		l->line_x += ml + padl;
+		ml = padl;
+		mr = padr + mr;
 	}
 	layout_children(l, node, cs, depth + 1, link);
 	if (ml || mr)
@@ -16705,12 +18025,28 @@ static void layout_inline_box(struct lay *l, unsigned int node,
 	l->box_owner = saved;
 }
 
+/* Collapse two adjoining vertical margins (CSS 2.1 8.3.1): the
+ * larger positive wins, or the sum when one is negative. */
+static int collapse_vmargin(int a, int b)
+{
+	if (a >= 0 && b >= 0)
+		return a > b ? a : b;
+	if (a <= 0 && b <= 0)
+		return a < b ? a : b;
+	return a + b;
+}
+
 static void layout_children(struct lay *l, unsigned int parent,
 			    const struct br_style *pst, int depth,
 			    unsigned short link)
 {
 	unsigned int n;
+	int prev_block = 0;
+	int prev_mb = 0;
+	unsigned ctop = l->collapse_top_node;
+	unsigned cbot = l->collapse_bottom_node;
 
+	l->collapse_top_node = l->collapse_bottom_node = 0;
 	if (depth > 48)
 		return;
 	emit_pseudo(l, parent, pst, 1, link);
@@ -16723,6 +18059,7 @@ static void layout_children(struct lay *l, unsigned int parent,
 		if (nd->type == BR_NODE_TEXT) {
 			emit_text(l, doc.text + nd->text_off, nd->text_len, pst,
 				  link, (nd->flags & BR_NODE_PREFORMAT) != 0);
+			prev_block = 0;
 			n = nd->next;
 			continue;
 		}
@@ -16748,6 +18085,7 @@ static void layout_children(struct lay *l, unsigned int parent,
 		if (nd->tag == BR_TAG_A && nd->href_off)
 			lk = (unsigned short)n;
 		if (layout_out_of_flow(l, n, &cs, depth, lk)) {
+			prev_block = 0;
 			n = nd->next;
 			continue;
 		}
@@ -16775,19 +18113,10 @@ static void layout_children(struct lay *l, unsigned int parent,
 			 * has margin-bottom: -10px and relies on the <br>
 			 * after it to keep clear of the text). */
 			if (l->nruns == 0)
-				l->y += (pst->line_h_px ? pst->line_h_px :
-					 pst->font_px + pst->font_px / 5) + 2;
+				lay_advance_h100(l,
+					style_line_h100(l, pst));
 			flush_line(l);
-			n = nd->next;
-			continue;
-		}
-		if (nd->tag == BR_TAG_HR) {
-			flush_line(l);
-			if (l->draw)
-				ngui_fill_rect(l->ui,
-					(struct ngui_rect){l->left, l->y + 2,
-					l->right - l->left, 1}, BR_GRAY);
-			l->y += 8;
+			prev_block = 0;
 			n = nd->next;
 			continue;
 		}
@@ -16802,11 +18131,13 @@ static void layout_children(struct lay *l, unsigned int parent,
 				add_form_run(l, n, &cs, lk);
 				form_fill_line = 0;
 			}
+			prev_block = 0;
 			n = nd->next;
 			continue;
 		}
 		if (nd->tag == BR_TAG_IMG) {
 			add_image_run(l, n, &cs, lk);
+			prev_block = 0;
 			n = nd->next;
 			continue;
 		}
@@ -16815,27 +18146,41 @@ static void layout_children(struct lay *l, unsigned int parent,
 		     cs.display == BR_DISPLAY_INLINE_BLOCK) &&
 		    !cs.float_left) {
 			add_svg_run(l, n, &cs, lk);
+			prev_block = 0;
 			n = nd->next;
 			continue;
 		}
 		if (nd->tag == BR_TAG_VIDEO) {
 			l->flex_item = 0;
 			layout_block(l, n, &cs, depth + 1, lk);
+			prev_block = 0;
 			n = nd->next;
 			continue;
 		}
 		if (cs.float_left) {
 			n = layout_float_group(l, n, pst, depth, lk);
+			prev_block = 0;
 			continue;
 		}
 		if (cs.display == BR_DISPLAY_INLINE_BLOCK &&
 		    inline_block_flows(n, &cs, 0)) {
 			layout_inline_box(l, n, &cs, depth, lk);
+			prev_block = 0;
 			n = nd->next;
 			continue;
 		}
 		if (cs.display == BR_DISPLAY_INLINE_BLOCK) {
+			/* Small inline icons (<i class=fa-...>) stay in the
+			 * current text line; the row path flushed the line and
+			 * pushed a tag's remove X onto its own row. */
+			if (nd->tag == BR_TAG_I) {
+				add_inline_box_run(l, n, &cs, lk);
+				prev_block = 0;
+				n = nd->next;
+				continue;
+			}
 			n = layout_inline_blocks(l, n, pst, depth, link);
+			prev_block = 0;
 			continue;
 		}
 		/* A flex container is block-level like any block box even when
@@ -16851,29 +18196,58 @@ static void layout_children(struct lay *l, unsigned int parent,
 		     cs.border_w[0] || cs.border_w[1] ||
 		     cs.border_w[2] || cs.border_w[3])) {
 			/* An inline-flex box with items or a box of its own
-			 * (the spinner, icon buttons, button groups) sits in
-			 * the line like an inline-block. */
-			n = layout_inline_blocks(l, n, pst, depth, link);
+			 * (buttons, multiselects, button groups) sits in the
+			 * text line as a replaced-style run, with its inner
+			 * flex row laid out inside that box. */
+			add_inline_box_run(l, n, &cs, lk);
+			prev_block = 0;
+			n = nd->next;
 			continue;
 		} else if (cs.display == BR_DISPLAY_FLEX && cs.inline_flex &&
 		    !cs.width_kind) {
 			layout_children(l, n, &cs, depth + 1, lk);
+			prev_block = 0;
 		} else if (cs.display == BR_DISPLAY_BLOCK ||
 		    cs.display == BR_DISPLAY_FLEX ||
 		    cs.display == BR_DISPLAY_GRID ||
 		    (br_tag_is_block(nd->tag) &&
 		     (cs.display != BR_DISPLAY_INLINE ||
 		      display_inline_ignored(nd->tag)))) {
+			int cbw = l->right - l->left;
+			struct block_margin bm;
+			int mt, mb;
+			int skmt = (n == ctop);
+			int skmb = (n == cbot);
+
 			l->flex_item = 0;   /* normal-flow block, not an item */
+			block_outer_margins(l, n, &cs, cbw, &bm);
+			mt = skmt ? 0 : bm.mt;
+			mb = skmb ? 0 : bm.mb;
+
+			/* Adjoining vertical margins collapse: the previous
+			 * block left l->y at its bottom + margin-bottom, and
+			 * layout_block will add margin-top again. */
+			if (prev_block) {
+				int gap = collapse_vmargin(prev_mb, mt);
+
+				l->y = l->y - prev_mb + gap - mt;
+			}
+			l->pass_suppress_mt = (unsigned)skmt;
+			l->pass_suppress_mb = (unsigned)skmb;
 			layout_block(l, n, &cs, depth + 1, lk);
+			prev_block = 1;
+			prev_mb = mb;
 		}
 		else if (cs.display == BR_DISPLAY_INLINE &&
-			 nd->tag != BR_TAG_TD && nd->tag != BR_TAG_TH)
+			 nd->tag != BR_TAG_TD && nd->tag != BR_TAG_TH) {
 			layout_inline_box(l, n, &cs, depth, lk);
+			prev_block = 0;
+		}
 		else {
 			layout_children(l, n, &cs, depth + 1, lk);
 			if (nd->tag == BR_TAG_TD || nd->tag == BR_TAG_TH)
 				l->space_pending = 1;
+			prev_block = 0;
 		}
 		n = nd->next;
 	}
@@ -16918,6 +18292,7 @@ static int measure_page(int left, int right)
 	l->line_right = right;
 	l->line_y = 0;
 	l->line_h = 0;
+	l->line_frac = 0;
 	l->align = BR_ALIGN_LEFT;
 	l->cb_h = layout_view_h;
 	l->float_active = 0;
@@ -17016,8 +18391,8 @@ static void hit_add_occluder(unsigned int node, int at)
 	y0 = b->y > page_rect.y ? b->y : page_rect.y;
 	x1 = b->x + b->w;
 	y1 = b->y + b->h;
-	if (x1 > page_rect.x + page_rect.w - 12)
-		x1 = page_rect.x + page_rect.w - 12;
+	if (x1 > page_rect.x + page_rect.w - page_gutter)
+		x1 = page_rect.x + page_rect.w - page_gutter;
 	if (y1 > page_rect.y + page_rect.h)
 		y1 = page_rect.y + page_rect.h;
 	if (x1 <= x0 || y1 <= y0)
@@ -17076,7 +18451,7 @@ static int paint_deferred_one(struct lay *l, const struct br_deferred *d)
 	if (st.pos == 2 && block_h[d->node]) {
 		struct ngui_rect clip;
 		int ch = block_h[d->node] + 24;
-		int pr = page_rect.x + page_rect.w - 12;
+		int pr = page_rect.x + page_rect.w - page_gutter;
 		int x0 = page_rect.x, x1 = pr;
 		int y0 = page_rect.y;
 
@@ -17274,6 +18649,7 @@ static void render_flow(struct lay *l, int left, int right, int y0)
 	l->line_right = right;
 	l->line_y = y0;
 	l->line_h = 0;
+	l->line_frac = 0;
 	l->align = BR_ALIGN_LEFT;
 	l->cb_h = layout_view_h;
 	l->float_active = 0;
@@ -17803,7 +19179,7 @@ static int page_hover_node(void)
 	if (!ui.inside || ctx_open || dl_panel_open)
 		return 0;
 	if (ui.mouse_x < page_rect.x ||
-	    ui.mouse_x >= page_rect.x + page_rect.w - 12 ||
+	    ui.mouse_x >= page_rect.x + page_rect.w - page_gutter ||
 	    ui.mouse_y < page_rect.y ||
 	    ui.mouse_y >= page_rect.y + page_rect.h)
 		return 0;
@@ -17952,12 +19328,16 @@ static void draw_page(struct ngui_rect page)
 		struct br_style bs;
 		int bg_found = 0;
 
+		int collapse_overflow = 0;
+
 		if (root) {
 			style_for_node(root - 1, &bs);
 			if (bs.has_bg) {
 				page_bg = bs.bg;
 				bg_found = 1;
 			}
+			if (bs.overflow_hidden)
+				collapse_overflow = 1;
 		}
 		if (body) {
 			style_for_node(body - 1, &bs);
@@ -17965,7 +19345,15 @@ static void draw_page(struct ngui_rect page)
 				page_bg = bs.bg;
 				bg_found = 1;
 			}
+			if (bs.overflow_hidden)
+				collapse_overflow = 1;
 		}
+		/* An html/body overflow:hidden app shell (Pankow) has no
+		 * viewport scrollbar; use the full canvas width like Chrome. */
+		/* The browser paints no page scrollbar; Chrome's overlay
+		 * scrollbars do not consume layout width either. */
+		page_gutter = 0;
+		(void)collapse_overflow;
 		/* No canvas colour, but the author made the text dark
 		 * (Infima's light theme: `--ifm-background-color:
 		 * transparent` on html, #1c1e21 text): the page expects the
@@ -18027,11 +19415,12 @@ static void draw_page(struct ngui_rect page)
 	render_bg = page_bg;
 	}
 
-	/* No gutter of our own: the body's UA margin provides it.  The
-	 * right 12 px stay clear for the scrollbar, like every viewport
-	 * width below (page_rect.w - 12). */
+	/* No gutter of our own: the body's UA margin provides it.  A page
+	 * that can scroll keeps the right gutter clear for the scrollbar
+	 * (page_rect.w - page_gutter); an app-shell page with overflow:hidden
+	 * has no scrollbar and uses the full width. */
 	left = page.x;
-	right = page.x + page.w - 12;
+	right = page.x + page.w - page_gutter;
 	if (!layout_valid || left != layout_left || right != layout_right ||
 	    layout_nnode != doc.nnode) {
 		unsigned int tm = u_ticks_ms();
@@ -18496,7 +19885,7 @@ static void page_idle_hover(void)
 	last_y = ui.mouse_y;
 	page_hover_events();
 	if (ui.mouse_x < page_rect.x ||
-	    ui.mouse_x >= page_rect.x + page_rect.w - 12 ||
+	    ui.mouse_x >= page_rect.x + page_rect.w - page_gutter ||
 	    ui.mouse_y < page_rect.y ||
 	    ui.mouse_y >= page_rect.y + page_rect.h)
 		return;
@@ -18918,12 +20307,14 @@ static void form_click(unsigned int node)
 		return;
 	if (kind == FORM_CHECKBOX) {
 		fs->checked = !fs->checked;
+		form_sync_checked_attr(node, fs->checked);
 		changed = 1;
 	} else if (kind == FORM_RADIO) {
 		const char *name = br_find_attr(&doc, node, "name");
 		unsigned int i;
 
 		fs->checked = 1;
+		form_sync_checked_attr(node, 1);
 		changed = 1;
 		if (name) {
 			for (i = 0; i < FORM_MAX; i++) {
@@ -18935,8 +20326,10 @@ static void form_click(unsigned int node)
 					const char *on = br_find_attr(&doc,
 								      o->node,
 								      "name");
-					if (on && s_eq(on, name))
+					if (on && s_eq(on, name)) {
 						o->checked = 0;
+						form_sync_checked_attr(o->node, 0);
+					}
 				}
 			}
 		}
@@ -19480,7 +20873,7 @@ static int hover_target(void)
 
 	if (!ui.inside || ui.buttons || sug_visible() || ctx_open ||
 	    dl_panel_open ||
-	    x < page_rect.x || x >= page_rect.x + page_rect.w - 12 ||
+	    x < page_rect.x || x >= page_rect.x + page_rect.w - page_gutter ||
 	    y < page_rect.y || y >= page_rect.y + page_rect.h)
 		return -1;
 	h = find_hit(x, y);
@@ -20426,7 +21819,7 @@ static void handle_page_click(unsigned int *action)
 	if (!ui.pressed)
 		return;
 	if (ui.press_x < page_rect.x ||
-	    ui.press_x >= page_rect.x + page_rect.w - 12 ||
+	    ui.press_x >= page_rect.x + page_rect.w - page_gutter ||
 	    ui.press_y < page_rect.y ||
 	    ui.press_y >= page_rect.y + page_rect.h)
 		return;

@@ -256,6 +256,14 @@ int ufont_advance_cp(const struct ufont_face *f, int px, unsigned int cp)
 	return ufont_ttf_cp_advance(f, cp, px);
 }
 
+int ufont_kerning_cp(const struct ufont_face *f, int px, unsigned int cp1,
+		     unsigned int cp2)
+{
+	if (!f)
+		return 0;
+	return ufont_ttf_kerning_cp(f, cp1, cp2, px);
+}
+
 unsigned int ufont_utf8_next(const char *s, int *i, int n)
 {
 	if (!s || !i)

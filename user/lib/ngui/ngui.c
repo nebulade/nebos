@@ -1438,10 +1438,19 @@ unsigned int ngui_text_width_face_utf8(struct ngui *ui,
 
 	if (!f)
 		return n * 8u * (px >= 24 ? 2u : 1u);
-	while (i < (int)n) {
-		unsigned int cp = ufont_utf8_next(s, &i, (int)n);
+	{
+		unsigned int prev = 0;
+		int have_prev = 0;
 
-		total += ngui_utf8_advance(ui, f, px, cp);
+		while (i < (int)n) {
+			unsigned int cp = ufont_utf8_next(s, &i, (int)n);
+
+			if (have_prev && cp != 0 && prev != 0)
+				total += ufont_kerning_cp(f, px, prev, cp);
+			total += ngui_utf8_advance(ui, f, px, cp);
+			prev = cp;
+			have_prev = 1;
+		}
 	}
 	return (unsigned int)((total + 32) >> 6);
 }
@@ -1474,10 +1483,12 @@ static const struct ufont_glyph *ngui_utf8_glyph(struct ngui *ui,
 	return ufont_glyph(f, px, '?');
 }
 
-static void ngui_text_px_utf8_common(struct ngui *ui, struct ufont_face *face,
-				     int x, int y, const char *s,
-				     unsigned int n, unsigned short color,
-				     int px, int bold, int italic, int mono)
+static void ngui_text_px_utf8_common_ex(struct ngui *ui,
+					struct ufont_face *face,
+					int x, int y, const char *s,
+					unsigned int n, unsigned short color,
+					int px, int bold, int italic,
+					int mono, int embolden)
 {
 	struct ufont_face *f = face ? face : ngui_face(ui, bold, italic, mono);
 	int i = 0, pen = 0, ascent;
@@ -1492,23 +1503,47 @@ static void ngui_text_px_utf8_common(struct ngui *ui, struct ufont_face *face,
 	}
 	ascent = ngui_text_ascent_face(ui, face, px, mono);
 	ngui_clip_bounds(ui, &cx, &cy, &cw, &ch);
-	while (i < (int)n) {
-		unsigned int cp = ufont_utf8_next(s, &i, (int)n);
-		struct ufont_face *used;
-		const struct ufont_glyph *g;
+	{
+		unsigned int prev = 0;
+		int have_prev = 0;
 
-		if (utf8_skip_cp(cp))
-			continue;
-		g = ngui_utf8_glyph(ui, f, px, cp, &used);
-		if (!g) {
-			pen += 8 << 6;
-			continue;
+		while (i < (int)n) {
+			unsigned int cp = ufont_utf8_next(s, &i, (int)n);
+			struct ufont_face *used;
+			const struct ufont_glyph *g;
+
+			if (utf8_skip_cp(cp))
+				continue;
+			if (have_prev && cp != 0 && prev != 0)
+				pen += ufont_kerning_cp(f, px, prev, cp);
+			g = ngui_utf8_glyph(ui, f, px, cp, &used);
+			if (!g) {
+				pen += 8 << 6;
+				prev = cp;
+				have_prev = 1;
+				continue;
+			}
+			ufont_blit_rgb565(ui->px, ui->w, ui->h,
+					  x + (pen >> 6), y + ascent, g, color,
+					  cx, cy, cw, ch);
+			if (embolden)
+				ufont_blit_rgb565(ui->px, ui->w, ui->h,
+						  x + (pen >> 6) + 1, y + ascent, g,
+						  color, cx, cy, cw, ch);
+			pen += g->advance;
+			prev = cp;
+			have_prev = 1;
 		}
-		ufont_blit_rgb565(ui->px, ui->w, ui->h,
-				  x + (pen >> 6), y + ascent, g, color,
-				  cx, cy, cw, ch);
-		pen += g->advance;
 	}
+}
+
+static void ngui_text_px_utf8_common(struct ngui *ui, struct ufont_face *face,
+				     int x, int y, const char *s,
+				     unsigned int n, unsigned short color,
+				     int px, int bold, int italic, int mono)
+{
+	ngui_text_px_utf8_common_ex(ui, face, x, y, s, n, color, px, bold,
+				    italic, mono, 0);
 }
 
 void ngui_text_px_face_utf8(struct ngui *ui, struct ufont_face *face,
@@ -1518,6 +1553,18 @@ void ngui_text_px_face_utf8(struct ngui *ui, struct ufont_face *face,
 {
 	ngui_text_px_utf8_common(ui, face, x, y, s, n, color, px, bold,
 				 italic, mono);
+}
+
+/* Face-aware UTF-8 draw with optional CSS synthetic bold (embolden): used
+ * when a 600/700 request matched a face lighter than 600, as Chrome does
+ * for a family that ships only 400/500. */
+void ngui_text_px_face_utf8_ex(struct ngui *ui, struct ufont_face *face,
+			       int x, int y, const char *s, unsigned int n,
+			       unsigned short color, int px, int bold,
+			       int italic, int mono, int embolden)
+{
+	ngui_text_px_utf8_common_ex(ui, face, x, y, s, n, color, px, bold,
+				    italic, mono, embolden);
 }
 
 void ngui_text_n_utf8(struct ngui *ui, int x, int y, const char *s,

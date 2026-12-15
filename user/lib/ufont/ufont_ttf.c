@@ -97,6 +97,8 @@ int ufont_ttf_load(struct ufont_face *f, const unsigned char *data,
 		   unsigned int len)
 {
 	const unsigned char *head, *maxp, *hhea, *hmtx, *loca, *glyf, *cmap;
+	const unsigned char *gpos;
+	unsigned int gpos_len = 0;
 	unsigned int head_len, maxp_len, hhea_len, hmtx_len, loca_len;
 	unsigned int glyf_len, cmap_len, i, nrec;
 	unsigned int cmap4_off = 0, cmap12_off = 0;
@@ -118,6 +120,7 @@ int ufont_ttf_load(struct ufont_face *f, const unsigned char *data,
 	head = find_table(data, len, "head", &head_len);
 	maxp = find_table(data, len, "maxp", &maxp_len);
 	hhea = find_table(data, len, "hhea", &hhea_len);
+	gpos = find_table(data, len, "GPOS", &gpos_len);
 	hmtx = find_table(data, len, "hmtx", &hmtx_len);
 	loca = find_table(data, len, "loca", &loca_len);
 	glyf = find_table(data, len, "glyf", &glyf_len);
@@ -212,6 +215,46 @@ int ufont_ttf_load(struct ufont_face *f, const unsigned char *data,
 	f->hmtx = hmtx;
 	f->cmap4 = cmap4_off ? cmap + cmap4_off : 0;
 	f->cmap4_len = cmap4_off ? be16(cmap + cmap4_off + 2) : 0;
+	if (gpos && gpos_len >= 10 && be32(gpos) == 0x00010000u) {
+		unsigned int fl = be16(gpos + 6);
+
+		f->gpos = gpos;
+		f->gpos_len = gpos_len;
+		if (fl + 2 <= gpos_len) {
+			unsigned int cnt = be16(gpos + fl);
+
+			if (fl + 2 + cnt * 6u <= gpos_len) {
+				for (i = 0; i < cnt; i++) {
+					unsigned int rec = fl + 2 + i * 6u;
+					unsigned int fo, nlk, j;
+
+					if (gpos[rec] != 'k' ||
+					    gpos[rec + 1] != 'e' ||
+					    gpos[rec + 2] != 'r' ||
+					    gpos[rec + 3] != 'n')
+						continue;
+					fo = fl + be16(gpos + rec + 4);
+					if (fo + 4 > gpos_len)
+						continue;
+					nlk = be16(gpos + fo + 2);
+					for (j = 0; j < nlk &&
+					     fo + 4 + j * 2 + 2 <= gpos_len;
+					     j++) {
+						unsigned int li = be16(gpos + fo + 4 + j * 2);
+						unsigned int k;
+
+						for (k = 0; k < f->nkern; k++)
+							if (f->kern_lookup[k] == li)
+								break;
+						if (k == f->nkern &&
+						    f->nkern < 8)
+							f->kern_lookup[f->nkern++] =
+								(unsigned short)li;
+					}
+				}
+			}
+		}
+	}
 	if (is_cff) {
 		const unsigned char *cff;
 		unsigned int cff_len;
@@ -376,6 +419,280 @@ int ufont_ttf_cp_advance(const struct ufont_face *f, unsigned int cp, int px)
 	}
 	units = advance_units(f, ufont_ttf_glyph_index(f, cp));
 	return scale_advance(f, units, px);
+}
+
+/* ---- GPOS pair kerning ---- */
+
+static int gpos_coverage(const struct ufont_face *f, const unsigned char *p,
+			 int gid)
+{
+	const unsigned char *end = f->gpos + f->gpos_len;
+	int fmt, cnt, lo, hi;
+
+	if (!p || p < f->gpos || p + 4 > end)
+		return -1;
+	fmt = be16(p);
+	if (fmt == 1) {
+		cnt = be16(p + 2);
+		if (p + 4 + cnt * 2 > end)
+			return -1;
+		lo = 0;
+		hi = cnt - 1;
+		while (lo <= hi) {
+			int mid = (lo + hi) >> 1;
+			int g = be16(p + 4 + mid * 2);
+
+			if (g == gid)
+				return mid;
+			if (g < gid)
+				lo = mid + 1;
+			else
+				hi = mid - 1;
+		}
+		return -1;
+	}
+	if (fmt == 2) {
+		cnt = be16(p + 2);
+		if (p + 4 + cnt * 6 > end)
+			return -1;
+		lo = 0;
+		hi = cnt - 1;
+		while (lo <= hi) {
+			int mid = (lo + hi) >> 1;
+			const unsigned char *r = p + 4 + mid * 6;
+			int s = be16(r), e = be16(r + 2);
+
+			if (gid < s)
+				hi = mid - 1;
+			else if (gid > e)
+				lo = mid + 1;
+			else
+				return be16(r + 4) + gid - s;
+		}
+	}
+	return -1;
+}
+
+static int gpos_class(const struct ufont_face *f, const unsigned char *p,
+		      int gid)
+{
+	const unsigned char *end = f->gpos + f->gpos_len;
+	int fmt, cnt, lo, hi;
+
+	if (!p || p < f->gpos || p + 4 > end)
+		return 0;
+	fmt = be16(p);
+	if (fmt == 1) {
+		int start = be16(p + 2), n = be16(p + 4);
+
+		if (gid < start || gid >= start + n)
+			return 0;
+		if (p + 6 + (gid - start) * 2 + 2 > end)
+			return 0;
+		return be16(p + 6 + (gid - start) * 2);
+	}
+	if (fmt == 2) {
+		cnt = be16(p + 2);
+		if (p + 4 + cnt * 6 > end)
+			return 0;
+		lo = 0;
+		hi = cnt - 1;
+		while (lo <= hi) {
+			int mid = (lo + hi) >> 1;
+			const unsigned char *r = p + 4 + mid * 6;
+			int s = be16(r), e = be16(r + 2);
+
+			if (gid < s)
+				hi = mid - 1;
+			else if (gid > e)
+				lo = mid + 1;
+			else
+				return be16(r + 4);
+		}
+	}
+	return 0;
+}
+
+static int gpos_vfields(unsigned int vf)
+{
+	int n = 0;
+
+	while (vf) {
+		n += (int)(vf & 1u);
+		vf >>= 1;
+	}
+	return n;
+}
+
+static int gpos_xadvance(const unsigned char *rec, unsigned int vf)
+{
+	int idx = 0, bit;
+
+	for (bit = 0; bit < 16; bit++) {
+		if (!(vf & (1u << bit)))
+			continue;
+		if (bit == 2)
+			return sbe16(rec + idx * 2);
+		idx++;
+	}
+	return 0;
+}
+
+/* PairPos subtable; returns 1 when the pair matched (val may be 0). */
+static int gpos_pairpos(const struct ufont_face *f, const unsigned char *p,
+			int g1, int g2, int *out)
+{
+	const unsigned char *end = f->gpos + f->gpos_len;
+	int fmt, cov_off, vf1, vf2, ci, recsz;
+
+	if (!p || p < f->gpos || p + 10 > end)
+		return 0;
+	fmt = be16(p);
+	cov_off = be16(p + 2);
+	vf1 = be16(p + 4);
+	vf2 = be16(p + 6);
+	recsz = (gpos_vfields((unsigned int)vf1) +
+		 gpos_vfields((unsigned int)vf2)) * 2;
+	if (fmt == 1) {
+		int cnt, lo, hi;
+
+		ci = gpos_coverage(f, p + cov_off, g1);
+		if (ci < 0)
+			return 0;
+		cnt = be16(p + 8);
+		if (ci >= cnt || p + 10 + ci * 2 + 2 > end)
+			return 0;
+		{
+			int pso = be16(p + 10 + ci * 2);
+			const unsigned char *ps = p + pso;
+			int n2, rs = recsz;
+
+			if (!ps || ps < f->gpos || ps + 2 > end)
+				return 0;
+			n2 = be16(ps);
+			if (ps + 2 + n2 * (2 + rs) > end)
+				n2 = (int)((end - ps - 2) / (2 + rs));
+			lo = 0;
+			hi = n2 - 1;
+			while (lo <= hi) {
+				int mid = (lo + hi) >> 1;
+				const unsigned char *rec = ps + 2 +
+					mid * (2 + rs);
+				int sg = be16(rec);
+
+				if (sg == g2) {
+					*out = gpos_xadvance(rec + 2,
+							     (unsigned int)vf1);
+					return 1;
+				}
+				if (sg < g2)
+					lo = mid + 1;
+				else
+					hi = mid - 1;
+			}
+		}
+		return 0;
+	}
+	if (fmt == 2) {
+		int cd1, cd2, c1, c2, k1, k2;
+		const unsigned char *rec;
+
+		if (p + 16 > end)
+			return 0;
+		ci = gpos_coverage(f, p + cov_off, g1);
+		if (ci < 0)
+			return 0;
+		cd1 = be16(p + 8);
+		cd2 = be16(p + 10);
+		c1 = be16(p + 12);
+		c2 = be16(p + 14);
+		if (!c1 || !c2)
+			return 0;
+		k1 = gpos_class(f, p + cd1, g1);
+		k2 = gpos_class(f, p + cd2, g2);
+		if (k1 >= c1 || k2 >= c2)
+			return 0;
+		rec = p + 16 + ((long)k1 * c2 + k2) * recsz;
+		if (rec + recsz > end)
+			return 0;
+		*out = gpos_xadvance(rec, (unsigned int)vf1);
+		return 1;
+	}
+	return 0;
+}
+
+static int gpos_pair_lookup(const struct ufont_face *f, unsigned int li,
+			    int g1, int g2, int *out)
+{
+	const unsigned char *g = f->gpos;
+	unsigned int len = f->gpos_len;
+	int ll, base, type, scnt, j;
+
+	if (!g || len < 10)
+		return 0;
+	ll = be16(g + 8);
+	if (ll + 2 > (int)len)
+		return 0;
+	if (li >= be16(g + ll))
+		return 0;
+	base = ll + be16(g + ll + 2 + li * 2);
+	if (base < 0 || base + 6 > (int)len)
+		return 0;
+	type = be16(g + base);
+	if (type != 2 && type != 9)
+		return 0;
+	scnt = be16(g + base + 4);
+	for (j = 0; j < scnt; j++) {
+		int st, eff = type, val;
+
+		if (base + 6 + j * 2 + 2 > (int)len)
+			break;
+		st = base + be16(g + base + 6 + j * 2);
+		if (type == 9) {
+			if (st + 8 > (int)len || be16(g + st) != 1)
+				continue;
+			eff = be16(g + st + 2);
+			st = st + (int)be32(g + st + 4);
+			if (st <= 0 || st >= (int)len)
+				continue;
+		}
+		if (eff != 2)
+			continue;
+		if (gpos_pairpos(f, g + st, g1, g2, &val)) {
+			*out = val;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static int scale_units_signed(const struct ufont_face *f, int units, int px)
+{
+	long long v = (long long)units * px * 64;
+
+	if (v >= 0)
+		return (int)((v + f->upem / 2) / f->upem);
+	return -(int)((-v + f->upem / 2) / f->upem);
+}
+
+int ufont_ttf_kerning_cp(const struct ufont_face *f, unsigned int cp1,
+			 unsigned int cp2, int px)
+{
+	int g1, g2, total = 0, i;
+
+	if (!f || !f->gpos || !f->nkern || px < 4)
+		return 0;
+	g1 = ufont_ttf_glyph_index(f, cp1);
+	g2 = ufont_ttf_glyph_index(f, cp2);
+	if (!g1 || !g2)
+		return 0;
+	for (i = 0; i < f->nkern; i++) {
+		int val;
+
+		if (gpos_pair_lookup(f, f->kern_lookup[i], g1, g2, &val))
+			total += val;
+	}
+	return scale_units_signed(f, total, px);
 }
 
 static int load_simple(const struct ufont_face *f, const unsigned char *g,

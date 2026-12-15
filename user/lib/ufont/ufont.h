@@ -71,6 +71,9 @@ const struct ufont_glyph *ufont_glyph(const struct ufont_face *face, int px,
 int ufont_has_glyph(const struct ufont_face *face, unsigned int cp);
 int ufont_advance_cp(const struct ufont_face *face, int px,
 		     unsigned int cp);
+/* 26.6 kerning adjustment between two codepoints (0 when none). */
+int ufont_kerning_cp(const struct ufont_face *face, int px,
+		     unsigned int cp1, unsigned int cp2);
 
 /* Decode one UTF-8 codepoint.  Advances *i; returns U+FFFD for invalid
  * sequences.  n < 0 means NUL-terminated. */

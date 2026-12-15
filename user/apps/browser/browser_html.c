@@ -2942,12 +2942,13 @@ static int in_svg(const struct br_doc *d, unsigned int node)
 }
 
 enum {
-	PROP_COLOR, PROP_BG, PROP_BG_NONE, PROP_ALIGN_SELF, PROP_BG_IMAGE,
+	PROP_COLOR, PROP_COLOR_INHERIT, PROP_BG, PROP_BG_ALPHA, PROP_BG_NONE, PROP_ALIGN_SELF, PROP_BG_IMAGE,
 	PROP_BG_REPEAT,
 	PROP_BG_POS_X_KIND, PROP_BG_POS_X, PROP_BG_POS_Y_KIND, PROP_BG_POS_Y,
 	PROP_BG_SIZE_KIND, PROP_BG_SIZE_W, PROP_BG_SIZE_H,
 	PROP_FONT_PX, PROP_FONT_UNIT,
 	PROP_BOLD, PROP_ITALIC, PROP_MONO, PROP_FONT_FACE,
+	PROP_FONT_FAMILY_INHERIT, PROP_FONT_INHERIT,
 	PROP_ALIGN, PROP_UNDERLINE, PROP_STRIKE, PROP_OVERLINE,
 	PROP_DISPLAY, PROP_MT, PROP_MR, PROP_MB, PROP_ML,
 	PROP_PT, PROP_PR, PROP_PB, PROP_PL,
@@ -3052,6 +3053,127 @@ static int named_color(const char *s, unsigned int len, unsigned short *out)
 	return 0;
 }
 
+/* HSL colour (`hsl(285, 50%, 42%)`, `hsla(...)`, optional slash alpha).
+ * Pankow derives deterministic avatar colours with hsl(); without this
+ * they parsed as no background and rendered as invisible white initials. */
+static int parse_hsl_rgb(const char *s, unsigned int len,
+			 unsigned int *or_, unsigned int *og,
+			 unsigned int *ob, unsigned int *oa)
+{
+	unsigned int i = 0, k = 0;
+	unsigned int v[3] = {0, 0, 0}, a = 255;
+
+	while (i < len && is_space(s[i]))
+		i++;
+	if (i + 5 <= len && ci_eq_n(s + i, "hsla(", 5))
+		i += 5;
+	else if (i + 4 <= len && ci_eq_n(s + i, "hsl(", 4))
+		i += 4;
+	else
+		return 0;
+	while (k < 3) {
+		unsigned int num = 0;
+		int neg = 0, digits = 0;
+
+		while (i < len && (is_space(s[i]) || s[i] == ','))
+			i++;
+		if (i < len && (s[i] == '-' || s[i] == '+')) {
+			neg = s[i] == '-';
+			i++;
+		}
+		while (i < len && s[i] >= '0' && s[i] <= '9') {
+			if (num < 100000)
+				num = num * 10 + (unsigned int)(s[i] - '0');
+			digits = 1;
+			i++;
+		}
+		if (i < len && s[i] == '.') {
+			i++;
+			while (i < len && s[i] >= '0' && s[i] <= '9') {
+				digits = 1;
+				i++;
+			}
+		}
+		if (!digits)
+			return 0;
+		while (i < len && is_space(s[i]))
+			i++;
+		if (k == 0 && i + 3 <= len && ci_eq_n(s + i, "deg", 3))
+			i += 3;
+		if (i < len && s[i] == '%')
+			i++;
+		v[k++] = neg ? 0 : num;
+	}
+	while (i < len && (is_space(s[i]) || s[i] == ',' || s[i] == '/'))
+		i++;
+	if (i < len && ((s[i] >= '0' && s[i] <= '9') ||
+			(s[i] == '.' && i + 1 < len &&
+			 s[i + 1] >= '0' && s[i + 1] <= '9'))) {
+		unsigned int whole = 0, frac = 0, scale = 1;
+		int pct = 0;
+
+		while (i < len && s[i] >= '0' && s[i] <= '9') {
+			whole = whole * 10 + (unsigned int)(s[i] - '0');
+			i++;
+		}
+		if (i < len && s[i] == '.') {
+			i++;
+			while (i < len && s[i] >= '0' && s[i] <= '9') {
+				if (scale < 1000) {
+					frac = frac * 10 +
+						(unsigned int)(s[i] - '0');
+					scale *= 10;
+				}
+				i++;
+			}
+		}
+		while (i < len && is_space(s[i]))
+			i++;
+		if (i < len && s[i] == '%')
+			pct = 1;
+		if (pct)
+			a = whole > 100 ? 255 : whole * 255 / 100;
+		else if (whole >= 1)
+			a = 255;
+		else
+			a = frac * 255 / scale;
+	}
+	{
+		int h = (int)(v[0] % 360u);
+		int sat = (int)(v[1] > 100 ? 100 : v[1]);
+		int l = (int)(v[2] > 100 ? 100 : v[2]);
+		int c, seg, rem, x, m, r1, g1, b1, rr, gg, bb;
+
+		c = (100 - (2 * l - 100 < 0 ? 100 - 2 * l : 2 * l - 100))
+		    * sat / 100;
+		seg = h / 60;
+		rem = h % 60;
+		x = c * (60 - (rem < 30 ? 30 - rem : rem - 30)) / 60;
+		switch (seg) {
+		case 0: r1 = c; g1 = x; b1 = 0; break;
+		case 1: r1 = x; g1 = c; b1 = 0; break;
+		case 2: r1 = 0; g1 = c; b1 = x; break;
+		case 3: r1 = 0; g1 = x; b1 = c; break;
+		case 4: r1 = x; g1 = 0; b1 = c; break;
+		default: r1 = c; g1 = 0; b1 = x; break;
+		}
+		m = l - c / 2;
+		rr = (r1 + m) * 255 / 100;
+		gg = (g1 + m) * 255 / 100;
+		bb = (b1 + m) * 255 / 100;
+		if (rr < 0) rr = 0;
+		if (rr > 255) rr = 255;
+		if (gg < 0) gg = 0;
+		if (gg > 255) gg = 255;
+		if (bb < 0) bb = 0;
+		if (bb > 255) bb = 255;
+		*or_ = (unsigned int)rr;
+		*og = (unsigned int)gg;
+		*ob = (unsigned int)bb;
+		*oa = a > 255 ? 255 : a;
+		return 1;
+	}
+}
 /* Parse #rgb/#rrggbb/rgb()/rgba()/a named colour.  Alpha is composited
  * over white; the render target is a white page. */
 static int parse_color(const char *s, unsigned int len, unsigned short *out)
@@ -3110,6 +3232,20 @@ static int parse_color(const char *s, unsigned int len, unsigned short *out)
 			return 1;
 		}
 		return 0;
+	}
+	{
+		unsigned int hr, hg, hb, ha;
+
+		if (parse_hsl_rgb(s, len, &hr, &hg, &hb, &ha)) {
+			if (ha < 255) {
+				hr = (hr * ha + 255u * (255u - ha)) / 255u;
+				hg = (hg * ha + 255u * (255u - ha)) / 255u;
+				hb = (hb * ha + 255u * (255u - ha)) / 255u;
+			}
+			*out = (unsigned short)(((hr >> 3) << 11) |
+						((hg >> 2) << 5) | (hb >> 3));
+			return 1;
+		}
 	}
 	if (i + 3 <= len && ci_eq_n(s + i, "rgb", 3)) {
 		unsigned int v[3], k = 0, a = 255;
@@ -4653,16 +4789,27 @@ static void add_bg_image_decl(struct br_decl *out, unsigned int *nout,
 
 static int parse_len_token(const char *s, unsigned int len, int *out)
 {
-	unsigned int pos = 0;
-	int v;
+	unsigned int pos = 0, i;
+	int v, neg = 0, half = 0;
 
 	if (!len)
 		return 0;
 	if (!(s[0] >= '0' && s[0] <= '9') && s[0] != '.' && s[0] != '-')
 		return 0;
+	for (i = 0; i < len; i++) {
+		if (s[i] == '-')
+			neg = 1;
+		if (s[i] == '.' && i + 1 < len && s[i + 1] >= '5' &&
+		    s[i + 1] <= '9')
+			half = 1;
+	}
 	v = parse_len(s, len, &pos);
 	if (pos == 0)
 		return 0;
+	/* Border widths only: 1.5px rounds to 2 rather than truncating to
+	 * 1 (the Pankow spinner ring is 1.5px). */
+	if (half)
+		v += neg ? -1 : 1;
 	*out = v;
 	return 1;
 }
@@ -4877,7 +5024,9 @@ static unsigned int css_expand_vars(struct br_doc *d, const char *s,
 				continue;
 			}
 			if (vi < BR_MAX_VARS &&
-			    (d->var_flags[vi] & BR_VAR_CONFLICT))
+			    ((d->var_flags[vi] & BR_VAR_CONFLICT) ||
+			     ((d->var_flags[vi] & BR_VAR_SCOPED) &&
+			      !(d->var_flags[vi] & BR_VAR_ROOT))))
 				vi = BR_MAX_VARS;
 			if (vi < BR_MAX_VARS) {
 				const char *v = attr_ptr(d, d->var_val[vi]);
@@ -5769,6 +5918,11 @@ static void add_font_shorthand(struct br_decl *out, unsigned int *nout,
 			       const char *v, unsigned int len, int important)
 {
 	unsigned int pos = 0, ts, te;
+
+	if (len == 7 && ci_eq_n(v, "inherit", 7)) {
+		decl_add(out, nout, PROP_FONT_INHERIT, 1, important);
+		return;
+	}
 	unsigned short size_raw = 0;
 	unsigned char size_unit = 0;
 	int have_size = 0;
@@ -5809,7 +5963,8 @@ static void add_font_shorthand(struct br_decl *out, unsigned int *nout,
 				weight = weight * 10 + (v[ts + q] - '0');
 			}
 			if (q == tl && weight >= 100 && weight <= 900) {
-				bold = weight >= 600;  /* like font-weight */
+				bold = weight >= 600 ? 1 :
+				       weight >= 500 ? 2 : 0;
 				continue;
 			}
 		}
@@ -6494,6 +6649,16 @@ static int shadow_color(const char *s, unsigned int len,
 		*out_a = (unsigned char)(a > 255 ? 255 : a);
 		return 1;
 	}
+	{
+		unsigned int hr, hg, hb, ha;
+
+		if (parse_hsl_rgb(s, len, &hr, &hg, &hb, &ha)) {
+			*out = (unsigned short)(((hr >> 3) << 11) |
+						((hg >> 2) << 5) | (hb >> 3));
+			*out_a = (unsigned char)ha;
+			return 1;
+		}
+	}
 	if (i + 3 <= len && ci_eq_n(s + i, "rgb", 3)) {
 		while (i < len && s[i] != '(')
 			i++;
@@ -6891,7 +7056,11 @@ static void parse_decls(struct br_doc *d, const char *s,
 		prop[k] = '\0';
 		if (str_eq(prop, "color")) {
 			unsigned short c;
-			if (parse_color(s + vstart, vend - vstart, &c))
+			if (vend - vstart == 7 &&
+			    ci_eq_n(s + vstart, "inherit", 7))
+				decl_add(out, nout, PROP_COLOR_INHERIT, 1,
+					 important);
+			else if (parse_color(s + vstart, vend - vstart, &c))
 				decl_add(out, nout, PROP_COLOR, c, important);
 		} else if (str_eq(prop, "accent-color")) {
 			unsigned short c;
@@ -6997,19 +7166,66 @@ static void parse_decls(struct br_doc *d, const char *s,
 			    (vl == 4 &&
 			     ci_eq_n(vs, "none", 4)))
 				decl_add(out, nout, PROP_BG_NONE, 1, important);
-			else if (parse_color(vs, vl, &c))
-				decl_add(out, nout, PROP_BG, c, important);
-			else if (is_bg &&
-				 find_color_last(vs, vl, &c))
-				decl_add(out, nout, PROP_BG, c, important);
-			else if (is_bg)
-				/* The `background` shorthand always resets the
-				 * colour: `background: 0 0` (minified
-				 * `background: none`) is transparent, not "keep
-				 * the lower rule's fill".  Pankow's outline and
-				 * plain buttons were solid blocks of their text
-				 * colour because of this. */
-				decl_add(out, nout, PROP_BG_NONE, 1, important);
+			else if (contains_ci_len(vs, vl, "color-mix(") &&
+				 contains_ci_len(vs, vl, "transparent")) {
+				/* color-mix(in srgb, <colour>, transparent N%): the
+				 * Pankow disabled switch knob.  Keep the colour and
+				 * take (100 - N)% as the alpha. */
+				unsigned int q = 0, pct = 0, ts, te;
+				unsigned short mc = 0;
+				unsigned char ma = 255;
+				int gotc = 0;
+
+				while (q < vl && vs[q] != ',')
+					q++;
+				if (q < vl) {
+					q++;
+					while (q < vl && is_space(vs[q]))
+						q++;
+					ts = q;
+					while (q < vl && vs[q] != ',' &&
+					       vs[q] != ')')
+						q++;
+					te = q;
+					while (te > ts && is_space(vs[te - 1]))
+						te--;
+					gotc = parse_color(vs + ts, te - ts, &mc);
+				}
+				q = 0;
+				while (q + 11 < vl &&
+				       !ci_eq_n(vs + q, "transparent", 11))
+					q++;
+				q += 11;
+				while (q < vl && (is_space(vs[q]) || vs[q] == '/'))
+					q++;
+				while (q < vl && vs[q] >= '0' && vs[q] <= '9') {
+					pct = pct * 10 + (unsigned int)(vs[q] - '0');
+					q++;
+				}
+				if (gotc) {
+					if (pct > 100)
+						pct = 100;
+					ma = (unsigned char)((100 - pct) * 255 / 100);
+					decl_add(out, nout, PROP_BG, mc, important);
+					decl_add(out, nout, PROP_BG_ALPHA, ma,
+						 important);
+				}
+			} else {
+				unsigned char ca = 255;
+
+				if (shadow_color(vs, vl, &c, &ca)) {
+					decl_add(out, nout, PROP_BG, c, important);
+					decl_add(out, nout, PROP_BG_ALPHA, ca,
+						 important);
+				} else if (is_bg &&
+					   find_color_last(vs, vl, &c)) {
+					decl_add(out, nout, PROP_BG, c, important);
+					decl_add(out, nout, PROP_BG_ALPHA, 255,
+						 important);
+				} else if (is_bg)
+					decl_add(out, nout, PROP_BG_NONE, 1, important);
+			}
+
 		} else if (str_eq(prop, "font-size")) {
 			unsigned short raw;
 			unsigned char unit;
@@ -7035,12 +7251,13 @@ static void parse_decls(struct br_doc *d, const char *s,
 				for (j = vstart; j < vend; j++)
 					if (s[j] >= '0' && s[j] <= '9')
 						w = w * 10 + (s[j] - '0');
-				/* CSS font matching: with only a 400 and a
-				 * 700 face, 500 (Infima's "semibold" menus)
-				 * resolves to the regular face; 600 and up
-				 * to the bold one. */
+				/* 0 regular, 2 medium (500), 1 bold (700):
+				 * face matching picks a real 500 face when the
+				 * family has one and otherwise falls back to 400. */
 				if (w >= 600)
 					bold = 1;
+				else if (w >= 500)
+					bold = 2;
 			}
 			decl_add(out, nout, PROP_BOLD, bold, important);
 		} else if (str_eq(prop, "font-style")) {
@@ -7051,8 +7268,20 @@ static void parse_decls(struct br_doc *d, const char *s,
 		} else if (str_eq(prop, "font-family")) {
 			unsigned int j;
 			int mono = 0;
-			int face = font_family_id(s + vstart, vend - vstart);
+			int face;
 
+			/* CSS-wide inherit keeps the parent's resolved face
+			 * (Pankow's `button.pankow-button`, inputs): treating
+			 * it as an unknown family reset controls to the
+			 * built-in bitmap/sans face. */
+			if (vend - vstart == 7 &&
+			    ci_eq_n(s + vstart, "inherit", 7)) {
+				decl_add(out, nout,
+					 PROP_FONT_FAMILY_INHERIT, 1,
+					 important);
+				continue;
+			}
+			face = font_family_id(s + vstart, vend - vstart);
 			for (j = vstart; j + 4 <= vend; j++)
 				if (ci_eq_n(s + j, "mono", 4))
 					mono = 1;
@@ -7416,6 +7645,12 @@ static void parse_decls(struct br_doc *d, const char *s,
 			      ci_eq_n(s + vstart, "auto", 4))) {
 				int v = parse_len(s + vstart, vend - vstart, &pos);
 
+				/* `unset`/`initial` leave pos at 0; they must clear
+				 * the offset, not set it to zero.  Pankow's menu
+				 * sets `bottom: unset`, which otherwise pinned the
+				 * auto-height fixed popup to the viewport bottom. */
+				if (pos == 0)
+					continue;
 				if (v > 32000)
 					v = 32000;
 				else if (v < -32000)
@@ -8401,6 +8636,7 @@ static unsigned short theme_text = 0x0000;
 static unsigned short theme_bg = 0xFFFF;
 static unsigned short theme_panel = 0xEF5D;
 static unsigned short theme_link = 0x001B;
+static int theme_light = 1;
 
 void br_set_theme(unsigned short text, unsigned short bg,
 		  unsigned short panel, unsigned short link)
@@ -8409,6 +8645,7 @@ void br_set_theme(unsigned short text, unsigned short bg,
 	theme_bg = bg;
 	theme_panel = panel;
 	theme_link = link;
+	theme_light = bg == 0xFFFF;
 }
 
 
@@ -10991,11 +11228,16 @@ static void set_border_side_c(struct br_style *st, int side, int v)
 	st->border_c[side] = (unsigned short)v;
 }
 
-static void apply_decl(struct br_style *st, const struct br_decl *dcl)
+static void apply_decl(struct br_style *st, const struct br_decl *dcl,
+		       const struct br_style *parent)
 {
 	switch (dcl->prop) {
 	case PROP_COLOR:
 		st->color = (unsigned short)dcl->val;
+		break;
+	case PROP_COLOR_INHERIT:
+		if (parent)
+			st->color = parent->color;
 		break;
 	case PROP_ACCENT:
 		st->accent = (unsigned short)dcl->val;
@@ -11024,11 +11266,16 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 		break;
 	case PROP_BG:
 		st->bg = (unsigned short)dcl->val;
+		st->bg_alpha = 255;
 		st->has_bg = 1;
 		st->bg_set = 1;
 		break;
+	case PROP_BG_ALPHA:
+		st->bg_alpha = (unsigned char)dcl->val;
+		break;
 	case PROP_BG_NONE:
 		st->has_bg = 0;
+		st->bg_alpha = 0;
 		st->bg_set = 1;
 		break;
 	case PROP_BG_IMAGE:
@@ -11065,7 +11312,8 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 		st->font_unit = (unsigned char)dcl->val;
 		break;
 	case PROP_BOLD:
-		st->bold = (unsigned char)(dcl->val != 0);
+		st->bold = (unsigned char)(dcl->val == 2 ? 2 :
+					   dcl->val ? 1 : 0);
 		break;
 	case PROP_ITALIC:
 		st->italic = (unsigned char)(dcl->val != 0);
@@ -11075,6 +11323,25 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 		break;
 	case PROP_FONT_FACE:
 		st->font_face = (unsigned char)dcl->val;
+		break;
+	case PROP_FONT_FAMILY_INHERIT:
+		if (parent) {
+			st->font_face = parent->font_face;
+			st->mono = parent->mono;
+		}
+		break;
+	case PROP_FONT_INHERIT:
+		if (parent) {
+			st->font_px = parent->font_px;
+			st->font_raw = parent->font_raw;
+			st->font_unit = 0;
+			st->bold = parent->bold;
+			st->italic = parent->italic;
+			st->mono = parent->mono;
+			st->font_face = parent->font_face;
+			st->line_h_px = parent->line_h_px;
+			st->line_h_pct = parent->line_h_pct;
+		}
 		break;
 	case PROP_ALIGN:
 		st->align = (unsigned char)dcl->val;
@@ -11560,22 +11827,23 @@ static void css_pe_env_collect(struct br_doc *d, unsigned int node)
 }
 
 static void cascade_decl(struct br_style *st, const struct br_decl *dcl,
-			 int spec, int spec_imp, short *best, short *best_imp)
+			 int spec, int spec_imp, short *best, short *best_imp,
+			 const struct br_style *parent)
 {
 	unsigned char p = dcl->prop;
 
 	if (p >= PROP_COUNT)
 		return;
 	/* A transparent background competes with a colour for one slot. */
-	if (p == PROP_BG_NONE)
-		p = PROP_BG;
+	if (p == PROP_BG_NONE || p == PROP_COLOR_INHERIT)
+		p = p == PROP_BG_NONE ? PROP_BG : PROP_COLOR;
 	if (dcl->important) {
 		if (spec_imp >= best_imp[p]) {
-			apply_decl(st, dcl);
+			apply_decl(st, dcl, parent);
 			best_imp[p] = (short)spec_imp;
 		}
 	} else if (best_imp[p] < 0 && spec >= best[p]) {
-		apply_decl(st, dcl);
+		apply_decl(st, dcl, parent);
 		best[p] = (short)spec;
 	}
 }
@@ -11601,6 +11869,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 		return;
 	}
 	out->has_bg = 0;
+	out->bg_alpha = 255;
 	out->bg_set = 0;
 	out->shadow_set = 0;
 	out->bg_image = 0;
@@ -11699,41 +11968,78 @@ void br_style_for(struct br_doc *d, unsigned int node,
 		out->mt = out->mb = out->ml = out->mr = 8;
 		break;
 	case BR_TAG_P:
-		out->mt = out->mb = 8;
+		/* Chrome UA: p { margin-block: 1em } (relative to the p's
+		 * own font size). */
+		out->mt = out->mb = 100;
+		out->mp_unit[0] = out->mp_unit[2] = 2;
 		break;
 	case BR_TAG_H1:
-		out->font_px = 32; out->bold = 1;
-		out->mt = 10; out->mb = 6;
+		/* Chrome UA headings are em-relative to the parent (so a
+		 * 14px page gets a 21px h2, not 24px) and carry em margins. */
+		out->font_raw = 200; out->font_unit = 2;
+		out->bold = 1;
+		out->mt = out->mb = 67;
+		out->mp_unit[0] = out->mp_unit[2] = 2;
 		break;
 	case BR_TAG_H2:
-		out->font_px = 24; out->bold = 1;
-		out->mt = 8; out->mb = 4;
+		out->font_raw = 150; out->font_unit = 2;
+		out->bold = 1;
+		out->mt = out->mb = 83;
+		out->mp_unit[0] = out->mp_unit[2] = 2;
 		break;
 	case BR_TAG_H3: case BR_TAG_H4: case BR_TAG_H5: case BR_TAG_H6:
-		out->bold = 1; out->mt = 6; out->mb = 3;
-		if (tag == BR_TAG_H3)
-			out->font_px = 19;
-		else if (tag == BR_TAG_H4)
-			out->font_px = 17;
-		else if (tag == BR_TAG_H5)
-			out->font_px = 15;
-		else
-			out->font_px = 13;
+		out->bold = 1;
+		out->font_unit = 2;
+		out->mp_unit[0] = out->mp_unit[2] = 2;
+		if (tag == BR_TAG_H3) {
+			out->font_raw = 117;
+			out->mt = out->mb = 100;
+		} else if (tag == BR_TAG_H4) {
+			out->font_raw = 100;
+			out->mt = out->mb = 133;
+		} else if (tag == BR_TAG_H5) {
+			out->font_raw = 83;
+			out->mt = out->mb = 167;
+		} else {
+			out->font_raw = 67;
+			out->mt = out->mb = 233;
+		}
 		break;
 	case BR_TAG_UL: case BR_TAG_OL:
-		out->mt = out->mb = 6; out->pl = 20;
+		out->mt = out->mb = 100;
+		out->mp_unit[0] = out->mp_unit[2] = 2;
+		out->pl = 40;
 		break;
 	case BR_TAG_LI:
-		out->mt = out->mb = 2;
 		out->list_item = 1;
 		break;
+	case BR_TAG_HR:
+		/* Chrome UA: hr is a block with 0.5em margins and a 1px inset
+		 * border; author CSS (Pankow's border:0 + border-top)
+		 * overrides it. */
+		out->mt = out->mb = 50;
+		out->mp_unit[0] = out->mp_unit[2] = 2;
+		out->border_w[0] = out->border_w[2] = 1;
+		out->border_c[0] = out->border_c[2] = 0x8410;
+		break;
 	case BR_TAG_BLOCKQUOTE:
-		out->mt = out->mb = 6; out->ml = out->mr = 16;
+		out->mt = out->mb = 100;
+		out->mp_unit[0] = out->mp_unit[2] = 2;
+		out->ml = out->mr = 40;
 		break;
 	case BR_TAG_PRE:
-		out->mt = out->mb = 8; out->pl = 8;
-		out->has_bg = 1; out->bg = theme_panel;
+		out->mt = out->mb = 13;
 		out->mono = 1;
+		out->font_face = 0;
+		out->font_px = 13;
+		/* Chrome's generic monospace (Noto Sans Mono here) has a
+		 * ~1.38 line-height; author sheets that set line-height
+		 * (`.code-block code { line-height: 1.5 }`) override it. */
+		out->line_h_pct = 138;
+		if (!theme_light) {
+			out->has_bg = 1;
+			out->bg = theme_panel;
+		}
 		break;
 	case BR_TAG_CENTER:
 		out->align = BR_ALIGN_CENTER;
@@ -11758,6 +12064,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 		 * colour; the old purple tinted every inline code chip on
 		 * pages with their own colour scheme (Pankow's docs). */
 		out->mono = 1;
+		out->font_face = 0;
 		break;
 	case BR_TAG_SMALL:
 		out->font_px = 13;
@@ -11785,6 +12092,18 @@ void br_style_for(struct br_doc *d, unsigned int node,
 		 * external-link icon follows its link text on the same line.
 		 * Flex rows still treat it as an item (flex_wants_row). */
 		out->display = BR_DISPLAY_INLINE;
+		break;
+	case BR_TAG_INPUT: case BR_TAG_TEXTAREA: case BR_TAG_SELECT:
+	case BR_TAG_BUTTON:
+		/* Chrome form controls do not inherit the page's font: the
+		 * UA sheet gives them a 13.33px system font unless author CSS
+		 * sets one (Pankow's buttons opt back into Inter with
+		 * font-family: inherit). */
+		out->font_px = 13;
+		out->bold = 0;
+		out->italic = 0;
+		out->mono = 0;
+		out->font_face = 0;
 		break;
 	default:
 		break;
@@ -11879,12 +12198,12 @@ void br_style_for(struct br_doc *d, unsigned int node,
 				    decls, &nd);
 			for (k = 0; k < nd; k++)
 				cascade_decl(out, &decls[k], spec, spec_imp,
-					     best, best_imp);
+					     best, best_imp, parent);
 			continue;
 		}
 		for (k = 0; k < r->nd; k++)
 			cascade_decl(out, &d->decls[r->d_off + k], spec,
-				     spec_imp, best, best_imp);
+				     spec_imp, best, best_imp, parent);
 	}
 	css_env_active = 0;
 	css_nlocal = 0;
@@ -11899,7 +12218,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 			cascade_decl(out, &decls[k],
 				     CASCADE_INLINE * CASCADE_BAND,
 				     CASCADE_INLINE * CASCADE_BAND, best,
-				     best_imp);
+				     best_imp, parent);
 	}
 
 	if (out->font_unit) {
@@ -11977,8 +12296,9 @@ unsigned int br_pseudo(struct br_doc *d, unsigned int node, int pe,
 		 * with a size and a background image). */
 		buf[0] = '\0';
 		n->pe_state |= chk;
-		if (out->display != BR_DISPLAY_NONE && out->pos != 1 &&
-		    out->pos != 2 && (out->width_kind || out->height_kind) &&
+		if (out->display != BR_DISPLAY_NONE &&
+		    (out->width_kind || out->height_kind ||
+		     (out->aspect_w && out->aspect_h)) &&
 		    (out->has_bg || out->bg_image))
 			n->pe_state |= has;
 		else

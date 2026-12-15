@@ -31,6 +31,12 @@ struct ufont_face {
 	unsigned int cmap12_len;
 	unsigned int cmap12_groups;
 
+	/* GPOS `kern` lookups (PairPos) for kerning-aware layout. */
+	const unsigned char *gpos;
+	unsigned int gpos_len;
+	unsigned short kern_lookup[8];
+	unsigned char nkern;
+
 	/* CFF outlines (OTTO fonts, e.g. the Font Awesome icon WOFF2): the
 	 * Type 2 charstrings replace glyf/loca.  Offsets are into `data`. */
 	int is_cff;
@@ -65,6 +71,11 @@ int ufont_ttf_advance(const struct ufont_face *f, int glyph, int px);
 /* ufont_ttf_advance(f, ufont_ttf_glyph_index(f, cp), px), cached for
  * codepoints below 256. */
 int ufont_ttf_cp_advance(const struct ufont_face *f, unsigned int cp, int px);
+
+/* Kerning adjustment in 26.6 pixels for a layer of codepoints (0 if the
+ * face has no GPOS kern data for the pair). */
+int ufont_ttf_kerning_cp(const struct ufont_face *f, unsigned int cp1,
+			 unsigned int cp2, int px);
 
 /* Bitmap box relative to the pen origin (x right, y down from baseline).
  * Returns 0 on success; w/h are 0 for an empty glyph. */

@@ -3085,12 +3085,54 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   layout), not items.  `justify-content: space-*` makes a row of even two
   plain inline items.  A box placed by `bottom` without a height uses its
   measured height, and a fixed box without `left`/`right` keeps its static
-  x.  The page has no gutter of its own: layout spans
-  `[page.x, page.x + page.w - 12)` (the 12 px are the scrollbar) from
-  `page.y`, and `body` has the UA 8 px margin, so `body { margin: 0 }`
+  x.  The page layout spans the full viewport (`page_gutter` is 0: the
+  browser paints no page scrollbar and Chrome's overlay scrollbars consume
+  no layout width), with `body`'s UA 8 px margin, so `body { margin: 0 }`
   starts at the canvas edge.  Every new box context resets `line_left` with
   `line_x`; a stale one made `flush_line()` emit an empty line and pushed
   later flex items, grid columns and table cells down 2 px.
+  Flex rows account for vertical margins in their line height and
+  cross-axis centring, keep a visible-overflow item's automatic
+  `min-width:auto` at its min-content width (`flex_auto_min_w()`: Tagesschau's
+  nav main column keeps its wordmark while the 100%-wide subnav shrinks),
+  and treat an inline `<svg>` item as replaced content sized from its
+  viewBox (the eye icon in Pankow's password reveal button).
+  **Chrome layout parity**: UA heading sizes and vertical margins are
+  em-relative (`h1` 2em .. `h6` 0.67em, `p`/`h*`/`ul`/`ol`/`blockquote`
+  margins in em); adjoining block margins collapse, including parent/first
+  and parent/last-child chains through border/padding-free wrappers
+  (`block_outer_margins()` / `collapse_vmargin()`), with the absorbed
+  margins suppressed on the inner child.  Line heights keep their exact
+  fractional value in hundredths (`lay.line_frac`, `style_line_h100()`) and
+  inline text is offset by its half-leading (`run_half_lead()`), so long
+  code blocks and line-height:1.4 sidebar lists match the browser's line
+  positions; explicit line-height below the font's normal height is no
+  longer clamped.  `ufont` applies GPOS `kern` PairPos lookups (format 1/2
+  and extension lookups) in the UTF-8 width and draw paths
+  (`ufont_ttf_kerning_cp()`), and `face_text_width` adds a small 4 px wrap
+  slack to absorb the remaining integer-run rounding (`emit_word()`).
+  Inline boxes include horizontal padding/border in the line, paint their
+  per-line background/border fragments before the text (`flush_line()`),
+  and report padded boxes (`inline_box_add()`), which gives Pankow's inline
+  code chips their grey rounded background and measure.  `BR_DECLS` is 128
+  so long Pankow component rules keep all declarations.  Tables iterate
+  rows through `thead`/`tbody`/`tfoot` and measure columns across every
+  section; `colspan` and cell vertical alignment use the measured row/cell
+  heights.  A `<hr>` is a normal block with the UA border/margins, not a
+  fixed 8 px line, so Pankow's `border:0;border-top:1px ...` dividers match.
+  Form controls get the UA 13 px system font unless author CSS sets or
+  inherits it (`font-family:inherit`/`font: inherit` are handled), text
+  inputs use Chrome's intrinsic width/line-height height, and flex/grid
+  item form controls record their measured `block_h` so alignment is
+  stable (`default_input_content_width()`, `control_line_height()`).
+  `hsl()`/`hsla()`, basic `color-mix(in srgb, colour, transparent N%)`
+  backgrounds, `color: inherit`, background alpha, in-flow element opacity
+  groups, empty absolutely-positioned `::before`/`::after` boxes, custom
+  author checkbox/radio/popover/range styling and per-side rounded border
+  colours (`draw_round_border_sides()`, the Pankow spinner arc) are
+  supported.  UA `pre`/`code` reset to the built-in mono face; generic
+  `pre` uses a 1.38 line-height like Chrome's monospace while
+  `.code-block code`'s `line-height:1.5` overrides it.
   **Web fonts**: `scan_font_faces()` registers every `@font-face` as one
   entry per (family, `font-weight` value or variable-font range,
   `font-style`) in a 16-entry table (`BR_MAX_FACES`, `struct br_font_def`);
@@ -5120,8 +5162,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     background layers, `background-attachment`, 3D/perspective transforms
     and transformed text/descendants (`scale`/`rotate` paint the element box
     and inline images; layout geometry is unchanged), gradients (a gradient
-    background falls back to its last solid colour), or CSS `color-mix`.
-    `box-shadow` has basic support: comma-separated outer layers are folded
+    background falls back to its last solid colour), or other CSS `color-mix` forms.
+    `color-mix()` is limited to `in srgb` with `transparent` for background
+    alpha; `box-shadow` has basic support: comma-separated outer layers are folded
     into one soft drop shadow (summed alpha, weighted offset, largest blur
     and spread; `inset` layers ignored) composited behind the box and
     skipped inside it; very large (over 400k px) shadow areas are skipped
@@ -5246,8 +5289,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     or a family named only in a `style` attribute or a per-element
     `var()` re-expansion, is not loaded; a page's faces are fetched in
     parallel (up to four at once) but must all arrive before layout, and `FontFace`/`document.fonts.add()` faces are not rendered.
-    Pages that need multi-row grid templates, `color-mix()` or full
-    transforms can still lay out imperfectly.  Remote `<img>` decodes in the
+    Pages that need multi-row grid templates, other `color-mix()` forms or
+    full transforms can still lay out imperfectly.  Remote `<img>` decodes in the
     fetch helper at its CSS/attribute box (the helper request carries
     `D <max_w> <max_h>` and publishes an RGB565+alpha bitmap), so the UI
     only reads it; local images and backgrounds use a per-image
