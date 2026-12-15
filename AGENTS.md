@@ -5173,7 +5173,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     clips the old/new window rectangles to the screen, subtracts the floating
     overlay rectangles from the copy source, and engine-copies the remaining
     visible intersection, so dragging a window past a screen edge or under the
-    dock only repaints the exposed strips and the occluded parts.
+    dock only repaints the exposed strips and the occluded parts.  The split
+    copy pieces are ordered so a destination never overwrites an unprocessed
+    piece's source when the movement overlaps.
     The remaining limit is kernel code/buffers only.
 
 22. Browser limits: JavaScript runs inline and external classic scripts on

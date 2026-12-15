@@ -1758,6 +1758,11 @@ static void move_window_pixels(struct uwin *u, int ox, int oy, int nx, int ny)
 			ns = ncols;
 		}
 		if (!overflow) {
+			struct orect srcs[16];
+			int done[16];
+			unsigned int o;
+
+			nm = 0;
 			for (k = 0; k < ns; k++) {
 				struct orect d;
 				int x0 = safe[k].x + dx;
@@ -1773,15 +1778,59 @@ static void move_window_pixels(struct uwin *u, int ox, int oy, int nx, int ny)
 					y1 = newv.y + (int)newv.h;
 				if (x1 <= x0 || y1 <= y0)
 					continue;
-				usurf_copy(&screen, x0, y0, x0 - dx, y0 - dy,
-					   (unsigned int)(x1 - x0),
-					   (unsigned int)(y1 - y0));
-				if (nm < 16) {
-					d.x = x0; d.y = y0;
-					d.w = (unsigned int)(x1 - x0);
-					d.h = (unsigned int)(y1 - y0);
-					moved[nm++] = d;
+				if (nm >= 16) {
+					overflow = 1;
+					break;
 				}
+				srcs[nm].x = x0 - dx;
+				srcs[nm].y = y0 - dy;
+				srcs[nm].w = (unsigned int)(x1 - x0);
+				srcs[nm].h = (unsigned int)(y1 - y0);
+				d.x = x0; d.y = y0;
+				d.w = (unsigned int)(x1 - x0);
+				d.h = (unsigned int)(y1 - y0);
+				moved[nm++] = d;
+				done[nm - 1] = 0;
+			}
+			/* Piece copies can clobber another piece's source when the
+			 * movement overlaps.  Pick a piece whose destination does
+			 * not overlap any unprocessed piece's source, so every
+			 * source is read before it is overwritten. */
+			for (o = 0; o < nm && !overflow; o++) {
+				unsigned int pick = 16, a, b;
+				int blocked;
+
+				for (a = 0; a < nm; a++) {
+					if (done[a])
+						continue;
+					blocked = 0;
+					for (b = 0; b < nm; b++) {
+						const struct orect *ad = &moved[a];
+						const struct orect *bs = &srcs[b];
+
+						if (b == a || done[b])
+							continue;
+						if (ad->x < bs->x + (int)bs->w &&
+						    ad->x + (int)ad->w > bs->x &&
+						    ad->y < bs->y + (int)bs->h &&
+						    ad->y + (int)ad->h > bs->y) {
+							blocked = 1;
+							break;
+						}
+					}
+					if (!blocked) {
+						pick = a;
+						break;
+					}
+				}
+				if (pick == 16) {
+					overflow = 1;
+					break;
+				}
+				done[pick] = 1;
+				usurf_copy(&screen, moved[pick].x, moved[pick].y,
+					   srcs[pick].x, srcs[pick].y,
+					   moved[pick].w, moved[pick].h);
 			}
 			np = rect_sub(pieces, &oldv, &newv);
 			for (k = 0; k < np; k++)
