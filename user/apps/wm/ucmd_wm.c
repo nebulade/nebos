@@ -364,7 +364,7 @@ static int control_pid;
 #define DOCK_LABEL_GAP  32
 
 static const unsigned char dock_apps[] = {
-	0, 1, 2, 4, 6, 3, 5, 7, 8, 9, 10, 11, 12, 13
+	0, 1, 2, 4, 6, 3, 5, 7, 8, 9, 11, 12, 13
 };
 #define DOCK_N ((int)(sizeof(dock_apps) / sizeof(dock_apps[0])))
 

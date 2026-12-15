@@ -746,7 +746,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   window rect instead of copying desktop background into it.  Floating
   overlay rectangles (dock, OSD, Alt+Tab strip, app runner) are excluded from
   both the copy sources and the copy/repaint destinations, so a drag under the
-  dock never overwrites it or forces the dock panel and its fourteen icons to
+  dock never overwrites it or forces the dock panel and its thirteen icons to
   be redrawn on every step; the dock is repainted only when its own hover or
   scale animation is dirty.  While a drag or resize is active the dock keeps
   its compact base scales and no hover label, so only the panel rectangle
@@ -855,7 +855,7 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   notice and the right-aligned status never draw left of `WM_BAR_LEFT_END`
   (`wm_abi.h`).
   A macOS-like dock is always visible at the bottom centre, drawn by the WM
-  as an overlay (not a work-area reservation).  Its 14 pinned slots are
+  as an overlay (not a work-area reservation).  Its 13 pinned slots are
   Terminal, Files, Web, Chat, Textedit, Gallery, Clock, Colors, Mines,
   Cards, Disks, Tasks, Services and Settings, with a thin separator before
   Settings; Date & Time stays in the start menu and opens the Settings
