@@ -139,6 +139,7 @@ enum br_tag {
 
 struct br_style {
 	unsigned short color;
+	unsigned short accent;      /* accent-color (e.g. range sliders) */
 	unsigned short bg;
 	unsigned short border_c[4]; /* top, right, bottom, left */
 	unsigned short bg_image;    /* 1-based background URL, 0 none */
@@ -147,6 +148,13 @@ struct br_style {
 	signed short bg_pos_x, bg_pos_y;
 	unsigned char bg_size_kind; /* 0 auto/stretch, 1 px, 2 percent, 3 cover, 4 contain */
 	unsigned short bg_size_w, bg_size_h;
+	unsigned char accent_set;
+	/* Single effective box-shadow (multiple CSS layers are folded
+	 * into one weighted shadow). */
+	signed short shadow_x, shadow_y;
+	unsigned char shadow_blur, shadow_a, shadow_set;
+	signed char shadow_spread;
+	unsigned short shadow_c;
 	unsigned char has_bg;
 	unsigned char bg_set;       /* author set background (colour or transparent) */
 	unsigned char font_px;      /* 8..48 */

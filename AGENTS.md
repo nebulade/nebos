@@ -3749,8 +3749,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `addEventListener`/`removeEventListener`/`dispatchEvent` dispatch real DOM
   events (capture/bubble, `preventDefault`, `stopPropagation`, `Event` and
   `document.createEvent`), and element `.click()` runs the default click
-  action.  Form controls render, focus, edit, toggle and select
-  (text/password/textarea, checkbox/radio, buttons, select); GET submission
+  action.  Form controls render, focus, edit, toggle, drag and select
+  (text/password/textarea, checkbox/radio, buttons, select, and
+  `<input type="range">` sliders drawn from the page's `accent-color` with
+  `min`/`max`/`step`/`value`, pointer drag and arrow/Home/End/Page keys
+  firing `input`/`change` and reflecting `value` to scripts); GET submission
   builds a query from successful controls and POST sends the same encoded
   body through the fetch helper, native reset works, and the DOM
   `value`/`checked`/`selectedIndex` properties read/write the live control
@@ -5112,9 +5115,14 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     errors even though the static page renders.  CSS also lacks multiple
     background layers, `background-attachment`, 3D/perspective transforms
     and transformed text/descendants (`scale`/`rotate` paint the element box
-    and inline images; layout geometry is unchanged), gradients/box-shadow
-    (a gradient background falls back to its last solid colour), or CSS
-    `color-mix`.  `overflow: hidden` boxes with `border-radius` (px or
+    and inline images; layout geometry is unchanged), gradients (a gradient
+    background falls back to its last solid colour), or CSS `color-mix`.
+    `box-shadow` has basic support: comma-separated outer layers are folded
+    into one soft drop shadow (summed alpha, weighted offset, largest blur
+    and spread; `inset` layers ignored) composited behind the box and
+    skipped inside it; very large (over 400k px) shadow areas are skipped
+    to keep cards cheap.  `accent-color` is inherited and parsed for
+    range/checkbox controls.  `overflow: hidden` boxes with `border-radius` (px or
     percentage) clip their descendants to the rounded shape: the box's
     pixels are snapshotted before the children paint and restored outside
     the corner arcs afterwards (`ngui_round_coverage`), so images, code
@@ -5129,7 +5137,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     ION, so slides are choppy there).
     A non-uniform `background-size` uses the width scale for both axes.
     CSS custom properties (`var()`: one document-wide table, expanded when
-    a sheet is parsed; definitions on `:root`/`html`/`body`/`*`/`:host`
+    a sheet is parsed; a custom property changed at runtime through
+    `style.setProperty` updates the inline style attribute but is not
+    re-expanded into already-parsed rules; definitions on `:root`/`html`/`body`/`*`/`:host`
     win, a component-level definition applies only while no other rule
     gives the name a different value, otherwise `var()` uses its fallback
     -- Font Awesome's competing `--fa-width` values made every icon 100%
@@ -5168,10 +5178,14 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
   masks are ignored)
     are supported.
     `position:fixed`/`absolute` boxes are deferred and painted above the
-    flow; `z-index` sorts that deferred list (a page with negative
-    `z-index` boxes is rendered twice by `render_page()`: those boxes first,
-    at the positions the first pass found, then the flow without the
-    html/body background, `skip_root_bg`, then the other boxes);
+    flow; a positioned box with auto width and neither `left` nor `right`
+    set is shrink-to-fit (CSS 2.1 10.3.7), a fixed box has no
+    `offsetParent` in the JS getter, and the deferred pre-fill/clip uses the
+    measured border box (Pankow's popover positioned and clipped correctly
+    instead of covering the sidebar); `z-index` sorts that deferred list (a
+    page with negative `z-index` boxes is rendered twice by `render_page()`:
+    those boxes first, at the positions the first pass found, then the flow
+    without the html/body background, `skip_root_bg`, then the other boxes);
     `position:relative` shifts
     painting without moving flow (and joins the deferred stack when it has a
     z-index), and `position:sticky` supports top and

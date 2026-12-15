@@ -3288,6 +3288,11 @@ Object.defineProperty(nodeproto, "draggable", { configurable: true,
 Object.defineProperty(nodeproto, "offsetParent", { configurable: true,
 	get: function () {
 		if (this.nodeType !== 1 || this === doc.body) return null;
+		/* A fixed box has no offsetParent; positioned descendants use
+		 * their nearest positioned ancestor.  Pankow's Popover relies
+		 * on this to run its hidden measure path before positioning. */
+		var self = g.getComputedStyle(this);
+		if (self && self.position === "fixed") return null;
 		for (var p = this.parentNode; p && p.nodeType === 1; p = p.parentNode) {
 			if (p === doc.body || /^T[DH]$|^TABLE$/.test(p.tagName)) return p;
 			var pos = g.getComputedStyle(p).position;

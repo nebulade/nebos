@@ -2973,6 +2973,9 @@ enum {
 	PROP_PE_NONE,
 	PROP_G_COLS, PROP_G_ROWS, PROP_G_AREAS, PROP_G_COL, PROP_G_ROW,
 	PROP_G_AREA, PROP_G_RGAP, PROP_G_FLOW,
+	PROP_ACCENT,
+	PROP_SHADOW_SET, PROP_SHADOW_X, PROP_SHADOW_Y, PROP_SHADOW_BLUR,
+	PROP_SHADOW_SPREAD, PROP_SHADOW_C, PROP_SHADOW_A,
 	PROP_COUNT
 };
 
@@ -6399,6 +6402,337 @@ static int css_has_calc(const char *s, unsigned int len)
 	return 0;
 }
 
+/* ---- box-shadow -------------------------------------------------------
+ * Pragmatic support: comma-separated layers are folded into one effective
+ * shadow (summed alpha, alpha-weighted offset, largest blur/spread), which
+ * renders the 1-3 layer menu/card shadows as a soft drop shadow. */
+static int shadow_length(const char *s, unsigned int len,
+			 unsigned int *pos, int *out)
+{
+	unsigned int i = *pos, j;
+	int neg = 0, v = 0, any = 0;
+
+	while (i < len && is_space(s[i]))
+		i++;
+	if (i < len && (s[i] == '-' || s[i] == '+')) {
+		neg = s[i] == '-';
+		i++;
+	}
+	while (i < len && s[i] >= '0' && s[i] <= '9') {
+		v = v * 10 + (s[i] - '0');
+		any = 1;
+		i++;
+	}
+	if (!any)
+		return 0;
+	j = i;
+	while (j < len && is_space(s[j]))
+		j++;
+	if (j + 2 <= len && ci_eq_n(s + j, "px", 2))
+		i = j + 2;
+	else if (j < len && s[j] == '%') {
+		v = v * 255 / 100;
+		i = j + 1;
+	}
+	*out = neg ? -v : v;
+	*pos = i;
+	return 1;
+}
+
+static int shadow_color(const char *s, unsigned int len,
+			unsigned short *out, unsigned char *out_a)
+{
+	unsigned int i = 0;
+	unsigned int r = 0, g = 0, b = 0, a = 255;
+	unsigned int v[3] = {0, 0, 0}, nv = 0;
+
+	while (i < len && is_space(s[i]))
+		i++;
+	if (i < len && s[i] == '#') {
+		int d[8], nd = 0;
+
+		i++;
+		while (i < len && nd < 8 && hexval(s[i]) >= 0)
+			d[nd++] = hexval(s[i++]);
+		if (nd == 3 || nd == 4) {
+			r = (unsigned int)(d[0] * 17);
+			g = (unsigned int)(d[1] * 17);
+			b = (unsigned int)(d[2] * 17);
+			if (nd == 4)
+				a = (unsigned int)(d[3] * 17);
+		} else if (nd >= 6) {
+			r = (unsigned int)(d[0] * 16 + d[1]);
+			g = (unsigned int)(d[2] * 16 + d[3]);
+			b = (unsigned int)(d[4] * 16 + d[5]);
+			if (nd == 8)
+				a = (unsigned int)(d[6] * 16 + d[7]);
+		} else {
+			return 0;
+		}
+		*out = (unsigned short)(((r >> 3) << 11) |
+					((g >> 2) << 5) | (b >> 3));
+		*out_a = (unsigned char)(a > 255 ? 255 : a);
+		return 1;
+	}
+	if (i + 3 <= len && ci_eq_n(s + i, "rgb", 3)) {
+		while (i < len && s[i] != '(')
+			i++;
+		if (i >= len)
+			return 0;
+		i++;
+		while (nv < 3 && i < len) {
+			unsigned int x = 0;
+			int any = 0;
+
+			while (i < len && (is_space(s[i]) || s[i] == ','))
+				i++;
+			while (i < len && s[i] >= '0' && s[i] <= '9') {
+				x = x * 10 + (s[i] - '0');
+				any = 1;
+				i++;
+			}
+			if (!any)
+				break;
+			if (i < len && s[i] == '%') {
+				x = x * 255 / 100;
+				i++;
+			}
+			v[nv++] = x > 255 ? 255 : x;
+		}
+		if (nv < 3)
+			return 0;
+		r = v[0];
+		g = v[1];
+		b = v[2];
+		/* Optional alpha after a comma or slash. */
+		{
+			unsigned int j = i;
+
+			while (j < len && (is_space(s[j]) || s[j] == ',' ||
+					   s[j] == '/'))
+				j++;
+			if (j < len && ((s[j] >= '0' && s[j] <= '9') ||
+					(s[j] == '.' && j + 1 < len &&
+					 s[j + 1] >= '0' && s[j + 1] <= '9'))) {
+				int whole = 0, frac = 0, fs = 1;
+				int pct = 0;
+
+				while (j < len && s[j] >= '0' && s[j] <= '9') {
+					whole = whole * 10 + (s[j] - '0');
+					j++;
+				}
+				if (j < len && s[j] == '.') {
+					j++;
+					while (j < len && s[j] >= '0' &&
+					       s[j] <= '9' && fs < 10000) {
+						frac = frac * 10 + (s[j] - '0');
+						fs *= 10;
+						j++;
+					}
+				}
+				while (j < len && is_space(s[j]))
+					j++;
+				if (j < len && s[j] == '%')
+					pct = 1;
+				if (pct) {
+					int p = whole * 10 + (fs > 1 ?
+						frac * 10 / fs : 0);
+
+					a = (unsigned int)(p * 255 / 1000);
+				} else {
+					a = (unsigned int)(whole * 255 +
+						(fs > 1 ? frac * 255 / fs : 0));
+				}
+				if (a > 255)
+					a = 255;
+			}
+		}
+		*out = (unsigned short)(((r >> 3) << 11) |
+					((g >> 2) << 5) | (b >> 3));
+		*out_a = (unsigned char)a;
+		return 1;
+	}
+	if (len >= 11 && ci_eq_n(s, "transparent", 11)) {
+		*out = 0;
+		*out_a = 0;
+		return 1;
+	}
+	{
+		unsigned short c;
+
+		if (parse_color(s, len, &c)) {
+			*out = c;
+			*out_a = 255;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static void add_box_shadow_decl(const char *s, unsigned int len,
+				struct br_decl *out, unsigned int *nout,
+				int important)
+{
+	unsigned int start = 0;
+	int any = 0, sum_a = 0, sum_x = 0, sum_y = 0;
+	int max_blur = 0, max_spread = -1000000;
+	int best_a = -1;
+	unsigned short best_c = 0;
+
+	while (start <= len) {
+		unsigned int end = start, depth = 0, p;
+		int has = 0, inset = 0, nv = 0;
+		int vals[4] = {0, 0, 0, 0};
+		unsigned short c = 0;
+		unsigned char ca = 255;
+		int have_c = 0;
+
+		while (end < len) {
+			char ch = s[end];
+
+			if (ch == '(')
+				depth++;
+			else if (ch == ')' && depth)
+				depth--;
+			else if (ch == ',' && depth == 0)
+				break;
+			end++;
+		}
+		while (start < end && is_space(s[start]))
+			start++;
+		p = start;
+		while (p < end) {
+			unsigned int ts;
+
+			while (p < end && is_space(s[p]))
+				p++;
+			if (p >= end)
+				break;
+			ts = p;
+			if (s[p] == '#') {
+				while (p < end && !is_space(s[p]))
+					p++;
+			} else if (s[p] == '(') {
+				int dep = 0;
+
+				while (p < end) {
+					if (s[p] == '(')
+						dep++;
+					else if (s[p] == ')') {
+						dep--;
+						if (dep == 0) {
+							p++;
+							break;
+						}
+					}
+					p++;
+				}
+			} else {
+				while (p < end && !is_space(s[p])) {
+					if (s[p] == '(') {
+						int dep = 0;
+
+						while (p < end) {
+							if (s[p] == '(')
+								dep++;
+							else if (s[p] == ')') {
+								dep--;
+								if (dep == 0) {
+									p++;
+									break;
+								}
+							}
+							p++;
+						}
+					} else {
+						p++;
+					}
+				}
+			}
+			if (p - ts == 5 && ci_eq_n(s + ts, "inset", 5)) {
+				inset = 1;
+				continue;
+			}
+			if (s[ts] == '#' || (p - ts >= 3 &&
+					     ci_eq_n(s + ts, "rgb", 3)) ||
+			    (s[ts] >= 'a' && s[ts] <= 'z') ||
+			    (s[ts] >= 'A' && s[ts] <= 'Z')) {
+				unsigned short cc;
+				unsigned char aa;
+
+				if (shadow_color(s + ts, p - ts, &cc, &aa)) {
+					c = cc;
+					ca = aa;
+					have_c = 1;
+					has = 1;
+				}
+				continue;
+			}
+			if ((s[ts] >= '0' && s[ts] <= '9') || s[ts] == '.' ||
+			    s[ts] == '-' || s[ts] == '+') {
+				unsigned int q = ts;
+				int v;
+
+				if (shadow_length(s, p, &q, &v)) {
+					if (nv < 4)
+						vals[nv] = v;
+					nv++;
+					has = 1;
+				}
+				continue;
+			}
+		}
+		if (has && !inset) {
+			int x = nv >= 1 ? vals[0] : 0;
+			int y = nv >= 2 ? vals[1] : 0;
+			int bl = nv >= 3 ? vals[2] : 0;
+			int sp = nv >= 4 ? vals[3] : 0;
+
+			if (bl < 0)
+				bl = 0;
+			if (bl > 255)
+				bl = 255;
+			if (!have_c) {
+				c = 0;
+				ca = 255;
+			}
+			sum_a += ca;
+			sum_x += x * ca;
+			sum_y += y * ca;
+			if (bl > max_blur)
+				max_blur = bl;
+			if (sp > max_spread)
+				max_spread = sp;
+			if ((int)ca > best_a) {
+				best_a = (int)ca;
+				best_c = c;
+			}
+			any = 1;
+		}
+		if (end >= len)
+			break;
+		start = end + 1;
+	}
+	if (!any) {
+		if (len >= 4 && ci_eq_n(s, "none", 4))
+			decl_add(out, nout, PROP_SHADOW_SET, 0, important);
+		return;
+	}
+	if (sum_a > 255)
+		sum_a = 255;
+	if (max_spread == -1000000)
+		max_spread = 0;
+	decl_add(out, nout, PROP_SHADOW_SET, 1, important);
+	decl_add(out, nout, PROP_SHADOW_X,
+		 (short)(sum_a ? sum_x / sum_a : 0), important);
+	decl_add(out, nout, PROP_SHADOW_Y,
+		 (short)(sum_a ? sum_y / sum_a : 0), important);
+	decl_add(out, nout, PROP_SHADOW_BLUR, (short)max_blur, important);
+	decl_add(out, nout, PROP_SHADOW_SPREAD, (short)max_spread, important);
+	decl_add(out, nout, PROP_SHADOW_C, (short)best_c, important);
+	decl_add(out, nout, PROP_SHADOW_A, (short)sum_a, important);
+}
+
 static void parse_decls(struct br_doc *d, const char *s,
 			unsigned int len, struct br_decl *out,
 			unsigned int *nout)
@@ -6539,6 +6873,13 @@ static void parse_decls(struct br_doc *d, const char *s,
 			unsigned short c;
 			if (parse_color(s + vstart, vend - vstart, &c))
 				decl_add(out, nout, PROP_COLOR, c, important);
+		} else if (str_eq(prop, "accent-color")) {
+			unsigned short c;
+			if (parse_color(s + vstart, vend - vstart, &c))
+				decl_add(out, nout, PROP_ACCENT, c, important);
+		} else if (str_eq(prop, "box-shadow")) {
+			add_box_shadow_decl(s + vstart, vend - vstart, out,
+					    nout, important);
 		} else if (str_eq(prop, "fill") || str_eq(prop, "stroke")) {
 			/* SVG paint only: an HTML element's fill never paints
 			 * its background (tagesschau sets fill on buttons). */
@@ -10489,6 +10830,31 @@ static void apply_decl(struct br_style *st, const struct br_decl *dcl)
 	case PROP_COLOR:
 		st->color = (unsigned short)dcl->val;
 		break;
+	case PROP_ACCENT:
+		st->accent = (unsigned short)dcl->val;
+		st->accent_set = 1;
+		break;
+	case PROP_SHADOW_SET:
+		st->shadow_set = (unsigned char)(dcl->val != 0);
+		break;
+	case PROP_SHADOW_X:
+		st->shadow_x = (signed short)dcl->val;
+		break;
+	case PROP_SHADOW_Y:
+		st->shadow_y = (signed short)dcl->val;
+		break;
+	case PROP_SHADOW_BLUR:
+		st->shadow_blur = (unsigned char)dcl->val;
+		break;
+	case PROP_SHADOW_SPREAD:
+		st->shadow_spread = (signed char)dcl->val;
+		break;
+	case PROP_SHADOW_C:
+		st->shadow_c = (unsigned short)dcl->val;
+		break;
+	case PROP_SHADOW_A:
+		st->shadow_a = (unsigned char)dcl->val;
+		break;
 	case PROP_BG:
 		st->bg = (unsigned short)dcl->val;
 		st->has_bg = 1;
@@ -11069,6 +11435,7 @@ void br_style_for(struct br_doc *d, unsigned int node,
 	}
 	out->has_bg = 0;
 	out->bg_set = 0;
+	out->shadow_set = 0;
 	out->bg_image = 0;
 	out->bg_repeat = 0;
 	out->bg_pos_x_kind = out->bg_pos_y_kind = 0;

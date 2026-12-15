@@ -402,7 +402,8 @@ struct hit {
 #define FORM_VALUE_MAX 63
 enum {
 	FORM_TEXT, FORM_PASSWORD, FORM_CHECKBOX, FORM_RADIO,
-	FORM_BUTTON, FORM_SUBMIT, FORM_RESET, FORM_SELECT, FORM_TEXTAREA
+	FORM_BUTTON, FORM_SUBMIT, FORM_RESET, FORM_SELECT, FORM_TEXTAREA,
+	FORM_RANGE
 };
 struct form_state {
 	unsigned int node;
@@ -412,6 +413,7 @@ struct form_state {
 static struct form_state form_states[FORM_MAX];
 static unsigned int form_focus;
 static unsigned int form_dirty;
+static unsigned int form_range_drag;
 
 static int form_descendant(unsigned int node, unsigned int form);
 static int form_submit_form(unsigned int node, int fire_event);
@@ -463,6 +465,8 @@ static int form_kind_of(unsigned int node)
 		return FORM_CHECKBOX;
 	if (s_eq(type, "radio"))
 		return FORM_RADIO;
+	if (s_eq(type, "range"))
+		return FORM_RANGE;
 	if (s_eq(type, "submit"))
 		return FORM_SUBMIT;
 	if (s_eq(type, "reset"))
@@ -470,6 +474,173 @@ static int form_kind_of(unsigned int node)
 	if (s_eq(type, "button"))
 		return FORM_BUTTON;
 	return FORM_TEXT;
+}
+
+/* ---- range inputs ------------------------------------------------------
+ * Values are stored in thousandths as ints so dragging and attribute
+ * parsing need no floating point; the string in form_state.value is the
+ * canonical HTML value (e.g. "3" or "2.5"). */
+static int form_range_parse(const char *s, int *out)
+{
+	int neg = 0, whole = 0, frac = 0, fdig = 0, any = 0;
+
+	if (!s)
+		return 0;
+	while (*s == ' ' || *s == '\t')
+		s++;
+	if (*s == '-') {
+		neg = 1;
+		s++;
+	} else if (*s == '+') {
+		s++;
+	}
+	while (*s >= '0' && *s <= '9') {
+		if (whole > 2000000)
+			whole = 2000000;
+		whole = whole * 10 + (*s - '0');
+		any = 1;
+		s++;
+	}
+	if (*s == '.') {
+		s++;
+		while (*s >= '0' && *s <= '9') {
+			if (fdig < 3) {
+				frac = frac * 10 + (*s - '0');
+				fdig++;
+			}
+			any = 1;
+			s++;
+		}
+	}
+	if (!any)
+		return 0;
+	while (fdig < 3) {
+		frac *= 10;
+		fdig++;
+	}
+	*out = (whole * 1000 + frac) * (neg ? -1 : 1);
+	return 1;
+}
+
+static void form_range_params(unsigned int node, int *mn, int *mx, int *step)
+{
+	const char *v;
+
+	*mn = 0;
+	*mx = 100000;
+	*step = 1000;
+	if ((v = br_find_attr(&doc, node, "min")) != 0)
+		form_range_parse(v, mn);
+	if ((v = br_find_attr(&doc, node, "max")) != 0)
+		form_range_parse(v, mx);
+	if ((v = br_find_attr(&doc, node, "step")) != 0) {
+		int st;
+
+		if (s_eq(v, "any"))
+			*step = 0;
+		else if (form_range_parse(v, &st) && st > 0)
+			*step = st;
+	}
+	if (*mx < *mn)
+		*mx = *mn;
+}
+
+static void form_range_snap(unsigned int node, int *val)
+{
+	int mn, mx, step;
+
+	form_range_params(node, &mn, &mx, &step);
+	if (*val < mn)
+		*val = mn;
+	if (*val > mx)
+		*val = mx;
+	if (step > 0) {
+		long long d = (long long)*val - mn;
+		long long n = (d + step / 2) / step;
+		long long v = (long long)mn + n * step;
+
+		if (v > mx) {
+			v -= step;
+			if (v < mn)
+				v = mn;
+		}
+		if (v < mn)
+			v = mn;
+		*val = (int)v;
+	}
+}
+
+static void form_range_format(int v, char *buf, unsigned int cap)
+{
+	int neg = v < 0;
+	unsigned int av = (unsigned int)(neg ? -v : v);
+	unsigned int whole = av / 1000, frac = av % 1000;
+
+	if (!cap)
+		return;
+	if (!frac) {
+		snprintf(buf, cap, "%s%u", neg ? "-" : "", whole);
+	} else {
+		char f[8];
+		int fl;
+
+		snprintf(f, sizeof(f), "%03u", frac);
+		fl = 3;
+		while (fl > 0 && f[fl - 1] == '0')
+			fl--;
+		f[fl] = '\0';
+		snprintf(buf, cap, "%s%u.%s", neg ? "-" : "", whole, f);
+	}
+}
+
+static void form_range_store(struct form_state *fs, int v)
+{
+	unsigned int n;
+
+	form_range_format(v, fs->value, FORM_VALUE_MAX + 1);
+	n = s_len(fs->value);
+	fs->len = (unsigned char)(n > FORM_VALUE_MAX ? FORM_VALUE_MAX : n);
+	fs->caret = fs->len;
+}
+
+static int form_range_default(unsigned int node)
+{
+	int mn, mx, step, v;
+
+	form_range_params(node, &mn, &mx, &step);
+	v = mn + (mx - mn) / 2;
+	form_range_snap(node, &v);
+	return v;
+}
+
+/* Current value in thousandths; attributes define the bounds and the
+ * form_state string carries the live value. */
+static int form_range_value(unsigned int node, struct form_state *fs, int *mn,
+			    int *mx, int *step)
+{
+	int v;
+
+	form_range_params(node, mn, mx, step);
+	if (fs && form_range_parse(fs->value, &v)) {
+		if (v < *mn)
+			v = *mn;
+		if (v > *mx)
+			v = *mx;
+		return v;
+	}
+	v = *mn + (*mx - *mn) / 2;
+	if (*step > 0) {
+		long long d = (long long)v - *mn;
+		long long n = (d + *step / 2) / *step;
+
+		v = *mn + (int)(n * *step);
+		if (v > *mx) {
+			v -= *step;
+			if (v < *mn)
+				v = *mn;
+		}
+	}
+	return v;
 }
 
 static unsigned int form_option_count(unsigned int node)
@@ -553,6 +724,17 @@ static struct form_state *form_get(unsigned int node, int create)
 	slot->checked = br_find_attr(&doc, node, "checked") != 0;
 	slot->selected = form_option_selected(node);
 	slot->used = 1;
+	if (form_kind_of(node) == FORM_RANGE) {
+		const char *va = br_value(&doc, node);
+		int v;
+
+		if (va && form_range_parse(va, &v))
+			form_range_snap(node, &v);
+		else
+			v = form_range_default(node);
+		form_range_store(slot, v);
+		return slot;
+	}
 	{
 		unsigned int n = 0;
 
@@ -589,6 +771,7 @@ static void form_reset_state(void)
 	for (i = 0; i < FORM_MAX; i++)
 		form_states[i].used = 0;
 	form_focus = 0;
+	form_range_drag = 0;
 }
 
 /* A <button> with element content (an icon <svg>/<img>, a <span> label)
@@ -1316,6 +1499,17 @@ static int js_host_form_set_value(unsigned int node, const char *value)
 	fs = form_get(node, 1);
 	if (!fs)
 		return 0;
+	if (form_kind_of(node) == FORM_RANGE) {
+		int v;
+
+		if (value && form_range_parse(value, &v)) {
+			form_range_snap(node, &v);
+			form_range_store(fs, v);
+		}
+		layout_valid = 0;
+		ngui_invalidate(&ui);
+		return 1;
+	}
 	n = s_len(value ? value : "");
 	if (n > FORM_VALUE_MAX)
 		n = FORM_VALUE_MAX;
@@ -8999,6 +9193,76 @@ static void flush_line(struct lay *l)
 								dot,
 								l->ui->theme.accent);
 					}
+				} else if (r->form_kind == FORM_RANGE) {
+					struct br_style rst;
+					int mn = 0, mx = 100, step = 1;
+					int val, accent, track_bg;
+					int thumb_r, track_h, cy, cx, tx0, tx1;
+
+					style_for_node(node, &rst);
+					accent = rst.accent_set ? rst.accent :
+						 l->ui->theme.accent;
+					track_bg = 0xEF7D;
+					if (disabled) {
+						accent = 0x8C71;
+						track_bg = 0xD69A;
+					}
+					val = form_range_value(node, fs, &mn, &mx,
+							       &step);
+					cy = ry + hh / 2;
+					thumb_r = hh >= 16 ? 8 : hh / 2;
+					if (thumb_r < 2)
+						thumb_r = 2;
+					track_h = thumb_r * 2 > 8 ? 8 :
+						  thumb_r * 2;
+					if (track_h < 2)
+						track_h = 2;
+					tx0 = x;
+					tx1 = x + w;
+					if (tx1 - tx0 < thumb_r * 2)
+						tx1 = tx0 + thumb_r * 2;
+					ngui_fill_round_rect(l->ui,
+						(struct ngui_rect){tx0,
+							cy - track_h / 2,
+							tx1 - tx0, track_h},
+						track_h / 2, track_h / 2,
+						track_h / 2, track_h / 2,
+						track_bg);
+					if (mx > mn && tx1 - tx0 > thumb_r * 2) {
+						long long num =
+							(long long)(val - mn) *
+							(tx1 - tx0 -
+							 thumb_r * 2);
+
+						cx = tx0 + thumb_r +
+						     (int)((num + (mx - mn) / 2) /
+							   (mx - mn));
+					} else {
+						cx = (tx0 + tx1) / 2;
+					}
+					if (cx < tx0 + thumb_r)
+						cx = tx0 + thumb_r;
+					if (cx > tx1 - thumb_r)
+						cx = tx1 - thumb_r;
+					if (cx > tx0)
+						ngui_fill_round_rect(l->ui,
+							(struct ngui_rect){
+								tx0,
+								cy - track_h / 2,
+								cx - tx0,
+								track_h},
+							track_h / 2,
+							track_h / 2,
+							track_h / 2,
+							track_h / 2,
+							accent);
+					ngui_fill_round_rect(l->ui,
+						(struct ngui_rect){cx - thumb_r,
+							cy - thumb_r,
+							thumb_r * 2,
+							thumb_r * 2},
+						thumb_r, thumb_r, thumb_r,
+						thumb_r, accent);
 				} else {
 					int editable =
 						r->form_kind == FORM_TEXT ||
@@ -9878,6 +10142,10 @@ static void add_form_run(struct lay *l, unsigned int node,
 			shown[i] = '*';
 		shown[fs->len] = '\0';
 		text = fs->len ? shown : br_placeholder(&doc, node);
+	} else if (kind == FORM_RANGE) {
+		text = "";
+		w = 120;
+		h = 16;
 	} else {
 		if (fs->len)
 			text = fs->value;
@@ -9950,6 +10218,18 @@ static void add_form_run(struct lay *l, unsigned int node,
 			h = st->min_height;
 	} else if (kind == FORM_SELECT) {
 		w = st->width_kind == 1 ? st->width : 120;
+	} else if (kind == FORM_RANGE) {
+		int boxed = st->box_sizing ? 0 : pad_x;
+
+		h = 16;
+		if (st->width_kind)
+			w = style_width_px(st, line_w) + boxed;
+		else if (form_fill_line)
+			w = line_w - (l->line_x - l->line_left);
+		else
+			w = 120;
+		if (st->height_kind == 1)
+			h = st->height + (st->box_sizing ? 0 : pad_y);
 	}
 	if (author) {
 		/* Inline margins (Google's `margin:11px 4px` between its
@@ -11586,6 +11866,128 @@ static void round_clip_end(struct ngui *ui, struct ngui_rect box,
 		rclip_depth = slot;
 }
 
+/* Draw a soft drop shadow behind a box (0..255 alpha, optional blur and
+ * spread).  Composited over the existing page pixels; used by box-shadow
+ * (menus, cards, popovers). */
+static void draw_box_shadow(struct ngui *ui, struct ngui_rect box,
+			    int rtl, int rtr, int rbr, int rbl,
+			    unsigned short color, int dx, int dy, int blur,
+			    int spread, int alpha)
+{
+	int sx, sy, sw, sh, x0, x1, y0, y1, x, y;
+	double hw, hh, cx, cy, rad;
+	double bhx, bhy, bhw, bhh, brad;
+	unsigned int sr, sg, sb;
+
+	if (!ui || !ui->px || !ui->w || !ui->h || alpha <= 0)
+		return;
+	sx = box.x - spread + dx;
+	sy = box.y - spread + dy;
+	sw = box.w + spread * 2;
+	sh = box.h + spread * 2;
+	if (sw <= 0 || sh <= 0)
+		return;
+	hw = sw / 2.0;
+	hh = sh / 2.0;
+	rad = (rtl + rtr + rbr + rbl) / 4.0 + spread;
+	if (rad < 0)
+		rad = 0;
+	if (rad > hw) rad = hw;
+	if (rad > hh) rad = hh;
+	cx = sx + hw;
+	cy = sy + hh;
+	bhw = box.w / 2.0;
+	bhh = box.h / 2.0;
+	bhx = box.x + bhw;
+	bhy = box.y + bhh;
+	brad = (rtl + rtr + rbr + rbl) / 4.0;
+	if (brad < 0) brad = 0;
+	if (brad > bhw) brad = bhw;
+	if (brad > bhh) brad = bhh;
+	if (blur < 0)
+		blur = 0;
+	if (blur > 64)
+		blur = 64;
+	x0 = sx - blur - 1;
+	y0 = sy - blur - 1;
+	x1 = sx + sw + blur + 1;
+	y1 = sy + sh + blur + 1;
+	if (ui->nclip > 0) {
+		struct ngui_rect c = ui->clip[ui->nclip - 1];
+
+		if (x0 < c.x) x0 = c.x;
+		if (y0 < c.y) y0 = c.y;
+		if (x1 > c.x + c.w) x1 = c.x + c.w;
+		if (y1 > c.y + c.h) y1 = c.y + c.h;
+	}
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 > ui->w) x1 = ui->w;
+	if (y1 > ui->h) y1 = ui->h;
+	if (x1 <= x0 || y1 <= y0)
+		return;
+	if ((unsigned long)(x1 - x0) * (unsigned long)(y1 - y0) > 400000ul)
+		return;         /* keep very large card shadows cheap */
+	sr = (color >> 11) & 31;
+	sg = (color >> 5) & 63;
+	sb = color & 31;
+	for (y = y0; y < y1; y++) {
+		unsigned short *row = ui->px + (unsigned int)y * ui->w;
+
+		for (x = x0; x < x1; x++) {
+			double px = x + 0.5 - cx;
+			double py = y + 0.5 - cy;
+			double bpx = x + 0.5 - bhx;
+			double bpy = y + 0.5 - bhy;
+			double bqx = fabs(bpx) - bhw + brad;
+			double bqy = fabs(bpy) - bhh + brad;
+			double bax = bqx > 0 ? bqx : 0;
+			double bay = bqy > 0 ? bqy : 0;
+			double bd = sqrt(bax * bax + bay * bay) +
+				    (bqx > bqy ? bqx : bqy) - brad;
+			double qx, qy, ax, ay, d, cov;
+			int a;
+			unsigned int pv, dr, dg, db, r, g, b;
+
+			if (bd < 0)
+				continue;       /* outer shadow skips the box */
+			qx = fabs(px) - hw + rad;
+			qy = fabs(py) - hh + rad;
+			ax = qx > 0 ? qx : 0;
+			ay = qy > 0 ? qy : 0;
+			d = sqrt(ax * ax + ay * ay) +
+			    (qx > qy ? qx : qy) - rad;
+			if (blur > 0) {
+				cov = 0.5 - d / (2.0 * blur);
+				if (cov <= 0)
+					continue;
+				if (cov > 1)
+					cov = 1;
+			} else {
+				if (d > 0.5)
+					continue;
+				cov = 1;
+			}
+			a = (int)(alpha * cov + 0.5);
+			if (a <= 0)
+				continue;
+			if (a > 255)
+				a = 255;
+			pv = row[x];
+			dr = (pv >> 11) & 31;
+			dg = (pv >> 5) & 63;
+			db = pv & 31;
+			r = (sr * (unsigned int)a +
+			     dr * (unsigned int)(255 - a) + 127) / 255;
+			g = (sg * (unsigned int)a +
+			     dg * (unsigned int)(255 - a) + 127) / 255;
+			b = (sb * (unsigned int)a +
+			     db * (unsigned int)(255 - a) + 127) / 255;
+			row[x] = (unsigned short)((r << 11) | (g << 5) | b);
+		}
+	}
+}
+
 /* A table centred by legacy markup: a <center> parent or align="center".
  * CSS text-align on the parent does not centre a block table, as in
  * browsers. */
@@ -11713,12 +12115,15 @@ static void layout_block(struct lay *l, unsigned int node,
 		 * block.  With neither offset the box keeps the containing
 		 * width, since `inset: 0` overlays are not parsed and only
 		 * stretch that way; an empty measure keeps it too. */
-		if (st->width_kind == 0 && st->left_set != st->right_set) {
+		if (st->width_kind == 0 &&
+		    (st->left_set != st->right_set ||
+		     (!st->left_set && !st->right_set))) {
 			int cb_l = st->pos == 2 ? page_rect.x : flow_left;
 			int cb_r = st->pos == 2 ? page_rect.x +
 					page_rect.w - 12 : flow_right;
-			int avail = cb_r - cb_l - (st->left_set ? st->left :
-						   st->right);
+			int avail = cb_r - cb_l -
+				    (st->left_set ? st->left :
+				     st->right_set ? st->right : 0);
 			int w = intrinsic_width(l->ui, node, st, 0,
 						cb_r - cb_l);
 
@@ -11982,6 +12387,11 @@ static void layout_block(struct lay *l, unsigned int node,
 		int rbr = css_radius(st, 2, box.w, box.h);
 		int rbl = css_radius(st, 3, box.w, box.h);
 
+		if (st->shadow_set && st->shadow_a)
+			draw_box_shadow(l->ui, box, rtl, rtr, rbr, rbl,
+					st->shadow_c, st->shadow_x,
+					st->shadow_y, st->shadow_blur,
+					st->shadow_spread, st->shadow_a);
 		if (st->transform_scale) {
 			if (st->has_bg)
 				fill_transformed_rect(l->ui, box, st->bg, st);
@@ -12669,23 +13079,32 @@ static int intrinsic_width(struct ngui *ui, unsigned int node,
 			continue;
 		}
 		{
-			int cw = mp_px(&cs, 7, base) +
-				 mp_px(&cs, 5, base) +
+			int deco_x = mp_px(&cs, 7, base) +
+				     mp_px(&cs, 5, base) +
+				     cs.border_w[1] + cs.border_w[3];
+			int cw = deco_x +
 				 mp_px(&cs, 3, base) +
-				 mp_px(&cs, 1, base) +
-				 cs.border_w[1] + cs.border_w[3];
+				 mp_px(&cs, 1, base);
 
 			/* width/height do not apply to non-replaced inline
 			 * boxes.  The tagesschau home label is an inline span
 			 * with width:1px for the mobile icon-only header; using
 			 * that width made the whole subnav collapse to a
 			 * one-character column. */
-			if (cs.width_kind && cs.display != BR_DISPLAY_INLINE)
-				cw += cs.width_kind == 1 ? cs.width :
-				      style_width_px(&cs, base);
-			else
+			if (cs.width_kind && cs.display != BR_DISPLAY_INLINE) {
+				int ww = cs.width_kind == 1 ? cs.width :
+					 style_width_px(&cs, base);
+
+				/* border-box width already includes padding and
+				 * border (the Pankow popover's 220px settings
+				 * panel used to measure 250px). */
+				if (cs.box_sizing)
+					ww -= deco_x;
+				cw += ww;
+			} else {
 				cw += intrinsic_width(ui, c, &cs, depth + 1,
 						      base);
+			}
 			/* A flex item's min-width/max-width bound its
 			 * max-content contribution too (Pankow's buttons
 			 * have min-width:100px; without the clamp the
@@ -16670,6 +17089,17 @@ static int paint_deferred_one(struct lay *l, const struct br_deferred *d)
 			     mp_px(&st, 2, pr - page_rect.x);
 			y0 = page_rect.y + page_rect.h -
 			     st.bottom - ch;
+		} else if (d->node < BR_MAX_NODES &&
+			   layout_boxes[d->node].valid) {
+			/* Use the measured border box: a fixed popover with
+			 * auto width is shrink-to-fit (not the whole page)
+			 * and starts at its `top`/`left` offset, not at the
+			 * top of the page (the old pre-fill covered the
+			 * sidebar and clipped children below it). */
+			x0 = layout_boxes[d->node].x;
+			y0 = layout_boxes[d->node].y;
+			x1 = x0 + layout_boxes[d->node].w;
+			ch = layout_boxes[d->node].h;
 		}
 
 		/* The background pre-fill spans the box's own
@@ -16677,15 +17107,21 @@ static int paint_deferred_one(struct lay *l, const struct br_deferred *d)
 		 * a white "Skip to main content" link at
 		 * `left: 100%` with a z-index above the navbar,
 		 * and a full-width fill painted over the bar. */
-		if (st.left_set)
+		if (st.left_set && !(d->node < BR_MAX_NODES &&
+				     layout_boxes[d->node].valid))
 			x0 = page_rect.x + st.left;
-		else if (!st.right_set)
+		else if (!st.right_set &&
+			 !(d->node < BR_MAX_NODES &&
+			   layout_boxes[d->node].valid))
 			x0 = d->flow_left;
-		if (st.width_kind == 1) {
+		if (st.width_kind == 1 &&
+		    !(d->node < BR_MAX_NODES && layout_boxes[d->node].valid)) {
 			if (st.right_set && !st.left_set)
 				x0 = pr - st.right - st.width;
 			x1 = x0 + st.width;
-		} else if (st.right_set) {
+		} else if (st.right_set &&
+			   !(d->node < BR_MAX_NODES &&
+			     layout_boxes[d->node].valid)) {
 			x1 = pr - st.right;
 		}
 		/* The pre-fill moves with translate() like the
@@ -16706,6 +17142,19 @@ static int paint_deferred_one(struct lay *l, const struct br_deferred *d)
 			x1 += tx;
 			y0 += ty;
 		}
+		if (st.shadow_set && st.shadow_a) {
+			int ext = st.shadow_blur + 2 +
+				  (st.shadow_spread > 0 ? st.shadow_spread : 0) +
+				  (st.shadow_x < 0 ? -st.shadow_x :
+				   st.shadow_x) +
+				  (st.shadow_y < 0 ? -st.shadow_y :
+				   st.shadow_y);
+
+			x0 -= ext;
+			x1 += ext;
+			y0 -= ext;
+			ch += ext * 2;
+		}
 		if (x0 >= pr || x1 <= page_rect.x)
 			return -1;       /* entirely off-screen */
 		if (x0 < page_rect.x)
@@ -16725,8 +17174,6 @@ static int paint_deferred_one(struct lay *l, const struct br_deferred *d)
 			return -1;
 		clip.h = ch;
 		ngui_push_clip(&ui, clip);
-		if (st.has_bg && !hide)
-			ngui_fill_rect(&ui, clip, st.bg);
 		layout_block(l, d->node, &st, 0,
 			     d->link);
 		ngui_pop_clip(&ui);
@@ -18209,6 +18656,7 @@ static void form_reset_form(unsigned int form)
 		    form_descendant(form_states[i].node, form))
 			form_states[i].used = 0;
 	form_focus = 0;
+	form_range_drag = 0;
 }
 
 static void form_url_append(char *dst, unsigned int *n, unsigned int cap,
@@ -18397,6 +18845,48 @@ static void form_blur(void)
 	}
 }
 
+/* Map a pointer x coordinate onto a range control's track, snap to its
+ * step and fire input when the live value changes. */
+static void form_range_apply_pointer(unsigned int node, int px, int fire_input)
+{
+	struct form_state *fs = form_get(node, 1);
+	struct br_layout_box *b;
+	int mn, mx, step, cur, val, thumb_r, left, right;
+
+	if (!fs || node >= BR_MAX_NODES || !layout_boxes[node].valid)
+		return;
+	b = &layout_boxes[node];
+	if (b->w <= 0)
+		return;
+	cur = form_range_value(node, fs, &mn, &mx, &step);
+	thumb_r = b->h >= 16 ? 8 : b->h / 2;
+	if (thumb_r < 2)
+		thumb_r = 2;
+	left = b->x + thumb_r;
+	right = b->x + b->w - thumb_r;
+	if (right <= left) {
+		left = b->x;
+		right = b->x + b->w;
+	}
+	if (px < left)
+		px = left;
+	if (px > right)
+		px = right;
+	if (mx > mn && right > left)
+		val = mn + (int)(((long long)(px - left) * (mx - mn) +
+				  (right - left) / 2) / (right - left));
+	else
+		val = mn;
+	form_range_snap(node, &val);
+	if (val == cur)
+		return;
+	form_range_store(fs, val);
+	form_dirty = 1;
+	ngui_invalidate(&ui);
+	if (fire_input)
+		js_browser_event(node, "input", 1, 0);
+}
+
 static void form_click(unsigned int node)
 {
 	struct form_state *fs;
@@ -18506,6 +18996,49 @@ static void form_key(int k)
 	if (!fs || form_disabled(form_focus))
 		return;
 	kind = form_kind_of(form_focus);
+	if (kind == FORM_RANGE) {
+		int mn, mx, step, val, nv;
+
+		val = form_range_value(form_focus, fs, &mn, &mx, &step);
+		nv = val;
+		if (k == NGUI_KEY_TAB) {
+			form_focus_next();
+			return;
+		}
+		if (k == NGUI_KEY_ESC) {
+			form_blur();
+			layout_valid = 0;
+			ngui_invalidate(&ui);
+			return;
+		}
+		if (step <= 0) {
+			step = (mx - mn) / 100;
+			if (step <= 0)
+				step = 1;
+		}
+		if (k == NGUI_KEY_LEFT || k == NGUI_KEY_DOWN)
+			nv = val - step;
+		else if (k == NGUI_KEY_RIGHT || k == NGUI_KEY_UP)
+			nv = val + step;
+		else if (k == NGUI_KEY_PAGE_DOWN)
+			nv = val - step * 10;
+		else if (k == NGUI_KEY_PAGE_UP)
+			nv = val + step * 10;
+		else if (k == NGUI_KEY_HOME)
+			nv = mn;
+		else if (k == NGUI_KEY_END)
+			nv = mx;
+		else
+			return;
+		form_range_snap(form_focus, &nv);
+		if (nv != val) {
+			form_range_store(fs, nv);
+			js_browser_event(form_focus, "input", 1, 0);
+			js_browser_event(form_focus, "change", 1, 0);
+			ngui_invalidate(&ui);
+		}
+		return;
+	}
 	if (kind == FORM_SELECT) {
 		unsigned int n = form_option_count(form_focus);
 		int changed = 0;
@@ -19872,6 +20405,24 @@ static void handle_page_click(unsigned int *action)
 	int node;
 	char url[BR_URL_MAX];
 
+	if (form_range_drag) {
+		unsigned int rn = form_range_drag;
+
+		if (!form_is_control(rn) ||
+		    form_kind_of(rn) != FORM_RANGE) {
+			form_range_drag = 0;
+			form_dirty = 0;
+		} else if (ui.released || !(ui.buttons & 1)) {
+			form_range_drag = 0;
+			form_range_apply_pointer(rn, ui.mouse_x, 1);
+			if (form_dirty) {
+				form_dirty = 0;
+				js_browser_event(rn, "change", 1, 0);
+			}
+		} else {
+			form_range_apply_pointer(rn, ui.mouse_x, 1);
+		}
+	}
 	if (!ui.pressed)
 		return;
 	if (ui.press_x < page_rect.x ||
@@ -19915,6 +20466,31 @@ static void handle_page_click(unsigned int *action)
 		return;
 	}
 	if (form_is_control((unsigned int)node)) {
+		if (form_kind_of((unsigned int)node) == FORM_RANGE) {
+			unsigned int rn = (unsigned int)node;
+
+			if (form_focus != rn)
+				form_blur();
+			form_focus = rn;
+			form_dirty = 0;
+			layout_valid = 0;
+			ngui_invalidate(&ui);
+			if (!js_browser_event(rn, "click", 1, 1))
+				return;
+			if (!form_is_control(rn) ||
+			    form_kind_of(rn) != FORM_RANGE)
+				return;
+			form_range_apply_pointer(rn, ui.press_x, 1);
+			if (ui.released || !(ui.buttons & 1)) {
+				if (form_dirty) {
+					form_dirty = 0;
+					js_browser_event(rn, "change", 1, 0);
+				}
+			} else {
+				form_range_drag = rn;
+			}
+			return;
+		}
 		form_click((unsigned int)node);
 		return;
 	}
