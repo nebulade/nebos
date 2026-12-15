@@ -3121,7 +3121,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   so long Pankow component rules keep all declarations.  Tables iterate
   rows through `thead`/`tbody`/`tfoot` and measure columns across every
   section; `colspan` and cell vertical alignment use the measured row/cell
-  heights.  A `<hr>` is a normal block with the UA border/margins, not a
+  heights, and every cell stretches to the row height with its content
+  vertically centred (a row whose inline code chip is 1 px taller no
+  longer leaves a stepped border on its shorter cell).  A `<hr>` is a normal
+  block with the UA border/margins, not a
   fixed 8 px line, so Pankow's `border:0;border-top:1px ...` dividers match.
   Form controls get the UA 13 px system font unless author CSS sets or
   inherits it (`font-family:inherit`/`font: inherit` are handled), text

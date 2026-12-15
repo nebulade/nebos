@@ -864,6 +864,9 @@ static unsigned short *flex_stretch_h;
 /* Measure-pass top of each block (fragment_y() fallback before the first
  * paint, since layout_boxes[] is rewritten in screen coordinates). */
 static unsigned short *block_top;
+/* Natural border-box height of a table cell before it is stretched to its
+ * row, for vertical-align: middle and consistent cell borders. */
+static unsigned short *cell_nat_h;
 static char (*li_marker)[12];
 
 /* one connection object; the browser fetches one resource at a time */
@@ -994,7 +997,7 @@ static int node_tables_alloc(void)
 	unsigned int n = BR_MAX_NODES;
 	unsigned char *p = (unsigned char *)calloc(n, sizeof(*layout_boxes) +
 		3 * sizeof(unsigned int) + 3 * sizeof(int) +
-		6 * sizeof(unsigned short) +
+		7 * sizeof(unsigned short) +
 		sizeof(*li_marker) + sizeof(*pstate));
 
 	if (!p)
@@ -1022,6 +1025,8 @@ static int node_tables_alloc(void)
 	flex_stretch_h = (unsigned short *)p;
 	p += n * sizeof(unsigned short);
 	block_top = (unsigned short *)p;
+	p += n * sizeof(unsigned short);
+	cell_nat_h = (unsigned short *)p;
 	p += n * sizeof(unsigned short);
 	li_marker = (char (*)[12])p;
 	return 0;
@@ -17456,12 +17461,31 @@ static void layout_table_row(struct lay *l, unsigned int row,
 		l->left = prefix[start];
 		l->right = l->left + w;
 		l->y = y;
-		if (l->draw && block_h[row] > block_h[cell[n]]) {
-			/* Table cells default to vertical-align: middle.  Center
-			 * the cell's natural box in the row height measured by the
-			 * measure pass (Pankow's text cells sit lower next to a
-			 * taller button cell). */
-			l->y += ((int)block_h[row] - (int)block_h[cell[n]]) / 2;
+		if (l->draw && block_h[row] > 0 &&
+		    cell[n] < BR_MAX_NODES) {
+			/* Table cells stretch to the row height, and their
+			 * content is vertically centred (the default
+			 * vertical-align: middle).  A shorter cell box used to
+			 * stop 1 px above the row (Pankow's inline code row
+			 * made a stepped border). */
+			int row_h = block_h[row];
+			int nat = cell_nat_h[cell[n]];
+			int off = 0;
+
+			if (row_h > 65535)
+				row_h = 65535;
+			if (nat > 0 && row_h > nat)
+				off = (row_h - nat) / 2;
+			cs.height_kind = 1;
+			cs.height = (unsigned short)row_h;
+			cs.box_sizing = 1;
+			if (off > 0) {
+				int cw = l->right - l->left;
+				int pt0 = mp_px(&cs, 4, cw);
+
+				cs.pt = (signed short)(pt0 + off);
+				cs.mp_unit[4] = 0;
+			}
 		}
 		l->line_left = l->line_x = l->left;
 		l->run_x = l->left;
@@ -17473,6 +17497,24 @@ static void layout_table_row(struct lay *l, unsigned int row,
 		layout_block(l, cell[n], &cs, depth + 1, link);
 		if (l->y > bottom)
 			bottom = l->y;
+	}
+	if (!l->draw) {
+		/* Remember each cell's natural height for vertical centring,
+		 * then give its border box the row height for the paint pass. */
+		int row_h = bottom - y;
+
+		if (row_h > 65535)
+			row_h = 65535;
+		for (n = 0; n < (unsigned int)ncell; n++) {
+			unsigned int cnode = cell[n];
+			int start = colstart[n];
+
+			if (start >= cols || cnode >= BR_MAX_NODES ||
+			    cell_nat_h[cnode])
+				continue;
+			cell_nat_h[cnode] = block_h[cnode];
+			block_h[cnode] = (unsigned short)row_h;
+		}
 	}
 	l->left = row_left;
 	l->right = row_right;
@@ -18465,6 +18507,7 @@ static int measure_page(int left, int right)
 		block_h[i] = 0;
 		flex_stretch_h[i] = 0;
 		block_top[i] = 0;
+		cell_nat_h[i] = 0;
 		layout_boxes[i].valid = 0;
 		if (node_scroll_h)
 			node_scroll_h[i] = 0;
