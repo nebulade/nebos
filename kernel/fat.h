@@ -1,17 +1,23 @@
-/* FAT12/16/32 filesystem with subdirectory support, device-parameterized.
- * A "directory" is identified by a cluster: 0 = root for FAT12/16,
- * root_cluster (2) = root for FAT32, else a subdirectory's first cluster.
- * Error conventions: 0 = success, -1 = not found / not ready / full / invalid,
- * -2 = disk I/O error. */
+/* FAT12/16/32 filesystem with subdirectory support and VFAT long names,
+ * device-parameterized.  A "directory" is identified by a cluster: 0 = root
+ * for FAT12/16, root_cluster (2) = root for FAT32, else a subdirectory's
+ * first cluster.  Error conventions: 0 = success, -1 = not found / not ready
+ * / full / invalid, -2 = disk I/O error. */
 
 #ifndef FAT_H
 #define FAT_H
 
 #include "blkdev.h"
 
+#define FAT_NAME_MAX 255
+
 typedef enum { FAT_NONE, FAT12, FAT16, FAT32 } fat_type_t;
 
-typedef void (*fat_root_callback_t)(const char *name, int is_dir, unsigned int size);
+/* `lfn` is 1 when `name` came from VFAT long-name entries (the name is then
+ * already a display name); 0 means it is a plain short entry that the caller
+ * should render with u_fat_name(). */
+typedef void (*fat_root_callback_t)(const char *name, int is_dir,
+				    unsigned int size, int lfn);
 
 typedef struct {
 	blk_dev_t *dev;
@@ -41,12 +47,12 @@ int fat_mount(blk_dev_t *dev, unsigned int part_lba, fat_fs_t *fs);
 /* Iterate a directory (root or subdir), call callback for each entry. */
 int fat_list_dir(fat_fs_t *fs, unsigned int dir_cluster, fat_root_callback_t callback);
 
-/* Read a file by 8.3 name in a directory. */
-int fat_read_file_in(fat_fs_t *fs, unsigned int dir_cluster, const char *name_8_3,
+/* Read a file by name (long or short) in a directory. */
+int fat_read_file_in(fat_fs_t *fs, unsigned int dir_cluster, const char *name,
 		     void *buf, unsigned int max_len);
 
 /* Resolve one entry for the fd API: first cluster, size and directory flag. */
-int fat_open_in(fat_fs_t *fs, unsigned int dir_cluster, const char *name_8_3,
+int fat_open_in(fat_fs_t *fs, unsigned int dir_cluster, const char *name,
 		unsigned int *first, unsigned int *size, int *is_dir);
 
 /* Read `len` bytes at file offset `off` from a file opened with
@@ -58,19 +64,19 @@ int fat_read_at(fat_fs_t *fs, unsigned int first, unsigned int size,
 		unsigned int *cur, unsigned int *cur_off,
 		unsigned int off, void *buf, unsigned int len);
 
-/* Write / delete / mkdir / rmdir (FAT12/16/32). */
-int fat_write_file_in(fat_fs_t *fs, unsigned int dir_cluster, const char *name_8_3,
+/* Write / delete / mkdir / rmdir (FAT12/16/32, with VFAT long names). */
+int fat_write_file_in(fat_fs_t *fs, unsigned int dir_cluster, const char *name,
 		      const void *buf, unsigned int size);
-int fat_delete_file_in(fat_fs_t *fs, unsigned int dir_cluster, const char *name_8_3);
-int fat_mkdir(fat_fs_t *fs, unsigned int parent_cluster, const char *name_8_3);
-int fat_rmdir(fat_fs_t *fs, unsigned int parent_cluster, const char *name_8_3);
+int fat_delete_file_in(fat_fs_t *fs, unsigned int dir_cluster, const char *name);
+int fat_mkdir(fat_fs_t *fs, unsigned int parent_cluster, const char *name);
+int fat_rmdir(fat_fs_t *fs, unsigned int parent_cluster, const char *name);
 /* Rename or move an entry.  Both paths are relative and the destination
  * parent directory must exist; an existing destination is refused. */
 int fat_rename(fat_fs_t *fs, const char *from, const char *to);
 
-/* Resolve a path "a/b/c" into (parent dir cluster, final 8.3 name). */
+/* Resolve a path "a/b/c" into (parent dir cluster, final component name). */
 int fat_resolve_path(fat_fs_t *fs, const char *path, unsigned int *dir_cluster,
-		     char name_8_3[12]);
+		     char name[FAT_NAME_MAX + 1]);
 
 /* Resolve a full path (all components directories) to a directory cluster.
  * An empty path resolves to the root. */

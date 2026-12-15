@@ -415,9 +415,9 @@ struct sys_screen {
 #define SYS_SEEK_END   2
 #define SYS_FD_MAX     16
 
-/* One directory entry.  `name` is a display name: raw 8.3 for FAT mounts
- * (space padded, `raw_83` set) or the plain name for name-string filesystems
- * such as ramfs and /share. */
+/* One directory entry.  `name` is a display name: raw 8.3 for short-only FAT
+ * entries (space padded, `raw_83` set) or the plain name for VFAT long-name
+ * entries and name-string filesystems such as ramfs and /share. */
 struct sys_dirent {
 	char name[256];
 	unsigned int size;

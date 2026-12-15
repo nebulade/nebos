@@ -439,7 +439,7 @@ static void clear_status(void)
 }
 
 /* The list/icon choice is the one persistent file-manager setting.  It lives
- * on the installed data volume when there is one (FILES.CFG, 8.3) and in the
+ * on the installed data volume when there is one (FILES.CFG) and in the
  * RAM-only /share otherwise. */
 static int data_mount_present(void)
 {
@@ -961,28 +961,20 @@ static void open_selected(void)
 
 static int fat_name_ok(const char *name)
 {
-	unsigned int i, base = 0, ext = 0, dot = 0;
+	unsigned int i, n = s_len(name);
 
-	for (i = 0; name[i]; i++) {
+	if (!n || n > 255)
+		return 0;
+	if (name[n - 1] == ' ' || name[n - 1] == '.')
+		return 0;
+	for (i = 0; i < n; i++) {
 		unsigned char c = (unsigned char)name[i];
 
-		if (c == '.') {
-			if (dot || i == 0)
-				return 0;
-			dot = 1;
-			continue;
-		}
-		if (c <= 0x20 || c == 0x7F ||
-		    s_chr("\"*+,/:;<=>?[\\]|", (char)c))
+		if (c <= 0x1F || c == 0x7F ||
+		    s_chr("\"*/:<>?\\|", (char)c))
 			return 0;
-		if (dot) {
-			if (++ext > 3)
-				return 0;
-		} else if (++base > 8) {
-			return 0;
-		}
 	}
-	return base > 0 && (!dot || ext > 0);
+	return 1;
 }
 
 /* NULL when the name is usable in the current directory, else a message. */
@@ -1001,7 +993,7 @@ static const char *name_problem(const char *name)
 			return "Invalid character in the name";
 	if (cwd_fat()) {
 		if (!fat_name_ok(name))
-			return "Use an 8.3 name (NAME.EXT)";
+			return "Invalid FAT name";
 	} else {
 		n = s_len(name);
 		(void)n;

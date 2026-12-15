@@ -54,3 +54,4 @@ firmware/
 /cursor_test
 /devids_test
 ext_test
+fat_test

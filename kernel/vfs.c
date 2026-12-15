@@ -114,7 +114,7 @@ static int fat_op_read_file(struct vfs_mount *m, const char *path,
 			    void *buf, unsigned int max)
 {
 	unsigned int dir;
-	char name[12];
+	char name[FAT_NAME_MAX + 1];
 	int r = fat_resolve_path(&m->fs, path, &dir, name);
 
 	if (r == -2)
@@ -182,7 +182,7 @@ static int fat_op_open(struct vfs_mount *m, const char *path,
 		       struct vfs_handle *h)
 {
 	unsigned int dir;
-	char name[12];
+	char name[FAT_NAME_MAX + 1];
 	int r, is_dir = 0;
 
 	r = fat_resolve_path(&m->fs, path, &dir, name);
@@ -225,7 +225,7 @@ static int fat_op_write_file(struct vfs_mount *m, const char *path,
 {
 	fat_cache_clear();
 	unsigned int dir;
-	char name[12];
+	char name[FAT_NAME_MAX + 1];
 	int r = fat_resolve_path(&m->fs, path, &dir, name);
 
 	if (r == -2)
@@ -244,7 +244,7 @@ static int fat_op_unlink(struct vfs_mount *m, const char *path)
 {
 	fat_cache_clear();
 	unsigned int dir;
-	char name[12];
+	char name[FAT_NAME_MAX + 1];
 	int r = fat_resolve_path(&m->fs, path, &dir, name);
 
 	if (r == -2)
@@ -263,7 +263,7 @@ static int fat_op_mkdir(struct vfs_mount *m, const char *path)
 {
 	fat_cache_clear();
 	unsigned int dir;
-	char name[12];
+	char name[FAT_NAME_MAX + 1];
 	int r = fat_resolve_path(&m->fs, path, &dir, name);
 
 	if (r == -2)
@@ -282,7 +282,7 @@ static int fat_op_rmdir(struct vfs_mount *m, const char *path)
 {
 	fat_cache_clear();
 	unsigned int dir;
-	char name[12];
+	char name[FAT_NAME_MAX + 1];
 	int r = fat_resolve_path(&m->fs, path, &dir, name);
 
 	if (r == -2)
@@ -325,6 +325,9 @@ static int fat_cache_valid;
 static int fat_cache_truncated;
 static struct vfs_mount *fat_cache_mount;
 static char fat_cache_path[VFS_PATH_MAX];
+/* Shared by vfs_mount_all() and vfs_mount_usb(): both run under
+ * vfs_scan_busy, never at the same time. */
+static unsigned char vfs_scan_buf[512];
 
 static void fat_cache_clear(void)
 {
@@ -340,22 +343,36 @@ static int fat_path_eq(const char *a, const char *b)
 	return a[i] == '\0' && b[i] == '\0';
 }
 
-static void fat_cache_cb(const char *name, int is_dir, unsigned int size)
+static void fat_dirent_name(struct vfs_dirent *d, const char *name, int lfn)
+{
+	unsigned int i;
+
+	if (lfn) {
+		for (i = 0; i + 1 < sizeof(d->name) && name[i]; i++)
+			d->name[i] = name[i];
+		d->name[i] = '\0';
+		d->raw_83 = 0;
+	} else {
+		for (i = 0; i < 11; i++)
+			d->name[i] = name[i] ? name[i] : ' ';
+		d->name[11] = '\0';
+		d->raw_83 = 1;
+	}
+}
+
+static void fat_cache_cb(const char *name, int is_dir, unsigned int size,
+			 int lfn)
 {
 	struct vfs_dirent *d;
-	unsigned int i;
 
 	if (fat_cache_count >= FAT_LIST_CACHE) {
 		fat_cache_truncated = 1;
 		return;
 	}
 	d = &fat_cache[fat_cache_count++];
-	for (i = 0; i < 11; i++)
-		d->name[i] = name[i] ? name[i] : ' ';
-	d->name[11] = '\0';
+	fat_dirent_name(d, name, lfn);
 	d->size = size;
 	d->is_dir = (unsigned int)is_dir;
-	d->raw_83 = 1;
 }
 
 /* Old behaviour: one directory walk, counting to `index`. */
@@ -364,20 +381,16 @@ static struct vfs_dirent *fat_list_out;
 static int fat_list_done;
 static unsigned int fat_list_seen;
 
-static void fat_list_cb(const char *name, int is_dir, unsigned int size)
+static void fat_list_cb(const char *name, int is_dir, unsigned int size,
+			int lfn)
 {
-	unsigned int i;
-
 	if (fat_list_done || fat_list_seen < fat_list_index) {
 		fat_list_seen++;
 		return;
 	}
-	for (i = 0; i < 11; i++)
-		fat_list_out->name[i] = name[i] ? name[i] : ' ';
-	fat_list_out->name[11] = '\0';
+	fat_dirent_name(fat_list_out, name, lfn);
 	fat_list_out->size = size;
 	fat_list_out->is_dir = (unsigned int)is_dir;
-	fat_list_out->raw_83 = 1;
 	fat_list_done = 1;
 	fat_list_seen++;
 }
@@ -456,7 +469,7 @@ static int fat_op_list_dir(struct vfs_mount *m, const char *path,
 }
 
 static const struct fs_ops fat_ops = {
-	.raw_83 = 1,
+	.raw_83 = 0,
 	.read_file = fat_op_read_file,
 	.load_file = fat_op_load_file,
 	.release_file = fat_op_release_file,
@@ -1113,7 +1126,7 @@ static void unmount_device(const char *dev)
 
 void vfs_mount_all(int skip_usb)
 {
-	static unsigned char buf[512];
+	unsigned char *buf = vfs_scan_buf;
 	unsigned int i;
 
 	/* Publish the scan before touching the table: a ring-3 file syscall
@@ -1179,7 +1192,7 @@ static int device_is_mounted(const char *dev)
  * /share and the network are already usable while it waits. */
 void vfs_mount_usb(void)
 {
-	static unsigned char buf[512];
+	unsigned char *buf = vfs_scan_buf;
 	unsigned int i;
 	int any = 0;
 

@@ -150,6 +150,7 @@ make test-audio     # headless AC'97 + WAV capture, MP3/WAV/tone check (python3)
 make test-mp3       # host test for the vendored minimp3 decoder (fixtures)
 make test-browser-audio # host test for the browser's audio engine (fake PCM ring)
 make test-ext       # host tests for the ext2/3/4 driver and ext4 formatter
+make test-fat       # host tests for FAT12/16/32 and VFAT long names
 make test-cursors   # host test for the NBCUR1 cursor bundle (mkcursors output)
 make test-wpa   # host tests for the WPA2-PSK supplicant (SHA-1/PBKDF2/PRF/AES, 4-way)
 make test-wifi-store  # host tests for the saved-network list file
@@ -1165,8 +1166,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   double-click/Enter, drags entries onto a folder or a sidebar volume
   (a rename within a mount, a recursive copy + delete across mounts), keeps
   an in-app copy/cut/paste clipboard, renames, deletes recursively after a
-  modal confirmation, creates folders and empty files, validates 8.3 names
-  on FAT, and mirrors these actions in a right-click menu.  The list/icon
+  modal confirmation, creates folders and empty files, accepts VFAT long
+  names on FAT (rejecting Windows-forbidden characters and trailing dots or
+  spaces), and mirrors these actions in a right-click menu.  The list/icon
   choice is saved as `/data/FILES.CFG` (`/share/files.cfg` without `/data`)
   and restored at start; grid is the default.  `gallery`
   (`gallery.c`) is the
@@ -1580,7 +1582,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   (and the UEFI ESP) are visible; NebOS install/boot remains MBR.  Mount
   names are `<dev>pN`; policies/`ro` apply as for FAT.  Host test:
   `make test-ext` (`ext_test.c`, self-formatted image, read/write/remount).
-- **Filesystem**: `fat.c` (FAT12/16/32 read/write, device-parameterized),
+- **Filesystem**: `fat.c` (FAT12/16/32 read/write with VFAT long names,
+  device-parameterized; host test `make test-fat`),
   `vfs.c` (mounts every FAT or ext volume under `/`), `fatdetect.c`/`fatformat.c`,
   `blkdev.c` (floppy + IDE + SATA + eMMC + USB registry), `ata.c` (ATA PIO, either the
   legacy ports or the PCI IDE interface's native BARs — `ata_init_ports()`,
@@ -1807,8 +1810,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   (after P1 kernel, P2 rootfs pack and P3 ESP) and filling the rest of the
   disk.  `vfs.c` mounts the first volume with that label as `/data` (not as
   `<dev>p4`); the mount table records its source device so remount/unmount
-  works.  Files are 8.3 only until FAT LFN write support exists.  A reinstall
-  replaces P1..P3 and keeps P4; `net-install` never touches it.  The data
+  works.  Files can use VFAT long names (up to 255 UTF-16 units); the
+  pre-existing config files keep their 8.3 names (`WALLPAPR.BIN`,
+  `SETTINGS.CFG`, ...).  A reinstall replaces P1..P3 and keeps P4; `net-install` never touches it.  The data
   volume is not available on the live USB unless that stick was installed.
   The image viewer stores the desktop wallpaper in `WALLPAPR.BIN` here (the
   WM's `wall_load()` looks for it at boot and after a change).  The file
@@ -4259,7 +4263,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   switches to another connection the process accepted.  `SYS_TCP_LISTEN/
   ACCEPT/SRV_RECV/SRV_SEND/SRV_CLOSE` are called by `/ramfs/bin/websrv`,
   which serves HTTP/1.1 + WebDAV from the VFS (`/` lists mounts, `/ramfs` is
-  read-only, FAT mounts accept only names that round-trip to 8.3, `/share`
+  read-only, FAT mounts accept VFAT long names up to 255 UTF-16 units with
+  Windows-forbidden characters and trailing dots/spaces rejected, `/share`
   is the writable target).  While listening, `SYS_TCP_ACCEPT` also answers
   ARP/ICMP and captures a KXN2/KXNP header through `net_pump()`, so
   `make net-dev`/`make net-cmds` interrupts the server cleanly instead of
@@ -5122,8 +5127,18 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
   access date/time); an RTC before 1980 clamps to the FAT epoch, so an entry
   never reads back as the invalid 1980-00-00.
   FAT32 allocation uses an FSInfo-seeded free-cluster hint; the FSInfo
-  free-count is not updated and a completely full FAT32 directory is not
-  grown (new cluster allocation for directories is not implemented).
+  free-count is not updated.  Directories grow by appending zeroed clusters
+  (FAT32 root and subdirectories; the fixed FAT12/16 root cannot grow), and
+  every FAT entry update writes all FAT copies so the mirrors stay equal.
+  VFAT long names have VFAT `0x0F` entries before the short entry: reading
+  accumulates/validates the sequence and checksum, writing generates a `~N`
+  short alias when the name is not an exact 8.3 name (or an upper-case exact
+  alias for a lowercase 8.3-shaped name), and lookup matches the long name
+  and the short alias case-insensitively (UTF-8 <-> UTF-16, up to 255 units).
+  Deletes/renames remove all LFN slots; names are validated against the
+  Windows-forbidden characters and trailing dot/space.  A new file's data
+  chain is written before the directory entry commits and the old chain is
+  freed only afterwards.
 - **Keep the memory map in sync** — hardcoded addresses appear in `.S`, `.c`, and
   linker scripts; changing one without the others breaks boot/loading.
 - **Parent death is the default** — `parent_pid` is part of every PCB; exit,
@@ -5161,7 +5176,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
 2. `vga.c` `draw_flush_debug_square()` — leftover debug artifact, still draws a
    color-cycling 32×32 square in the corner on every flush.
 3. No per-process address spaces or process isolation (paging is identity-mapped).
-4. FAT32: FSInfo free-count not updated, no directory-chain growth.
+4. FAT: FSInfo free-count not updated; the fixed FAT12/16 root cannot grow
+   (directory chains of FAT32/subdirectories do grow).
 5. `disk.c` `fdc_reset()` and `fdc_init_once()` overlap/duplicate logic.
 6. Highmem limits: RAM above 4 GB is ignored (it would need PAE), and on a
    4 GB board the PCI hole leaves ~3-3.5 GB usable.  Highmem only backs
@@ -5263,10 +5279,14 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     off, so parallel gvfs clients serialize but do not wedge.  The body read
     timeout is an idle timeout (progress restarts it), so uploading a large
     file is bounded by the link speed rather than a fixed total time.
-18. FAT mounts are writable over WebDAV only for names that
-    `fat_name_to_8_3()` can represent exactly; anything longer is refused
-    with 409 instead of silently truncating (two long names could otherwise
-    collide and overwrite each other).  Use `/share` for long names.
+18. FAT limits: VFAT long names are read and written (UTF-8 converted to
+    UTF-16, at most 255 UTF-16 units; Windows-forbidden characters and
+    trailing spaces/dots are refused), but there is still no permissions,
+    symlink or journal support, names are case-insensitive, and a power loss
+    during a rename/delete can leave leaked clusters or duplicate entries
+    (the short entry is committed last on create/write; there is no fsck in
+    the image).  A FAT12/16 fixed root directory cannot grow, and the FSInfo
+    free-count is not maintained.
 19. The shared TCP stack (client sockets and listeners) and the packet-level
     net commands are mutually exclusive: a raw acquire
     (`netdev_acquire`) fails while any TCP socket is open, and
@@ -5340,8 +5360,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     and the `gfxbench` GPU surface test add about 8 KB of text; `cirrus.o`,
     `via.o`, `blit.o`, `gpu.o`, `gfxbench.o`, `display.o`, `gfx.o`, `fbtext.o`,
     `net.o`, `cursor.o`, `mtrr.o`, `bootcon.o`, `syscall.o`, `sys_wm.o`, `ati.o`,
-    `paging.o` and `radeon.o` build `-Oz` to keep the image at `_end 0x9b040`
-    (4 KB below the `0x9C000` wall; `.data` ends at `0x86aec`, 1300 B below
+    `paging.o`, `radeon.o` and, after the LFN support, `vfs.o`, `ext.o` and
+    the cold driver set build `-Oz` to keep the image at `_end 0x9be40`
+    (448 B below the `0x9C000` wall; `.data` ends at `0x874ac`, 2900 B below
     the next 4 KB BSS page move).  VRAM
     surfaces are page-aligned so the WM's user mapping starts at the same
     byte as the engine's base; the software cursor draws into the WM draw
@@ -5361,10 +5382,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     (`3c900.c`) adds its page-allocated rings and code with no BSS growth;
     the gameport/joystick driver then moved the ASIX USB NIC's two DMA
     buffers (3.5 KB, `asix.c`) and the netkexec receive/reply frames (3 KB,
-    `netkexec.c`) to one page-allocated page each.  `make size` currently
-    reports `_end` 0x9b040 (4 KB below the 0x9C000 wall), `.data` ending
-    1300 B below the next 4 KB BSS page (the Radeon 2D backend and paging
-    sit right below that boundary).
+    `netkexec.c`) to one page-allocated page each; the two scan buffers in
+    `vfs_mount_all()`/`vfs_mount_usb()` now share one static buffer.  After
+    the FAT long-name work `make size` reports `_end` 0x9be40 (448 B below
+    the 0x9C000 wall), `.data` ending at 0x874ac (2900 B below the next 4 KB
+    BSS page), `kernel.bin` 521900 B = 1020 sectors (4 left in P1).
     The remaining limit is kernel code/buffers only.
 
 22. Browser limits: JavaScript runs inline and external classic scripts on
@@ -5912,9 +5934,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `WM_PREFS_VERSION`, so an old `/data` file is ignored rather than
     migrated.
 
-37. `/data` limits: the data partition is a plain FAT volume, so file names
-    are 8.3 until `fat.c` gains LFN write support; there is no fsck, resize or
-    format-preserving migration.  It starts at the fixed LBA 34816 (after the
+37. `/data` limits: the data partition is a plain FAT volume with VFAT long
+    names (existing config files keep their 8.3 names); there is no fsck,
+    resize or format-preserving migration.  It starts at the fixed LBA 34816 (after the
     8 MB ESP), so a BIOS-only install leaves an unpartitioned ~8.5 MB gap and
     the volume is not resized if the disk is later cloned to a larger one.
     The first install formats the rest of the disk and is destructive; old
@@ -6385,7 +6407,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     (minimp3, no MPEG-1 Layer I/II-specific paths, no ID3 tags, no gapless
     replay), resample linearly only when the codec is fixed-rate, and `play`
     does not seek or pause while `player` does (pause re-seeks on resume).  Mount names in paths are case-sensitive (`/data`, not
-    `/DATA`); FAT 8.3 names are shown by `ls`.  A ring underrun flushes
+    `/DATA`); FAT short and long names are shown by `ls`.  A ring underrun flushes
     the stream and restarts from offset 0 (a short audible gap); QEMU's
     `-audiodev wav` backend consumes in bursts but paces to real time.  The
     `underruns` counter counts a starved stop, and `pcm_stop`/`close` clears

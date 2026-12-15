@@ -53,9 +53,9 @@ struct vfs_handle {
 	} u;
 };
 
-/* One directory entry.  `name` is the raw 8.3 field for FAT (space padded,
- * `raw_83` set) or the plain file name for the name-string filesystems
- * (ext names are up to 255 bytes). */
+/* One directory entry.  `name` is the raw 8.3 field for short-only FAT
+ * entries (space padded, `raw_83` set) or the plain file name for VFAT
+ * long-name entries and the name-string filesystems (up to 255 bytes). */
 struct vfs_dirent {
 	char name[256];
 	unsigned int size;

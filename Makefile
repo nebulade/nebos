@@ -71,7 +71,7 @@ EFI_LDFLAGS = -nostdlib -Wl,--subsystem,10 -Wl,-e,efi_main \
               -Wl,--image-base,0x0 -Wl,--dynamicbase \
               -Wl,--enable-reloc-section -Wl,--no-insert-timestamp
 
-.PHONY: size all clean run run-smp run-floppy run-cd run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-net-link test-listeners test-install test-net-install run-serial floppy iso usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-ngui test-ngui-asan test-svg test-touchpad test-hid test-ext test-chat test-chat-e2e test-wifi-store test-cursors test-devids test-tz test-mp3 test-browser-audio test-audio run-audio fonts appicons kernel-dev kernel-net-dev rootfs nowm
+.PHONY: size all clean run run-smp run-floppy run-cd run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-net-link test-listeners test-install test-net-install run-serial floppy iso usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-ngui test-ngui-asan test-svg test-touchpad test-hid test-ext test-fat test-chat test-chat-e2e test-wifi-store test-cursors test-devids test-tz test-mp3 test-browser-audio test-audio run-audio fonts appicons kernel-dev kernel-net-dev rootfs nowm
 
 all: floppy.img usb.img final.bin nebos.iso root.img image.bin
 
@@ -164,7 +164,7 @@ $(B)/kernel/reboot.o: OPT = -Oz
 $(B)/kernel/terminal.o: OPT = -Oz
 # The GPU blit backends and their shared dispatcher are cold except for the
 # actual engine register writes; the kernel is close to the low-memory wall.
-$(addprefix $(B)/kernel/,$(addsuffix .o,ati paging cirrus via radeon blit gpu gfxbench display gfx fbtext net cursor mtrr syscall sys_wm)): OPT = -Oz
+$(addprefix $(B)/kernel/,$(addsuffix .o,ati paging cirrus via radeon blit gpu gfxbench display gfx fbtext net cursor mtrr syscall sys_wm vfs ext extformat gpt rtl8821au iwl_trans iwl_mvm iwl_dvm wifi usb usbmsc ehci uhci ohci xhci asix rndis e100 r8168 via_rhine 3c900 ne2000 install lspci peek dbg)): OPT = -Oz
 # process.o is the largest -O2 object and not on a drawing path; -Oz keeps
 # the kernel under the 0x90000 wall now that S5/reset live in it.
 $(B)/kernel/process.o: OPT = -Oz
@@ -903,6 +903,14 @@ ext_test: kernel/ext_test.c kernel/ext.c kernel/extformat.c kernel/ext.h \
 
 test-ext: ext_test
 	./ext_test
+
+# Host test for the FAT12/16/32 driver and VFAT long-name writer/reader.
+fat_test: kernel/fat_test.c kernel/fat.c kernel/fatformat.c kernel/fat.h \
+          kernel/fatformat.h kernel/vfs.h kernel/blkdev.h
+	gcc -m32 -O2 -Wall -Wextra -Iinclude -Icommon -Ikernel -o $@ kernel/fat_test.c
+
+test-fat: fat_test
+	./fat_test
 
 # Host tests for the chat client's pure modules: JSON, cookie jar and the
 # login page/reply/config parsers.
@@ -1777,7 +1785,7 @@ clean:
 	      mkdevids devids_test \
 	      browser-linux curl-linux \
 	      ufont_test ufont_test_asan ngui_test ngui_test_asan svg_test touchpad_gesture_test hid_report_test \
-	      ujson_test uhttp_cookie_test chat_login_test tls_test wpa_test \
+	      ujson_test uhttp_cookie_test chat_login_test tls_test wpa_test fat_test \
 	      wifi_store_test ccmp_test img_test img_test_asan malloc_test \
 	      format_test math_test div64_test setjmp_test js_test tz_test mp3_test \
 	      browser_audio_test

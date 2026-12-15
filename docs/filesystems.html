@@ -112,7 +112,7 @@
 
 				<rect class="svg-box" x="30" y="150" width="200" height="64" rx="9"/>
 				<text class="svg-text" x="50" y="176">FAT12/16/32</text>
-				<text class="svg-sub" x="50" y="196">read + write · 8.3 names</text>
+				<text class="svg-sub" x="50" y="196">read + write · VFAT LFN</text>
 
 				<rect class="svg-box" x="255" y="150" width="200" height="64" rx="9"/>
 				<text class="svg-text" x="275" y="176">ramfs</text>
@@ -175,8 +175,8 @@
 			clones raw image sectors without parsing FAT.
 		</p>
 		<ul>
-			<li><strong>Read/write.</strong> Read, write, delete, mkdir, rmdir and rename/move are implemented; a rename within a directory rewrites the entry name, a cross-directory move writes the entry into the destination and marks the source deleted, and a moved directory's <code>..</code> entry is repointed at its new parent. A created or rewritten entry gets the local wall clock (UTC converted through the configured zone) in its creation/write/access fields (a clock before 1980 clamps to the FAT epoch, so the date is never the invalid 1980-00-00). FAT32 allocation uses an FSInfo-seeded free-cluster hint.</li>
-			<li><strong>8.3 names.</strong> The on-disk name is the canonical one. The shell and <code>files</code> display the trimmed <code>NAME.EXT</code> form; a long name cannot be created.</li>
+			<li><strong>Read/write.</strong> Read, write, delete, mkdir, rmdir and rename/move are implemented; a rename within a directory rewrites the entry name (or reuses its slot run), a cross-directory move writes the entry into the destination and marks the source deleted, and a moved directory's <code>..</code> entry is repointed at its new parent. A created or rewritten entry gets the local wall clock (UTC converted through the configured zone) in its creation/write/access fields (a clock before 1980 clamps to the FAT epoch, so the date is never the invalid 1980-00-00). FAT32 allocation uses an FSInfo-seeded free-cluster hint; every FAT entry update writes all FAT copies so the mirrors match. Directories grow by appending zeroed clusters (FAT32 root and subdirectories; the fixed FAT12/16 root cannot grow).</li>
+			<li><strong>VFAT long names.</strong> Reading accumulates <code>0x0F</code> long-name entries, validates their sequence numbers and the short-name checksum, and falls back to the short name for old or orphaned entries. Writing creates a <code>~N</code> short alias when the name is not an exact 8.3 name (or an upper-case exact alias for a lowercase 8.3-shaped name), writes the LFN slots before the short entry, and converts UTF-8 names to UTF-16 (up to 255 units). Lookup matches the long name and the short alias case-insensitively. Deletes/renames remove all LFN slots; Windows-forbidden characters and trailing dots/spaces are rejected. Names with no LFN entry show the trimmed <code>NAME.EXT</code> form as before.</li>
 			<li><strong>Directory cache.</strong> The last FAT directory's first 8 entries are cached in <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/kernel/vfs.c" target="_blank" rel="noopener">vfs.c</a></code>, so WebDAV's index sequence is one walk instead of N. Any write invalidates the cache.</li>
 			<li><strong>Serialization.</strong> A file operation runs in a non-preemptible section because the FAT driver has static state and the floppy needs IRQ 6 (the enter/exit pair saves and restores the caller's interrupt flag, so a syscall enters with IF clear and gets it back, while a kernel thread such as the boot storage scan or an ELF spawn keeps interrupts enabled); <code>vfs_scan_busy</code>/<code>format_busy</code> make it sleep first while a mount scan or a format owns the disks. A format releases the BKL for its raw-sector loop, the final cache flush and the remount.  Long reads are split across syscalls, so the section lasts one chunk and not one file: <code>u_read_file()</code> reads 16&nbsp;KB per call (which covers every whole-file reader — local browser pages, <code>view</code>, <code>websrv</code>, <code>textedit</code>, <code>files</code>), the players load a track into the heap in 16&nbsp;KB chunks and decode it from RAM (so loading does not freeze the system and playback is gapless), and the shell's ELF load reads 16&nbsp;KB chunks, re-resolving the path and checking the handle generation between them (a remount answers <code>SYS_ESTALE</code>).  Writes are still one whole-file operation. Its <code>format_target</code> names the device being rewritten, so only mounts on that device wait: <code>/ramfs</code>, <code>/share</code> and a <code>/data</code> volume on another disk stay usable. The <code>storage</code> command skips its rescan while a format runs instead of sleeping for the whole job.  A rescan (the <code>bootscan</code> thread or the <code>storage</code> command) re-adds <code>/ramfs</code>/<code>/share</code> first and is skipped by their operations too (<code>vfs_mount_is_ram</code>); it runs preemptible, and the floppy/ATA/AHCI/SDHCI wait loops (including the SDHCI command and CMD1 power-up polls) call <code>vfs_scan_poll</code>/<code>vfs_scan_relax</code>, which sleep (dropping the BKL) once a wait passes 2 ms and only for the scan's owning process.  A USB disk read by the rescan claims the USB bus (<code>usb_bus_claim_wait()</code>), so its host-controller waits yield too; a kernel-thread storage command (format/install, which run on the BSP) lets USB HID (mouse/keyboard) keep being polled during it, so a long format does not freeze input, while a bus scan or a ring-3 storage operation still blocks HID polling (the EHCI driver has no lock against a poll from another CPU).  <code>storage</code> no longer freezes the WM.  A raw-sector read (<code>SYS_BLK_READ</code>, the Disks partition view) takes a scan-owned but preemptible section: disk file operations wait, while the USB waits yield and a USB read is best-effort (one 5&nbsp;s attempt), so an unresponsive stick cannot freeze the WM. Once a USB slot has failed its probe, later raw reads return <code>EIO</code> immediately; a <code>storage</code> rescan clears the failure and retries.  The floppy probe is skipped for a drive whose CMOS type (register <code>0x10</code>) is 0.</li>
 			<li><strong>Mount scan.</strong> <code>mount_device()</code> recognises the NebOS MBR layout (<code>mbr_is_nebos_layout()</code>: active type-0x06 P1 at LBA 63 of 1024 sectors, P2 at LBA 1088) and skips P1 without reading it, so the boot stick costs only its MBR read. A valid MBR whose partitions are all non-FAT is not probed as a superfloppy, and an unreadable partition boot sector is skipped rather than mounted as FAT. The boot scan calls <code>vfs_mount_all(1)</code>, which logs USB devices as <code>deferred</code>; <code>vfs_mount_usb()</code> appends them after the bootscan window has closed, so a card reader that NAKs its first read for seconds cannot delay the other mounts or the desktop. The background pass is best-effort: one 5 s first read without the reset/retry chain (<code>usbmsc_set_probe_only</code>). The <code>storage</code> command's rescan still does the full scan (<code>vfs_mount_all(0)</code>) with the normal 15 s first-read deadline and retries.  Before rebuilding the table, <code>blk_scan()</code> drops a USB mass-storage slot whose root port reads disconnected (a storage rescan does not re-enumerate the bus), so an unplugged <code>usbN</code> disappears from both the block registry and the mount table on Rescan; a reinserted device on the same root port reuses its slot.  A full <code>usb_scan</code> clears every slot first (<code>usbmsc_scan_begin()</code>).</li>
@@ -188,9 +188,10 @@
 			whole-disk; the Chromebook eMMC is <code>format mmc0</code>.
 		</p>
 		<div class="warn">
-			<p><strong>FAT32 limits.</strong> The FSInfo free-count is not updated,
-			and a completely full FAT32 directory is not grown: new cluster
-			allocation for directories is not implemented.</p>
+			<p><strong>FAT limits.</strong> The FSInfo free-count is not updated,
+			and the fixed FAT12/16 root directory cannot grow (FAT32 root and
+			subdirectories append zeroed clusters).  There is no journal,
+			permissions or fsck; a power loss can leave leaked clusters.</p>
 		</div>
 	</section>
 
@@ -408,8 +409,8 @@
 		<ul>
 			<li><strong>Persistent.</strong> A reinstall or <code>install &lt;target&gt; self</code> replaces the OS partitions (P1 kernel, P2 rootfs pack, P3 ESP) and keeps P4. <code>net-install</code> writes only P1/P2 on an installed disk; a blank disk gets the whole BIOS-only layout plus a new P4.</li>
 			<li><strong>First install is destructive.</strong> Creating P4 formats the rest of the target disk; an existing <code>NEBOSDATA</code> volume is detected and left untouched.</li>
-			<li><strong>8.3 names.</strong> The FAT driver creates and reads short names only; long names need VFAT LFN write support.</li>
-			<li><strong>WiFi credentials.</strong> A successful WiFi connect adds the network to a most-recently-used list of up to 16 SSID/passphrase records in <code>WIFI.CFG</code>; the automatic link policy's <code>wifi autoconnect</code> helper scans and joins the strongest saved network it finds (see <a href="network.html#policy">the link policy</a>). <code>wifi saved</code> lists them and <code>wifi forget [ssid]</code> removes one. The file is plaintext and 8.3, like the rest of the volume.</li>
+			<li><strong>VFAT long names.</strong> The FAT driver reads and writes long names (up to 255 UTF-16 units, via UTF-8 conversion); existing config files keep their 8.3 names for compatibility.</li>
+			<li><strong>WiFi credentials.</strong> A successful WiFi connect adds the network to a most-recently-used list of up to 16 SSID/passphrase records in <code>WIFI.CFG</code>; the automatic link policy's <code>wifi autoconnect</code> helper scans and joins the strongest saved network it finds (see <a href="network.html#policy">the link policy</a>). <code>wifi saved</code> lists them and <code>wifi forget [ssid]</code> removes one. The file is plaintext; its config filename stays 8.3 for compatibility.</li>
 			<li><strong>Chat session.</strong> The Chat client stores its server and session cookie in <code>CHAT.CFG</code> when this volume is mounted; without it the client falls back to the RAM-only <code>/share/chat.cfg</code>. The cookie is a bearer credential, and the password is never stored.</li>
 			<li><strong>Files view.</strong> The file manager saves its list/icon view choice in <code>FILES.CFG</code>; without <code>/data</code> it uses the RAM-only <code>/share/files.cfg</code>.  Grid is the default for a new user.</li>
 			<li><strong>Wallpaper.</strong> The image viewer's <em>Background</em> action writes the pre-scaled RGB565 desktop image to <code>WALLPAPR.BIN</code> here when this volume is mounted; the WM loads it at boot and after every change. Without <code>/data</code> the image goes to the RAM-only <code>/share/wallpaper</code>.</li>
@@ -496,9 +497,9 @@
 			Writes are still whole-file.
 		</p>
 		<p>
-			Directory entries carry a 64-byte display name plus <code>raw_83</code>,
-			so FAT's space-padded names and the string-named memory filesystems
-			share one ABI.
+			Directory entries carry a 256-byte display name plus <code>raw_83</code>,
+			so short-only FAT entries (space-padded 8.3), VFAT long names and the
+			string-named memory filesystems share one ABI.
 		</p>
 	</section>
 
@@ -508,9 +509,10 @@
 			<span class="file">websrv</span> is a ring-3 HTTP/1.1 + WebDAV server
 			built on the kernel TCP listener. It serves the VFS:
 			<code>/</code> lists mounts, <code>/ramfs</code> is read-only, FAT
-			mounts accept only names that round-trip to 8.3, and
-			<code>/share</code> and <code>/data</code> are the writable
-			targets (RAM and persistent respectively).
+			mounts accept VFAT long names (invalid FAT characters and trailing
+			dots/spaces are refused), and <code>/share</code> and
+			<code>/data</code> are the writable targets (RAM and persistent
+			respectively).
 		</p>
 		<ul>
 			<li><strong>Concurrency.</strong> One active connection plus a small backlog (three backlog/closing slots in the current TCP server). Parallel clients queue with a zero window until the active request finishes.</li>
@@ -566,7 +568,7 @@
 		<h2>Limits</h2>
 		<ul>
 			<li><strong>Whole-file service.</strong> Commands read a complete file into memory; there is no stream API for general files.</li>
-			<li><strong>FAT names.</strong> No long filename creation or lookup. WebDAV refuses names that cannot be represented exactly in 8.3.</li>
+			<li><strong>FAT names.</strong> VFAT long names are supported (255 UTF-16 units, UTF-8 conversion, case-insensitive matching, Windows-forbidden characters and trailing dots/spaces rejected). FAT still has no permissions/symlinks/journal, and rename/delete power loss can leave leaked clusters without an fsck.</li>
 			<li><strong>ramfs is read-only.</strong> Writes return <code>SYS_EROFS</code>; use <code>/share</code> for volatile data and <code>/data</code> for persistent files.</li>
 			<li><strong>Pack volatile at runtime.</strong> Runtime pack replacement is RAM only; a cold boot uses the flashed rootfs.</li>
 			<li><strong>Directory listing cache.</strong> Only the first 8 entries of the last FAT directory are cached; a very large directory still costs a walk.</li>

@@ -301,7 +301,7 @@
 					<tr>
 						<td>FAT12 / FAT16 / FAT32</td>
 						<td><span class="tag green">full</span></td>
-						<td>Read/write, directories, rename and cross-directory moves. 8.3 names only: long-name writes and directory-chain growth are missing. A full FAT32 directory is not extended.</td>
+						<td>Read/write, directories (including directory growth), rename and cross-directory moves. VFAT long-name read/write (up to 255 UTF-16 units, UTF-8 conversion, case-insensitive matching), with short aliases and FAT-mirror updates; no journal/permissions.</td>
 					</tr>
 					<tr>
 						<td>ext2 / ext3 / ext4</td>
@@ -326,7 +326,7 @@
 					<tr>
 						<td><code>/data</code></td>
 						<td><span class="tag green">full</span></td>
-						<td>FAT volume labelled <code>NEBOSDATA</code> on the installed disk, mounted automatically; 8.3 names.</td>
+						<td>FAT volume labelled <code>NEBOSDATA</code> on the installed disk, mounted automatically; VFAT long names (older config files keep 8.3 names).</td>
 					</tr>
 					<tr>
 						<td>WebDAV</td>
@@ -831,7 +831,7 @@
 				</thead>
 				<tbody>
 					<tr><td>Storage</td><td>NVMe, ATAPI/ISO9660, SD card reader, USB3 hubs, UAS, 4Kn, RAID, LVM, LUKS</td></tr>
-					<tr><td>Filesystems</td><td>exFAT, NTFS, btrfs, XFS, ZFS; FAT long-name writes; journal replay</td></tr>
+					<tr><td>Filesystems</td><td>exFAT, NTFS, btrfs, XFS, ZFS; FAT permissions/symlinks and journals; journal replay</td></tr>
 					<tr><td>USB</td><td>Isochronous transfers, audio/video/Bluetooth class drivers, absolute tablets</td></tr>
 					<tr><td>Audio</td><td>Intel HD Audio, USB audio, recording/capture (including Sound Blaster ADC), SB OPL/FM synthesis, gameport/MPU-401, two simultaneous streams, AAC/Opus/Vorbis/FLAC decoding, ID3 metadata and gapless replay</td></tr>
 					<tr><td>Display</td><td>Native GPU modesetting, 3D/video acceleration, multiple monitors</td></tr>

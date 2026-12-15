@@ -6,7 +6,7 @@
  *
  *   /              the mounted filesystems (collections)
  *   /ramfs/...     read-only (the command pack)
- *   /floppy1/...   FAT, writable with 8.3 names only
+ *   /data/...      FAT, writable with VFAT long names
  *   /share/...     writable RAM store with long names
  *
  * Methods: OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, PROPFIND, PROPPATCH,
@@ -1048,46 +1048,25 @@ static void parent_path(const char *p, char *out, unsigned int cap)
 	}
 }
 
-/* FAT accepts names that fat_name_to_8_3() can represent without silently
- * truncating: 1..8 base chars, optional 0..3 extension chars. */
-static int fat_char_ok(char c)
-{
-	if (c >= 'A' && c <= 'Z')
-		return 1;
-	if (c >= 'a' && c <= 'z')
-		return 1;
-	if (c >= '0' && c <= '9')
-		return 1;
-	switch (c) {
-	case '!': case '#': case '$': case '%': case '&': case '\'':
-	case '(': case ')': case '-': case '@': case '^': case '_':
-	case '`': case '{': case '}': case '~':
-		return 1;
-	}
-	return 0;
-}
-
+/* VFAT long names: up to 255 bytes, no Windows-forbidden characters and
+ * no trailing dot or space. */
 static int fat_name_ok(const char *name)
 {
-	unsigned int i, base = 0, ext = 0;
-	int dot = 0;
+	unsigned int i, n = s_len(name);
 
-	for (i = 0; name[i]; i++) {
-		if (name[i] == '.') {
-			if (dot)
-				return 0;
-			dot = 1;
-			continue;
-		}
-		if (!fat_char_ok(name[i]))
-			return 0;
-		if (dot)
-			ext++;
-		else
-			base++;
-	}
-	if (base == 0 || base > 8 || ext > 3)
+	if (!n || n > 255)
 		return 0;
+	if (name[n - 1] == ' ' || name[n - 1] == '.')
+		return 0;
+	for (i = 0; i < n; i++) {
+		unsigned char c = (unsigned char)name[i];
+
+		if (c < 0x20 || c == 0x7F ||
+		    c == '"' || c == '*' || c == '/' || c == ':' ||
+		    c == '<' || c == '>' || c == '?' || c == '\\' ||
+		    c == '|')
+			return 0;
+	}
 	return 1;
 }
 
@@ -1307,7 +1286,7 @@ static void do_put(void)
 		return;
 	}
 	if (path_on_fat(rq.path) && !fat_path_ok(rq.path)) {
-		send_refuse(409, "FAT name is not 8.3 (use /share)");
+		send_refuse(409, "Invalid FAT name");
 		return;
 	}
 
@@ -1364,7 +1343,7 @@ static void do_mkcol(void)
 		return;
 	}
 	if (path_on_fat(rq.path) && !fat_path_ok(rq.path)) {
-		send_refuse(409, "MKCOL FAT name is not 8.3 (use /share)");
+		send_refuse(409, "Invalid FAT name");
 		return;
 	}
 	if (u_stat(vpath(rq.path), &st) == 0) {
@@ -1455,7 +1434,7 @@ static void do_move(void)
 		return;
 	}
 	if (path_on_fat(rq.dest) && !fat_path_ok(rq.dest)) {
-		send_refuse(409, "MOVE destination FAT name is not 8.3");
+		send_refuse(409, "Invalid FAT destination name");
 		return;
 	}
 	if (u_stat(vpath(rq.path), &st) != 0) {
