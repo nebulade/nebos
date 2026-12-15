@@ -784,14 +784,34 @@ static void css_var_set(struct br_doc *d, const char *name,
 			d->var_flags[i] |= BR_VAR_CONFLICT;
 		return;
 	}
-	noff = store_raw(d, name, nlen, 63);
-	voff = store_raw(d, val, vlen, BR_BG_URL_MAX);
-	if (!noff || !voff)
-		return;
-	if (i >= BR_MAX_VARS) {
+	if (i < BR_MAX_VARS) {
+		/* Existing definition: keep the name, and overwrite the
+		 * value in place when the new one fits.  A root variable
+		 * driven by a slider must not append a fresh string to the
+		 * attribute arena on every input event. */
+		unsigned int olen = s_len(attr_ptr(d, d->var_val[i]));
+
+		if (vlen <= olen) {
+			char *dst = d->attrs + d->var_val[i];
+			unsigned int k;
+
+			for (k = 0; k < vlen; k++)
+				dst[k] = val[k];
+			dst[vlen] = '\0';
+		} else {
+			voff = store_raw(d, val, vlen, BR_BG_URL_MAX);
+			if (!voff)
+				return;
+			d->var_val[i] = voff;
+		}
+	} else {
 		unsigned int h;
 
 		if (d->nvars >= BR_MAX_VARS)
+			return;
+		noff = store_raw(d, name, nlen, 63);
+		voff = store_raw(d, val, vlen, BR_BG_URL_MAX);
+		if (!noff || !voff)
 			return;
 		i = d->nvars++;
 		d->var_name[i] = noff;
@@ -800,8 +820,8 @@ static void css_var_set(struct br_doc *d, const char *name,
 			h = (h + 1) & (VAR_HASH_SIZE - 1);
 		d->var_slot[h] = (unsigned short)(i + 1);
 		d->var_flags[i] = 0;
+		d->var_val[i] = voff;
 	}
-	d->var_val[i] = voff;
 	if (root)
 		d->var_flags[i] = (unsigned char)(BR_VAR_ROOT |
 				   (d->var_flags[i] & BR_VAR_SCOPED));

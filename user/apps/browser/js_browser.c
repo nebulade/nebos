@@ -1272,8 +1272,9 @@ static void style_update(unsigned int node, const char *prop,
 			b--;
 		if (b - a == nl && ci_eq_n(old + a, prop, nl)) {
 			replaced = 1;
-			if (remove || !value || !value[0])
-				continue;
+			/* Drop the old declaration whether it is removed or
+			 * replaced; a replacement is appended once below. */
+			continue;
 		}
 		for (k = ns; k < ve && n + 1 < sizeof(arr); k++)
 			arr[n++] = old[k];
