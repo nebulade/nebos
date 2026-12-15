@@ -9,6 +9,7 @@
 #include "wm.h"
 #include "serial.h"
 #include "timer.h"
+#include "blit.h"
 
 static int user_ok(const void *p, unsigned int size, int write)
 {
@@ -138,6 +139,26 @@ int sys_wm_present(const struct wm_present_info *in)
 		return -1;
 	copy_from_user(&p, in, sizeof(p));
 	return wm_server_present(&p);
+}
+
+int sys_wm_gfx_fill(const struct wm_gfx_fill *in)
+{
+	struct wm_gfx_fill f;
+
+	if (!wm_server_is_wm() || !user_ok(in, sizeof(f), 0))
+		return -1;
+	copy_from_user(&f, in, sizeof(f));
+	return blit_screen_fill(f.x, f.y, f.w, f.h, f.rgb);
+}
+
+int sys_wm_gfx_copy(const struct wm_gfx_copy *in)
+{
+	struct wm_gfx_copy c;
+
+	if (!wm_server_is_wm() || !user_ok(in, sizeof(c), 0))
+		return -1;
+	copy_from_user(&c, in, sizeof(c));
+	return blit_screen_copy(c.dx, c.dy, c.sx, c.sy, c.w, c.h);
 }
 
 int sys_wm_key_poll(void)

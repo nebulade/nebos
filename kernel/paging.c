@@ -357,6 +357,15 @@ int paging_map_page(unsigned int cr3, unsigned int va, unsigned int phys,
 	return 1;
 }
 
+int paging_map_vram_page(unsigned int cr3, unsigned int va, unsigned int phys)
+{
+	unsigned int flags = PTE_USER | PTE_WRITABLE | PTE_PRESENT;
+
+	if (!lfb_wc_ok)
+		flags |= 0x010;   /* PTE_PCD: uncached VRAM */
+	return paging_map_page(cr3, va, phys, flags);
+}
+
 unsigned int paging_page_phys(unsigned int cr3, unsigned int va)
 {
 	unsigned int *pd = (unsigned int *)cr3;

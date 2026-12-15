@@ -117,7 +117,7 @@ KERNEL_LINK_ORDER = vesa_stage entry kernel timer switch sched process init mm \
 	kmalloc paging elf tss syscall sys_wm syscall_stub screen io tty rtc \
 	tzconf terminal wm reboot poweroff disk fat serial serial_ring_buf serial_loop \
 	vga blit cpu thermal it87 tpec smbios ec cros_ec ideapad sony power_src power vga_copy \
-	gfxbench gpu backlight snc hotkey ati cirrus intel nvidia nv50 radeon mtrr \
+	gfxbench gpu backlight snc hotkey ati cirrus via intel nvidia nv50 radeon mtrr \
 	font_8x8 font_8x16 fbtext gfx display cursor mouse i2c touchpad \
 	touchpad_gesture uhci ohci ehci xhci asix rndis iwl_trans iwl_mvm \
 	iwl_dvm wifi_fw rtl8821au wifi ccmp usb usbmsc hid_report usbhid lsusb panic \
@@ -138,7 +138,8 @@ KERNEL_OS = terminal disk fat ext extformat gpt nvidia nv50 uhci ohci ehci xhci 
 	peek ne2000 r8168 e100 via_rhine blkdev fatdetect fatformat format install usbmsc dbg vfs \
 	wm sys_wm ideapad i2c touchpad hid_report usbhid tpec cros_ec thermal it87 \
 	sony smbios snc hotkey backlight tzconf \
-	audio pcm ac97_core ac97_ich ac97_via pcspk sys_audio
+	audio pcm ac97_core ac97_ich ac97_via pcspk sys_audio \
+	cirrus via blit gpu gfxbench fbtext net cursor mtrr
 $(addprefix $(B)/kernel/,$(addsuffix .o,$(KERNEL_OS))): OPT = -Os
 # The audio core is cold-ish code (probe, control, ring management) and the
 # floppy image is at its 1.44 MB wall; squeeze every byte.
@@ -153,7 +154,7 @@ $(B)/kernel/xhci.o: OPT = -Oz
 # bootcon.c carries the unified boot/serial/scan log reader; at -O2 its extra
 # text moved the .data end across a page boundary and shifted the 4 KB-aligned
 # BSS by a whole page, which the 0x90000 wall cannot afford.
-$(B)/kernel/bootcon.o: OPT = -Os
+$(B)/kernel/bootcon.o: OPT = -Oz
 $(B)/kernel/e1000e.o: OPT = -Oz
 # The ACPI table/S5 parser and the poweroff path are cold boot/shutdown code
 # and the kernel is close to the low-memory wall; squeeze them hard.
@@ -161,6 +162,9 @@ $(B)/kernel/acpi.o: OPT = -Oz
 $(B)/kernel/poweroff.o: OPT = -Oz
 $(B)/kernel/reboot.o: OPT = -Oz
 $(B)/kernel/terminal.o: OPT = -Oz
+# The GPU blit backends and their shared dispatcher are cold except for the
+# actual engine register writes; the kernel is close to the low-memory wall.
+$(addprefix $(B)/kernel/,$(addsuffix .o,cirrus via blit gpu gfxbench display gfx fbtext net cursor mtrr syscall)): OPT = -Oz
 # process.o is the largest -O2 object and not on a drawing path; -Oz keeps
 # the kernel under the 0x90000 wall now that S5/reset live in it.
 $(B)/kernel/process.o: OPT = -Oz
@@ -177,7 +181,7 @@ $(B)/kernel/process.o: OPT = -Oz
 KERNEL_WALL    = 0x9C000
 P1_SECTORS     = 1024
 FLOPPY_BYTES   = 1474560
-PACK_MAX_BYTES = 4194304
+PACK_MAX_BYTES = 4718592
 
 size: kernel.elf
 	@end=$$(nm kernel.elf | awk '/ B _end$$/{print "0x"$$1}'); \
@@ -1340,9 +1344,9 @@ cmds-lite.pack: $(PACK_DEPS) $(DEVID_DEPS)
 CMDS_GZ     = $(shell command -v libdeflate-gzip >/dev/null 2>&1 && \
 		     echo "libdeflate-gzip -12 -c" || echo "gzip -9 -n -c")
 # The compressed rootfs cap: PACK_MAX in boot/vesa_stage.S (the legacy stage
-# copies the pack to 0x900000..0xD00000) and the embedded cap in
+# copies the pack to 0x900000..0xD80000) and the embedded cap in
 # boot/efi/main.c must match.
-CMDS_GZ_MAX = 4194304
+CMDS_GZ_MAX = 4718592
 cmds_lite_gz.bin: cmds-lite.pack
 	$(CMDS_GZ) $< > $@
 

@@ -125,6 +125,20 @@ struct wm_screen_info {
 	unsigned int bpp;
 	unsigned int bytes;
 	void *fb;
+	unsigned int gpu;          /* screen is a VRAM surface with engine ops */
+};
+
+/* Accelerated screen-surface operations (WM only).  The kernel clips to the
+ * screen and runs them on the 2D engine when the screen is a VRAM surface;
+ * a nonzero return means the WM should use its CPU path instead. */
+struct wm_gfx_fill {
+	int x, y;
+	unsigned int w, h;
+	unsigned int rgb;
+};
+struct wm_gfx_copy {
+	int dx, dy, sx, sy;
+	unsigned int w, h;
 };
 
 struct wm_mouse_info {

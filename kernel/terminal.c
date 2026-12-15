@@ -26,7 +26,7 @@
 
 extern void program_reboot_main(void);
 extern void program_poweroff_main(const char *arg);
-extern void program_display_main(void);
+extern void program_display_main(const char *arg);
 extern void program_gfxbench_main(void);
 extern void program_serial_loop_main(const char *arg);
 extern void program_lsusb_main(void);
@@ -103,7 +103,7 @@ static const struct kcmd cmds[] = {
 	{ "ecdump",     "ecdump [path]",                 CK_CUSTOM, 0, 0, 0, 0, cmd_ecdump },
 	{ "reboot",     "reboot",                        CK_CUSTOM, 0, 0, 0, 0, cmd_reboot },
 	{ "poweroff",   "poweroff",                      CK_SPAWN_ARG, 0, 0, program_poweroff_main, 0, 0 },
-	{ "display",    "display",                       CK_SPAWN, 0, program_display_main, 0, 0, 0 },
+	{ "display",    "display [blit sw|auto]",       CK_SPAWN_ARG, 0, 0, program_display_main, 0, 0 },
 	{ "gfxbench",   "gfxbench",                      CK_SPAWN, 0, program_gfxbench_main, 0, 0, 0 },
 	{ "backlight",  "backlight [0-100|up|down]",     CK_CUSTOM, 0, 0, 0, 0, cmd_backlight },
 	{ "sound",      "sound [info|tone <hz> [s]|volume N|stop|regs]", CK_CUSTOM, 0, 0, 0, 0, cmd_sound },

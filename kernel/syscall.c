@@ -357,6 +357,10 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 		return sys_wm_begin();
 	case SYS_WM_PRESENT:
 		return sys_wm_present((const struct wm_present_info *)a1);
+	case SYS_GFX_FILL:
+		return sys_wm_gfx_fill((const struct wm_gfx_fill *)a1);
+	case SYS_GFX_COPY:
+		return sys_wm_gfx_copy((const struct wm_gfx_copy *)a1);
 	case SYS_WM_SYNC:
 		return sys_wm_sync();
 	case SYS_WIN_CREATE:

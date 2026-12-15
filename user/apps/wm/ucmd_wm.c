@@ -1665,42 +1665,81 @@ static int shadow_overlay_covers(int x, int y, int w, int h)
 	return 0;
 }
 
-/* A focused window is topmost, so the shadow contains exactly its pixels in
- * the old rectangle, unless the dock or the brightness OSD covers part of
- * it.  Move that block and repaint only the old part the new rectangle does
- * not cover.  When either rectangle is partly off-screen, or an overlay hid
- * part of the source, the shadow has no valid pixels there, so repaint the
- * new rect instead of copying overlay pixels into the window. */
+/* Clip a window rectangle to the visible screen. */
+static int visible_clip(struct orect *out, int x, int y, int w, int h)
+{
+	int x0 = x, y0 = y, x1 = x + w, y1 = y + h;
+
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 > (int)fbw) x1 = (int)fbw;
+	if (y1 > (int)fbh) y1 = (int)fbh;
+	if (x1 <= x0 || y1 <= y0)
+		return 0;
+	out->x = x0;
+	out->y = y0;
+	out->w = (unsigned int)(x1 - x0);
+	out->h = (unsigned int)(y1 - y0);
+	return 1;
+}
+
+/* A focused window is topmost, so the draw surface contains exactly its
+ * pixels in the old visible rectangle, unless an overlay covers part of it.
+ * Move the on-screen intersection with the (engine) block copy and repaint
+ * only the exposed strips, so a window dragged past a screen edge is as fast
+ * as one that stays fully on-screen. */
 static void move_window_pixels(struct uwin *u, int ox, int oy, int nx, int ny)
 {
 	struct wm_present_info present;
-	struct orect oldr, newr, pieces[4];
+	struct orect oldv, newv, pieces[4], npieces[4];
 	unsigned int np, k;
 	int w = (int)u->info.w, h = (int)u->info.h;
-	int old_on = ox >= 0 && oy >= 0 &&
-		     ox + w <= (int)fbw && oy + h <= (int)fbh &&
-		     !shadow_overlay_covers(ox, oy, w, h);
-	int new_on = nx >= 0 && ny >= 0 &&
-		     nx + w <= (int)fbw && ny + h <= (int)fbh;
+	int dx = nx - ox, dy = ny - oy;
+	int old_vis = visible_clip(&oldv, ox, oy, w, h);
+	int new_vis = visible_clip(&newv, nx, ny, w, h);
+	int overlay = old_vis && shadow_overlay_covers(oldv.x, oldv.y,
+						       (int)oldv.w, (int)oldv.h);
 
 	if (u_wm_begin() != 0)
 		return;
 	remap_window_contents();
-	if (old_on && new_on)
-		usurf_copy(&screen, nx, ny, ox, oy, u->info.w, u->info.h);
-	else
-		draw_rect(nx, ny, u->info.w, u->info.h);
-	oldr.x = ox;
-	oldr.y = oy;
-	oldr.w = u->info.w;
-	oldr.h = u->info.h;
-	newr.x = nx;
-	newr.y = ny;
-	newr.w = u->info.w;
-	newr.h = u->info.h;
-	np = rect_sub(pieces, &oldr, &newr);
-	for (k = 0; k < np; k++)
-		draw_rect(pieces[k].x, pieces[k].y, pieces[k].w, pieces[k].h);
+	if (old_vis && new_vis && !overlay) {
+		struct orect moved;
+		int x0 = newv.x > oldv.x + dx ? newv.x : oldv.x + dx;
+		int y0 = newv.y > oldv.y + dy ? newv.y : oldv.y + dy;
+		int x1 = newv.x + (int)newv.w < oldv.x + (int)oldv.w + dx ?
+			 newv.x + (int)newv.w : oldv.x + (int)oldv.w + dx;
+		int y1 = newv.y + (int)newv.h < oldv.y + (int)oldv.h + dy ?
+			 newv.y + (int)newv.h : oldv.y + (int)oldv.h + dy;
+
+		moved.x = moved.y = 0;
+		moved.w = moved.h = 0;
+		if (x1 > x0 && y1 > y0) {
+			usurf_copy(&screen, x0, y0, x0 - dx, y0 - dy,
+				   (unsigned int)(x1 - x0),
+				   (unsigned int)(y1 - y0));
+			moved.x = x0;
+			moved.y = y0;
+			moved.w = (unsigned int)(x1 - x0);
+			moved.h = (unsigned int)(y1 - y0);
+		}
+		np = rect_sub(pieces, &oldv, &newv);
+		for (k = 0; k < np; k++)
+			draw_rect(pieces[k].x, pieces[k].y,
+				  pieces[k].w, pieces[k].h);
+		/* Any visible window area the copy did not fill (including a
+		 * part that was off-screen before and is now revealed inside
+		 * the old screen rectangle) must come from the canvas. */
+		np = rect_sub(npieces, &newv, &moved);
+		for (k = 0; k < np; k++)
+			draw_rect(npieces[k].x, npieces[k].y,
+				  npieces[k].w, npieces[k].h);
+	} else {
+		if (old_vis)
+			draw_rect(oldv.x, oldv.y, oldv.w, oldv.h);
+		if (new_vis)
+			draw_rect(newv.x, newv.y, newv.w, newv.h);
+	}
 	present.count = 0;
 	present.immediate = 1;
 	/* Present the union of the old and new rectangles as one rect.  The
@@ -1710,8 +1749,8 @@ static void move_window_pixels(struct uwin *u, int ox, int oy, int nx, int ny)
 	{
 		int ux0 = ox < nx ? ox : nx;
 		int uy0 = oy < ny ? oy : ny;
-		int ux1 = (ox > nx ? ox : nx) + (int)u->info.w;
-		int uy1 = (oy > ny ? oy : ny) + (int)u->info.h;
+		int ux1 = (ox > nx ? ox : nx) + w;
+		int uy1 = (oy > ny ? oy : ny) + h;
 
 		add_rect(&present, ux0, uy0, (unsigned int)(ux1 - ux0),
 			 (unsigned int)(uy1 - uy0));
@@ -4406,6 +4445,7 @@ void _start(const char *arg)
 	if (u_wm_attach(&si) != 0)
 		u_exit(1);
 	usurf_init(&screen, si.fb, si.width, si.height, si.pitch, si.bpp);
+	screen.gpu = si.gpu;
 	usurf_font_attach(&screen, "/ramfs/fonts/sans.ttf", 14);
 	fbw = si.width;
 	fbh = si.height;

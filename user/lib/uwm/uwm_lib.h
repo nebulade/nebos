@@ -25,6 +25,7 @@ struct usurf {
 	unsigned int bpp;          /* 16, 24 or 32 */
 	struct ufont_face *font;   /* NULL = 8x16 bitmap text */
 	int font_px;
+	int gpu;                   /* screen surface has 2D-engine fill/copy */
 };
 
 struct uwm_canvas {

@@ -747,6 +747,9 @@ struct sys_wifi_ptk {
  * between OPEN and CLOSE; playback is 16-bit signed little-endian stereo at
  * the rate OPEN reports, queued with SYS_AUDIO_WRITE (which blocks while the
  * ring is full).  SYS_AUDIO_CTL multiplexes the control ops. */
+#define SYS_GFX_FILL      143 /* (const struct wm_gfx_fill *in) -> 0/-1 */
+#define SYS_GFX_COPY      144 /* (const struct wm_gfx_copy *in) -> 0/-1 */
+
 #define SYS_AUDIO_CTL     136
 #define SYS_AUDIO_WRITE   137
 

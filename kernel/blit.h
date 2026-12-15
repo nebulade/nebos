@@ -11,8 +11,37 @@
 struct surface;
 struct gfx_canvas;
 
+/* Backend capabilities.  A backend only accelerates ops it advertises; the
+ * WM/kernel keeps calling the same generic ops and unsupported targets or
+ * operations fall back to the software implementation. */
+#define BLIT_CAP_VRAM_FILL    (1u << 0)
+#define BLIT_CAP_VRAM_COPY    (1u << 1)
+#define BLIT_CAP_VRAM_SURFACE (1u << 3)
+
+/* Low-level hardware hooks.  The generic wrapper table in blit.c clips,
+ * dispatches on the target (a VRAM target runs the engine, anything else the
+ * software path) and falls back operation by operation.  A driver only
+ * implements these small engine primitives. */
+struct blit_hw {
+	const char *name;
+	unsigned int caps;
+	/* Return the 8-byte-aligned VRAM byte offset (0 = failure). */
+	unsigned int (*vram_alloc)(unsigned int w, unsigned int h,
+				   unsigned int bpp, unsigned int pitch,
+				   unsigned int bytes);
+	void (*vram_free)(unsigned int off, unsigned int bytes);
+	int (*fill_surface)(const struct surface *t, unsigned int x,
+			    unsigned int y, unsigned int w, unsigned int h,
+			    unsigned int rgb);
+	int (*copy_rect)(const struct surface *dst, unsigned int dx,
+			 unsigned int dy, const struct surface *src,
+			 unsigned int sx, unsigned int sy,
+			 unsigned int w, unsigned int h);
+};
+
 struct blit_ops {
 	const char *name;
+	unsigned int caps;
 
 	/* Solid fill with a packed 0xRRGGBB colour. */
 	void (*fill)(unsigned int x, unsigned int y, unsigned int w,
@@ -47,5 +76,32 @@ struct blit_ops {
 
 extern const struct blit_ops *blit;      /* the active backend */
 extern const struct blit_ops blit_software;
+
+/* Pick the active backend from the probed GPU (called once after GPU init and
+ * shadow setup).  Software remains the default and the fallback. */
+void blit_init(void);
+
+/* Allocate/release an offscreen VRAM surface through the active backend.
+ * Returns 0 on success, -1 when no backend supports VRAM surfaces. */
+int blit_vram_surface(struct surface *s, unsigned int w, unsigned int h,
+		      unsigned int bpp);
+void blit_vram_release(struct surface *s);
+
+/* Recovery / A/B toggle: force the software backend, or probe again. */
+void blit_select_software(void);
+
+/* Successful engine-backed fill/copy operations so far (diagnostics and the
+ * gfxbench self-test, which must not silently pass on a software fallback). */
+extern unsigned int blit_hw_done;
+
+/* Accelerated operations on the screen surface (only when it is VRAM and
+ * the active backend supports them).  Return 0 on success, -1 to fall back. */
+int blit_screen_fill(int x, int y, unsigned int w, unsigned int h,
+		     unsigned int rgb);
+int blit_screen_copy(int dx, int dy, int sx, int sy,
+		     unsigned int w, unsigned int h);
+/* Copy a rectangle from the WM draw surface to the display surface (direct
+ * VRAM double buffering).  Returns 0 on success. */
+int blit_present_rect(int x, int y, unsigned int w, unsigned int h);
 
 #endif

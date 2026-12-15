@@ -6,8 +6,11 @@
  * for now; a flip/VRAM backend would replace them with GPU operations). */
 
 #include "blit.h"
+#include "cirrus.h"
 #include "cpu.h"
 #include "gfx.h"
+#include "gpu.h"
+#include "via.h"
 #include "vga.h"
 
 static unsigned int pixel_bytes(unsigned int bpp)
@@ -243,6 +246,7 @@ static void software_flip(void)
 
 const struct blit_ops blit_software = {
 	"software",
+	0,
 	software_fill,
 	software_copy,
 	software_blend,
@@ -252,3 +256,244 @@ const struct blit_ops blit_software = {
 };
 
 const struct blit_ops *blit = &blit_software;
+
+static const struct blit_hw *hw;
+unsigned int blit_hw_done;
+
+/* Generic hardware wrappers: they only use the engine on VRAM targets and
+ * fall back to software per operation/target. */
+static int rect_clip(const struct surface *t, unsigned int *x,
+		     unsigned int *y, unsigned int *w, unsigned int *h)
+{
+	if (!t || !t->px)
+		return 0;
+	if (*x >= t->w || *y >= t->h)
+		return 0;
+	if (*w > t->w - *x)
+		*w = t->w - *x;
+	if (*h > t->h - *y)
+		*h = t->h - *y;
+	return *w != 0 && *h != 0;
+}
+
+static void hw_fill(unsigned int x, unsigned int y, unsigned int w,
+		    unsigned int h, unsigned int rgb)
+{
+	struct surface *t = vga_target();
+	unsigned int cx = x, cy = y, cw = w, ch = h;
+
+	if (t && t->vram && (blit->caps & BLIT_CAP_VRAM_FILL) &&
+	    rect_clip(t, &cx, &cy, &cw, &ch)) {
+		if (hw->fill_surface(t, cx, cy, cw, ch, rgb) == 0) {
+			blit_hw_done++;
+			vga_target_damage(cx, cy, cw, ch);
+			return;
+		}
+	}
+	blit_software.fill(x, y, w, h, rgb);
+}
+
+static void hw_copy(unsigned int dx, unsigned int dy, unsigned int sx,
+		    unsigned int sy, unsigned int w, unsigned int h)
+{
+	struct surface *t = vga_target();
+	unsigned int cw = w, ch = h;
+
+	if (t && t->vram && (blit->caps & BLIT_CAP_VRAM_COPY) &&
+	    dx < t->w && dy < t->h && sx < t->w && sy < t->h) {
+		if (cw > t->w - dx) cw = t->w - dx;
+		if (cw > t->w - sx) cw = t->w - sx;
+		if (ch > t->h - dy) ch = t->h - dy;
+		if (ch > t->h - sy) ch = t->h - sy;
+		if (cw && ch && hw->copy_rect(t, dx, dy, t, sx, sy, cw, ch) == 0) {
+			blit_hw_done++;
+			vga_target_damage(dx, dy, cw, ch);
+			return;
+		}
+	}
+	blit_software.copy(dx, dy, sx, sy, w, h);
+}
+
+static void hw_blend(unsigned int x, unsigned int y, unsigned int w,
+		     unsigned int h, const struct surface *src,
+		     unsigned int sx, unsigned int sy, unsigned int alpha)
+{
+	blit_software.blend(x, y, w, h, src, sx, sy, alpha);
+}
+
+static void hw_canvas(const struct gfx_canvas *c, unsigned int x,
+		      unsigned int y, unsigned int cx, unsigned int cy,
+		      unsigned int cw, unsigned int ch)
+{
+	blit_software.canvas(c, x, y, cx, cy, cw, ch);
+}
+
+static void hw_present(unsigned int max_bytes)
+{
+	blit_software.present(max_bytes);
+}
+
+static void hw_flip(void)
+{
+	blit_software.flip();
+}
+
+static struct blit_ops blit_hw_ops = {
+	"hw", 0, hw_fill, hw_copy, hw_blend, hw_canvas, hw_present, hw_flip,
+};
+
+/* Pick the active backend once the GPU probe and shadow setup have run.
+ * Software stays the default and the fallback on every machine. */
+void blit_init(void)
+{
+	const struct blit_hw *h = 0;
+
+	if (gpu_vendor() == GPU_VENDOR_CIRRUS && cirrus_available())
+		h = cirrus_blit_hw();
+	else if (gpu_vendor() == GPU_VENDOR_VIA)
+		h = via_blit_hw();
+	hw = h;
+	if (h) {
+		blit_hw_ops.name = h->name;
+		blit_hw_ops.caps = h->caps;
+		blit = &blit_hw_ops;
+	} else {
+		blit = &blit_software;
+	}
+}
+
+void blit_select_software(void)
+{
+	hw = 0;
+	blit = &blit_software;
+}
+
+
+int blit_screen_fill(int x, int y, unsigned int w, unsigned int h,
+		     unsigned int rgb)
+{
+	struct surface *s = vga_wm_surface();
+	int x1, y1;
+
+	if (!hw || !s || !s->px || !s->vram ||
+	    !(blit->caps & BLIT_CAP_VRAM_FILL) || w == 0 || h == 0)
+		return -1;
+	if (x < 0) { w -= (unsigned int)(-x); x = 0; }
+	if (y < 0) { h -= (unsigned int)(-y); y = 0; }
+	if (x >= (int)s->w || y >= (int)s->h)
+		return 0;
+	x1 = x + (int)w;
+	y1 = y + (int)h;
+	if (x1 > (int)s->w) x1 = (int)s->w;
+	if (y1 > (int)s->h) y1 = (int)s->h;
+	if (x1 <= x || y1 <= y)
+		return 0;
+	if (hw->fill_surface(s, (unsigned int)x, (unsigned int)y,
+			     (unsigned int)(x1 - x), (unsigned int)(y1 - y),
+			     rgb) != 0)
+		return -1;
+	blit_hw_done++;
+	return 0;
+}
+
+int blit_screen_copy(int dx, int dy, int sx, int sy,
+		     unsigned int w, unsigned int h)
+{
+	struct surface *s = vga_wm_surface();
+	unsigned int cw = w, ch = h;
+
+	if (!hw || !s || !s->px || !s->vram ||
+	    !(blit->caps & BLIT_CAP_VRAM_COPY) || w == 0 || h == 0)
+		return -1;
+	if (dx < 0 || dy < 0 || sx < 0 || sy < 0 ||
+	    dx >= (int)s->w || dy >= (int)s->h ||
+	    sx >= (int)s->w || sy >= (int)s->h)
+		return -1;
+	if (cw > (unsigned int)((int)s->w - dx)) cw = (unsigned int)((int)s->w - dx);
+	if (cw > (unsigned int)((int)s->w - sx)) cw = (unsigned int)((int)s->w - sx);
+	if (ch > (unsigned int)((int)s->h - dy)) ch = (unsigned int)((int)s->h - dy);
+	if (ch > (unsigned int)((int)s->h - sy)) ch = (unsigned int)((int)s->h - sy);
+	if (!cw || !ch ||
+	    hw->copy_rect(s, (unsigned int)dx, (unsigned int)dy,
+			  s, (unsigned int)sx, (unsigned int)sy, cw, ch) != 0)
+		return -1;
+	blit_hw_done++;
+	return 0;
+}
+
+int blit_present_rect(int x, int y, unsigned int w, unsigned int h)
+{
+	struct surface *disp = vga_screen_surface();
+	struct surface *draw = vga_wm_surface();
+	unsigned int pb, row, n;
+
+	if (!draw || !disp || !draw->px || !disp->px || !draw->vram ||
+	    !disp->vram || x < 0 || y < 0 || w == 0 || h == 0)
+		return -1;
+	if ((unsigned int)x >= disp->w || (unsigned int)y >= disp->h)
+		return 0;
+	if (w > disp->w - (unsigned int)x) w = disp->w - (unsigned int)x;
+	if (h > disp->h - (unsigned int)y) h = disp->h - (unsigned int)y;
+	if (hw && (blit->caps & BLIT_CAP_VRAM_COPY) &&
+	    hw->copy_rect(disp, (unsigned int)x, (unsigned int)y,
+			  draw, (unsigned int)x, (unsigned int)y, w, h) == 0)
+		return 0;
+	/* CPU fallback through the two mappings. */
+	pb = draw->bpp == 16 ? 2 : draw->bpp == 24 ? 3 : 4;
+	n = w * pb;
+	for (row = 0; row < h; row++) {
+		unsigned char *d = disp->px + (unsigned long)(y + row) * disp->pitch +
+				   (unsigned long)x * pb;
+		const unsigned char *s = draw->px +
+			(unsigned long)(y + row) * draw->pitch +
+			(unsigned long)x * pb;
+		unsigned int i;
+		for (i = 0; i < n; i++)
+			d[i] = s[i];
+	}
+	return 0;
+}
+
+int blit_vram_surface(struct surface *s, unsigned int w, unsigned int h,
+		      unsigned int bpp)
+{
+	unsigned int pb, pitch, bytes, off, lfb_off;
+
+	if (!s || !hw || !(blit->caps & BLIT_CAP_VRAM_SURFACE) || !w || !h)
+		return -1;
+	if (w > 4096 || h > 4096)
+		return -1;
+	pb = bpp == 16 ? 2 : bpp == 24 ? 3 : bpp == 32 ? 4 : 0;
+	if (!pb)
+		return -1;
+	pitch = (w * pb + 7u) & ~7u;
+	bytes = pitch * h;
+	off = hw->vram_alloc(w, h, bpp, pitch, bytes);
+	if (!off)
+		return -1;
+	lfb_off = vga_screen_vram_offset();
+	if (off < lfb_off)
+		return -1;
+	s->px = (unsigned char *)vga_fb_lfb_addr() + (off - lfb_off);
+	s->w = w;
+	s->h = h;
+	s->pitch = pitch;
+	s->bpp = bpp;
+	s->alpha = 255;
+	s->vram = 1;
+	s->vram_off = off;
+	return 0;
+}
+
+void blit_vram_release(struct surface *s)
+{
+	if (!s)
+		return;
+	if (s->px && s->vram && hw)
+		hw->vram_free(s->vram_off, s->pitch * s->h);
+	s->px = 0;
+	s->w = s->h = 0;
+	s->pitch = 0;
+	s->vram = 0;
+	s->vram_off = 0;
+}

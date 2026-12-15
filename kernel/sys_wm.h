@@ -17,6 +17,8 @@ int sys_wm_begin(void);
 int sys_wm_present(const struct wm_present_info *in);
 int sys_wm_key_poll(void);
 int sys_wm_sync(void);
+int sys_wm_gfx_fill(const struct wm_gfx_fill *in);
+int sys_wm_gfx_copy(const struct wm_gfx_copy *in);
 
 int sys_win_create(const struct win_create *in, struct win_info *out);
 int sys_win_present(const struct wm_win_present *in);

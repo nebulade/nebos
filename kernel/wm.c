@@ -5,6 +5,7 @@
 #include "cursor_abi.h"
 #include "backlight.h"
 #include "bootcon.h"
+#include "blit.h"
 #include "init.h"
 #include "io.h"
 #include "kexec.h"
@@ -372,6 +373,10 @@ static void wm_show_display(void)
 {
 	wm_shown = 1;
 	bootcon_set_enabled(0);
+	if (vga_screen_direct()) {
+		blit_present_rect(0, 0, vga_fb_width(), vga_fb_height());
+		return;
+	}
 	vga_fb_mark_dirty_rect(0, vga_fb_height());
 	vga_fb_flush();
 }
@@ -1171,23 +1176,30 @@ int wm_server_attach(struct wm_screen_info *out)
 		serial_puts(SERIAL_COM1, ")\n");
 		return -1;
 	}
-	if (!vga_shadow_is_active()) {
-		serial_puts(SERIAL_COM1, "wm: attach: no shadow buffer\n");
+	s = vga_wm_surface();
+	if (!s || !s->px) {
+		serial_puts(SERIAL_COM1, "wm: attach: no screen surface\n");
 		return -1;
 	}
-	s = vga_screen_surface();
-	if (!s || !s->px)
-		return -1;
+	if (vga_screen_direct())
+		bootcon_set_enabled(0);
 
 	bytes = s->pitch * s->h;
 	pages = (bytes + PAGE_SIZE - 1) / PAGE_SIZE;
 	wm_cr3 = current_proc()->cr3;
 	for (i = 0; i < pages; i++) {
 		unsigned int va = WM_SHADOW_VA + i * PAGE_SIZE;
+		unsigned int phys;
 
-		if (!paging_map_page(wm_cr3, va,
-				     (unsigned int)s->px + i * PAGE_SIZE,
-				     PTE_USER | PTE_WRITABLE | PTE_PRESENT)) {
+		if (s->vram)
+			phys = (unsigned int)vga_fb_lfb_phys() +
+			       (s->vram_off - vga_screen_vram_offset()) +
+			       i * PAGE_SIZE;
+		else
+			phys = (unsigned int)s->px + i * PAGE_SIZE;
+		if (!(s->vram ? paging_map_vram_page(wm_cr3, va, phys) :
+				 paging_map_page(wm_cr3, va, phys,
+					PTE_USER | PTE_WRITABLE | PTE_PRESENT))) {
 			paging_release_user_range(wm_cr3, WM_SHADOW_VA,
 						  i * PAGE_SIZE, 0);
 			wm_cr3 = 0;
@@ -1219,6 +1231,7 @@ int wm_server_attach(struct wm_screen_info *out)
 	out->bpp = s->bpp;
 	out->bytes = bytes;
 	out->fb = (void *)WM_SHADOW_VA;
+	out->gpu = s->vram ? 1 : 0;
 	serial_puts(SERIAL_COM1, "wm: ring-3 WM attached\n");
 	return 0;
 }
@@ -1658,10 +1671,15 @@ int wm_server_present(const struct wm_present_info *in)
 		if (y1 < 0) y1 = 0;
 		if (x1 > (int)vga_fb_width()) x1 = (int)vga_fb_width();
 		if (y1 > (int)vga_fb_height()) y1 = (int)vga_fb_height();
-		if (x1 > x0 && y1 > y0)
+		if (x1 > x0 && y1 > y0) {
 			vga_fb_mark_dirty_rect_xy((unsigned int)y0,
 				(unsigned int)(y1 - y0),
 				(unsigned int)x0, (unsigned int)x1);
+			if (vga_screen_direct())
+				blit_present_rect(x0, y0,
+					(unsigned int)(x1 - x0),
+					(unsigned int)(y1 - y0));
+		}
 	}
 	mouse_redraw_cursor();
 	mouse_set_auto_draw(1);

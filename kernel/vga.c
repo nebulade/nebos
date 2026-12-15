@@ -189,12 +189,16 @@ static void damage_clear(void)
 static void mark_dirty_rect_xy(unsigned int y, unsigned int h,
 			       unsigned int x0, unsigned int x1)
 {
+	if (!vga_shadow_buf)
+		return;
 	damage_add(x0, y, x1, y + h);
 }
 
 /* Full-width dirty rows (used where the x-extent isn't tracked). */
 static void mark_dirty_rect(unsigned int y, unsigned int h)
 {
+	if (!vga_shadow_buf)
+		return;
 	damage_add(0, y, vga_fb_w, y + h);
 }
 
@@ -364,9 +368,24 @@ int vga_has_vesa(void)
 /* The screen surface: the shadow buffer (or the LFB when there is none).
  * Kept in sync by vga_shadow_init() invalidating it. */
 static struct surface screen_surf;
+static struct surface draw_surf;
+static int direct_screen;
+static unsigned int screen_vram_off;
 
 /* 1 when the flush writes VRAM through a write-combining alias. */
 static int lfb_is_wc;
+
+void vga_screen_set_vram_offset(unsigned int off)
+{
+	screen_vram_off = off;
+	if (screen_surf.px)
+		screen_surf.vram_off = off;
+}
+
+unsigned int vga_screen_vram_offset(void)
+{
+	return screen_vram_off;
+}
 
 struct surface *vga_screen_surface(void)
 {
@@ -378,6 +397,8 @@ struct surface *vga_screen_surface(void)
 						   : vga_fb_pitch_val;
 		screen_surf.bpp = vga_fb_bpp_val;
 		screen_surf.alpha = 255;
+		screen_surf.vram = vga_shadow_buf ? 0 : 1;
+		screen_surf.vram_off = screen_vram_off;
 		screen_surf.px = vga_shadow_buf ? vga_shadow_buf
 						: (unsigned char *)vga_fb_lfb;
 	}
@@ -461,11 +482,13 @@ void vga_fb_put_pixel(unsigned int x, unsigned int y,
 	vga_cache_boot_fb();
 	if (x >= vga_fb_w || y >= vga_fb_h)
 		return;
-	fb = vga_shadow_buf ? vga_shadow_buf : (unsigned char *)vga_fb_lfb;
+	fb = vga_shadow_buf ? vga_shadow_buf :
+	     direct_screen ? draw_surf.px : (unsigned char *)vga_fb_lfb;
 	if (!fb)
 		return;
 	pb = vga_pixel_bytes();
-	pitch = vga_shadow_buf ? vga_shadow_pitch : vga_fb_pitch_val;
+	pitch = vga_shadow_buf ? vga_shadow_pitch :
+		direct_screen ? draw_surf.pitch : vga_fb_pitch_val;
 	p = fb + (unsigned long)y * pitch + x * pb;
 	if (pb == 2) {
 		unsigned int v = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
@@ -509,11 +532,13 @@ void vga_fb_read_rect(unsigned int x, unsigned int y, unsigned int w, unsigned i
 	const unsigned char *src;
 
 	vga_cache_boot_fb();
-	if (!vga_shadow_buf || vga_fb_w == 0 || w == 0 || h == 0)
+	fb = vga_shadow_buf ? vga_shadow_buf :
+	     direct_screen ? draw_surf.px : (unsigned char *)vga_fb_lfb;
+	if (!fb || vga_fb_w == 0 || w == 0 || h == 0)
 		return;
-	pitch = vga_shadow_pitch;
+	pitch = vga_shadow_buf ? vga_shadow_pitch :
+		direct_screen ? draw_surf.pitch : vga_fb_pitch_val;
 	pb = vga_pixel_bytes();
-	fb = vga_shadow_buf;
 	if (pb == 4) {
 		for (row = 0; row < h; row++) {
 			const unsigned int *src = (const unsigned int *)
@@ -539,14 +564,19 @@ void vga_fb_write_rect(unsigned int x, unsigned int y, unsigned int w, unsigned 
 	unsigned char *dst;
 
 	vga_cache_boot_fb();
-	if (!vga_shadow_buf || vga_fb_w == 0 || w == 0 || h == 0)
+	{
+		unsigned char *fb = vga_shadow_buf ? vga_shadow_buf :
+			direct_screen ? draw_surf.px : (unsigned char *)vga_fb_lfb;
+
+	if (!fb || vga_fb_w == 0 || w == 0 || h == 0)
 		return;
-	pitch = vga_shadow_pitch;
+	pitch = vga_shadow_buf ? vga_shadow_pitch :
+		direct_screen ? draw_surf.pitch : vga_fb_pitch_val;
 	pb = vga_pixel_bytes();
 	if (pb == 4) {
 		for (row = 0; row < h; row++) {
 			unsigned int *dst = (unsigned int *)
-				(vga_shadow_buf + (unsigned long)(y + row) * pitch + x * 4);
+				(fb + (unsigned long)(y + row) * pitch + x * 4);
 			const unsigned int *src = (const unsigned int *)
 				(buf + (unsigned long)row * w * 4);
 			for (col = 0; col < w; col++)
@@ -555,7 +585,7 @@ void vga_fb_write_rect(unsigned int x, unsigned int y, unsigned int w, unsigned 
 		goto mark;
 	}
 	for (row = 0; row < h; row++) {
-		dst = vga_shadow_buf + (unsigned long)(y + row) * pitch + x * pb;
+		dst = fb + (unsigned long)(y + row) * pitch + x * pb;
 		for (col = 0; col < w * pb; col++)
 			dst[col] = buf[row * w * pb + col];
 	}
@@ -565,6 +595,7 @@ mark:
 		if (xe > vga_fb_w)
 			xe = vga_fb_w;
 		mark_dirty_rect_xy(y, h, x, xe);
+	}
 	}
 }
 
@@ -580,6 +611,11 @@ void vga_fb_present_rect(unsigned int x, unsigned int y,
 	int use_sse2;
 
 	vga_cache_boot_fb();
+	if (direct_screen) {
+		if (w && h)
+			blit_present_rect((int)x, (int)y, w, h);
+		return;
+	}
 	if (!vga_shadow_buf || !vga_fb_lfb || w == 0 || h == 0)
 		return;
 	if (x >= vga_fb_w || y >= vga_fb_h)
@@ -637,9 +673,12 @@ void vga_clear_rgb(unsigned int r, unsigned int g, unsigned int b)
 
 void vga_shadow_init(void)
 {
+	unsigned int direct = 0;
+
 	vga_cache_boot_fb();
 	if (!vga_fb_lfb || vga_fb_w == 0 || vga_fb_h == 0)
 		return;
+	blit_init();
 
 	/* On ION-class hardware the framebuffer is stolen DRAM and the VBE LFB
 	 * is just a BAR3 window into it.  The BIOS leaves a 512 MB uncacheable
@@ -674,14 +713,41 @@ void vga_shadow_init(void)
 		}
 	}
 
-	vga_shadow_buf = (unsigned char *)VGA_SHADOW_BASE;
-	/* The shadow holds the logical screen only.  A high-DPI GOP mode can
-	 * have a wider native stride than the 1920-pixel desktop, and using
-	 * that stride here would overflow the 8 MB reserve at 0x100000.  The
-	 * flush keeps the two pitches separate (shadow -> native LFB stride). */
-	vga_shadow_pitch = vga_fb_w * vga_pixel_bytes();
-	vga_shadow_size = vga_fb_h * vga_shadow_pitch;
-	screen_surf.px = 0;       /* re-derive from the shadow buffer */
+	if (!lfb_swap_rb &&
+	    (blit->caps & (BLIT_CAP_VRAM_FILL | BLIT_CAP_VRAM_COPY)) ==
+		    (BLIT_CAP_VRAM_FILL | BLIT_CAP_VRAM_COPY)) {
+		unsigned int bytes = vga_fb_pitch_val * vga_fb_h;
+
+		if (screen_vram_off + bytes <= (16u << 20) &&
+		    screen_vram_off + bytes <= vga_fb_vram_kb_val * 1024u)
+			direct = 1;
+	}
+	if (direct) {
+		struct surface d;
+
+		if (blit_vram_surface(&d, vga_fb_w, vga_fb_h,
+				      vga_fb_bpp_val) != 0) {
+			direct = 0;
+		} else {
+			draw_surf = d;
+			direct_screen = 1;
+		}
+	}
+	if (direct) {
+		vga_shadow_buf = 0;
+		vga_shadow_pitch = vga_fb_w * (unsigned int)vga_pixel_bytes();
+		vga_shadow_size = vga_fb_h * vga_shadow_pitch;
+	} else {
+		direct_screen = 0;
+		vga_shadow_buf = (unsigned char *)VGA_SHADOW_BASE;
+		/* The shadow holds the logical screen only.  A high-DPI GOP mode
+		 * can have a wider native stride than the 1920-pixel desktop, and
+		 * using that stride here would overflow the 8 MB reserve at
+		 * 0x100000.  The flush keeps the two pitches separate. */
+		vga_shadow_pitch = vga_fb_w * (unsigned int)vga_pixel_bytes();
+		vga_shadow_size = vga_fb_h * vga_shadow_pitch;
+	}
+	screen_surf.px = 0;       /* re-derive from the screen mode */
 	damage_clear();
 
 	serial_puts(SERIAL_COM1, "vga: ");
@@ -695,7 +761,7 @@ void vga_shadow_init(void)
 	serial_puts(SERIAL_COM1, "\r\n");
 	serial_puts(SERIAL_COM1, "blit backend: ");
 	serial_puts(SERIAL_COM1, blit ? blit->name : "none");
-	serial_puts(SERIAL_COM1, "\r\n");
+	serial_puts(SERIAL_COM1, direct ? " (direct VRAM)\r\n" : "\r\n");
 }
 
 /* Copy damage rects from the shadow to VRAM, at most about `max_bytes` this
@@ -845,6 +911,18 @@ int vga_fb_lfb_wc(void)
 int vga_shadow_is_active(void)
 {
 	return vga_shadow_buf != 0;
+}
+
+int vga_screen_direct(void)
+{
+	return direct_screen;
+}
+
+struct surface *vga_wm_surface(void)
+{
+	if (direct_screen)
+		return &draw_surf;
+	return vga_screen_surface();
 }
 
 void vga_fb_mark_dirty_rect(unsigned int y, unsigned int h)

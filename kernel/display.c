@@ -48,8 +48,24 @@ static void put_hex(unsigned int n)
 	}
 }
 
-void program_display_main(void)
+void program_display_main(const char *arg)
 {
+	const char *p = arg ? arg : "";
+
+	while (*p == ' ')
+		p++;
+	if (p[0] == 'b' && p[1] == 'l' && p[2] == 'i' && p[3] == 't') {
+		p += 4;
+		while (*p == ' ')
+			p++;
+		if (p[0] == 's' && p[1] == 'w') {
+			blit_select_software();
+			io_putstr("blit backend forced to software\n");
+		} else if (p[0] == 'a' && p[1] == 'u') {
+			blit_init();
+			io_putstr("blit backend reprobed\n");
+		}
+	}
 	io_putstr("resolution ");
 	put_uint(vga_fb_width());
 	io_putstr(" x ");

@@ -373,7 +373,7 @@ make net-cmds                   # replace /ramfs only</code></pre>
 			<li><strong>Existing processes are unaffected.</strong> They already loaded their ELF.</li>
 			<li><strong>The next spawn sees the new files.</strong></li>
 			<li><strong>RAM only.</strong> A cold boot uses the flashed rootfs; reflash after changing the bundle.</li>
-			<li><strong>Size.</strong> The raw pack is about 9.8 MB with the WiFi firmware and the <a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/testdata/devids/pci.ids" target="_blank" rel="noopener">pci.ids</a>/<a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/testdata/devids/usb.ids" target="_blank" rel="noopener">usb.ids</a> device names, so <code>cmds-dev</code> over 115200 serial takes roughly twelve minutes; prefer <code>net-cmds</code> (a few seconds: the receive path runs at several MB/s, and <code>net-dev</code> carries 495 KiB + 4.1 MB in about half a second). Reloads carry up to <code>KEXEC_MAX</code> (10 MB) of kernel + compressed pack.</li>
+			<li><strong>Size.</strong> The raw pack is about 10 MB with the WiFi firmware and the <a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/testdata/devids/pci.ids" target="_blank" rel="noopener">pci.ids</a>/<a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/testdata/devids/usb.ids" target="_blank" rel="noopener">usb.ids</a> device names, so <code>cmds-dev</code> over 115200 serial takes roughly twelve minutes; prefer <code>net-cmds</code> (a few seconds: the receive path runs at several MB/s, and <code>net-dev</code> carries 495 KiB + 4.3 MB in about half a second). Reloads carry up to <code>KEXEC_MAX</code> (10 MB) of kernel + compressed pack.</li>
 		</ul>
 	</section>
 

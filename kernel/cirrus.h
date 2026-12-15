@@ -2,18 +2,22 @@
 #ifndef CIRRUS_H
 #define CIRRUS_H
 
-void cirrus_init(void);
+struct blit_hw;
+struct surface;
+
+void cirrus_init(unsigned int bus, unsigned int dev);
 int  cirrus_available(void);
+const struct blit_hw *cirrus_blit_hw(void);
 
-/* Copy a pixel rectangle from (sx,sy) to (dx,dy), both within VRAM. */
-void cirrus_blit(unsigned int sx, unsigned int sy,
-		 unsigned int dx, unsigned int dy,
-		 unsigned int w, unsigned int h);
-
-/* Fill a pixel rectangle in VRAM with a solid color. */
-void cirrus_fill(unsigned int x, unsigned int y,
-		 unsigned int w, unsigned int h,
-		 unsigned int r, unsigned int g, unsigned int b);
+/* Fill/copy rectangles in a VRAM target surface (vram != 0).  Return 0 on
+ * success, -1 if the geometry or engine state is not supported. */
+int cirrus_fill_surface(const struct surface *t, unsigned int x,
+			unsigned int y, unsigned int w, unsigned int h,
+			unsigned int rgb);
+int cirrus_copy_rect(const struct surface *dt, unsigned int dx,
+		     unsigned int dy, const struct surface *st,
+		     unsigned int sx, unsigned int sy,
+		     unsigned int w, unsigned int h);
 
 /* Hardware cursor (32x32). */
 struct cursor_image;

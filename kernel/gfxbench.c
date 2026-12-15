@@ -13,6 +13,7 @@
 #include "gfx.h"
 #include "io.h"
 #include "mm.h"
+#include "serial.h"
 #include "timer.h"
 #include "vga.h"
 
@@ -24,6 +25,8 @@
 #define WIN_H 338
 #define CELLS_COLS 64
 #define CELLS_ROWS 32
+#define HW_W 128
+#define HW_H 128
 
 static void put_dec(unsigned int n)
 {
@@ -77,6 +80,138 @@ static void free_pages(unsigned char *p, unsigned int bytes)
 
 	for (i = 0; i < pages; i++)
 		mm_free_page((unsigned int)p + i * 4096);
+}
+
+/* GPU surface self-test: run the same fill/copy sequence (including an
+ * overlapping copy) through the active backend and the software reference,
+ * then compare the bytes read back from VRAM.  Also times the engine fills and
+ * copies on the offscreen surface.  Leaves the screen untouched. */
+static void hw_surface_test(void)
+{
+	struct surface gpu, ref;
+	unsigned char *ref_px;
+	unsigned int bpp, pb, pitch, bytes, t0, t1, i, bad, x, y, hw0;
+	unsigned int fx = 0, fy = 0, fa = 0, fb = 0, mismatch = 0;
+	unsigned int colors[3] = { 0x142850, 0xE0A040, 0x2040E0 };
+
+	if (!(blit->caps & BLIT_CAP_VRAM_SURFACE)) {
+		io_putstr("gpu surface unavailable\n");
+		serial_puts(SERIAL_COM1, "gfxbench: gpu surface unavailable\n");
+		return;
+	}
+	bpp = (vga_fb_bpp() == 16) ? 16 : 32;
+	pb = bpp == 16 ? 2 : 4;
+	pitch = HW_W * pb;
+	bytes = pitch * HW_H;
+	ref_px = alloc_pages(bytes);
+	if (!ref_px) {
+		io_putstr("gpu test out of memory\n");
+		return;
+	}
+	if (blit_vram_surface(&gpu, HW_W, HW_H, bpp) != 0) {
+		io_putstr("gpu surface alloc failed\n");
+		serial_puts(SERIAL_COM1, "gfxbench: gpu surface alloc failed\n");
+		free_pages(ref_px, bytes);
+		return;
+	}
+	ref.px = ref_px;
+	ref.w = HW_W;
+	ref.h = HW_H;
+	ref.pitch = pitch;
+	ref.bpp = bpp;
+	ref.alpha = 255;
+	ref.vram = 0;
+	ref.vram_off = 0;
+
+	vga_set_target(&gpu);
+	hw0 = blit_hw_done;
+	blit->fill(0, 0, HW_W, HW_H, colors[0]);
+	blit->fill(10, 12, 40, 24, colors[1]);
+	blit->fill(70, 60, 30, 50, colors[2]);
+	blit->copy(70, 10, 10, 12, 40, 24);
+	blit->copy(20, 30, 10, 12, 40, 24);  /* overlapping */
+	blit->copy(60, 90, 70, 60, 30, 30);
+
+	vga_set_target(&ref);
+	blit_software.fill(0, 0, HW_W, HW_H, colors[0]);
+	blit_software.fill(10, 12, 40, 24, colors[1]);
+	blit_software.fill(70, 60, 30, 50, colors[2]);
+	blit_software.copy(70, 10, 10, 12, 40, 24);
+	blit_software.copy(20, 30, 10, 12, 40, 24);
+	blit_software.copy(60, 90, 70, 60, 30, 30);
+	vga_set_target(0);
+
+	bad = blit_hw_done - hw0 < 6;
+	for (y = 0; y < HW_H; y++) {
+		const unsigned char *a = gpu.px + (unsigned long)y * gpu.pitch;
+		const unsigned char *b = ref.px + (unsigned long)y * ref.pitch;
+		for (x = 0; x < pitch; x++)
+			if (a[x] != b[x]) {
+				if (!mismatch) {
+					fx = x;
+					fy = y;
+					fa = a[x];
+					fb = b[x];
+				}
+				mismatch++;
+			}
+	}
+	io_putstr("gpu ");
+	io_putstr(blit->name);
+	if (bad || mismatch) {
+		io_putstr(" selftest FAILED ops ");
+		put_dec(blit_hw_done - hw0);
+		io_putstr(" diff ");
+		put_dec(mismatch);
+		io_putstr(" at ");
+		put_dec(fx);
+		io_putstr(",");
+		put_dec(fy);
+		io_putstr(" got ");
+		put_dec(fa);
+		io_putstr(" want ");
+		put_dec(fb);
+	} else {
+		io_putstr(" selftest ok");
+	}
+	io_putstr("\n");
+	serial_puts(SERIAL_COM1, "gfxbench: gpu ");
+	serial_puts(SERIAL_COM1, blit->name);
+	if (bad || mismatch) {
+		serial_puts(SERIAL_COM1, " selftest FAILED ops ");
+		serial_putdec(SERIAL_COM1, blit_hw_done - hw0);
+		serial_puts(SERIAL_COM1, " diff ");
+		serial_putdec(SERIAL_COM1, mismatch);
+		serial_puts(SERIAL_COM1, " at ");
+		serial_putdec(SERIAL_COM1, fx);
+		serial_puts(SERIAL_COM1, ",");
+		serial_putdec(SERIAL_COM1, fy);
+		serial_puts(SERIAL_COM1, " got ");
+		serial_putdec(SERIAL_COM1, fa);
+		serial_puts(SERIAL_COM1, " want ");
+		serial_putdec(SERIAL_COM1, fb);
+		serial_puts(SERIAL_COM1, "\n");
+	} else {
+		serial_puts(SERIAL_COM1, " selftest ok\n");
+	}
+
+	/* Engine timings on the offscreen VRAM surface. */
+	vga_set_target(&gpu);
+	t0 = get_ticks_ms();
+	for (i = 0; i < 40; i++)
+		blit->fill(0, 0, HW_W, HW_H, colors[i % 3]);
+	t1 = get_ticks_ms();
+	bench("gpu fill 128 ", 40, (unsigned int)(HW_W * HW_H * pb), t1 - t0);
+	blit->fill(0, 0, HW_W, HW_H, colors[0]);
+	t0 = get_ticks_ms();
+	for (i = 0; i < 40; i++)
+		blit->copy(1, 1, 0, 0, HW_W - 1, HW_H - 1);
+	t1 = get_ticks_ms();
+	bench("gpu copy 128 ", 40, (unsigned int)(HW_W * HW_H * pb), t1 - t0);
+	vga_set_target(0);
+
+	blit_vram_release(&gpu);
+	free_pages(ref_px, bytes);
 }
 
 void program_gfxbench_main(void)
@@ -156,7 +291,10 @@ void program_gfxbench_main(void)
 		gfx_free(&canvas);
 	}
 
+
 	vga_set_target(0);
+
+	hw_surface_test();
 
 	/* Flush: shadow -> VRAM.  This is the copy the WM runs; it uses
 	 * streaming stores because rep movsl does not combine on the VRAM

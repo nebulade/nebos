@@ -51,10 +51,21 @@ struct surface {
 	 * background fill should composite with, while glyph foregrounds are
 	 * always written opaque. */
 	unsigned char alpha;
+	/* Graphics-engine surfaces: vram != 0 when px maps video memory and
+	 * vram_off is the byte offset from the start of VRAM.  RAM surfaces
+	 * (the shadow, layers, canvases) keep both zero. */
+	unsigned char vram;
+	unsigned int vram_off;
 };
 
 /* The screen surface (shadow buffer, or the LFB when there is no shadow). */
 struct surface *vga_screen_surface(void);
+
+/* Set the VRAM byte offset of the visible framebuffer (the LFB's offset
+ * inside the adapter's VRAM aperture).  Called by a GPU driver when it is
+ * not zero; the default is 0. */
+void vga_screen_set_vram_offset(unsigned int off);
+unsigned int vga_screen_vram_offset(void);
 
 /* Current render target for this process: the screen by default. */
 struct surface *vga_target(void);
@@ -127,6 +138,11 @@ void vga_fb_fill_row_nt(void *dst, unsigned int value, unsigned int dwords);
 
 /* Returns 1 if shadow buffer is active, 0 if rendering directly to VRAM. */
 int vga_shadow_is_active(void);
+/* True when the screen surface is the VRAM framebuffer (direct mode). */
+int vga_screen_direct(void);
+/* The surface the WM draws into: the display LFB in direct VRAM mode (a
+ * back buffer presented by blit_present_rect), else the screen surface. */
+struct surface *vga_wm_surface(void);
 
 /* Mark rows dirty for direct buffer manipulators (e.g. fbtext_scroll). */
 void vga_fb_mark_dirty_rect(unsigned int y, unsigned int h);

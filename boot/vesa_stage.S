@@ -28,10 +28,10 @@
 
 /* Rootfs/boot-info constants (must match rootfs.h / bootinfo.h). */
 .equ ROOTFS_VERSION,   1
-.equ PACK_MAX,         0x400000      /* 4 MB compressed rootfs cap; also
+.equ PACK_MAX,         0x480000      /* 4.5 MB compressed rootfs cap; also
                                        * CMDS_GZ_MAX (Makefile) and the
                                        * embedded cap in boot/efi/main.c.
-                                       * 0x900000..0xD00000 stays below the
+                                       * 0x900000..0xD80000 stays below the
                                        * 16 MB no-E820 fallback. */
 .equ PACK_HIGH_ADDR,   0x900000      /* above the 8 MB VGA-shadow reserve */
 .equ BOOT_INFO_MAGIC,  0x4E425349

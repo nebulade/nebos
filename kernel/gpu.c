@@ -7,6 +7,7 @@
 #include "cirrus.h"
 #include "intel.h"
 #include "nvidia.h"
+#include "via.h"
 
 static int gpu_vendor_id;
 static unsigned int gpu_pci_id_val;
@@ -104,7 +105,10 @@ void gpu_init(unsigned int lfb_base)
 		backlight_init(active_bus, active_dev, (active_id >> 16) & 0xFFFF);
 	} else if (active_vendor == PCI_VENDOR_CIRRUS) {
 		gpu_vendor_id = GPU_VENDOR_CIRRUS;
-		cirrus_init();
+		cirrus_init(active_bus, active_dev);
+	} else if (active_vendor == PCI_VENDOR_VIA) {
+		gpu_vendor_id = GPU_VENDOR_VIA;
+		via_init(active_bus, active_dev, (active_id >> 16) & 0xFFFF);
 	} else {
 		gpu_vendor_id = GPU_VENDOR_OTHER;
 	}
@@ -127,6 +131,7 @@ const char *gpu_vendor_name(void)
 	case GPU_VENDOR_NVIDIA:  return "NVIDIA";
 	case GPU_VENDOR_INTEL:   return "Intel";
 	case GPU_VENDOR_CIRRUS:  return "Cirrus Logic";
+	case GPU_VENDOR_VIA:     return "VIA";
 	case GPU_VENDOR_OTHER:   return "Other";
 	default:                 return "Unknown";
 	}

@@ -163,7 +163,7 @@ make clean
 - Build flags (in `Makefile`): `-m32 -march=i586 -ffreestanding -fno-pie -nostdlib
   -fno-stack-protector -mno-sse -mno-sse2 -mno-mmx -O2`.  The ring-3 WM and
   viewer are per-object `-Os` with function sections, like the other size-
-  sensitive GUIs, to keep the gzip rootfs pack small (its cap is 4 MB).
+  sensitive GUIs, to keep the gzip rootfs pack small (its cap is 4.5 MB).
   `uwm_blit.o` (the dock blend/sprite loops) is the one drawing object built
   `-O2`; the `ngui_blit.o` span/damage/sprite paths and `ufont_draw.o` glyph
   blits stay `-Os` because the lite floppy pack is at its ceiling, and their
@@ -206,7 +206,7 @@ make clean
   a new always-linked helper still needs a size check.  The kernel
   itself no longer carries the pack; the boot path loads it into RAM and
   `ramfs_init` takes a private copy (`bin/<name>` mounted at `/ramfs`).  The
-  full pack is ~4.12 MB gzip / ~9.78 MB raw (WiFi firmware, the device
+  full pack is ~4.27 MB gzip / ~10.02 MB raw (WiFi firmware, the device
   names and `sounds/welcome.wav`, and the browser's WOFF2/Brotli code); the
   raw pack cap is
   `RAMFS_MAX_DECOMPRESSED` (10 MB, `ramfs.c`),
@@ -322,8 +322,8 @@ and `make net-dev`/`kernel-net-dev` reload over the network.  `bootlog save
    12-dword `struct boot_info` (magic/checksum/rsdp/flags/pack range) to
    `0x500`, enters protected mode and jumps to `kernel_entry` (`entry.S`,
    re-points ESP to the current stack top, then `kernel_main`).  The pack
-   never occupies the low gap, so the cap is `PACK_MAX` (4 MB, copied to
-   `0x900000..0xD00000`) and the
+   never occupies the low gap, so the cap is `PACK_MAX` (4.5 MB, copied to
+   `0x900000..0xD80000`) and the
    kernel BSS/boot stack may extend past `0x60000`.  The stage prints
    `Loading rootfs [d=<drive> lba=<hex> e=<0|1> m=<C|L>]...`, then a dot
    after the header and one per 16 KB chunk, so a BIOS hang is localised.
@@ -420,9 +420,9 @@ a Pentium 1 (and a Pentium II board without ACPI) on the UP path.
 | `0x6C00`  | AP trampoline real-mode stack top (grows down) |
 | `0x6F00`  | AP startup info block (CR3, stack top, C entry, CPU index; +16: the AP's CR0 at wake-up, written back by the trampoline) |
 | `0x60000` | No longer a rootfs staging area: the legacy stage copies each 16 KB chunk straight to `0x900000`.  The kernel BSS/boot stack may use this range |
-| `_end`    | Kernel end (linker symbol; `kernel.ld` keeps `_end <= 0x9C000`, currently about `0x9b700`, leaving the top of the low-memory gap and the EBDA untouched).  BSS and the boot stack may extend past `0x60000` |
+| `_end`    | Kernel end (linker symbol; `kernel.ld` keeps `_end <= 0x9C000`, currently `0x9bd00`, leaving the top of the low-memory gap and the EBDA untouched).  BSS and the boot stack may extend past `0x60000` |
 | (in-image) | Bootstrap/protected-mode stack: 8 KB `.stack` NOLOAD section, `__boot_stack_top`/`__boot_stack_bottom` (travels with the kernel) |
-| `0x900000`| Legacy boot-time rootfs pack written directly by `vesa_stage.S` (reserved by `mm_init` until `ramfs_init` takes its copy, then freed); `mm_init` places the frame bitmap in the first RAM after it (the `mm: bitmap ...` boot line reports the actual address, at most `0xD00000`); process stacks and kexec staging also start here |
+| `0x900000`| Legacy boot-time rootfs pack written directly by `vesa_stage.S` (reserved by `mm_init` until `ramfs_init` takes its copy, then freed); `mm_init` places the frame bitmap in the first RAM after it (the `mm: bitmap ...` boot line reports the actual address, at most `0xD80000`); process stacks and kexec staging also start here |
 | `0x100000`| VGA shadow buffer (`VGA_SHADOW_BASE`, `vga.h`) |
 
 The legacy stage uses `0x3000..0x6FFF` as a 16 KB-chunk rootfs staging
@@ -1212,14 +1212,50 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   active so the app can close it or show an I/O error for another try.
   Textedit uses it for Open/Save As and the gallery's Inputs section has a
   live demo.
-- **Graphics**: `vga.c/h`, `vga_copy.S`, `blit.c/h`, `gpu.c`, `ati.c`, `nvidia.c`,
-  `nv50.c`, `pci.h` — VESA LFB + shadow buffer.  Drawing goes into a
-  `struct surface` render target: `vga_target()` is the screen's shadow buffer
-  unless the running process set an override (`vga_set_target()`, stored in the
-  PCB so a preempted draw can never leak), and the WM's pixel operations go
-  through the `blit` vtable (`blit.c/h`: fill/copy/blend/canvas/present/flip,
-  software only today) so an accelerator can replace single ops without
-  touching the WM.  `vga_target_damage()` is a no-op while the target is not
+- **Graphics**: `vga.c/h`, `vga_copy.S`, `blit.c/h`, `gpu.c`, `ati.c`, `cirrus.c`,
+  `via.c`, `nvidia.c`, `nv50.c`, `pci.h` — VESA LFB + shadow buffer.  Drawing goes
+  into a `struct surface` render target: `vga_target()` is the screen's shadow
+  buffer unless the running process set an override (`vga_set_target()`, stored
+  in the PCB so a preempted draw can never leak), and the kernel's pixel
+  operations go through the `blit` vtable (`blit.c/h`: fill/copy/blend/canvas/
+  present/flip).  The software table is the default and fallback on every
+  machine; `blit_init()` binds a hardware backend (`struct blit_hw`) only for a
+  probed GPU with a usable 2D engine -- Cirrus `GD5446` BitBLT (`cirrus.c`,
+  fill/copy, 16/24/32 bpp) and VIA UniChrome/Chrome9 `hw_bitblt_1` chips
+  (`via.c`: CLE266/K400/K800/PM800/CN400/CN700/CX700/CN750/K8M890/P4M890/
+  P4M900, fill/copy, 16/32 bpp via BAR1 MMIO, including the CN400/PM800
+  `1106:3118`).  A backend receives only `fill_surface`/`copy_surface` and an
+  offscreen VRAM allocator; the shared wrappers in `blit.c` clip the rect,
+  dispatch on `surface.vram`/`vram_off` (RAM targets such as the WM shadow and
+  all non-VRAM machines take the software path unchanged), and fall back per
+  operation on an engine error.  The engine waits are bounded and disable the
+  backend on timeout.  `blit_vram_surface()`/`blit_vram_release()` allocate
+  offscreen VRAM surfaces inside the 16 MB LFB mapping; `gfxbench` runs the
+  same fill/copy/overlapping-copy sequence through the backend and the software
+  reference on a 128x128 offscreen surface, compares the bytes read back and
+  requires the engine to have executed the ops (`blit_hw_done`), then times
+  engine fills/copies.  `display blit sw` forces the software backend for
+  recovery and `display blit auto` probes again.  When a backend supports
+  VRAM fill/copy and the framebuffer fits in the 16 MB LFB mapping (and is
+  not 32bpp RGBX, which would need a colour-byte swap), `vga_shadow_init()`
+  selects **direct VRAM** mode: a VRAM back buffer is allocated after the
+  visible framebuffer, the display surface stays the LFB, and the ring-3 WM
+  maps the back buffer (`vga_wm_surface()`; `paging_map_vram_page()` matches
+  the LFB cache type), while `wm_server_attach()` reports
+  `wm_screen_info.gpu` and disables the boot console so its late log writes
+  cannot overwrite the first frame.  The WM draws the whole frame into the
+  back buffer: `usurf_fill`/`usurf_copy` call
+  `SYS_GFX_FILL`/`SYS_GFX_COPY` (`struct wm_gfx_fill`/`struct wm_gfx_copy`;
+  only the WM may call them), which clip and run the 2D engine on the back
+  buffer, while text, antialiasing and canvas blits draw through the user
+  mapping.  `wm_server_present()` then copies each present rectangle from
+  the back buffer to the display LFB with `blit_present_rect()` (the
+  engine's two-surface copy; a CPU row fallback if the engine fails) before
+  redrawing the software cursor, so partial redraws never reach the display
+  and the dock/menus no longer flicker.  The software cursor's background
+  save/restore reads and writes the display LFB in this mode.  Without a
+  backend, or with a preserved shadow, everything stays on the original
+  RAM-shadow path.  `vga_target_damage()` is a no-op while the target is not
   the screen.  `cpu.c` detects SSE2 (CPUID, with the EFLAGS ID-bit probe and
   the CR4.OSFXSR/OSXMMEXCPT enable, since the kernel is -mno-sse) and the
   software fill uses an SSE2 row store when it is there -- streaming
@@ -4107,7 +4143,7 @@ FADT and up to four SSDTs into `dir`, default `/share`, for a host AML
 disassembler), `ecdump [path]` (hex-dumps EC RAM 0x00..0xFF through the
 ACPI EC protocol and optionally writes the text to a file), `reboot`,
 `poweroff`,
-`display`, `cpuinfo`, `mouseinfo`, `gfxbench`, `sound [info|tone <hz> [s]|volume <0-100>|stop|regs]`, `lsusb` (vendor/product/class names from `devids/devids.bin`), `touchpad [probe] [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional] [invert on|off]`, `lspci [filter]` (BARs and vendor/device/class names; the filter matches hex ids and names), `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `bootscan` (the live boot-log window with Boot/Serial/Scan tabs), `bootlog [save <path>]` (the boot console text), `seriallog save <path>|show` (the newest COM1 capture), `sched`, `format [-y] <device> [size] [ext4]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `ext4` writes the ext4-lite formatter instead of FAT; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; a target without the NebOS layout gets one created, BIOS-only; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
+`display [blit sw|auto]`, `cpuinfo`, `mouseinfo`, `gfxbench`, `sound [info|tone <hz> [s]|volume <0-100>|stop|regs]`, `lsusb` (vendor/product/class names from `devids/devids.bin`), `touchpad [probe] [rightclick off|tap|corner|both] [tapclick on|off] [scroll on|off|natural|traditional] [invert on|off]`, `lspci [filter]` (BARs and vendor/device/class names; the filter matches hex ids and names), `peek <addr> [len]`, `poke <addr> <val>`, `storage`, `disks` (the ngui storage manager), `meminfo`, `top`, `process` (the ngui task manager), `bootscan` (the live boot-log window with Boot/Serial/Scan tabs), `bootlog [save <path>]` (the boot console text), `seriallog save <path>|show` (the newest COM1 capture), `sched`, `format [-y] <device> [size] [ext4]` (binary units, e.g. `format ide0 100mb` or `1gb`; no size formats the whole disk; `ext4` writes the ext4-lite formatter instead of FAT; `-y` skips the prompt), `install [-y] <target> [source|self]` (clone the live image, or write the running image; a target without the NebOS layout gets one created, BIOS-only; auto-detects the source, preferring `usb0`; `auto` targets the only non-USB NebOS disk),
 `ps`, `renice <pid> <weight>`, `kill <pid>`, `idle [auto|hlt|c2|c1e|c3|c6]`, `power`, `powerinfo`, `cpufreq [auto|min|max|off|<pstate>]`, `date [-u] [+FORMAT]` (the local classic date line, UTC with `-u`, `%z`/`%Z` supported), `tz [list|<zone>|UTC+hh:mm|posix <SPEC>]` (show or set the time zone; saved to `/data/TZ.CFG`), `spin [ms]`, `membench` (ring-3 speed check: TSC, ALU, heap/BSS memcpy, syscall rates), `backlight [0-100|up|down]` (also `probe`), `keytest` (raw scancode tap), `help`, `clear`, `serial test`, `kexec`, `dbg`, `service [list|status <name>|start|stop|restart|kill <name>|logs <name>|logtail <name>|--gui]` (init's client; `websrv` is the first service and a shared TCP listener), `view <file>` (image viewer; PNG, baseline/progressive JPEG, animated GIF, BMP, TGA, PNM, ICO, PAM), `textedit [file]` (Notepad-like plain-text editor; start menu/dock *Textedit*), `browser [url|file]` (disk app launcher; waits for the app so a terminal launch is foreground), and `chat [config-path]` (Cloudron Chat client).
 
 Network: `netinfo`, `netrecv`, `netsend`, `netip [a.b.c.d]`, `dhcp` (re-run the
@@ -4201,7 +4237,7 @@ The commands live in `cmds.pack` (`bin/<name>` entries, built by `mkpack`),
 compressed with `libdeflate-gzip -12` when it is installed (falling back to
 `gzip -9`) to `cmds_pack_gz.bin` and wrapped by `mkrootfs` with a
 one-sector `NBROOT1` header (magic, version, exact `pack_bytes`, checksum,
-gzip flag).  The build rejects a pack above the `PACK_MAX` cap (4 MB,
+gzip flag).  The build rejects a pack above the `PACK_MAX` cap (4.5 MB,
 `CMDS_GZ_MAX` in the Makefile, `PACK_MAX` in `vesa_stage.S`, the embedded
 cap in `boot/efi/main.c`; all three must match);
 `libdeflate` buys several KB over `gzip -9` and is still preferred.  The boot
@@ -4211,7 +4247,7 @@ loader-data buffer below 512 MB, kexec via its staging buffer — and
 `ramfs_init()`
 inflates it into page-allocated memory and mounts it read-only at `/ramfs`.
 The kernel image no longer contains it, so the pack no longer moves `_end`;
-the high-memory legacy path supports up to 4 MB (known issue 8).  Hot
+the high-memory legacy path supports up to 4.5 MB (known issue 8).  Hot
 reloads stage kernel + gzip pack, or a raw runtime pack (`cmds-dev`/
 `net-cmds`, up to the 10 MB ramfs cap), in one buffer of at most `KEXEC_MAX`
 (10 MB, `kexec.h`; the check in `netkexec_send.c` matches).  The UI
@@ -4968,10 +5004,11 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    load (the USB rootfs partition is 8 MB, so this only bites if the
    compressed image outgrows it).  The legacy stage copies the
    compressed pack directly to `0x900000` with a protected-mode
-   `rep movsb`, so the cap is `PACK_MAX` 4 MB (raised from 1 MB for the WiFi
-   firmware, then from 2 MB when the browser grew; it ends at `0xD00000`,
-   inside the 16 MB no-E820 fallback).  A 4.15 MB pack was boot-tested on
-   the legacy and UEFI paths and over `net-dev`.  The browser and
+   `rep movsb`, so the cap is `PACK_MAX` 4.5 MB (raised from 1 MB for the
+   WiFi firmware, from 2 MB when the browser grew and from 4 MB when the
+   rebuilt ring-3 commands crossed it; it ends at `0xD80000`, inside the
+   16 MB no-E820 fallback).  A 4.15 MB pack was boot-tested on the legacy and
+   UEFI paths and over `net-dev`.  The browser and
    its ring-3 dependencies are compiled with function sections and linked
    with `--gc-sections`; the current full pack with the UI fonts, the three
    WiFi firmwares (7265D 1,036,312 bytes, ~442 KiB gzip; 8265 2,432,528
@@ -4980,7 +5017,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    bytes), the 18 full-colour app icons, the pci.ids/usb.ids name bundle
    (1,531,755 bytes, ~0.5 MB gzip), the startup chime (91,434 bytes, ~82 KB
    gzip) and `install/kernel.bin` is
-   ~4.12 MB gzip (~75 KB under the cap), inflating to ~9.78 MB, which adds
+   ~4.27 MB gzip (~447 KB under the cap), inflating to ~10.02 MB, which adds
    about two seconds to the boot; the floppy lite pack is ~981 KB gzip
    (vendors and classes only, no device names) and deliberately omits the
    firmware, the cursor bundle, `install/kernel.bin`, `bin/tz`, the startup
@@ -5121,6 +5158,21 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     crossed that boundary), and `xhci.o` builds with `-Oz` because its hub/TT
     and recovery code otherwise pushed `.data` across 0x6C000 and moved the
     page-aligned BSS up 4 KB.
+    The blit backend framework (`blit.c`), the Cirrus BitBLT and VIA 2D drivers
+    and the `gfxbench` GPU surface test add about 8 KB of text; `cirrus.o`,
+    `via.o`, `blit.o`, `gpu.o`, `gfxbench.o`, `display.o`, `gfx.o`, `fbtext.o`,
+    `net.o`, `cursor.o`, `mtrr.o`, `bootcon.o` and `syscall.o` build `-Oz` to
+    keep the image at `_end 0x9bd00` (768 B below the `0x9C000` wall; `.data`
+    ends at `0x834a8`, 2.9 KB below the next 4 KB BSS page move).  VRAM
+    surfaces are page-aligned so the WM's user mapping starts at the same
+    byte as the engine's base; the software cursor draws into the WM draw
+    surface in direct mode and its `vga_fb_present_rect()` copies that rect
+    to the display through the engine.  `wm_show_display()` copies the whole
+    back buffer to the display at boot release, `via_wait_idle()` waits for
+    both the VIA queue-empty flag and the busy bits, and `move_window_pixels`
+    clips the old/new window rectangles to the screen and engine-copies their
+    visible intersection, so dragging a window past a screen edge only
+    repaints the exposed strips.
     The remaining limit is kernel code/buffers only.
 
 22. Browser limits: JavaScript runs inline and external classic scripts on

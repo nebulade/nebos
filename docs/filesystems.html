@@ -345,7 +345,7 @@
 			<figcaption>
 				<strong>The pack is the root filesystem.</strong> The kernel no
 				longer embeds it, so command growth does not move <code>_end</code>.
-				The high-memory legacy loader caps the compressed pack at 4 MB;
+				The high-memory legacy loader caps the compressed pack at 4.5 MB;
 				the 8 MB rootfs partition and the 10 MB ramfs cap remain the
 				larger limits.
 			</figcaption>
@@ -531,7 +531,7 @@
 	<section id="capacity">
 		<h2>Capacity chart</h2>
 		<figure class="figure">
-			<div class="bars" role="img" aria-label="Capacity limits: /share 16 MB, ramfs decompressed pack 10 MB, USB rootfs image 8 MB, compressed pack cap 4 MB. Bar widths are relative to 16 MB.">
+			<div class="bars" role="img" aria-label="Capacity limits: /share 16 MB, ramfs decompressed pack 10 MB, USB rootfs image 8 MB, compressed pack cap 4.5 MB. Bar widths are relative to 16 MB.">
 				<div class="bar-row">
 					<span class="bar-label">/share</span>
 					<div class="bar-track"><span class="bar-fill green" style="--w:100%"></span></div>
@@ -549,13 +549,13 @@
 				</div>
 				<div class="bar-row">
 					<span class="bar-label">compressed pack</span>
-					<div class="bar-track"><span class="bar-fill" style="--w:25%"></span></div>
-					<span class="bar-value">4 MB</span>
+					<div class="bar-track"><span class="bar-fill" style="--w:28.125%"></span></div>
+					<span class="bar-value">4.5 MB</span>
 				</div>
 			</div>
 			<figcaption>
 				<strong>Different limits for different paths.</strong> The legacy
-				boot stage's compressed-pack cap (4 MB, <code>PACK_MAX</code>) is
+				boot stage's compressed-pack cap (4.5 MB, <code>PACK_MAX</code>) is
 				smaller than the 10 MB ramfs cap; UEFI and kexec avoid the
 				low-gap bottleneck.
 			</figcaption>

@@ -2,8 +2,10 @@
    Reference: QEMU hw/display/cirrus_vga.c (register offsets, ROP codes). */
 
 #include "cirrus.h"
+#include "blit.h"
 #include "cursor.h"
 #include "pci.h"
+#include "serial.h"
 #include "vga.h"
 
 /* Sequencer (0x3C4/0x3C5). */
@@ -53,6 +55,11 @@
 #define ROP_SRC 0x0d
 
 static int cirrus_present;
+static int cirrus_engine_ok;
+static int cirrus_logged_busy;
+static unsigned int cirrus_lfb_off;
+static unsigned int cirrus_vram_bytes;
+static unsigned int cirrus_next_off;
 
 static void gr_write(unsigned char idx, unsigned char val)
 {
@@ -78,12 +85,58 @@ static unsigned char sr_read(unsigned char idx)
 	return port_inb(0x3C5);
 }
 
-void cirrus_init(void)
+/* Wait for the BitBLT engine to go idle; bounded so a dead engine can never
+ * wedge the kernel.  Returns 0 when idle, -1 on timeout. */
+static int blt_wait(void)
 {
+	unsigned int i;
+
+	for (i = 0; i < 2000000u; i++) {
+		if (!(gr_read(GR_STATUS) & BLT_BUSY))
+			return 0;
+	}
+	if (!cirrus_logged_busy) {
+		cirrus_logged_busy = 1;
+		serial_puts(SERIAL_COM1, "cirrus: BitBLT timeout, using software\n");
+	}
+	cirrus_engine_ok = 0;
+	return -1;
+}
+
+void cirrus_init(unsigned int bus, unsigned int dev)
+{
+	unsigned int bar0, lfb, vram_kb;
+
 	cirrus_present = 0;
+	cirrus_engine_ok = 0;
+	cirrus_logged_busy = 0;
 	sr_write(SR_UNLOCK, SR_UNLOCK_VAL);
-	if (sr_read(SR_UNLOCK) == SR_UNLOCK_VAL)
-		cirrus_present = 1;
+	if (sr_read(SR_UNLOCK) != SR_UNLOCK_VAL)
+		return;
+	cirrus_present = 1;
+
+	/* Memory decode must be on before the engine touches VRAM. */
+	if (!(pci_cfg_read16(bus, dev, 0, 0x04) & 0x0002))
+		pci_cfg_write16(bus, dev, 0, 0x04,
+				(unsigned short)(pci_cfg_read16(bus, dev, 0, 0x04) | 2));
+	bar0 = pci_cfg_read32(bus, dev, 0, 0x10) & 0xFFFFFFF0u;
+	lfb = vga_fb_lfb_phys();
+	cirrus_lfb_off = (bar0 && lfb >= bar0) ? lfb - bar0 : 0;
+	vram_kb = vga_fb_vram_kb();
+	cirrus_vram_bytes = vram_kb * 1024u;
+	if (!cirrus_vram_bytes)
+		cirrus_vram_bytes = 16u << 20;
+	/* The visible LFB must lie inside VRAM and fit the 16 MB mapping the
+	 * kernel keeps for it; offscreen surfaces live after it in that map. */
+	if (cirrus_lfb_off + vga_fb_pitch() * vga_fb_height() <= cirrus_vram_bytes &&
+	    cirrus_lfb_off + vga_fb_pitch() * vga_fb_height() <= (16u << 20)) {
+		vga_screen_set_vram_offset(cirrus_lfb_off);
+		cirrus_next_off = cirrus_lfb_off +
+			((vga_fb_pitch() * vga_fb_height() + 7u) & ~7u);
+		cirrus_engine_ok = 1;
+	} else {
+		cirrus_logged_busy = 1;
+	}
 }
 
 int cirrus_available(void)
@@ -91,77 +144,50 @@ int cirrus_available(void)
 	return cirrus_present;
 }
 
-void cirrus_blit(unsigned int sx, unsigned int sy,
-		 unsigned int dx, unsigned int dy,
-		 unsigned int w, unsigned int h)
+static unsigned int pb_for(unsigned int bpp)
 {
-	unsigned int bpp = vga_fb_bpp();
-	unsigned int pb = (bpp == 16) ? 2 : (bpp == 24) ? 3 : 4;
-	unsigned int pitch = vga_fb_pitch();
-	unsigned int src = sy * pitch + sx * pb;
-	unsigned int dst = dy * pitch + dx * pb;
-	unsigned int width_bytes = w * pb;
-	unsigned int mode = 0;
-
 	if (bpp == 16)
-		mode |= BLTMODE_PIXELWIDTH16;
-	else if (bpp == 24)
-		mode |= BLTMODE_PIXELWIDTH24;
-	else
-		mode |= BLTMODE_PIXELWIDTH32;
-
-	if (dst > src) {
-		/* Overlapping, moving down/right: walk from the bottom-right so the
-		   source isn't clobbered. The engine runs backward with a positive
-		   pitch written; the address points at the last byte of the region. */
-		mode |= BLTMODE_BACKWARDS;
-		src += (h - 1) * pitch + (width_bytes - 1);
-		dst += (h - 1) * pitch + (width_bytes - 1);
-	}
-
-	gr_write(GR_WIDTH_LO, (unsigned char)((width_bytes - 1) & 0xFF));
-	gr_write(GR_WIDTH_HI, (unsigned char)(((width_bytes - 1) >> 8) & 0xFF));
-	gr_write(GR_HEIGHT_LO, (unsigned char)((h - 1) & 0xFF));
-	gr_write(GR_HEIGHT_HI, (unsigned char)(((h - 1) >> 8) & 0xFF));
-	gr_write(GR_DSTPITCH_LO, (unsigned char)(pitch & 0xFF));
-	gr_write(GR_DSTPITCH_HI, (unsigned char)((pitch >> 8) & 0xFF));
-	gr_write(GR_SRCPITCH_LO, (unsigned char)(pitch & 0xFF));
-	gr_write(GR_SRCPITCH_HI, (unsigned char)((pitch >> 8) & 0xFF));
-	gr_write(GR_DSTADDR_LO, (unsigned char)(dst & 0xFF));
-	gr_write(GR_DSTADDR_MID, (unsigned char)((dst >> 8) & 0xFF));
-	gr_write(GR_DSTADDR_HI, (unsigned char)((dst >> 16) & 0xFF));
-	gr_write(GR_SRCADDR_LO, (unsigned char)(src & 0xFF));
-	gr_write(GR_SRCADDR_MID, (unsigned char)((src >> 8) & 0xFF));
-	gr_write(GR_SRCADDR_HI, (unsigned char)((src >> 16) & 0xFF));
-	gr_write(GR_MODE, (unsigned char)mode);
-	gr_write(GR_ROP, ROP_SRC);
-	gr_write(GR_MODEEXT, 0);
-
-	gr_write(GR_STATUS, 0);         /* ensure START is clear so the write triggers */
-	gr_write(GR_STATUS, BLT_START);
-
-	while (gr_read(GR_STATUS) & BLT_BUSY)
-		;
+		return 2;
+	if (bpp == 24)
+		return 3;
+	return 4;
 }
 
-void cirrus_fill(unsigned int x, unsigned int y,
-		 unsigned int w, unsigned int h,
-		 unsigned int r, unsigned int g, unsigned int b)
+int cirrus_fill_surface(const struct surface *t, unsigned int x,
+			unsigned int y, unsigned int w, unsigned int h,
+			unsigned int rgb)
 {
-	unsigned int bpp = vga_fb_bpp();
-	unsigned int pb = (bpp == 16) ? 2 : (bpp == 24) ? 3 : 4;
-	unsigned int pitch = vga_fb_pitch();
-	unsigned int dst = y * pitch + x * pb;
-	unsigned int width_bytes = w * pb;
-	unsigned int mode = BLTMODE_PATTERNCOPY | BLTMODE_COLOREXPAND;
+	unsigned int bpp, pb, pitch, width_bytes, dst, end;
+	unsigned int r = (rgb >> 16) & 0xFF;
+	unsigned int g = (rgb >> 8) & 0xFF;
+	unsigned int b = rgb & 0xFF;
+	unsigned int mode;
 
-	/* Set the foreground color (the solid fill source). */
+	if (!cirrus_engine_ok || !t || !t->vram || !t->px || !w || !h)
+		return -1;
+	bpp = t->bpp;
+	if (bpp != 16 && bpp != 24 && bpp != 32)
+		return -1;
+	pb = pb_for(bpp);
+	pitch = t->pitch;
+	if (pitch > 0xFFFF || (w * pb) > 0x10000 || h > 0x10000)
+		return -1;
+	width_bytes = w * pb;
+	dst = t->vram_off + (unsigned long)y * pitch + (unsigned long)x * pb;
+	end = dst + (unsigned long)(h - 1) * pitch + width_bytes;
+	if (dst >= cirrus_vram_bytes || end > cirrus_vram_bytes ||
+	    end > 0x1000000u)
+		return -1;
+	if (blt_wait() != 0)
+		return -1;
+
+	mode = BLTMODE_PATTERNCOPY | BLTMODE_COLOREXPAND;
 	if (bpp == 16) {
 		unsigned short rgb565 = (unsigned short)
 			(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
 		mode |= BLTMODE_PIXELWIDTH16;
 		gr_write(0x01, (unsigned char)(rgb565 & 0xFF));
-		gr_write(0x11, (unsigned char)((rgb565 >> 8) & 0xFF));
+		gr_write(0x11, (unsigned char)(rgb565 >> 8));
 	} else if (bpp == 24) {
 		mode |= BLTMODE_PIXELWIDTH24;
 		gr_write(0x01, (unsigned char)b);
@@ -172,7 +198,7 @@ void cirrus_fill(unsigned int x, unsigned int y,
 		gr_write(0x01, (unsigned char)b);
 		gr_write(0x11, (unsigned char)g);
 		gr_write(0x13, (unsigned char)r);
-		gr_write(0x15, 0);
+		gr_write(0x15, t->alpha);
 	}
 
 	gr_write(GR_WIDTH_LO, (unsigned char)((width_bytes - 1) & 0xFF));
@@ -188,12 +214,82 @@ void cirrus_fill(unsigned int x, unsigned int y,
 	gr_write(GR_ROP, ROP_SRC);
 	gr_write(GR_MODEEXT, BLTMODEEXT_SOLIDFILL);
 
-	gr_write(GR_STATUS, 0);         /* ensure START is clear so the write triggers */
+	gr_write(GR_STATUS, 0);
 	gr_write(GR_STATUS, BLT_START);
-
-	while (gr_read(GR_STATUS) & BLT_BUSY)
-		;
+	return blt_wait();
 }
+
+int cirrus_copy_rect(const struct surface *dt, unsigned int dx,
+		     unsigned int dy, const struct surface *st,
+		     unsigned int sx, unsigned int sy,
+		     unsigned int w, unsigned int h)
+{
+	unsigned int bpp, pb, dpitch, spitch, width_bytes, src, dst;
+	unsigned int src_end, dst_end, mode = 0;
+	int overlap;
+
+	if (!cirrus_engine_ok || !dt || !st || !dt->vram || !st->vram ||
+	    !dt->px || !st->px || !w || !h || dt->bpp != st->bpp)
+		return -1;
+	bpp = dt->bpp;
+	if (bpp != 16 && bpp != 24 && bpp != 32)
+		return -1;
+	pb = pb_for(bpp);
+	dpitch = dt->pitch;
+	spitch = st->pitch;
+	if (dpitch > 0xFFFF || spitch > 0xFFFF ||
+	    (w * pb) > 0x10000 || h > 0x10000)
+		return -1;
+	width_bytes = w * pb;
+	src = st->vram_off + (unsigned long)sy * spitch + (unsigned long)sx * pb;
+	dst = dt->vram_off + (unsigned long)dy * dpitch + (unsigned long)dx * pb;
+	src_end = src + (unsigned long)(h - 1) * spitch + width_bytes;
+	dst_end = dst + (unsigned long)(h - 1) * dpitch + width_bytes;
+	if (src >= cirrus_vram_bytes || dst >= cirrus_vram_bytes ||
+	    src_end > cirrus_vram_bytes || dst_end > cirrus_vram_bytes ||
+	    src_end > 0x1000000u || dst_end > 0x1000000u)
+		return -1;
+	if (blt_wait() != 0)
+		return -1;
+
+	if (bpp == 16)
+		mode |= BLTMODE_PIXELWIDTH16;
+	else if (bpp == 24)
+		mode |= BLTMODE_PIXELWIDTH24;
+	else
+		mode |= BLTMODE_PIXELWIDTH32;
+
+	overlap = dt == st && !(dx + w <= sx || sx + w <= dx ||
+			       dy + h <= sy || sy + h <= dy);
+	if (overlap && (dy > sy || (dy == sy && dx > sx))) {
+		mode |= BLTMODE_BACKWARDS;
+		src += (unsigned long)(h - 1) * spitch + (width_bytes - 1);
+		dst += (unsigned long)(h - 1) * dpitch + (width_bytes - 1);
+	}
+
+	gr_write(GR_WIDTH_LO, (unsigned char)((width_bytes - 1) & 0xFF));
+	gr_write(GR_WIDTH_HI, (unsigned char)(((width_bytes - 1) >> 8) & 0xFF));
+	gr_write(GR_HEIGHT_LO, (unsigned char)((h - 1) & 0xFF));
+	gr_write(GR_HEIGHT_HI, (unsigned char)(((h - 1) >> 8) & 0xFF));
+	gr_write(GR_DSTPITCH_LO, (unsigned char)(dpitch & 0xFF));
+	gr_write(GR_DSTPITCH_HI, (unsigned char)((dpitch >> 8) & 0xFF));
+	gr_write(GR_SRCPITCH_LO, (unsigned char)(spitch & 0xFF));
+	gr_write(GR_SRCPITCH_HI, (unsigned char)((spitch >> 8) & 0xFF));
+	gr_write(GR_DSTADDR_LO, (unsigned char)(dst & 0xFF));
+	gr_write(GR_DSTADDR_MID, (unsigned char)((dst >> 8) & 0xFF));
+	gr_write(GR_DSTADDR_HI, (unsigned char)((dst >> 16) & 0xFF));
+	gr_write(GR_SRCADDR_LO, (unsigned char)(src & 0xFF));
+	gr_write(GR_SRCADDR_MID, (unsigned char)((src >> 8) & 0xFF));
+	gr_write(GR_SRCADDR_HI, (unsigned char)((src >> 16) & 0xFF));
+	gr_write(GR_MODE, (unsigned char)mode);
+	gr_write(GR_ROP, ROP_SRC);
+	gr_write(GR_MODEEXT, 0);
+
+	gr_write(GR_STATUS, 0);
+	gr_write(GR_STATUS, BLT_START);
+	return blt_wait();
+}
+
 
 /* 32x32 two-plane cursor: AND plane (offset 0..127), XOR plane (128..255),
  * 4 bytes per row, the image in the top-left of the box:
@@ -267,4 +363,45 @@ void cirrus_cursor_show(int show)
 	else
 		v &= ~CURSOR_SHOW;
 	sr_write(SR_CURSOR_ATTR, v);
+}
+
+
+/* ---- blit_hw hooks ------------------------------------------------------- */
+
+static unsigned int cirrus_vram_alloc(unsigned int w, unsigned int h,
+				      unsigned int bpp, unsigned int pitch,
+				      unsigned int bytes)
+{
+	unsigned int off;
+
+	(void)w; (void)h; (void)bpp; (void)pitch;
+	if (!cirrus_engine_ok)
+		return 0;
+	off = (cirrus_next_off + 0xFFFu) & ~0xFFFu;
+	if (off > 0x1000000u || bytes > 0x1000000u - off ||
+	    off + bytes > cirrus_vram_bytes || off < cirrus_lfb_off ||
+	    off - cirrus_lfb_off + bytes > (16u << 20))
+		return 0;
+	cirrus_next_off = off + bytes;
+	return off;
+}
+
+static void cirrus_vram_free(unsigned int off, unsigned int bytes)
+{
+	if (off && off + bytes == cirrus_next_off)
+		cirrus_next_off = off;
+}
+
+static const struct blit_hw cirrus_hw = {
+	"cirrus",
+	BLIT_CAP_VRAM_FILL | BLIT_CAP_VRAM_COPY | BLIT_CAP_VRAM_SURFACE,
+	cirrus_vram_alloc,
+	cirrus_vram_free,
+	cirrus_fill_surface,
+	cirrus_copy_rect,
+};
+
+const struct blit_hw *cirrus_blit_hw(void)
+{
+	return cirrus_engine_ok ? &cirrus_hw : 0;
 }

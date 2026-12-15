@@ -31,6 +31,7 @@ void usurf_init(struct usurf *s, void *px, unsigned int w, unsigned int h,
 	s->bpp = bpp;
 	s->font = 0;
 	s->font_px = 16;
+	s->gpu = 0;
 }
 
 /* ---- Adwaita icon masks ------------------------------------------------
@@ -680,6 +681,19 @@ void usurf_fill(struct usurf *s, int x, int y, unsigned int w,
 		w = s->w - (unsigned int)x;
 	if ((unsigned int)y + h > s->h)
 		h = s->h - (unsigned int)y;
+	if (s->gpu) {
+		struct wm_gfx_fill f;
+
+		f.x = x;
+		f.y = y;
+		f.w = w;
+		f.h = h;
+		f.rgb = rgb;
+		if (u_gfx_fill(&f) == 0) {
+			usurf_pixels += w * h;
+			return;
+		}
+	}
 
 	usurf_pixels += w * h;
 	if (s->bpp == 32) {
@@ -737,6 +751,20 @@ void usurf_copy(struct usurf *s, int dx, int dy, int sx, int sy,
 	if ((unsigned int)dx + w > s->w || (unsigned int)sx + w > s->w ||
 	    (unsigned int)dy + h > s->h || (unsigned int)sy + h > s->h)
 		return;
+	if (s->gpu) {
+		struct wm_gfx_copy c;
+
+		c.dx = dx;
+		c.dy = dy;
+		c.sx = sx;
+		c.sy = sy;
+		c.w = w;
+		c.h = h;
+		if (u_gfx_copy(&c) == 0) {
+			usurf_pixels += w * h;
+			return;
+		}
+	}
 
 	usurf_pixels += w * h;
 	backwards = (dy > sy) || (dy == sy && dx > sx);

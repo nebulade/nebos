@@ -453,7 +453,12 @@
 					<tr>
 						<td>Cirrus GD5446</td>
 						<td><span class="tag green">full</span></td>
-						<td>VBE output plus the hardware cursor (alpha thresholded into AND/XOR planes), position clamped at 0.</td>
+						<td>VBE output, the hardware cursor (alpha thresholded into AND/XOR planes), position clamped at 0, and a BitBLT backend for VRAM-surface fills/copies (16/24/32 bpp, verified by <code>gfxbench</code> against the software reference).</td>
+					</tr>
+					<tr>
+						<td>VIA UniChrome / UniChrome Pro 2D engine</td>
+						<td><span class="tag green">full</span></td>
+						<td>VBE output plus the polled <code>hw_bitblt_1</code> 2D engine (fills/copies on VRAM surfaces, 16/32 bpp) on CLE266, K400, K800, PM800/CN400 (<code>1106:3118</code>, the EPIA), CN700, CX700, CN750, K8M890, P4M890 and P4M900.  Bounded engine waits fall back to software.</td>
 					</tr>
 					<tr>
 						<td>ATI Mach64 / 3D Rage</td>

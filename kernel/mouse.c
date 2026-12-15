@@ -396,8 +396,8 @@ static void cursor_calc_rect(unsigned int *rx, unsigned int *ry,
 
 static void cursor_save_under(void)
 {
-	if (!vga_shadow_is_active()) {
-		/* Boot: the shadow buffer is not up yet, so there is no
+	if (!vga_wm_surface()->px) {
+		/* Boot: no screen surface is up yet, so there is no
 		 * background to save (and the saved buffer is uninitialized). */
 		saved_w = saved_h = 0;
 		return;
