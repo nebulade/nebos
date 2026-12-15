@@ -1654,9 +1654,9 @@ static int present_overlaps_dock(const struct wm_present_info *p)
 }
 
 /* Repaint the overlays that sit above the windows. */
-static void wm_overlays(struct wm_present_info *p)
+static void wm_overlays(struct wm_present_info *p, int may_cover_overlays)
 {
-	if (dock_dirty || present_overlaps_dock(p)) {
+	if (dock_dirty || (may_cover_overlays && present_overlaps_dock(p))) {
 		dock_damage(p);
 		dock_draw();
 		dock_mark_drawn();
@@ -1757,53 +1757,141 @@ static int collect_overlays(struct orect *ov)
 	return n;
 }
 
+/* Subtract the floating overlays from one rectangle, leaving up to `max`
+ * disjoint pieces.  Returns -1 on overflow. */
+static int subtract_overlays(struct orect *out, unsigned int max,
+			     const struct orect *r, const struct orect *ov,
+			     int ncol)
+{
+	struct orect nxt[64];
+	unsigned int n = 1, j, k;
+
+	if (max < 1)
+		return -1;
+	out[0] = *r;
+	for (j = 0; j < (unsigned int)ncol && n; j++) {
+		unsigned int nn = 0;
+
+		for (k = 0; k < n; k++) {
+			if (nn + 4 > max || nn + 4 > 64)
+				return -1;
+			nn += rect_sub(&nxt[nn], &out[k], &ov[j]);
+		}
+		for (k = 0; k < nn; k++)
+			out[k] = nxt[k];
+		n = nn;
+	}
+	return (int)n;
+}
+
+/* Draw a rectangle while leaving visible overlay pixels untouched. */
+static void draw_rect_overlays(struct orect *ov, int ncol,
+			       int x, int y, unsigned int w, unsigned int h)
+{
+	struct orect r, pieces[64];
+	int n, k;
+
+	r.x = x; r.y = y; r.w = w; r.h = h;
+	n = subtract_overlays(pieces, 64, &r, ov, ncol);
+	if (n < 0) {
+		draw_rect(x, y, w, h);
+		return;
+	}
+	for (k = 0; k < n; k++)
+		draw_rect(pieces[k].x, pieces[k].y, pieces[k].w, pieces[k].h);
+}
+
+/* Window drags clip their copies/repaints away from the whole dock visual
+ * rectangle.  The dock panel has rounded corners where the dock itself has no
+ * pixels, so after a drag step redraw the underlying scene in those corner
+ * regions and re-blend just the dock's rounded border over it.  The eight
+ * small rectangles avoid the first/last icon slivers (icons start 14 px in
+ * and 7 px down). */
+static void dock_repair_corners(void)
+{
+	int px = dock.panel_x, py = dock.panel_y;
+	int pw = dock.panel_w, ph = dock.panel_h;
+	struct orect r[8];
+	int n = 0, k;
+
+	if (pw < 32 || ph < 32)
+		return;
+	r[n].x = px; r[n].y = py;
+	r[n].w = 16; r[n].h = 7; n++;
+	r[n].x = px; r[n].y = py + 7;
+	r[n].w = 14; r[n].h = 9; n++;
+	r[n].x = px + pw - 16; r[n].y = py;
+	r[n].w = 16; r[n].h = 7; n++;
+	r[n].x = px + pw - 14; r[n].y = py + 7;
+	r[n].w = 14; r[n].h = 9; n++;
+	r[n].x = px; r[n].y = py + ph - 7;
+	r[n].w = 16; r[n].h = 7; n++;
+	r[n].x = px; r[n].y = py + ph - 16;
+	r[n].w = 14; r[n].h = 9; n++;
+	r[n].x = px + pw - 16; r[n].y = py + ph - 7;
+	r[n].w = 16; r[n].h = 7; n++;
+	r[n].x = px + pw - 14; r[n].y = py + ph - 16;
+	r[n].w = 14; r[n].h = 9; n++;
+	for (k = 0; k < n; k++)
+		draw_rect(r[k].x, r[k].y, r[k].w, r[k].h);
+	for (k = 0; k < n; k++) {
+		usurf_fill_round_alpha_clip(&screen, px, py, pw, ph, 16,
+					    0x46506Cu, 190,
+					    r[k].x, r[k].y, r[k].w, r[k].h);
+		usurf_fill_round_alpha_clip(&screen, px + 1, py + 1,
+					    pw - 2, ph - 2, 15,
+					    0x181C28u, 205,
+					    r[k].x, r[k].y, r[k].w, r[k].h);
+	}
+}
+
 /* A focused window is topmost, so the draw surface contains its pixels in
  * the old visible rectangle except where a floating overlay covers them.
  * Copy every safe part of the visible intersection with the engine block
  * copy and repaint only the parts that could not be copied (exposed desktop
  * strips and window areas whose old pixels were hidden by an overlay or were
- * off-screen). */
+ * off-screen).  Overlay pixels are neither overwritten nor dragged: copying
+ * into the dock and repainting the whole dock panel on every drag step was
+ * the main cost when a window moved under it. */
 static void move_window_pixels(struct uwin *u, int ox, int oy, int nx, int ny)
 {
 	struct wm_present_info present;
-	struct orect oldv, newv, ov[4], safe[16], tmp[32], moved[16];
-	struct orect pieces[32], nxt[64];
-	unsigned int ns, nm = 0, np, k, j, ncols;
+	struct orect oldv, newv, ov[4], safe[16];
+	struct orect raw_dst[32], raw_src[32], moved[64], srcs[64];
+	struct orect pieces[64], nxt[64];
+	unsigned int ns, raw_n = 0, nm = 0, np, k, j, ncols;
+	int done[64];
 	int w = (int)u->info.w, h = (int)u->info.h;
 	int dx = nx - ox, dy = ny - oy;
 	int old_vis = visible_clip(&oldv, ox, oy, w, h);
 	int new_vis = visible_clip(&newv, nx, ny, w, h);
 	int ncol = collect_overlays(ov);
 	int overflow = 0;
+	int touch_dock = 0;
 
+	if (dock.panel_w && dock.panel_h &&
+	    ((old_vis && oldv.x < dock.panel_x + dock.panel_w &&
+	      oldv.x + (int)oldv.w > dock.panel_x &&
+	      oldv.y < dock.panel_y + dock.panel_h &&
+	      oldv.y + (int)oldv.h > dock.panel_y) ||
+	     (new_vis && newv.x < dock.panel_x + dock.panel_w &&
+	      newv.x + (int)newv.w > dock.panel_x &&
+	      newv.y < dock.panel_y + dock.panel_h &&
+	      newv.y + (int)newv.h > dock.panel_y)))
+		touch_dock = 1;
 	if (u_wm_begin() != 0)
 		return;
 	remap_window_contents();
 	if (old_vis && new_vis) {
-		safe[0] = oldv;
-		ns = 1;
-		for (j = 0; j < (unsigned int)ncol && ns; j++) {
-			ncols = 0;
-			for (k = 0; k < ns; k++) {
-				if (ncols + 4 > 16) {
-					overflow = 1;
-					break;
-				}
-				ncols += rect_sub(&tmp[ncols], &safe[k],
-						  &ov[j]);
-			}
-			if (overflow)
-				break;
-			for (k = 0; k < ncols; k++)
-				safe[k] = tmp[k];
-			ns = ncols;
-		}
-		if (!overflow) {
-			struct orect srcs[16];
-			int done[16];
-			unsigned int o;
+		int sn = subtract_overlays(safe, 16, &oldv, ov, ncol);
 
-			nm = 0;
+		if (sn < 0)
+			overflow = 1;
+		else
+			ns = (unsigned int)sn;
+		if (!overflow) {
+			/* Compute the shifted source/destination pairs inside the new
+			 * visible rectangle first. */
 			for (k = 0; k < ns; k++) {
 				struct orect d;
 				int x0 = safe[k].x + dx;
@@ -1819,26 +1907,51 @@ static void move_window_pixels(struct uwin *u, int ox, int oy, int nx, int ny)
 					y1 = newv.y + (int)newv.h;
 				if (x1 <= x0 || y1 <= y0)
 					continue;
-				if (nm >= 16) {
+				if (raw_n >= 32) {
 					overflow = 1;
 					break;
 				}
-				srcs[nm].x = x0 - dx;
-				srcs[nm].y = y0 - dy;
-				srcs[nm].w = (unsigned int)(x1 - x0);
-				srcs[nm].h = (unsigned int)(y1 - y0);
-				d.x = x0; d.y = y0;
-				d.w = (unsigned int)(x1 - x0);
-				d.h = (unsigned int)(y1 - y0);
-				moved[nm++] = d;
-				done[nm - 1] = 0;
+				raw_dst[raw_n].x = x0;
+				raw_dst[raw_n].y = y0;
+				raw_dst[raw_n].w = (unsigned int)(x1 - x0);
+				raw_dst[raw_n].h = (unsigned int)(y1 - y0);
+				raw_src[raw_n].x = x0 - dx;
+				raw_src[raw_n].y = y0 - dy;
+				raw_src[raw_n].w = raw_dst[raw_n].w;
+				raw_src[raw_n].h = raw_dst[raw_n].h;
+				raw_n++;
+			}
+			/* Keep destination pixels out of the floating overlays too;
+			 * the overlay already holds the visible pixels there. */
+			for (k = 0; k < raw_n && !overflow; k++) {
+				struct orect parts[64];
+				int pn = subtract_overlays(parts, 64,
+							   &raw_dst[k], ov, ncol);
+
+				if (pn < 0) {
+					overflow = 1;
+					break;
+				}
+				for (j = 0; j < (unsigned int)pn; j++) {
+					if (nm >= 64) {
+						overflow = 1;
+						break;
+					}
+					moved[nm] = parts[j];
+					srcs[nm].x = parts[j].x - dx;
+					srcs[nm].y = parts[j].y - dy;
+					srcs[nm].w = parts[j].w;
+					srcs[nm].h = parts[j].h;
+					done[nm] = 0;
+					nm++;
+				}
 			}
 			/* Piece copies can clobber another piece's source when the
 			 * movement overlaps.  Pick a piece whose destination does
 			 * not overlap any unprocessed piece's source, so every
 			 * source is read before it is overwritten. */
-			for (o = 0; o < nm && !overflow; o++) {
-				unsigned int pick = 16, a, b;
+			for (j = 0; j < nm && !overflow; j++) {
+				unsigned int pick = 64, a, b;
 				int blocked;
 
 				for (a = 0; a < nm; a++) {
@@ -1864,7 +1977,7 @@ static void move_window_pixels(struct uwin *u, int ox, int oy, int nx, int ny)
 						break;
 					}
 				}
-				if (pick == 16) {
+				if (pick == 64) {
 					overflow = 1;
 					break;
 				}
@@ -1875,14 +1988,15 @@ static void move_window_pixels(struct uwin *u, int ox, int oy, int nx, int ny)
 			}
 			np = rect_sub(pieces, &oldv, &newv);
 			for (k = 0; k < np; k++)
-				draw_rect(pieces[k].x, pieces[k].y,
-					  pieces[k].w, pieces[k].h);
+				draw_rect_overlays(ov, ncol, pieces[k].x,
+						    pieces[k].y, pieces[k].w,
+						    pieces[k].h);
 			pieces[0] = newv;
 			np = 1;
 			for (j = 0; j < nm && np; j++) {
 				ncols = 0;
 				for (k = 0; k < np; k++) {
-					if (ncols + 4 > 32) {
+					if (ncols + 4 > 64) {
 						overflow = 1;
 						break;
 					}
@@ -1897,19 +2011,26 @@ static void move_window_pixels(struct uwin *u, int ox, int oy, int nx, int ny)
 			}
 		}
 		if (overflow) {
-			draw_rect(oldv.x, oldv.y, oldv.w, oldv.h);
-			draw_rect(newv.x, newv.y, newv.w, newv.h);
+			draw_rect_overlays(ov, ncol, oldv.x, oldv.y,
+					    oldv.w, oldv.h);
+			draw_rect_overlays(ov, ncol, newv.x, newv.y,
+					    newv.w, newv.h);
 		} else {
 			for (k = 0; k < np; k++)
-				draw_rect(pieces[k].x, pieces[k].y,
-					  pieces[k].w, pieces[k].h);
+				draw_rect_overlays(ov, ncol, pieces[k].x,
+						    pieces[k].y, pieces[k].w,
+						    pieces[k].h);
 		}
 	} else {
 		if (old_vis)
-			draw_rect(oldv.x, oldv.y, oldv.w, oldv.h);
+			draw_rect_overlays(ov, ncol, oldv.x, oldv.y,
+					    oldv.w, oldv.h);
 		if (new_vis)
-			draw_rect(newv.x, newv.y, newv.w, newv.h);
+			draw_rect_overlays(ov, ncol, newv.x, newv.y,
+					    newv.w, newv.h);
 	}
+	if (touch_dock)
+		dock_repair_corners();
 	present.count = 0;
 	present.immediate = 1;
 	/* Present the union of the old and new rectangles as one rect.  The
@@ -1925,7 +2046,7 @@ static void move_window_pixels(struct uwin *u, int ox, int oy, int nx, int ny)
 		add_rect(&present, ux0, uy0, (unsigned int)(ux1 - ux0),
 			 (unsigned int)(uy1 - uy0));
 	}
-	wm_overlays(&present);
+	wm_overlays(&present, 0);
 	u_wm_present(&present);
 }
 
@@ -1950,7 +2071,7 @@ static void redraw_geom(struct uwin *u, int ox, int oy,
 		for (i = 0; i < present.count; i++)
 			draw_rect(present.rect[i].x, present.rect[i].y,
 				  present.rect[i].w, present.rect[i].h);
-		wm_overlays(&present);
+		wm_overlays(&present, 1);
 		u_wm_present(&present);
 	}
 }
@@ -3897,6 +4018,8 @@ static void dock_update(unsigned int mx, unsigned int my)
 	active = (int)mx >= dock.panel_x &&
 		 (int)mx < dock.panel_x + dock.panel_w &&
 		 (int)my >= dock.panel_y && (int)my < dock.panel_bottom;
+	if (drag_id >= 0 || resize_id >= 0)
+		active = 0;
 	if (!active && dock_active) {
 		int icon_top = dock.panel_bottom - DOCK_ICON_BOTTOM -
 			       base * DOCK_SCALE_MAX / DOCK_SCALE_ONE;
@@ -3947,17 +4070,31 @@ static void dock_update(unsigned int mx, unsigned int my)
 			still = 1;
 	}
 
+	/* While a window is being dragged or resized, keep the dock at its
+	 * compact base geometry: the drag path then only has to protect the
+	 * dock panel rectangle (and repair its rounded corners), not a
+	 * magnified icon/label halo. */
+	if (drag_id >= 0 || resize_id >= 0) {
+		for (i = 0; i < DOCK_N; i++) {
+			if (dock_scale[i] != DOCK_SCALE_ONE) {
+				dock_scale[i] = DOCK_SCALE_ONE;
+				repaint = 1;
+			}
+		}
+	}
 	/* Rebuild from the eased scales for drawing, hover and damage. */
 	dock_reflow(base, gap);
 
 	dock_hover = -1;
-	for (i = 0; i < DOCK_N; i++) {
-		if ((int)mx >= dock.x[i] &&
-		    (int)mx < dock.x[i] + dock.size[i] &&
-		    (int)my >= dock.y[i] &&
-		    (int)my < dock.y[i] + dock.size[i]) {
-			dock_hover = i;
-			break;
+	if (drag_id < 0 && resize_id < 0) {
+		for (i = 0; i < DOCK_N; i++) {
+			if ((int)mx >= dock.x[i] &&
+			    (int)mx < dock.x[i] + dock.size[i] &&
+			    (int)my >= dock.y[i] &&
+			    (int)my < dock.y[i] + dock.size[i]) {
+				dock_hover = i;
+				break;
+			}
 		}
 	}
 	if (dock_hover != old_hover)
@@ -4513,7 +4650,7 @@ static void handle_mouse(struct wm_status *st)
 								  present.rect[i].y,
 								  present.rect[i].w,
 								  present.rect[i].h);
-							wm_overlays(&present);
+							wm_overlays(&present, 1);
 							u_wm_present(&present);
 						}
 					}

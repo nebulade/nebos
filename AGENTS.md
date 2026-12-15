@@ -740,13 +740,21 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   the identical `wm_order()` the kernel hit tests use); every damage rectangle is painted
   by subtracting the windows in front, so an occluded window is never
   repainted and the stack is not drawn back-to-front.  A focused-window drag
-  copies its shadow block (`usurf_copy`) and repaints only the old strips the
+  copies its safe blocks (`usurf_copy`) and repaints only the old strips the
   new rectangle does not cover; when either rectangle is partly off-screen the
   shadow has no valid pixels for the hidden part, so that step repaints the
-  window rect instead of copying desktop background into it.  The dock is
-  only repainted when the presented rectangles reach it (or its scale
-  animation is dirty): redrawing its fourteen scaled app icons on every drag
-  step was most of the drag cost on a slow machine.  Windows may be
+  window rect instead of copying desktop background into it.  Floating
+  overlay rectangles (dock, OSD, Alt+Tab strip, app runner) are excluded from
+  both the copy sources and the copy/repaint destinations, so a drag under the
+  dock never overwrites it or forces the dock panel and its fourteen icons to
+  be redrawn on every step; the dock is repainted only when its own hover or
+  scale animation is dirty.  While a drag or resize is active the dock keeps
+  its compact base scales and no hover label, so only the panel rectangle
+  needs protecting; after a drag step that touched the dock, the WM redraws
+  the underlying scene in eight small icon-free corner rectangles and
+  re-blends just the rounded dock border there, keeping the panel's translucent
+  corners correct without a full dock redraw.  Overflowing pieces fall back to
+  clipped repaints outside the overlays.  Windows may be
   dragged past the left, right and bottom edges while at least `WM_DRAG_VISIBLE`
   (48 px) of the title bar stays on-screen; the top bar is never overlapped.
   Double-clicking the title bar toggles maximize/restore against the work area
@@ -880,10 +888,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   an icon, the panel or its label, the WM takes `SYS_WM_MOUSE_CAPTURE` so
   clicks and wheel events cannot leak to the window underneath; the capture
   is released on leave (or after the button is released).  The dock joins
-  `wm_overlays()`, and window damage intersecting it repaints it.  A
-  focused-window drag that starts with the shadow partly covered by the dock
-  (or the brightness OSD) takes the full-repaint path instead of the block
-  copy, so overlay pixels cannot be dragged along as window content.  It is
+  `wm_overlays()`, and ordinary window damage intersecting it repaints it.
+  A focused-window drag clips its block copies and repaints away from every
+  overlay rectangle, so overlay pixels are neither dragged along nor
+  overwritten and a window passing beneath the dock leaves the dock panel and
+  icons alone.  The dock stays at its base geometry while a drag or resize is
+  active, and the small rounded-panel corners outside the clipped rectangle
+  are repaired locally (scene redraw plus re-blend of both rounded dock
+  layers) when a dragged window touches the dock.  It is
   not auto-hidden and does not support reordering or badges; because it
   overlays the screen bottom, a window's bottom resize band is unreachable
   until the window is moved up.
@@ -1008,7 +1020,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `wm_resize_window()` copies the old front canvas into the new one anchored
   by that delta before freeing it, so a left/top edge drag keeps the content
   in place and the newly exposed strip is the only black area until the owner
-  acknowledges (`SYS_WIN_ACK_RESIZE`) and presents its reflowed frame.  The
+  acknowledges (`SYS_WIN_ACK_RESIZE`) and presents its reflowed frame.  When
+  both the old and new front canvases are VRAM surfaces the carry runs as one
+  engine `blit_vram_copy()` (Radeon/VIA, 16 bpp); otherwise it stays the CPU
+  word copy.  The
   client's back buffer stays zeroed on purpose: it paints and presents a full
   frame after the ack.  `content_gen` comes from a global
   counter and is unique per window creation, so a close followed by a new
@@ -5314,7 +5329,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `via.o`, `blit.o`, `gpu.o`, `gfxbench.o`, `display.o`, `gfx.o`, `fbtext.o`,
     `net.o`, `cursor.o`, `mtrr.o`, `bootcon.o`, `syscall.o`, `sys_wm.o`, `ati.o`,
     `paging.o` and `radeon.o` build `-Oz` to keep the image at `_end 0x9b040`
-    (4 KB below the `0x9C000` wall; `.data` ends at `0x86a8c`, 1396 B below
+    (4 KB below the `0x9C000` wall; `.data` ends at `0x86b0c`, 1268 B below
     the next 4 KB BSS page move).  VRAM
     surfaces are page-aligned so the WM's user mapping starts at the same
     byte as the engine's base; the software cursor draws into the WM draw
@@ -5336,7 +5351,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     buffers (3.5 KB, `asix.c`) and the netkexec receive/reply frames (3 KB,
     `netkexec.c`) to one page-allocated page each.  `make size` currently
     reports `_end` 0x9b040 (4 KB below the 0x9C000 wall), `.data` ending
-    1396 B below the next 4 KB BSS page (the Radeon 2D backend and paging
+    1268 B below the next 4 KB BSS page (the Radeon 2D backend and paging
     sit right below that boundary).
     The remaining limit is kernel code/buffers only.
 

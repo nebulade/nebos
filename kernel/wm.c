@@ -990,7 +990,10 @@ int wm_server_win_scroll(struct win_scroll *out)
  * this the WM composited a zeroed canvas and the content blinked black on
  * every resize step until the owner repainted. */
 static void wm_carry_canvas(const struct gfx_canvas *old,
-			    const struct gfx_canvas *fresh, int fresh_vram,
+			    const struct gfx_canvas *fresh,
+			    const struct surface *old_front,
+			    const struct surface *fresh_front,
+			    int old_vram, int fresh_vram,
 			    int dx, int dy)
 {
 	int x0 = 0, y0 = 0, x1, y1, y;
@@ -1010,6 +1013,18 @@ static void wm_carry_canvas(const struct gfx_canvas *old,
 		y1 = (int)old->h - dy;
 	if (x0 >= x1 || y0 >= y1)
 		return;
+	if (old_vram && fresh_vram && old_front && fresh_front &&
+	    old_front->vram && fresh_front->vram &&
+	    old_front->bpp == 16 && fresh_front->bpp == 16 &&
+	    blit_vram_copy(fresh_front, (unsigned int)x0, (unsigned int)y0,
+			   old_front, (unsigned int)(x0 + dx),
+			   (unsigned int)(y0 + dy),
+			   (unsigned int)(x1 - x0),
+			   (unsigned int)(y1 - y0)) == 0) {
+		if (cpu_has_sse2())
+			__asm__ volatile ("sfence" ::: "memory");
+		return;
+	}
 	for (y = y0; y < y1; y++) {
 		const unsigned short *s = old->px +
 			(unsigned long)(y + dy) * old->w + (x0 + dx);
@@ -1060,7 +1075,8 @@ static int wm_resize_window(unsigned int index, unsigned int cw,
 	for (i = 0; i < cw * ch; i++)
 		nb[i] = 0;
 
-	wm_carry_canvas(&w->canvas, &nf, nvram, dx, dy);
+	wm_carry_canvas(&w->canvas, &nf, &w->front_vram, &nfront,
+			w->front_is_vram, nvram, dx, dy);
 	wm_server_unmap_index(index);
 	wm_front_free(&w->canvas, &w->front_vram, w->front_is_vram);
 	if (w->pending_back) {

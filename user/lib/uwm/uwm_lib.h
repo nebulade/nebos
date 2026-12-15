@@ -119,5 +119,10 @@ void uwm_sprite_blit(struct usurf *s, const struct uwm_sprite *sp,
 void usurf_fill_round_alpha(struct usurf *s, int x, int y, int w, int h,
 			    int radius, unsigned int rgb,
 			    unsigned int alpha);
+/* Same, additionally clipped to the surface rectangle (cx,cy,cw,ch). */
+void usurf_fill_round_alpha_clip(struct usurf *s, int x, int y, int w, int h,
+				 int radius, unsigned int rgb,
+				 unsigned int alpha,
+				 int cx, int cy, unsigned int cw, unsigned int ch);
 
 #endif

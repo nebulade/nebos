@@ -532,12 +532,25 @@ void usurf_fill_round_alpha(struct usurf *s, int x, int y, int w, int h,
 			    int radius, unsigned int rgb,
 			    unsigned int alpha)
 {
+	usurf_fill_round_alpha_clip(s, x, y, w, h, radius, rgb, alpha,
+				    0, 0, s ? s->w : 0, s ? s->h : 0);
+}
+
+void usurf_fill_round_alpha_clip(struct usurf *s, int x, int y, int w, int h,
+				 int radius, unsigned int rgb,
+				 unsigned int alpha,
+				 int cx, int cy, unsigned int cw, unsigned int ch)
+{
 	unsigned int sr, sg, sb;
 	int x0 = x, y0 = y, x1 = x + w, y1 = y + h;
 	int vx0, vx1, j;
 
 	if (!s || !s->px || alpha == 0 || w <= 0 || h <= 0)
 		return;
+	if (x0 < cx) x0 = cx;
+	if (y0 < cy) y0 = cy;
+	if (x1 > cx + (int)cw) x1 = cx + (int)cw;
+	if (y1 > cy + (int)ch) y1 = cy + (int)ch;
 	if (x0 < 0) x0 = 0;
 	if (y0 < 0) y0 = 0;
 	if (x1 > (int)s->w) x1 = (int)s->w;

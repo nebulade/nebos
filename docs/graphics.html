@@ -380,16 +380,20 @@
 			label, the WM takes <code>SYS_WM_MOUSE_CAPTURE</code>, so a click
 			or wheel event cannot leak to the window underneath; it releases
 			the capture on leave (or after the button is released).  The dock
-			joins <code>wm_overlays()</code>, and any window damage that
-			intersects its rectangle repaints it, so a window drag or a
-			canvas update cannot leave a hole in it.  When a window is
-			dragged out from under the dock (or the brightness OSD), the WM
-			repaints it from its canvas instead of block-copying the old
-			shadow rectangle, because those pixels belong to the overlay and
-			would otherwise travel with the window.  An ordinary drag that
-			does not reach the dock leaves its pixels alone instead of
-			redrawing all fourteen scaled icons on every step, which was most
-			of the drag cost on a slow machine.
+			joins <code>wm_overlays()</code>, and ordinary window damage
+			that intersects its rectangle repaints it.  A focused-window
+			drag excludes every floating overlay rectangle (dock, brightness
+			OSD, Alt+Tab strip, app runner) from both its block-copy sources
+			and its copy and repaint destinations; the overlay pixels are
+			therefore neither overwritten nor dragged along with the window,
+			and dragging a window beneath the dock does not redraw all
+			fourteen scaled dock icons on every step.  A drag or resize also
+			keeps the dock at its compact base geometry with no hover label,
+			so only the plain panel rectangle is protected; any drag step that
+			touches the dock locally redraws the scene in eight icon-free
+			corner rectangles and re-blends both antialiased rounded dock
+			layers there, keeping the rounded corners correct at a fraction of
+			a full dock redraw.
 		</p>
 		<p>
 			The dock is not auto-hidden and does not support reordering or
@@ -543,12 +547,14 @@
 			drawn only in its exposed pieces, so a fully occluded window costs
 			nothing and the stack is never repainted back-to-front. The kernel
 			pointer hit-test uses the same order. A focused-window drag copies
-			its shadow block to the new position and repaints only the old
+			its safe blocks to the new position and repaints only the old
 			strips the new rectangle does not cover, instead of compositing the
-			window at both positions. If either rectangle is partly off-screen
-			the shadow has no valid pixels for the hidden part, so that step
-			repaints the window rect instead of copying desktop background into
-			it.
+			window at both positions. Overlay rectangles are subtracted from
+			both those sources and destinations, so dragging under the dock
+			leaves the dock pixels intact and does not trigger a full dock
+			repaint. If either rectangle is partly off-screen the shadow has no
+			valid pixels for the hidden part, so that step repaints the window
+			rect instead of copying desktop background into it.
 		</p>
 		<p>
 			<code>SYS_WIN_PRESENT</code> carries a content-relative damage
@@ -654,7 +660,9 @@
 			canvas into the new one anchored by that delta before freeing it,
 			so a left/top edge drag keeps the content in place and only the
 			newly exposed strip starts black until the owner acknowledges and
-			repaints. A live resize commits at most every 30 ms
+			repaints. When both fronts are VRAM surfaces (16&nbsp;bpp, Radeon
+			or VIA), that carry is one engine <code>blit_vram_copy()</code>;
+			otherwise it uses the CPU word copy. A live resize commits at most every 30 ms
 			(<code>WM_RESIZE_COMMIT_MS</code>) or after the edge moved 8 px
 			(<code>WM_RESIZE_MIN_STEP</code>), and the button release forces
 			the final geometry.
