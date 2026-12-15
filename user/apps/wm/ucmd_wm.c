@@ -126,6 +126,10 @@ static unsigned int prev_buttons;
 static int full_redraw = 1;
 static int boot_term_spawned;
 static int boot_chime_started;
+static int boot_frame_presented;
+static int boot_defer_sent;
+static int boot_term_ready;
+static unsigned int boot_term_deadline;
 static int boot_scan_spawned;
 static int boot_scan_pid;
 static int boot_scan_placed;
@@ -3189,11 +3193,14 @@ static void remap_window_contents(void)
 
 /* One startup chime per WM start, so init restarting the WM after a crash
  * replays it.  Only a real PCM device (the AC'97 codecs) gets it; the
- * PC-speaker tone fallback has SYS_AUDIO_CAP_TONE alone.  play runs in its
- * own process, so the first frame never waits on the 2 s stream, and -q
- * keeps its progress lines out of a spawn with no tty.  A lite pack (no
- * bin/play, no sounds/) or a refused open just makes the spawn or the child
- * fail silently. */
+ * PC-speaker tone fallback has SYS_AUDIO_CAP_TONE alone.  The caller waits
+ * until the wallpaper has been loaded and the first full frame (with the
+ * terminal) has been presented: reading a large wallpaper from disk and
+ * painting it can hold the filesystem/BKL or starve the PCM pump long enough
+ * to drain the 128 KiB ring and cut the chime off midway.  -q keeps its
+ * progress lines out of a spawn with no tty.  A lite pack (no bin/play, no
+ * sounds/) or a refused open just makes the spawn or the child fail
+ * silently. */
 static void boot_welcome_sound(void)
 {
 	struct sys_audio_info ai;
@@ -3257,7 +3264,6 @@ static void do_update(struct wm_status *st)
 	 * for the scan window to exist before starting the terminal; a failed
 	 * or wedged helper is bounded so the shell is never held back. */
 	if (st->boot_ready && !boot_term_spawned) {
-		boot_welcome_sound();
 		if (!boot_scan_spawned) {
 			boot_scan_spawned = 1;
 			if (free_window_slot()) {
@@ -3290,11 +3296,14 @@ static void do_update(struct wm_status *st)
 		}
 		if (boot_scan_placed) {
 			boot_term_spawned = 1;
+			boot_term_deadline = msg_now + 2500u;
 			if (!free_window_slot()) {
 				bar_notice("window limit");
+				boot_term_ready = 1;
 				full_redraw = 1;
 			} else if (u_wm_create_term() < 0) {
 				bar_notice("cannot start term");
+				boot_term_ready = 1;
 				full_redraw = 1;
 			} else {
 				full_redraw = 1;
@@ -3370,6 +3379,34 @@ static void do_update(struct wm_status *st)
 				}
 			}
 		}
+	}
+	/* Startup draw hold: once the wallpaper is loaded, wait for the
+	 * first terminal to create its window and present a frame before
+	 * drawing/presenting anything.  The boot console therefore stays on
+	 * screen until the wallpaper, bootscan and terminal can all be shown
+	 * together with the chime.  The deadline keeps a failed terminal
+	 * from holding the desktop forever. */
+	if (!boot_term_ready) {
+		for (i = 0; i < WM_MAX_WINDOWS; i++) {
+			const char *t = wins[i].info.title;
+
+			if (!wins[i].info.used || !t)
+				continue;
+			if (t[0] == 't' && t[1] == 'e' && t[2] == 'r' &&
+			    t[3] == 'm' && t[4] == '\0' &&
+			    wins[i].info.dirty_seq > 1u) {
+				boot_term_ready = 1;
+				break;
+			}
+		}
+		if (!boot_term_ready && boot_term_spawned &&
+		    (int)(msg_now - boot_term_deadline) >= 0)
+			boot_term_ready = 1;
+		if (!boot_term_ready) {
+			full_redraw = 1;
+			return;
+		}
+		full_redraw = 1;
 	}
 	/* Alt+Tab runs after the info refresh: focus transitions are visible
 	 * in wins[] and a window that closed mid-session is filtered out. */
@@ -3512,6 +3549,7 @@ static void do_update(struct wm_status *st)
 			add_rect(&present, 0, 0, fbw, fbh);
 			present.immediate = 0;
 			u_wm_present(&present);
+			boot_frame_presented = 1;
 			/* Ack every window that was clean at the time of the
 			 * redraw.  If new damage arrived during it, its seq
 			 * differs and the kernel leaves it dirty. */
@@ -4878,26 +4916,42 @@ void _start(const char *arg)
 			settings_req_seen = st.settings_req_seq;
 			open_settings(st.settings_req_section);
 		}
+		/* Nothing is drawn before the first wallpaper attempt: wait for
+		 * boot_ready, then for the storage scan to clear so /data is
+		 * mounted and the wallpaper read cannot sleep behind the scan.
+		 * The kernel is told to skip its boot compose wait so the
+		 * background scan (which mounts /data) can start right away;
+		 * the boot console stays until the first complete frame. */
+		if (!wall_boot_seen) {
+			if (!st.boot_ready) {
+				u_sleep_ms(10);
+				continue;
+			}
+			if (st.storage_busy) {
+				if (!boot_defer_sent) {
+					u_wm_boot_defer(1);
+					boot_defer_sent = 1;
+				}
+				u_sleep_ms(10);
+				continue;
+			}
+			wall_boot_seen = 1;
+			wall_retries = 0;
+			wall_retry_ms = u_ticks_ms() + 1000;
+			wall_seq_seen = st.wallpaper_seq;
+			wall_load();
+			if (wall_ready)
+				full_redraw = 1;
+		}
 		if (st.wallpaper_seq != wall_seq_seen) {
 			wall_seq_seen = st.wallpaper_seq;
 			wall_load();
 			full_redraw = 1;
 		}
-		/* The WM starts before the storage scan, and a disk-path read
-		 * sleeps until the scan ends, which used to freeze the WM (and the
-		 * half-flushed first frame) for the whole scan.  Load only while
-		 * storage_busy is clear, and retry for ten seconds for the
-		 * deferred USB /data volume. */
-		if (st.boot_ready && !st.storage_busy && !wall_boot_seen) {
-			wall_boot_seen = 1;
-			wall_retries = 0;
-			wall_retry_ms = u_ticks_ms() + 1000;
-			wall_load();
-			if (wall_ready)
-				full_redraw = 1;
-		} else if (wall_boot_seen && !wall_ready && wall_retries < 10 &&
-			   !st.storage_busy &&
-			   (int)(u_ticks_ms() - wall_retry_ms) >= 0) {
+		/* Retry for ten seconds for the deferred USB /data volume. */
+		if (wall_boot_seen && !wall_ready && wall_retries < 10 &&
+		    !st.storage_busy &&
+		    (int)(u_ticks_ms() - wall_retry_ms) >= 0) {
 			wall_retries++;
 			wall_retry_ms += 1000;
 			wall_load();
@@ -4927,6 +4981,9 @@ void _start(const char *arg)
 		t0 = u_ticks_ms();
 		handle_mouse(&st);
 		do_update(&st);
+		if (st.boot_ready && boot_frame_presented &&
+		    boot_term_spawned && wall_boot_seen)
+			boot_welcome_sound();
 		t1 = u_ticks_ms();
 		stat_dock_px += dock_px;
 		dock_px = 0;

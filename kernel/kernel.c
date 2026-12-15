@@ -675,6 +675,7 @@ void kernel_main(void)
 		unsigned int t0 = get_ticks_ms();
 
 		while (!(wm_first_window_presented && wm_server_composed()) &&
+		       !wm_server_boot_deferred() &&
 		       get_ticks_ms() - t0 < 1500)
 			__asm__ volatile ("sti; hlt");
 		wm_server_boot_release();

@@ -61,6 +61,7 @@ static int wm_attached;
 static int wm_frame_active;
 static int wm_first_frame;
 static int wm_boot_ready;
+static int wm_boot_defer;
 /* Boot-time display hold: from wm_server_init() until kernel_main calls
  * wm_server_boot_release(), WM presents only queue damage in the shadow and
  * the boot console stays on the LFB.  The release copies the composed
@@ -1742,6 +1743,19 @@ void wm_server_boot_ready(void)
 	wm_boot_ready = 1;
 }
 
+int wm_server_boot_defer(int on)
+{
+	if (!wm_server_is_wm())
+		return -1;
+	wm_boot_defer = on ? 1 : 0;
+	return 0;
+}
+
+int wm_server_boot_deferred(void)
+{
+	return wm_boot_defer;
+}
+
 /* SYS_WM_WALLPAPER: a client (the image viewer) wrote a new wallpaper file.
  * Bumping the sequence makes the WM reload it and repaint the desktop. */
 void wm_server_wallpaper_changed(void)
@@ -1958,6 +1972,7 @@ void wm_server_init(void)
 	}
 	wm_full_redraw = 1;
 	wm_boot_ready = 0;
+	wm_boot_defer = 0;
 	wm_ptr_buttons = 0;
 	wm_ptr_capture = -1;
 	wm_pid = 0;

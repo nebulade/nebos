@@ -338,6 +338,11 @@ static inline int u_wm_gfx_canvas(const struct wm_gfx_canvas *c)
 	return u_syscall1(SYS_GFX_CANVAS, (int)c);
 }
 
+static inline int u_wm_boot_defer(int on)
+{
+	return u_syscall1(SYS_WM_BOOT_DEFER, on);
+}
+
 static inline int u_wm_sync(void)
 {
 	return u_syscall0(SYS_WM_SYNC);

@@ -119,6 +119,10 @@ int  wm_server_prefs_get(struct wm_prefs *out);
 int  wm_server_prefs_set(const struct wm_prefs *in);
 int  wm_server_open_settings(unsigned int section);
 void wm_server_boot_ready(void);
+/* Ring-3 WM: defer kernel_main's boot compose wait while it waits for the
+ * background wallpaper before its first frame. */
+int wm_server_boot_defer(int on);
+int wm_server_boot_deferred(void);
 struct window *wm_focused_window(void);
 int  wm_is_focused(const struct window *w);
 void wm_request_redraw(void);

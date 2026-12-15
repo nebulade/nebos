@@ -176,6 +176,11 @@ int sys_wm_key_poll(void)
 	return wm_server_key_poll();
 }
 
+int sys_wm_boot_defer(int on)
+{
+	return wm_server_boot_defer(on);
+}
+
 int sys_wm_sync(void)
 {
 	return wm_server_sync();

@@ -716,7 +716,17 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `SYS_AUDIO_CTL INFO` reports `SYS_AUDIO_CAP_PCM16`; one chime per WM start,
   so an init respawn replays it, and a lite pack without `play`/`sounds/`
   just fails the spawn), and composites the
-  canvases into the shadow.  A normal
+  canvases into the shadow.  At boot the WM draws/presents nothing and does
+  not spawn the bootscan/terminal until `boot_ready` and the storage scan is
+  clear (so `/data` is mounted and the wallpaper can be loaded); it calls
+  `SYS_WM_BOOT_DEFER` (151) once while waiting so `kernel_main` skips its
+  1.5 s boot-compose wait and starts the background storage scan instead of
+  stalling it.  Once the wallpaper is loaded it spawns bootscan and the
+  first terminal, then holds the first frame until the terminal window has
+  presented a frame (2.5 s fallback), so the boot console stays up until the
+  wallpaper, windows and chime are ready together.  The chime is spawned only
+  after that first full frame is presented, so a large wallpaper load/repaint
+  cannot starve the PCM ring and cut the chime off midway.  A normal
   window has a one-pixel raised frame (`WM_BORDER_W` 1 px): the top/left edge
   is lit and the bottom/right shaded, the same bevel an ngui button draws, in
   a shade of the title colour.  Its `WM_TITLE_H` title bar starts one frame

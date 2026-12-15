@@ -372,6 +372,8 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 		return sys_wm_gfx_copy((const struct wm_gfx_copy *)a1);
 	case SYS_GFX_CANVAS:
 		return sys_wm_gfx_canvas((const struct wm_gfx_canvas *)a1);
+	case SYS_WM_BOOT_DEFER:
+		return sys_wm_boot_defer(a1);
 	case SYS_WM_SYNC:
 		return sys_wm_sync();
 	case SYS_WIN_CREATE:

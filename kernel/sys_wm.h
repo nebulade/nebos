@@ -17,6 +17,7 @@ int sys_wm_begin(void);
 int sys_wm_present(const struct wm_present_info *in);
 int sys_wm_key_poll(void);
 int sys_wm_sync(void);
+int sys_wm_boot_defer(int on);
 int sys_wm_gfx_fill(const struct wm_gfx_fill *in);
 int sys_wm_gfx_copy(const struct wm_gfx_copy *in);
 int sys_wm_gfx_canvas(const struct wm_gfx_canvas *in);

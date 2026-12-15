@@ -814,6 +814,10 @@ struct sys_audio_tone {
  * SideWinder Standard's axes are X (bit 0), Y (bit 1) and throttle (bit 3);
  * buttons bit 0 is the trigger and bit 1 the thumb button. */
 #define SYS_JOYSTICK      146 /* (struct sys_joystick *out) -> 1 present / 0 */
+/* WM only: tell kernel_main to skip its bounded wait for the first terminal
+ * frame (the WM is holding startup drawing until the /data wallpaper load
+ * has had a chance to run in the background storage scan). */
+#define SYS_WM_BOOT_DEFER 151 /* (int on) -> 0/-1 */
 struct sys_joystick {
 	unsigned int present;   /* gameport present and read succeeded */
 	unsigned int axes;      /* present axis pulse bits (0x0b on SideWinder) */
