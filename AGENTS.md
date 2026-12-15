@@ -3480,8 +3480,20 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   internally) is a `file://` URL to scripts (`location.href`, `String(
   location)`, `document.URL`), so `new URL(location.href)` parses, and a
   `#fragment` change on it stays on the page.  `location` carries the split
-  protocol/host/hostname/port/pathname/search/hash/origin fields, so
-  Angular-style URL code works.  jQuery 1.11, Bootstrap 3.2 tooltips and
+  protocol/host/hostname/port/pathname/search/hash/origin fields as live
+  getters, and `document.URL`/`baseURI` follow the current URL, so
+  Angular-style URL code works.  `history.pushState`/`replaceState` resolve
+  same-origin URLs against the live location, update `page_url`, the address
+  bar and the session-history entry without loading, and keep per-entry
+  state; `history.state`/`length` and `back`/`forward`/`go` work through the
+  browser's history stack, and same-document traversal fires `popstate` with
+  the restored state (plus `hashchange` when the fragment changed).
+  `navigator.clipboard` (`writeText`/`readText`, `write`/`read` with
+  `ClipboardItem`) and `document.execCommand("copy"|"cut"|"paste")` use a
+  browser-local 64 KB clipboard buffer; `<input>`/`<textarea>` implement
+  `select()`, `setSelectionRange()`, `selectionStart`/`selectionEnd`/
+  `selectionDirection` and `setRangeText()` for copy scripts.  jQuery 1.11,
+  Bootstrap 3.2 tooltips and
   AngularJS 1.3 with ngRoute/ngSanitize run the Cloudron app store
   (`cloudron.io/store/`: hero carousel, 26 sections, 308 cards from a
   666 KB inline catalogue and an ES2015 controller).  `element.click()`
@@ -5328,6 +5340,12 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     Unstyled form controls keep the dark ngui look on a light page.  `@layer` ranks nested layers flat by first
     appearance (a parent layer's own rules lose to its sublayers, the spec
     says the reverse).
+    History API state is JSON-serialized (2 KB per entry) and the session
+    history holds 16 entries; same-document traversal restores it through
+    `popstate`, while a traversal to another document reloads that URL.
+    Clipboard storage is a browser-process-local 64 KB buffer (not shared
+    with other apps or windows), and `execCommand` selection covers
+    `<input>`/`<textarea>` values (no contenteditable selection).
     Downloads are capped at the helper's 4 MB, run one at a time, cannot be
     cancelled or retried from the panel, use 8.3 names on both `/data` and
     `/share`, skip `data:`/`mailto:`/`javascript:` targets, and the panel

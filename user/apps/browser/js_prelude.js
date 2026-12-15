@@ -10,10 +10,11 @@
 (function (g) {
 "use strict";
 var http = g.__nb_http, storage = g.__nb_storage, resolve = g.__nb_resolve;
-var visrect = g.__nb_visrect;
+var visrect = g.__nb_visrect, nbHistory = g.__nb_history;
+var nbClipboard = g.__nb_clipboard;
 var nodeproto = g.__nb_nodeproto;
 delete g.__nb_http; delete g.__nb_storage; delete g.__nb_resolve;
-delete g.__nb_visrect;
+delete g.__nb_visrect; delete g.__nb_history; delete g.__nb_clipboard;
 delete g.__nb_nodeproto;
 var hasOwn = Object.prototype.hasOwnProperty;
 
@@ -2406,9 +2407,60 @@ nav.cookieEnabled = true;
 nav.maxTouchPoints = 0;
 nav.hardwareConcurrency = 1;
 nav.vendor = "";
+function clipboardWrite(text) {
+	return !!nbClipboard(String(text));
+}
+function clipboardRead() {
+	var s = nbClipboard();
+	return s === undefined || s === null ? "" : String(s);
+}
+function ClipboardItem(data) {
+	if (!new.target) throw new TypeError("Failed to construct 'ClipboardItem': Please use the 'new' operator");
+	this._data = data || {};
+	this.types = Object.keys(this._data);
+}
+ClipboardItem.prototype.getType = function (type) {
+	var v = this._data[String(type)];
+	if (v && typeof v.text === "function") return NativePromise.resolve(v.text());
+	if (v && typeof v === "string") return NativePromise.resolve(v);
+	return NativePromise.reject(new DOMException("Item type not found", "NotFoundError"));
+};
+def("ClipboardItem", ClipboardItem);
 nav.clipboard = {
-	writeText: function () { return Promise.resolve(); },
-	readText: function () { return Promise.resolve(""); }
+	writeText: function (text) {
+		text = String(text);
+		if (clipboardWrite(text)) return NativePromise.resolve();
+		return NativePromise.reject(new DOMException("Clipboard write failed", "NotAllowedError"));
+	},
+	readText: function () {
+		return NativePromise.resolve(clipboardRead());
+	},
+	write: function (items) {
+		var arr = Array.isArray(items) ? items : [items], i = 0;
+		function next() {
+			if (i >= arr.length) return NativePromise.resolve();
+			var item = arr[i++], v;
+			if (item && item._data) v = item._data["text/plain"];
+			if (v && typeof v.text === "function")
+				return NativePromise.resolve(v.text()).then(function (t) {
+					if (!clipboardWrite(t))
+						throw new DOMException("Clipboard write failed", "NotAllowedError");
+					return next();
+				});
+			if (typeof v === "string") {
+				if (!clipboardWrite(v))
+					return NativePromise.reject(new DOMException("Clipboard write failed", "NotAllowedError"));
+				return next();
+			}
+			return NativePromise.reject(new DOMException("No supported clipboard type", "NotAllowedError"));
+		}
+		return next();
+	},
+	read: function () {
+		return NativePromise.resolve([new ClipboardItem({
+			"text/plain": new Blob([clipboardRead()], { type: "text/plain" })
+		})]);
+	}
 };
 nav.sendBeacon = function () { return true; };
 
@@ -3001,7 +3053,72 @@ def("CSS", {
 	}
 });
 
-g.history.state = null;
+/* ---- History API ----
+ * The browser host owns the session history stack and each entry's
+ * serialized state; pushState/replaceState update the live URL without
+ * loading, and traversals come back as popstate events. */
+(function () {
+	var hist = g.history;
+	var histState = null;
+
+	function stateParse(s) {
+		if (!s || s === "null") return null;
+		if (s === "undefined") return undefined;
+		try { return JSON.parse(s); } catch (e) { return null; }
+	}
+	function stateString(state) {
+		if (state === undefined) return "undefined";
+		var s;
+		try { s = JSON.stringify(state); }
+		catch (e) { throw new DOMException("State could not be cloned", "DataCloneError"); }
+		if (s === undefined) throw new DOMException("State could not be cloned", "DataCloneError");
+		return s;
+	}
+	function resolveHistoryUrl(url) {
+		var here = g.location.href, u;
+		if (url === undefined || url === null) return here;
+		try { u = new URL(String(url), here); }
+		catch (e) { throw new DOMException("Invalid URL", "SyntaxError"); }
+		var cur = new URL(here);
+		if (u.origin !== cur.origin || u.protocol !== cur.protocol)
+			throw new DOMException("History URL must be same-origin", "SecurityError");
+		return u.href;
+	}
+	function historyUpdate(state, unused, url, replace) {
+		var target = resolveHistoryUrl(url), json = stateString(state);
+		if (!nbHistory(replace ? "replace" : "push", target, json))
+			throw new DOMException("History update failed", "SecurityError");
+		histState = state;
+	}
+	histState = stateParse(nbHistory("state"));
+	Object.defineProperty(hist, "length", { configurable: true, enumerable: true,
+		get: function () { return nbHistory("length"); } });
+	Object.defineProperty(hist, "state", { configurable: true, enumerable: true,
+		get: function () { return histState; } });
+	Object.defineProperty(hist, "scrollRestoration", { configurable: true, enumerable: true,
+		writable: true, value: "auto" });
+	hist.pushState = function (state, unused, url) {
+		historyUpdate(state, unused, url, false);
+	};
+	hist.replaceState = function (state, unused, url) {
+		historyUpdate(state, unused, url, true);
+	};
+	hist.back = function () { nbHistory("go", -1); };
+	hist.forward = function () { nbHistory("go", 1); };
+	hist.go = function (delta) {
+		var d = Number(delta);
+		if (!isFinite(d)) return;
+		d = d < 0 ? -Math.floor(-d) : Math.floor(d);
+		if (d) nbHistory("go", d);
+	};
+	def("__nb_history_pop", function (json) {
+		histState = stateParse(json);
+		var e;
+		try { e = new g.PopStateEvent("popstate", { state: histState }); }
+		catch (err) { e = new g.Event("popstate"); e.state = histState; }
+		g.dispatchEvent(e);
+	});
+})();
 g.screen = { width: g.innerWidth, height: g.innerHeight,
 	     availWidth: g.innerWidth, availHeight: g.innerHeight,
 	     colorDepth: 16, pixelDepth: 16 };
@@ -3338,11 +3455,106 @@ Object.assign(nodeproto, {
 	showPopover: function () { this.setAttribute("data-nb-popover-open", ""); },
 	hidePopover: function () { this.removeAttribute("data-nb-popover-open"); },
 	togglePopover: function () { this.toggleAttribute("data-nb-popover-open"); },
-	select: function () {},
-	setSelectionRange: function () {},
-	setRangeText: function () {}
+	select: function () { inputSelectAll(this); },
+	setSelectionRange: function (start, end, direction) { inputSetSelection(this, start, end, direction); },
+	setRangeText: function (text, start, end, mode) { inputSetRangeText(this, text, start, end, mode); }
 });
 domClass("ElementInternals", function () { return false; });
+
+/* Selection state for <input>/<textarea>.  The browser has no contenteditable
+ * selection, but forms need a real selection for select()/execCommand("copy")
+ * and the selectionStart/End APIs. */
+var inputSelNode = null, inputSelStart = 0, inputSelEnd = 0,
+    inputSelDirection = "none";
+function isTextControl(el) {
+	return !!el && el.nodeType === 1 && /^(INPUT|TEXTAREA)$/.test(el.tagName);
+}
+function inputValueOf(el) {
+	var v = el.value;
+	return v === undefined || v === null ? "" : String(v);
+}
+function inputConnected(el) {
+	return !!el && el.isConnected !== false;
+}
+function inputSelectAll(el) {
+	if (!isTextControl(el)) return;
+	var v = inputValueOf(el);
+	inputSelNode = el;
+	inputSelStart = 0;
+	inputSelEnd = v.length;
+	inputSelDirection = "none";
+}
+function inputSetSelection(el, start, end, direction) {
+	if (!isTextControl(el)) return;
+	var v = inputValueOf(el), len = v.length;
+	start = Math.max(0, Math.min(len, start | 0));
+	end = Math.max(0, Math.min(len, end === undefined ? start : end | 0));
+	inputSelNode = el;
+	inputSelStart = Math.min(start, end);
+	inputSelEnd = Math.max(start, end);
+	inputSelDirection = direction === "backward" ? "backward" :
+		direction === "forward" ? "forward" : "none";
+}
+function inputSetRangeText(el, text, start, end, mode) {
+	if (!isTextControl(el)) return;
+	var v = inputValueOf(el), len = v.length;
+	text = String(text);
+	if (start === undefined) { start = inputSelNode === el ? inputSelStart : 0; end = inputSelNode === el ? inputSelEnd : 0; }
+	start = Math.max(0, Math.min(len, start | 0));
+	end = Math.max(start, Math.min(len, end === undefined ? start : end | 0));
+	var before = v.slice(0, start), after = v.slice(end), nv;
+	if (mode === "select") { nv = before + text + after; }
+	else if (mode === "before") { nv = text + v; start = 0; }
+	else if (mode === "after") { nv = v + text; }
+	else { nv = before + text + after; }
+	el.value = nv;
+	if (mode === "select") { inputSelNode = el; inputSelStart = start; inputSelEnd = start + text.length; }
+	else { inputSelNode = el; inputSelStart = start + (mode === "before" ? text.length : 0); inputSelEnd = inputSelStart; }
+}
+function inputSelectedText() {
+	if (!inputSelNode || !isTextControl(inputSelNode) || !inputConnected(inputSelNode))
+		return null;
+	var v = inputValueOf(inputSelNode);
+	var s = Math.max(0, Math.min(v.length, inputSelStart));
+	var e = Math.max(s, Math.min(v.length, inputSelEnd));
+	return v.slice(s, e);
+}
+function inputReplaceSelection(text) {
+	if (!inputSelNode || !isTextControl(inputSelNode) || !inputConnected(inputSelNode))
+		return false;
+	if (inputSelNode.getAttribute("readonly") !== null || inputSelNode.disabled)
+		return false;
+	var v = inputValueOf(inputSelNode);
+	var s = Math.max(0, Math.min(v.length, inputSelStart));
+	var e = Math.max(s, Math.min(v.length, inputSelEnd));
+	inputSelNode.value = v.slice(0, s) + String(text) + v.slice(e);
+	inputSelStart = inputSelEnd = s + String(text).length;
+	inputSelNode.dispatchEvent(new g.Event("input", { bubbles: true }));
+	return true;
+}
+Object.defineProperties(nodeproto, {
+	selectionStart: { configurable: true, get: function () {
+		if (!isTextControl(this)) return undefined;
+		if (inputSelNode === this) return inputSelStart;
+		return inputValueOf(this).length;
+	}, set: function (v) {
+		if (!isTextControl(this)) return;
+		inputSetSelection(this, v, v, "none");
+	} },
+	selectionEnd: { configurable: true, get: function () {
+		if (!isTextControl(this)) return undefined;
+		if (inputSelNode === this) return inputSelEnd;
+		return inputValueOf(this).length;
+	}, set: function (v) {
+		if (!isTextControl(this)) return;
+		inputSetSelection(this, inputSelNode === this ? inputSelStart : 0, v, "none");
+	} },
+	selectionDirection: { configurable: true, get: function () {
+		return inputSelNode === this ? inputSelDirection : "none";
+	}, set: function (v) {
+		inputSelDirection = v === "backward" || v === "forward" ? v : "none";
+	} }
+});
 
 /* Geometry. */
 function DOMRectReadOnly(x, y, w, h) {
@@ -3535,9 +3747,42 @@ Object.defineProperty(doc, "childElementCount", { configurable: true,
 if (!("children" in doc))
 	Object.defineProperty(doc, "children", { configurable: true,
 		get: function () { return doc.documentElement ? [doc.documentElement] : []; } });
-doc.execCommand = function () { return false; };
-doc.queryCommandSupported = function () { return false; };
-doc.queryCommandEnabled = function () { return false; };
+doc.execCommand = function (command, showUI, value) {
+	var cmd = String(command || "").toLowerCase();
+	if (cmd === "copy" || cmd === "cut") {
+		var text = inputSelectedText();
+		if (text === null) return false;
+		if (!clipboardWrite(text)) return false;
+		if (cmd === "cut" && !inputReplaceSelection("")) {
+			/* copy still succeeded; cut on a read-only field is a no-op */
+		}
+		return true;
+	}
+	if (cmd === "paste") {
+		if (!inputSelNode || !isTextControl(inputSelNode) || !inputConnected(inputSelNode))
+			return false;
+		return inputReplaceSelection(clipboardRead());
+	}
+	if (cmd === "selectall") {
+		var el = doc.activeElement;
+		if (isTextControl(el)) { inputSelectAll(el); return true; }
+		return false;
+	}
+	if (cmd === "delete") {
+		return inputSelectedText() === null ? false : inputReplaceSelection("");
+	}
+	return false;
+};
+doc.queryCommandSupported = function (command) {
+	return /^(copy|cut|paste|selectall|delete)$/.test(String(command || "").toLowerCase());
+};
+doc.queryCommandEnabled = function (command) {
+	var cmd = String(command || "").toLowerCase();
+	if (cmd === "copy" || cmd === "cut" || cmd === "paste" || cmd === "delete")
+		return !!inputSelNode && inputConnected(inputSelNode);
+	if (cmd === "selectall") return true;
+	return false;
+};
 doc.queryCommandState = function () { return false; };
 doc.elementFromPoint = function () { return doc.body || null; };
 doc.elementsFromPoint = function () { return doc.body ? [doc.body, doc.documentElement] : []; };

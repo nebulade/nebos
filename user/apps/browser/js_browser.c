@@ -2464,7 +2464,7 @@ static int node_has(js_State *state, void *p, const char *name)
 		return 1;
 	}
 	if (!strcmp(name, "value")) {
-		char buf[128];
+		char buf[256];
 
 		if (host.form_value && host.form_value(node, buf, sizeof(buf)))
 			js_pushstring(state, buf);
@@ -3192,32 +3192,46 @@ static void loc_split(const char *u, struct loc_parts *p)
 	}
 }
 
-static void push_location(js_State *state)
+/* Dynamic location components: pushState/location changes update
+ * current_url in place, so getters always report the live URL. */
+static void location_field_get(js_State *state)
 {
+	int field = (int)(uintptr_t)js_currentfunctiondata(state);
 	struct loc_parts p;
+	const char *s = "";
+	int len = 0;
 
 	loc_split(current_url ? current_url : "", &p);
+	switch (field) {
+	case 0: s = p.protocol; len = (int)p.protocol_len; break;
+	case 1: s = p.host; len = (int)p.host_len; break;
+	case 2: s = p.hostname; len = (int)p.hostname_len; break;
+	case 3: s = p.port; len = (int)p.port_len; break;
+	case 4: s = p.path; len = (int)p.path_len; break;
+	case 5: s = p.search; len = (int)p.search_len; break;
+	case 6: s = p.origin; len = (int)p.origin_len; break;
+	}
+	js_pushlstring(state, s ? s : "", len);
+}
+
+static void push_location(js_State *state)
+{
+	static const char *fields[] = {
+		"protocol", "host", "hostname", "port", "pathname", "search",
+		"origin"
+	};
+	unsigned int i;
+
 	js_newobject(state);
 	js_newcfunction(state, location_get, "get href", 0);
 	js_newcfunction(state, location_set, "set href", 1);
 	js_defaccessor(state, -3, "href", 0);
-
-#define LOC_FIELD(field) \
-	do { \
-		js_pushlstring(state, p.field ? p.field : "", \
-			       p.field ? (int)p.field##_len : 0); \
-		js_setproperty(state, -2, #field); \
-	} while (0)
-	LOC_FIELD(protocol);
-	LOC_FIELD(host);
-	LOC_FIELD(hostname);
-	LOC_FIELD(port);
-	js_pushlstring(state, p.path ? p.path : "",
-		       p.path ? (int)p.path_len : 0);
-	js_setproperty(state, -2, "pathname");
-	LOC_FIELD(search);
-	LOC_FIELD(origin);
-#undef LOC_FIELD
+	for (i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+		js_newcfunctionx(state, location_field_get, "get", 0,
+				 (void *)(uintptr_t)i, 0);
+		js_pushundefined(state);
+		js_defaccessor(state, -3, fields[i], 0);
+	}
 
 	js_newcfunction(state, location_hash_get, "get hash", 0);
 	js_newcfunction(state, location_hash_set, "set hash", 1);
@@ -3769,6 +3783,95 @@ static void nb_scroll_set(js_State *state)
 		host.scroll_set((int)js_tonumber(state, 1));
 }
 
+/* __nb_history(op, ...):
+ *   "length" -> entry count, "state" -> serialized state JSON
+ *   "push"/"replace", url, stateJson -> boolean success
+ *   "go", delta -> schedule a traversal of the host history stack. */
+static void nb_history(js_State *state)
+{
+	const char *op = js_tostring(state, 1);
+
+	if (!strcmp(op, "length")) {
+		js_pushnumber(state, host.history_length ?
+			      host.history_length() : 1);
+		return;
+	}
+	if (!strcmp(op, "state")) {
+		const char *s = host.history_state ? host.history_state() : "";
+		js_pushstring(state, s ? s : "");
+		return;
+	}
+	if (!strcmp(op, "go")) {
+		int delta = (int)js_tointeger(state, 2);
+
+		if (host.history_go)
+			host.history_go(delta);
+		js_pushundefined(state);
+		return;
+	}
+	if (!strcmp(op, "push") || !strcmp(op, "replace")) {
+		const char *url = js_tostring(state, 2);
+		const char *st = js_tostring(state, 3);
+		static char abs[4096];
+		const char *a;
+		int rv;
+
+		if (!current_url) {
+			js_pushboolean(state, 0);
+			return;
+		}
+		if (current_url[0] == '/' && !strncmp(url, "file://", 7) &&
+		    url[7] == '/')
+			url += 7;
+		url_resolve(current_url, url, abs, sizeof(abs));
+		a = abs;
+		if (current_url[0] == '/' && !strncmp(a, "file://", 7) &&
+		    a[7] == '/')
+			a += 7;
+		rv = host.history_update ?
+			host.history_update(a, st, !strcmp(op, "replace")) : -1;
+		if (rv == 0)
+			current_url = host.page_url;
+		js_pushboolean(state, rv == 0);
+		return;
+	}
+	js_pushundefined(state);
+}
+
+/* __nb_clipboard([text]): with a string stores it and returns true;
+ * without one returns the stored clipboard text. */
+static void nb_clipboard(js_State *state)
+{
+	if (js_isstring(state, 1)) {
+		const char *s = js_tostring(state, 1);
+		int rv = host.clipboard_set ?
+			host.clipboard_set(s, (unsigned int)strlen(s)) : -1;
+
+		js_pushboolean(state, rv == 0);
+		return;
+	}
+	{
+		int n = host.clipboard_get ? host.clipboard_get(0, 0) : 0;
+		char *buf;
+
+		if (n <= 0) {
+			js_pushstring(state, "");
+			return;
+		}
+		buf = (char *)malloc((unsigned int)n + 1);
+		if (!buf) {
+			js_pushstring(state, "");
+			return;
+		}
+		n = host.clipboard_get(buf, n + 1);
+		if (n < 0)
+			n = 0;
+		buf[n] = '\0';
+		js_pushlstring(state, buf, n);
+		free(buf);
+	}
+}
+
 extern const char js_prelude_source[];
 
 static void install_prelude(js_State *state)
@@ -3787,6 +3890,10 @@ static void install_prelude(js_State *state)
 	js_defglobal(state, "__nb_resolve", 0);
 	js_newcfunction(state, nb_media_call, "__nb_media_call", 2);
 	js_defglobal(state, "__nb_media_call", 0);
+	js_newcfunction(state, nb_history, "__nb_history", 3);
+	js_defglobal(state, "__nb_history", 0);
+	js_newcfunction(state, nb_clipboard, "__nb_clipboard", 1);
+	js_defglobal(state, "__nb_clipboard", 0);
 	js_getregistry(state, "nodeproto");
 	js_defglobal(state, "__nb_nodeproto", 0);
 	if (js_ploadstring(state, "[prelude]", js_prelude_source)) {
@@ -3855,10 +3962,12 @@ static void install_globals(js_State *state)
 	js_newcfunction(state, document_cookie_get, "get cookie", 0);
 	js_newcfunction(state, document_cookie_set, "set cookie", 1);
 	js_defaccessor(state, -3, "cookie", 0);
-	push_page_href(state);
-	js_setproperty(state, -2, "URL");
-	push_page_href(state);
-	js_setproperty(state, -2, "baseURI");
+	js_newcfunction(state, location_get, "get URL", 0);
+	js_pushundefined(state);
+	js_defaccessor(state, -3, "URL", 0);
+	js_newcfunction(state, location_get, "get baseURI", 0);
+	js_pushundefined(state);
+	js_defaccessor(state, -3, "baseURI", 0);
 	js_defglobal(state, "document", JS_DONTENUM);
 
 	js_newobject(state);
@@ -3889,13 +3998,6 @@ static void install_globals(js_State *state)
 	js_defglobal(state, "navigator", JS_DONTENUM);
 
 	js_newobject(state);
-	js_pushnumber(state, 1);
-	js_setproperty(state, -2, "length");
-	def_func(state, "pushState", win_noop, 3);
-	def_func(state, "replaceState", win_noop, 3);
-	def_func(state, "back", win_noop, 0);
-	def_func(state, "forward", win_noop, 0);
-	def_func(state, "go", win_noop, 1);
 	js_defglobal(state, "history", JS_DONTENUM);
 
 	def_global_func(state, "matchMedia", win_matchmedia, 1);
@@ -4371,6 +4473,28 @@ void js_browser_window_event(const char *type)
 void js_browser_hashchange(void)
 {
 	hash_pending = 1;
+}
+
+/* The host traversed to another history entry in the same document: update
+ * history.state and fire popstate (the prelude parses the state JSON and
+ * dispatches the event, so listener dispatch uses the normal window path). */
+void js_browser_history_event(const char *state)
+{
+	if (!J || !D)
+		return;
+	js_setlimit(J, JS_RUN_LIMIT, 0);
+	js_getglobal(J, "__nb_history_pop");
+	if (!js_iscallable(J, -1)) {
+		js_pop(J, 1);
+		return;
+	}
+	js_pushundefined(J);
+	js_pushstring(J, state ? state : "");
+	if (js_pcall(J, 1))
+		report_top(J);
+	else
+		js_pop(J, 1);
+	js_runjobs(J);
 }
 
 static int scroll_check_pending;

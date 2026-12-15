@@ -302,8 +302,19 @@ static char status_text[BR_STATUS_MAX];
 static unsigned int status_until;
 static int status_error;
 
-static char history[BR_HISTORY][BR_URL_MAX];
+#define BR_HIST_STATE_MAX 2048
+#define BR_CLIPBOARD_MAX 65536
+struct hist_entry {
+	char url[BR_URL_MAX];
+	char state[BR_HIST_STATE_MAX];
+	unsigned int doc;
+};
+static struct hist_entry history[BR_HISTORY];
 static int hist_len, hist_pos;
+static unsigned int doc_gen = 1;
+static int pending_hist_delta;
+static char clipboard_data[BR_CLIPBOARD_MAX];
+static unsigned int clipboard_len;
 
 static char click_url[BR_URL_MAX];
 static char pending_url[BR_URL_MAX];
@@ -420,7 +431,7 @@ struct hit {
 
 /* Live form state; the DOM attributes stay the initial/default value. */
 #define FORM_MAX       64
-#define FORM_VALUE_MAX 63
+#define FORM_VALUE_MAX 255
 enum {
 	FORM_TEXT, FORM_PASSWORD, FORM_CHECKBOX, FORM_RADIO,
 	FORM_BUTTON, FORM_SUBMIT, FORM_RESET, FORM_SELECT, FORM_TEXTAREA,
@@ -442,6 +453,9 @@ static int link_fragment_nav(unsigned int node);
 static int inner_scroll_keys(struct ngui *ui);
 static void inner_scroll_wheel(struct ngui *ui);
 static void history_push(const char *url);
+static int history_update(const char *url, const char *state, int replace);
+static void history_traverse_to(int np);
+static void history_traverse_delta(int delta);
 static void form_reset_event(unsigned int form);
 
 static unsigned int s_len(const char *s);
@@ -1275,6 +1289,56 @@ static int page_set_fragment(const char *url, int push)
 static int js_host_set_hash(const char *url)
 {
 	return page_set_fragment(url, 1);
+}
+
+static int js_host_history_update(const char *url, const char *state,
+				  int replace)
+{
+	return history_update(url, state, replace);
+}
+
+static void js_host_history_go(int delta)
+{
+	pending_hist_delta = delta;
+}
+
+static int js_host_history_length(void)
+{
+	return hist_len > 0 ? hist_len : 1;
+}
+
+static const char *js_host_history_state(void)
+{
+	if (hist_len > 0 && hist_pos >= 0 && hist_pos < hist_len)
+		return history[hist_pos].state;
+	return "";
+}
+
+static int js_host_clipboard_set(const char *text, unsigned int len)
+{
+	if (!text)
+		len = 0;
+	if (len >= BR_CLIPBOARD_MAX)
+		len = BR_CLIPBOARD_MAX - 1;
+	if (len)
+		memcpy(clipboard_data, text, len);
+	clipboard_data[len] = '\0';
+	clipboard_len = len;
+	return 0;
+}
+
+static int js_host_clipboard_get(char *out, int cap)
+{
+	if (out && cap > 0) {
+		unsigned int n = clipboard_len;
+
+		if (n > (unsigned int)(cap - 1))
+			n = (unsigned int)(cap - 1);
+		if (n)
+			memcpy(out, clipboard_data, n);
+		out[n] = '\0';
+	}
+	return (int)clipboard_len;
 }
 
 /* 1 when `url` is this page with a different #fragment (and JavaScript runs
@@ -3012,6 +3076,12 @@ static void run_page_scripts(void)
 	host.scroll_into_view = js_host_scroll_into_view;
 	host.storage = js_host_storage;
 	host.set_hash = js_host_set_hash;
+	host.history_update = js_host_history_update;
+	host.history_go = js_host_history_go;
+	host.history_length = js_host_history_length;
+	host.history_state = js_host_history_state;
+	host.clipboard_set = js_host_clipboard_set;
+	host.clipboard_get = js_host_clipboard_get;
 	host.media_play = js_host_media_play;
 	host.media_pause = js_host_media_pause;
 	host.media_load = js_host_media_load;
@@ -7743,21 +7813,76 @@ static void history_push(const char *url)
 	if (!url || !url[0])
 		return;
 	if (hist_len > 0 && hist_pos >= 0 && hist_pos < hist_len &&
-	    s_eq(history[hist_pos], url))
+	    s_eq(history[hist_pos].url, url))
 		return;
 	if (hist_len > 0 && hist_pos + 1 < hist_len)
 		hist_len = hist_pos + 1;
 	if (hist_len < BR_HISTORY) {
-		s_copy(history[hist_len], url, BR_URL_MAX);
 		hist_pos = hist_len;
 		hist_len++;
 	} else {
 		int i;
+
 		for (i = 1; i < BR_HISTORY; i++)
-			s_copy(history[i - 1], history[i], BR_URL_MAX);
-		s_copy(history[BR_HISTORY - 1], url, BR_URL_MAX);
+			history[i - 1] = history[i];
 		hist_pos = BR_HISTORY - 1;
 	}
+	s_copy(history[hist_pos].url, url, BR_URL_MAX);
+	history[hist_pos].state[0] = '\0';
+	history[hist_pos].doc = doc_gen;
+}
+
+/* History API pushState/replaceState: update the current entry's URL and
+ * serialized state in place without loading, and reflect the new URL in the
+ * page and address bar. */
+static int history_update(const char *url, const char *state, int replace)
+{
+	unsigned int slen = state ? (unsigned int)strlen(state) : 0;
+
+	if (!url || !url[0] || s_len(url) >= BR_URL_MAX)
+		return -1;
+	if (slen >= BR_HIST_STATE_MAX)
+		return -1;
+	if (hist_len <= 0 || hist_pos < 0 || hist_pos >= hist_len) {
+		hist_len = 1;
+		hist_pos = 0;
+		history[0].url[0] = '\0';
+		history[0].state[0] = '\0';
+		history[0].doc = doc_gen;
+	}
+	if (!replace) {
+		if (hist_pos + 1 < hist_len)
+			hist_len = hist_pos + 1;
+		if (hist_len < BR_HISTORY) {
+			hist_pos = hist_len;
+			hist_len++;
+		} else {
+			int i;
+
+			for (i = 1; i < BR_HISTORY; i++)
+				history[i - 1] = history[i];
+			hist_pos = BR_HISTORY - 1;
+		}
+		history[hist_pos].state[0] = '\0';
+	}
+	s_copy(history[hist_pos].url, url, BR_URL_MAX);
+	s_copy(history[hist_pos].state, state ? state : "",
+	       BR_HIST_STATE_MAX);
+	history[hist_pos].doc = doc_gen;
+	s_copy(page_url, url, sizeof(page_url));
+	s_copy(url_in.text, page_url, NGUI_INPUT_MAX);
+	url_in.len = s_len(url_in.text);
+	url_in.cursor = url_in.len;
+	url_in.scroll = 0;
+	ngui_invalidate(&ui);
+	return 0;
+}
+
+static const char *fragment_of(const char *u)
+{
+	while (*u && *u != '#')
+		u++;
+	return u;
 }
 
 static void load_page(const char *url, int local, int push)
@@ -7817,6 +7942,9 @@ static void load_page(const char *url, int local, int push)
 	ngui_set_focus(&ui, 0);
 	if (final[0])
 		final[0] = '\0';
+	doc_gen++;
+	if (!push && hist_len > 0 && hist_pos >= 0 && hist_pos < hist_len)
+		history[hist_pos].doc = doc_gen;
 	if (push)
 		history_push(url);
 	set_status("Loading...", 0, 0);
@@ -7897,8 +8025,8 @@ static void load_page(const char *url, int local, int push)
 		s_append(http_url, &n, url + 8, sizeof(http_url));
 		/* Replace the https entry instead of adding a second one. */
 		if (push && hist_pos >= 0 && hist_pos < hist_len &&
-		    s_eq(history[hist_pos], url))
-			s_copy(history[hist_pos], http_url, BR_URL_MAX);
+		    s_eq(history[hist_pos].url, url))
+			s_copy(history[hist_pos].url, http_url, BR_URL_MAX);
 		load_page(http_url, 0, 0);
 		return;
 	}
@@ -8143,6 +8271,9 @@ static void load_home(int push)
 	url_in.cursor = url_in.len;
 	url_in.scroll = 0;
 	ngui_set_focus(&ui, 0);
+	doc_gen++;
+	if (!push && hist_len > 0 && hist_pos >= 0 && hist_pos < hist_len)
+		history[hist_pos].doc = doc_gen;
 	if (push)
 		history_push(page_url);
 	ngui_invalidate(&ui);
@@ -8375,6 +8506,52 @@ static void navigate(const char *input, int push)
 		nav_https_upgraded = 1;
 		load_remote(with_scheme, push);
 	}
+}
+
+/* Move to another session-history entry.  Entries created in the current
+ * document (pushState/replaceState, fragment navigations) update the URL,
+ * state and page in place and fire popstate; entries from an earlier
+ * document load normally (the new document sees its saved history.state). */
+static void history_traverse_to(int np)
+{
+	char old[BR_URL_MAX];
+	const char *oldfrag, *newfrag;
+	int frag_changed;
+
+	if (np < 0 || np >= hist_len || np == hist_pos)
+		return;
+	s_copy(old, page_url, sizeof(old));
+	hist_pos = np;
+	if (history[hist_pos].doc == doc_gen) {
+		oldfrag = fragment_of(old);
+		newfrag = fragment_of(history[hist_pos].url);
+		frag_changed = !s_eq(oldfrag, newfrag);
+		page_set_fragment(history[hist_pos].url, 0);
+		if (js_browser_active()) {
+			js_browser_history_event(history[hist_pos].state);
+			if (frag_changed)
+				js_browser_hashchange();
+		}
+	} else {
+		navigate(history[hist_pos].url, 0);
+	}
+}
+
+static void history_traverse_delta(int delta)
+{
+	int np;
+
+	if (delta == 0) {
+		if (s_eq(page_url, "about:home"))
+			load_home(0);
+		else
+			navigate(page_url, 0);
+		return;
+	}
+	np = hist_pos + delta;
+	if (np < 0 || np >= hist_len)
+		return;
+	history_traverse_to(np);
 }
 
 /* ---- layout ---- */
@@ -21969,6 +22146,12 @@ void _start(const char *arg)
 		js_force_layout_pass_reset();
 		js_browser_tick();
 		media_tick();
+		if (pending_hist_delta) {
+			int d = pending_hist_delta;
+
+			pending_hist_delta = 0;
+			history_traverse_delta(d);
+		}
 		if (resize_pending && !pending_action) {
 			resize_pending = 0;
 			resize_sent_w = layout_right - layout_left;
@@ -22020,28 +22203,10 @@ void _start(const char *arg)
 				navigate(url_in.text, 1);
 			}
 		}
-		if (action & ACT_BACK) {
-			if (hist_pos > 0) {
-				hist_pos--;
-				if (same_doc_fragment(history[hist_pos])) {
-					page_set_fragment(history[hist_pos], 0);
-					js_browser_hashchange();
-				} else {
-					navigate(history[hist_pos], 0);
-				}
-			}
-		}
-		if (action & ACT_FORWARD) {
-			if (hist_pos + 1 < hist_len) {
-				hist_pos++;
-				if (same_doc_fragment(history[hist_pos])) {
-					page_set_fragment(history[hist_pos], 0);
-					js_browser_hashchange();
-				} else {
-					navigate(history[hist_pos], 0);
-				}
-			}
-		}
+		if (action & ACT_BACK)
+			history_traverse_to(hist_pos - 1);
+		if (action & ACT_FORWARD)
+			history_traverse_to(hist_pos + 1);
 		if (action & ACT_RELOAD) {
 			if (s_eq(page_url, "about:home"))
 				load_home(0);

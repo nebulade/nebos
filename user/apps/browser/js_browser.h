@@ -79,6 +79,19 @@ struct js_browser_host {
 	/* Same-document #fragment change: update the page URL in place
 	 * (history, address bar) without loading; 0 on success. */
 	int (*set_hash)(const char *url);
+	/* History API: update the current entry's URL and serialized state
+	 * (replace != 0 replaces it instead of pushing a new entry), traverse
+	 * by delta, and read the stack length / current entry state JSON.
+	 * history_update returns 0 on success. */
+	int (*history_update)(const char *url, const char *state, int replace);
+	void (*history_go)(int delta);
+	int (*history_length)(void);
+	const char *(*history_state)(void);
+	/* Browser clipboard: set stores text, get copies up to cap-1 bytes
+	 * into out (or returns the length with out == NULL) and returns the
+	 * stored length. */
+	int (*clipboard_set)(const char *text, unsigned int len);
+	int (*clipboard_get)(char *out, int cap);
 	/* document.cookie: with `set` one cookie string is stored for the
 	 * page (returns 0); otherwise the page's Cookie header value is read
 	 * into out (returns its length).  Backed by the helpers' jar. */
@@ -123,6 +136,10 @@ int js_browser_run_module(const char *source, const char *url);
 /* Queue a hashchange event on window (the host changed the fragment, e.g.
  * a click on <a href="#/apps">); it fires from the next tick. */
 void js_browser_hashchange(void);
+
+/* Restore the current history entry's state (JSON text, or "" for null),
+ * update history.state and dispatch popstate now. */
+void js_browser_history_event(const char *state);
 
 /* The page or an inner scroll container scrolled: ask the prelude's
  * IntersectionObserver bookkeeping to re-check its targets. */
