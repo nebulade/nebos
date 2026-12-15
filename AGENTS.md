@@ -892,8 +892,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   per-channel output table, plus two small exact 16 bpp lookup tables
   (8 KB + 32 B) that stay in L1; that is roughly 4x less drawing time per
   animation frame (about 4x for the panel blend and 3.8x for the icon strip).
-  On an uncached direct-VRAM screen (`screen.slow_vram`, set from
-  `wm_screen_info.uncached`) the dock takes three extra slow-path
+  On a direct 16 bpp VRAM screen (`screen.slow_vram`, set from
+  `wm_screen_info.gpu && bpp == 16`; WC VRAM reads are still uncached)
+  the dock takes three extra slow-path
   optimizations, while cached/shadow targets keep the original renderer:
   the two constant translucent panel layers are folded into one equivalent
   colour/alpha fill; `uwm_sprite_build()` also bakes an RGB565 copy of the
@@ -1346,14 +1347,17 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   software cursor's background save/restore reads and writes the display
   LFB in this mode.  Without a backend, or with a preserved shadow,
   everything stays on the original RAM-shadow path.  The screen info
-  carries `wm_screen_info.uncached`
-  (`!vga_fb_lfb_wc()`), which sets `usurf.slow_vram` on the WM's screen
-  surface.  When CPU pixel writes would hit an uncached LFB (the Pentium 1
-  Radeon), the hot CPU compositor paths stage a scanline through a cached
-  row buffer (`uwm_row_load`/`uwm_row_store` in `uwm_blit.c`, 2048 words)
-  instead of doing uncached read-modify-write per pixel: constant-alpha run
-  blends (`uwm_blend_run_const`), cached icon sprite blits
-  (`uwm_sprite_blit`) and scaled app icons (`usurf_app_icon`).
+  carries `wm_screen_info.uncached` (`!vga_fb_lfb_wc()`), and the WM sets
+  `usurf.slow_vram` for every direct 16 bpp VRAM screen (`si.gpu &&
+  si.bpp == 16`), because even WC-mapped VRAM has uncached reads.  CPU
+  pixel paths stage each scanline through a cached row buffer
+  (`uwm_row_load`/`uwm_row_store` in `uwm_blit.c`, 2048 pixels) instead of
+  doing per-pixel VRAM read-modify-write: constant-alpha run blends
+  (`uwm_blend_run_const`), cached icon sprite blits (`uwm_sprite_blit`),
+  scaled app icons (`usurf_app_icon`), glyph/ufont text (`usurf_text`,
+  `usurf_glyph`), mask icons (`usurf_icon_clip`), rounded-corner AA rows
+  (`usurf_fill_round_alpha_clip`), CPU canvas fallback rows
+  (`usurf_canvas`) and wallpaper rows (`wall_draw`).
   `usurf_fill_round_alpha()` also collapses the opaque straight slab of a
   rounded rectangle into one engine fill.  On the P5 (188 MHz, no SSE) an
   uncached 16-bit read-modify-write is ~1 MB/s, so the buffering matters;

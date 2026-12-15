@@ -196,13 +196,17 @@
 			(<code>struct wm_gfx_fill</code>/<code>struct wm_gfx_copy</code>, WM
 			only) so those bulk operations run on the 2D engine.  Text,
 			antialiasing and non-VRAM canvas blits draw through the user mapping.
-			When that mapping is uncached (<code>wm_screen_info.uncached</code>
-			sets <code>usurf.slow_vram</code>), the hot CPU compositor paths stage
-			each scanline through a cached row buffer
+			On every direct 16&nbsp;bpp VRAM screen
+			(<code>usurf.slow_vram</code>, set from
+			<code>wm_screen_info.gpu &amp;&amp; bpp == 16</code>; WC VRAM reads are
+			still uncached), the CPU pixel paths stage each scanline through a
+			cached row buffer
 			(<code>uwm_row_load()</code>/<code>uwm_row_store()</code>) rather than
-			doing an uncached read-modify-write per pixel: constant-alpha run
-			blends, cached icon sprite blits and scaled app icons.  Rounded fills
-			collapse their opaque straight slab into one engine fill.  Write
+			doing a per-pixel read-modify-write: constant-alpha run blends,
+			cached icon sprite blits, scaled app icons, glyph/text drawing, mask
+			icons, rounded-corner AA rows, CPU canvas fallback rows and wallpaper
+			rows.  Rounded fills collapse their opaque straight slab into one
+			engine fill.  Write
 			fences (<code>sfence</code>) are emitted only when
 			<code>cpu_has_sse2()</code> is true, so the QEMU/P5 i586 baseline
 			never executes an SSE-only instruction.  The kernel copies each presented rectangle from the back buffer to
@@ -375,9 +379,9 @@
 			lose on the C3's 64&nbsp;KB L2) instead of an unpack/div255/pack
 			per pixel.  Together that is roughly 4&times; less drawing time
 			per animation frame (about 4&times; for the panel blend and
-			3.8&times; for the icon strip).  On an uncached direct-VRAM
+			3.8&times; for the icon strip).  On a direct 16&nbsp;bpp VRAM
 			screen (<code>screen.slow_vram</code>, from
-			<code>wm_screen_info.uncached</code>) the dock folds its two
+			<code>wm_screen_info.gpu &amp;&amp; bpp == 16</code>) the dock folds its two
 			constant translucent panel layers into one equivalent fill,
 			bakes opaque RGB565 sprite runs so <code>uwm_sprite_blit()</code>
 			can store them without reading VRAM (blending only the

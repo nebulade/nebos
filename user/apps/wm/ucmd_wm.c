@@ -1247,11 +1247,24 @@ static void wall_draw(int x, int y, unsigned int w, unsigned int h)
 		 * left old window pixels in the uncovered strip and made
 		 * dragging windows leave a trail. */
 		if (screen.bpp == 16) {
-			unsigned short *d = (unsigned short *)(screen.px +
-				(unsigned long)yy * screen.pitch);
+			if (screen.slow_vram &&
+			    (unsigned int)(x1 - x0) <= UWM_ROW_MAX) {
+				unsigned short *d = uwm_rowbuf;
 
-			for (xx = (unsigned int)x0; xx < (unsigned int)x1; xx++)
-				d[xx] = srow[wall_xmap[xx]];
+				for (xx = (unsigned int)x0;
+				     xx < (unsigned int)x1; xx++)
+					d[xx - (unsigned int)x0] =
+						srow[wall_xmap[xx]];
+				uwm_row_store(&screen, x0, (int)yy,
+					      (unsigned int)(x1 - x0));
+			} else {
+				unsigned short *d = (unsigned short *)(screen.px +
+					(unsigned long)yy * screen.pitch);
+
+				for (xx = (unsigned int)x0;
+				     xx < (unsigned int)x1; xx++)
+					d[xx] = srow[wall_xmap[xx]];
+			}
 		} else if (screen.bpp == 32) {
 			unsigned int *d = (unsigned int *)(screen.px +
 				(unsigned long)yy * screen.pitch);
@@ -5008,7 +5021,9 @@ void _start(const char *arg)
 		u_exit(1);
 	usurf_init(&screen, si.fb, si.width, si.height, si.pitch, si.bpp);
 	screen.gpu = si.gpu;
-	screen.slow_vram = si.uncached;
+	/* Any direct 16 bpp VRAM screen benefits from row staging and the dock
+	 * slow paths: even a WC-mapped LFB has uncached reads. */
+	screen.slow_vram = (si.gpu && si.bpp == 16) ? 1 : 0;
 	uwm_slow_vram = screen.slow_vram;
 	usurf_font_attach(&screen, "/ramfs/fonts/sans.ttf", 14);
 	fbw = si.width;

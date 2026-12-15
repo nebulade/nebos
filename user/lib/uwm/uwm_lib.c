@@ -35,6 +35,21 @@ void usurf_init(struct usurf *s, void *px, unsigned int w, unsigned int h,
 	s->slow_vram = 0;
 }
 
+/* A 1-row cached surface over uwm_rowbuf for staged CPU drawing into VRAM. */
+static int usurf_row_slice(struct usurf *row, const struct usurf *s, int w)
+{
+	if (!s->slow_vram || s->bpp != 16 || w <= 0 || w > UWM_ROW_MAX)
+		return 0;
+	*row = *s;
+	row->px = (unsigned char *)uwm_rowbuf;
+	row->w = (unsigned int)w;
+	row->h = 1;
+	row->pitch = (unsigned int)w * 2u;
+	row->gpu = 0;
+	row->slow_vram = 0;
+	return 1;
+}
+
 /* ---- Adwaita icon masks ------------------------------------------------
  * /ramfs/icons/adwaita16.icn (NBICO1, include/icon_abi.h): one 8-bit
  * coverage mask per icon, tinted and blended over the surface.  Loaded once
@@ -96,17 +111,30 @@ int usurf_icon_clip(struct usurf *s, int x, int y, enum uwm_icon icon,
 	unsigned int sg = (rgb >> 8) & 0xFF;
 	unsigned int sb = rgb & 0xFF;
 	int x1 = cx + (int)cw, y1 = cy + (int)ch;
-	int i, j;
+	int i, j, rx0 = x, rx1 = x + UWM_ICON_PX;
+	int stage;
 
 	if (!s || !s->px || !m)
 		return 0;
+	if (rx0 < cx) rx0 = cx;
+	if (rx0 < 0) rx0 = 0;
+	if (rx1 > x1) rx1 = x1;
+	if (rx1 > (int)s->w) rx1 = (int)s->w;
+	stage = rx1 > rx0 && s->slow_vram && s->bpp == 16 &&
+		rx1 - rx0 <= UWM_ROW_MAX;
 	for (j = 0; j < UWM_ICON_PX; j++) {
 		int py = y + j;
-		unsigned char *row;
+		unsigned char *row = 0;
+		unsigned short *buf = 0;
 
 		if (py < cy || py >= y1 || py < 0 || py >= (int)s->h)
 			continue;
-		row = s->px + (unsigned long)py * s->pitch;
+		if (stage) {
+			uwm_row_load(s, rx0, py, rx1 - rx0);
+			buf = uwm_rowbuf;
+		} else {
+			row = s->px + (unsigned long)py * s->pitch;
+		}
 		for (i = 0; i < UWM_ICON_PX; i++) {
 			int px = x + i, a = m[j * UWM_ICON_PX + i];
 			unsigned int dr, dg, db;
@@ -116,7 +144,9 @@ int usurf_icon_clip(struct usurf *s, int x, int y, enum uwm_icon icon,
 				continue;
 			usurf_pixels++;
 			if (s->bpp == 16) {
-				unsigned short *d = (unsigned short *)row + px;
+				unsigned short *d = buf ?
+					buf + (px - rx0) :
+					(unsigned short *)row + px;
 				unsigned int v = *d;
 
 				dr = ((v >> 11) & 0x1F) << 3;
@@ -145,6 +175,8 @@ int usurf_icon_clip(struct usurf *s, int x, int y, enum uwm_icon icon,
 					p[3] = 0xFF;
 			}
 		}
+		if (stage)
+			uwm_row_store(s, rx0, py, rx1 - rx0);
 	}
 	return 1;
 }
@@ -588,73 +620,92 @@ void usurf_fill_round_alpha_clip(struct usurf *s, int x, int y, int w, int h,
 			int yy = j - y;
 			int si, xx, lmin, lmax, rmin, rmax, solid0, solid1;
 			int xl[UWM_AA_SUBS], xr[UWM_AA_SUBS];
+			int rw = vx1 - vx0, slow_row, bx, by;
+			struct usurf row_s, *dst = s;
 
 			if (j >= mt0 && j < mt1)
 				continue;
-		for (si = 0; si < UWM_AA_SUBS; si++) {
-			int d = uwm_round_dx8(radius,
-					      yy * 8 + 2 * si + 1, h * 8);
-
-			xl[si] = d < 0 ? 0 : radius * 8 - d;
-			xr[si] = d < 0 ? w * 8 :
-					(w - radius) * 8 + d;
-		}
-		lmin = lmax = xl[0];
-		rmin = rmax = xr[0];
-		for (si = 1; si < UWM_AA_SUBS; si++) {
-			if (xl[si] < lmin) lmin = xl[si];
-			if (xl[si] > lmax) lmax = xl[si];
-			if (xr[si] < rmin) rmin = xr[si];
-			if (xr[si] > rmax) rmax = xr[si];
-		}
-		solid0 = (lmax + 7) >> 3;
-		solid1 = rmin >> 3;
-		if (solid1 > solid0) {
-			int a = solid0 > vx0 ? solid0 : vx0;
-			int b = solid1 < vx1 ? solid1 : vx1;
-
-			if (b > a) {
-				if (alpha >= 255)
-					usurf_fill(s, x + a, j,
-						   (unsigned int)(b - a), 1,
-						   rgb);
-				else
-					uwm_blend_run_const(s, x + a, j,
-							    b - a, sr, sg, sb,
-							    alpha);
+			slow_row = usurf_row_slice(&row_s, s, rw);
+			if (slow_row) {
+				uwm_row_load(s, x + vx0, j, rw);
+				dst = &row_s;
+				bx = x + vx0;
+				by = j;
+			} else {
+				bx = 0;
+				by = 0;
 			}
-		}
-		for (xx = lmin >> 3; xx < solid0; xx++) {
-			int cov = 0;
-
-			if (xx < vx0 || xx >= vx1)
-				continue;
 			for (si = 0; si < UWM_AA_SUBS; si++) {
-				int o = (xx + 1) * 8 - xl[si];
+				int d = uwm_round_dx8(radius,
+						      yy * 8 + 2 * si + 1,
+						      h * 8);
 
-				if (o > 8)
-					o = 8;
-				if (o > 0)
-					cov += o;
+				xl[si] = d < 0 ? 0 : radius * 8 - d;
+				xr[si] = d < 0 ? w * 8 :
+						(w - radius) * 8 + d;
 			}
-			blend_cov_px(s, x + xx, j, sr, sg, sb, alpha, cov);
-		}
-		for (xx = rmin >> 3; xx < ((rmax + 7) >> 3); xx++) {
-			int cov = 0;
-
-			if (xx < vx0 || xx >= vx1)
-				continue;
-			for (si = 0; si < UWM_AA_SUBS; si++) {
-				int o = xr[si] - xx * 8;
-
-				if (o > 8)
-					o = 8;
-				if (o > 0)
-					cov += o;
+			lmin = lmax = xl[0];
+			rmin = rmax = xr[0];
+			for (si = 1; si < UWM_AA_SUBS; si++) {
+				if (xl[si] < lmin) lmin = xl[si];
+				if (xl[si] > lmax) lmax = xl[si];
+				if (xr[si] < rmin) rmin = xr[si];
+				if (xr[si] > rmax) rmax = xr[si];
 			}
-			blend_cov_px(s, x + xx, j, sr, sg, sb, alpha, cov);
+			solid0 = (lmax + 7) >> 3;
+			solid1 = rmin >> 3;
+			if (solid1 > solid0) {
+				int a = solid0 > vx0 ? solid0 : vx0;
+				int b = solid1 < vx1 ? solid1 : vx1;
+
+				if (b > a) {
+					if (alpha >= 255)
+						usurf_fill(dst, x + a - bx,
+							   j - by,
+							   (unsigned int)(b - a),
+							   1, rgb);
+					else
+						uwm_blend_run_const(
+							dst, x + a - bx,
+							j - by, b - a,
+							sr, sg, sb, alpha);
+				}
+			}
+			for (xx = lmin >> 3; xx < solid0; xx++) {
+				int cov = 0;
+
+				if (xx < vx0 || xx >= vx1)
+					continue;
+				for (si = 0; si < UWM_AA_SUBS; si++) {
+					int o = (xx + 1) * 8 - xl[si];
+
+					if (o > 8)
+						o = 8;
+					if (o > 0)
+						cov += o;
+				}
+				blend_cov_px(dst, x + xx - bx, j - by,
+					     sr, sg, sb, alpha, cov);
+			}
+			for (xx = rmin >> 3; xx < ((rmax + 7) >> 3); xx++) {
+				int cov = 0;
+
+				if (xx < vx0 || xx >= vx1)
+					continue;
+				for (si = 0; si < UWM_AA_SUBS; si++) {
+					int o = xr[si] - xx * 8;
+
+					if (o > 8)
+						o = 8;
+					if (o > 0)
+						cov += o;
+				}
+				blend_cov_px(dst, x + xx - bx, j - by,
+					     sr, sg, sb, alpha, cov);
+			}
+			if (slow_row)
+				uwm_row_store(s, x + vx0, j, rw);
 		}
-	}
 	}
 }
 
@@ -888,6 +939,7 @@ void usurf_glyph(struct usurf *s, int x, int y, unsigned char c,
 		unsigned short bgv = (unsigned short)(((br >> 3) << 11) |
 					((bgn >> 2) << 5) | (bb >> 3));
 		int x0 = x, x1 = x + 8;
+		int slow;
 
 		if (x0 < cx)
 			x0 = cx;
@@ -897,15 +949,41 @@ void usurf_glyph(struct usurf *s, int x, int y, unsigned char c,
 			x1 = (int)s->w;
 		if (x1 <= x0)
 			return;
+		slow = s->slow_vram && x1 - x0 <= UWM_ROW_MAX;
 		for (py = 0; py < height; py++) {
 			unsigned char bits = (py < FONT_H) ? glyph[py] : 0;
 			int yy = y + (int)py;
 			unsigned short *d;
-			int xx;
+			int xx, any = 0;
 
 			if (yy < cy || yy >= cy + (int)ch ||
 			    yy < 0 || yy >= (int)s->h)
 				continue;
+			if (slow) {
+				if (transparent) {
+					for (xx = x0; xx < x1; xx++)
+						if (bits & (0x80u >>
+							    (xx - x))) {
+							any = 1;
+							break;
+						}
+					if (!any)
+						continue;
+					uwm_row_load(s, x0, yy, x1 - x0);
+				}
+				d = uwm_rowbuf;
+				for (xx = x0; xx < x1; xx++) {
+					if (bits & (0x80u >> (xx - x))) {
+						d[xx - x0] = fgv;
+						usurf_pixels++;
+					} else if (!transparent) {
+						d[xx - x0] = bgv;
+						usurf_pixels++;
+					}
+				}
+				uwm_row_store(s, x0, yy, x1 - x0);
+				continue;
+			}
 			d = (unsigned short *)(s->px +
 				(unsigned long)yy * s->pitch);
 			for (xx = x0; xx < x1; xx++) {
@@ -943,6 +1021,73 @@ void usurf_glyph(struct usurf *s, int x, int y, unsigned char c,
 	}
 }
 
+static unsigned int usurf_text_glyph_staged(struct usurf *s, int x,
+					     int baseline,
+					     const struct ufont_glyph *g,
+					     unsigned int fg,
+					     int cx, int cy, unsigned int cw,
+					     unsigned int ch)
+{
+	int gx = x + g->xoff;
+	int gy = baseline + g->yoff;
+	int x0 = gx, x1 = gx + (int)g->w;
+	int y0 = gy, y1 = gy + (int)g->h;
+	int row, w;
+	unsigned int touched = 0;
+
+	if (x0 < 0)
+		x0 = 0;
+	if (x0 < cx)
+		x0 = cx;
+	if (x1 > (int)s->w)
+		x1 = (int)s->w;
+	if (x1 > cx + (int)cw)
+		x1 = cx + (int)cw;
+	if (y0 < 0)
+		y0 = 0;
+	if (y0 < cy)
+		y0 = cy;
+	if (y1 > (int)s->h)
+		y1 = (int)s->h;
+	if (y1 > cy + (int)ch)
+		y1 = cy + (int)ch;
+	if (x1 <= x0 || y1 <= y0)
+		return 0;
+	w = x1 - x0;
+	if (w > UWM_ROW_MAX)
+		return (unsigned int)ufont_blit_rgb(
+			s->px, (int)s->w, (int)s->h, (int)s->pitch,
+			(int)s->bpp, x, baseline, g, fg, cx, cy, cw, ch);
+	for (row = y0; row < y1; row++) {
+		const unsigned char *m = g->mask +
+			(unsigned int)(row - gy) * g->w;
+		struct ufont_glyph tmp = *g;
+		int gx0 = x0 - gx, gx1 = x1 - gx;
+		int first = -1, last = -1, k, rw, rx0;
+
+		for (k = gx0; k < gx1; k++) {
+			if (m[k]) {
+				if (first < 0)
+					first = k;
+				last = k;
+			}
+		}
+		if (first < 0)
+			continue;
+		rx0 = gx + first;
+		rw = last - first + 1;
+		tmp.mask = m;
+		tmp.h = 1;
+		tmp.yoff = 0;
+		uwm_row_load(s, rx0, row, rw);
+		touched += (unsigned int)ufont_blit_rgb(
+			uwm_rowbuf, rw, 1, rw * 2, 16, x - rx0, 0, &tmp, fg,
+			0, 0, (unsigned int)rw, 1);
+		uwm_row_store(s, rx0, row, rw);
+	}
+	return touched;
+}
+
 void usurf_text(struct usurf *s, int x, int y, const char *str,
 		unsigned int fg,
 		int cx, int cy, unsigned int cw, unsigned int ch)
@@ -970,10 +1115,18 @@ void usurf_text(struct usurf *s, int x, int y, const char *str,
 				    (unsigned char)str[i]);
 
 		if (g) {
-			usurf_pixels += (unsigned int)ufont_blit_rgb(
-				s->px, (int)s->w, (int)s->h, (int)s->pitch,
-				(int)s->bpp, x + (pen >> 6), y + ascent,
-				g, fg, cx, cy, cw, ch);
+			int gx = x + (pen >> 6);
+
+			if (s->slow_vram && s->bpp == 16)
+				usurf_pixels += usurf_text_glyph_staged(
+					s, gx, y + ascent, g, fg,
+					cx, cy, cw, ch);
+			else
+				usurf_pixels += (unsigned int)ufont_blit_rgb(
+					s->px, (int)s->w, (int)s->h,
+					(int)s->pitch, (int)s->bpp,
+					gx, y + ascent, g, fg,
+					cx, cy, cw, ch);
 			pen += g->advance;
 		}
 		i++;
@@ -1066,11 +1219,18 @@ void usurf_canvas(struct usurf *s, const struct uwm_canvas *c,
 		} else if (s->bpp == 16) {
 			unsigned short *d = (unsigned short *)row + xx;
 
-			/* Same depth on both sides.  Copy dwords when both rows
-			 * are 4-byte aligned and the span is even (the common
-			 * 16 bpp window case); a word copy handles the rest. */
-			if ((((unsigned long)d | (unsigned long)src) & 3u) == 0 &&
-			    n >= 2) {
+			if (s->slow_vram && n <= UWM_ROW_MAX) {
+				struct usurf tail = *s;
+
+				tail.px = (unsigned char *)src;
+				tail.w = n;
+				tail.h = 1;
+				tail.pitch = n * 2u;
+				uwm_row_load(&tail, 0, 0, (int)n);
+				uwm_row_store(s, (int)xx, (int)yy, n);
+			} else if ((((unsigned long)d |
+				      (unsigned long)src) & 3u) == 0 &&
+				   n >= 2) {
 				unsigned int cnt = n >> 1;
 
 				if (n & 1u)
