@@ -6567,5 +6567,10 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     status endpoint, no network eSCL and no other vendor backend yet.
     `scan`/`scanner` are only in the full pack; a killed scan can leave a
     `.part` file and relies on the reaper releasing the session (no cancel
-    HTTP request from the reaper).  `scan_test` covers the HTTP/chunk/XML
-    parsers on the host, not the LEDM state machine or real USB hardware.
+    HTTP request from the reaper).  Both frontends buffer the complete scan in
+    RAM (64 MB cap) and write the final file in 16 KB pieces with a yield
+    between them; writing 2 KB chunks directly to FAT previously rewrote the
+    directory entry/FAT metadata and stalled the system and audio.  A scan
+    that exceeds 64 MB fails instead of streaming.  `scan_test` covers the
+    HTTP/chunk/XML parsers on the host, not the LEDM state machine or real
+    USB hardware.

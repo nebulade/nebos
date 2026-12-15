@@ -16,6 +16,8 @@
 #define SCANNER_W 640
 #define SCANNER_H 480
 #define SCAN_CHUNK 2048
+#define SCAN_SAVE_CHUNK 16384u
+#define SCAN_IMG_MAX (64u * 1024u * 1024u)
 #define PREVIEW_FILE_CAP (16u * 1024u * 1024u)
 #define PREVIEW_ARENA_CAP (32u * 1024u * 1024u)
 
@@ -49,7 +51,10 @@ static struct ngui_dropdown res_dd, mode_dd;
 
 static int scanning;
 static int scan_state;       /* 1 waiting for ready, 2 receiving */
+static int saving;
 static int scan_fd = -1;
+static unsigned char *scan_buf;
+static unsigned int scan_len, scan_cap, save_off;
 static char tmp_path[300], out_path[260], saved_path[260];
 static unsigned int bytes_received;
 static int scan_total = -1;
@@ -117,6 +122,41 @@ static void set_status(const char *msg, int err)
 	s_copy(status, msg, sizeof(status));
 	status_err = err;
 	ngui_invalidate(&ui);
+}
+
+static void clear_scan_buffer(void)
+{
+	if (scan_buf) {
+		free(scan_buf);
+		scan_buf = 0;
+	}
+	scan_len = scan_cap = 0;
+}
+
+static int scan_buf_append(const unsigned char *p, unsigned int n)
+{
+	if (n > SCAN_IMG_MAX - scan_len)
+		return -1;
+	if (scan_len + n > scan_cap) {
+		unsigned int cap = scan_cap ? scan_cap : 262144u;
+		unsigned char *nb;
+
+		while (cap < scan_len + n) {
+			if (cap >= SCAN_IMG_MAX / 2u) {
+				cap = SCAN_IMG_MAX;
+				break;
+			}
+			cap *= 2u;
+		}
+		nb = (unsigned char *)realloc(scan_buf, cap);
+		if (!nb)
+			return -1;
+		scan_buf = nb;
+		scan_cap = cap;
+	}
+	memcpy(scan_buf + scan_len, p, n);
+	scan_len += n;
+	return 0;
 }
 
 static void clear_preview(void)
@@ -290,11 +330,15 @@ static void fail_scan(const char *msg)
 		u_close(scan_fd);
 		scan_fd = -1;
 	}
-	if (tmp_path[0])
+	if (tmp_path[0]) {
 		u_unlink(tmp_path);
+		tmp_path[0] = '\0';
+	}
 	if (sess)
 		(void)scan_cancel(sess);
+	clear_scan_buffer();
 	scanning = 0;
+	saving = 0;
 	scan_state = 0;
 	set_status(msg, 1);
 }
@@ -345,40 +389,96 @@ bad:
 
 static void finish_scan(void)
 {
-	char msg[160];
-
-	if (u_close(scan_fd) < 0) {
-		scan_fd = -1;
-		fail_scan("Cannot finish writing the scan");
-		return;
-	}
-	scan_fd = -1;
-	if (u_rename(tmp_path, out_path) != 0) {
-		u_unlink(tmp_path);
-		scanning = 0;
-		scan_state = 0;
-		set_status("Cannot save the scan file", 1);
-		return;
-	}
-	s_copy(saved_path, out_path, sizeof(saved_path));
-	tmp_path[0] = '\0';
 	scanning = 0;
 	scan_state = 0;
-	progress_val = 100;
-	(void)load_preview(out_path);
-	s_copy(msg, "Saved ", sizeof(msg));
-	s_append(msg, out_path, sizeof(msg));
-	if (!have_preview)
-		s_append(msg, " (preview unavailable)", sizeof(msg));
-	set_status(msg, 0);
+	scan_fd = u_open(tmp_path, SYS_O_WRONLY | SYS_O_CREAT | SYS_O_TRUNC);
+	if (scan_fd < 0) {
+		u_unlink(tmp_path);
+		tmp_path[0] = '\0';
+		clear_scan_buffer();
+		set_status("Cannot create output file", 1);
+		return;
+	}
+	saving = 1;
+	save_off = 0;
+	progress_val = 96;
+	last_progress_draw = u_ticks_ms();
+	set_status("Saving image...", 0);
+}
+
+static void save_step(void)
+{
+	char msg[160];
+
+	if (!saving)
+		return;
+	if (save_off >= scan_len) {
+		if (u_close(scan_fd) < 0) {
+			scan_fd = -1;
+			u_unlink(tmp_path);
+			tmp_path[0] = '\0';
+			clear_scan_buffer();
+			saving = 0;
+			set_status("Cannot finish writing the scan", 1);
+			return;
+		}
+		scan_fd = -1;
+		if (u_rename(tmp_path, out_path) != 0) {
+			u_unlink(tmp_path);
+			tmp_path[0] = '\0';
+			clear_scan_buffer();
+			saving = 0;
+			set_status("Cannot save the scan file", 1);
+			return;
+		}
+		s_copy(saved_path, out_path, sizeof(saved_path));
+		tmp_path[0] = '\0';
+		clear_scan_buffer();
+		saving = 0;
+		progress_val = 100;
+		(void)load_preview(out_path);
+		s_copy(msg, "Saved ", sizeof(msg));
+		s_append(msg, out_path, sizeof(msg));
+		if (!have_preview)
+			s_append(msg, " (preview unavailable)", sizeof(msg));
+		set_status(msg, 0);
+		return;
+	}
+	{
+		unsigned int n = scan_len - save_off;
+
+		if (n > SCAN_SAVE_CHUNK)
+			n = SCAN_SAVE_CHUNK;
+		if (u_write_all(scan_fd, scan_buf + save_off, n) < 0) {
+			u_close(scan_fd);
+			scan_fd = -1;
+			u_unlink(tmp_path);
+			tmp_path[0] = '\0';
+			clear_scan_buffer();
+			saving = 0;
+			set_status("Write failed", 1);
+			return;
+		}
+		save_off += n;
+		if (scan_len)
+			progress_val = 96 + (int)((unsigned long long)save_off *
+						  3u / scan_len);
+		if (progress_val > 99)
+			progress_val = 99;
+		if (u_ticks_ms() - last_progress_draw >= 100u) {
+			last_progress_draw = u_ticks_ms();
+			set_status("Saving image...", 0);
+		} else {
+			ngui_invalidate(&ui);
+		}
+	}
 }
 
 static void start_scan(void)
 {
 	struct scan_settings set;
-	int fd;
 
-	if (!sess || scanning || !n_res || !n_modes)
+	if (!sess || scanning || saving || !n_res || !n_modes)
 		return;
 	for (unsigned int i = 0; i < sizeof(set); i++)
 		((unsigned char *)&set)[i] = 0;
@@ -397,19 +497,12 @@ static void start_scan(void)
 	}
 	s_copy(tmp_path, out_path, sizeof(tmp_path));
 	s_append(tmp_path, ".part", sizeof(tmp_path));
-	fd = u_open(tmp_path, SYS_O_WRONLY | SYS_O_CREAT | SYS_O_TRUNC);
-	if (fd < 0) {
-		set_status("Cannot create output file", 1);
-		return;
-	}
+	clear_scan_buffer();
 	if (scan_start(sess, &set) != 0) {
-		u_close(fd);
-		u_unlink(tmp_path);
 		tmp_path[0] = '\0';
 		set_status(scan_error(sess), 1);
 		return;
 	}
-	scan_fd = fd;
 	scanning = 1;
 	scan_state = 1;
 	bytes_received = 0;
@@ -421,9 +514,9 @@ static void start_scan(void)
 
 static void cancel_scan(void)
 {
-	if (!scanning)
+	if (!scanning && !saving)
 		return;
-	if (sess)
+	if (scanning && sess)
 		(void)scan_cancel(sess);
 	if (scan_fd >= 0) {
 		u_close(scan_fd);
@@ -433,7 +526,9 @@ static void cancel_scan(void)
 		u_unlink(tmp_path);
 		tmp_path[0] = '\0';
 	}
+	clear_scan_buffer();
 	scanning = 0;
+	saving = 0;
 	scan_state = 0;
 	progress_val = 0;
 	set_status("Canceled", 0);
@@ -479,8 +574,8 @@ static void scan_step(void)
 			return;
 		}
 		if (got) {
-			if (u_write_all(scan_fd, buf, got) < 0) {
-				fail_scan("Write failed");
+			if (scan_buf_append(buf, got) != 0) {
+				fail_scan("Image too large (64 MB limit) or out of memory");
 				return;
 			}
 			bytes_received += got;
@@ -535,6 +630,7 @@ static void draw_preview(struct ngui *ui, struct ngui_rect area)
 	ngui_fill_rect(ui, area, NGUI_RGB(16, 17, 21));
 	if (!have_preview) {
 		const char *msg = scanning ? "Scanning..." :
+			saving ? "Saving..." :
 			sess ? "Ready to scan" : "No scanner";
 		int tw = (int)ngui_text_width_ui(ui, msg);
 
@@ -638,7 +734,7 @@ static void draw(void)
 		cancel_scan();
 	if (ngui_button(&ui, ID_REFRESH, (struct ngui_rect){ 446, y, 84, 28 },
 			"Refresh")) {
-		if (!scanning)
+		if (!scanning && !saving)
 			open_scanner();
 	}
 	if (ngui_button(&ui, ID_OPEN, (struct ngui_rect){ 538, y, 86, 28 },
@@ -651,7 +747,7 @@ static void draw(void)
 			(void)u_spawn("/ramfs/bin/view", saved_path, 0, cwd);
 		}
 
-	if (scanning)
+	if (scanning || saving)
 		ngui_progress_bar(&ui,
 			(struct ngui_rect){ 16, 67, ui.w - 32, 8 },
 			progress_val, 100);
@@ -699,11 +795,14 @@ void _start(const char *arg)
 			break;
 		if (want)
 			draw();
-		scan_step();
+		if (saving)
+			save_step();
+		else
+			scan_step();
 		ngui_end_ex(&ui, want);
 		u_sleep_ms(10);
 	}
-	if (scanning)
+	if (scanning || saving)
 		cancel_scan();
 	if (sess)
 		scan_close(sess);

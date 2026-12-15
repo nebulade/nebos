@@ -14,6 +14,42 @@
 #include "scan.h"
 
 #define SCAN_CHUNK 2048
+#define SCAN_SAVE_CHUNK 16384u
+#define SCAN_IMG_MAX (64u * 1024u * 1024u)
+
+/* Buffer the whole scan in RAM first: writing 2 KB chunks straight to FAT
+ * rewrites the directory entry and FAT metadata for every chunk, turning a
+ * scan into a continuous stream of disk writes that stalls the rest of the
+ * system.  The final file is written in 16 KB pieces with a yield between
+ * them so audio and the UI keep getting the kernel lock. */
+static unsigned char *image_buf;
+static unsigned int image_len, image_cap;
+
+static int image_append(const unsigned char *p, unsigned int n)
+{
+	if (n > SCAN_IMG_MAX - image_len)
+		return -1;
+	if (image_len + n > image_cap) {
+		unsigned int cap = image_cap ? image_cap : 262144u;
+		unsigned char *nb;
+
+		while (cap < image_len + n) {
+			if (cap >= SCAN_IMG_MAX / 2u) {
+				cap = SCAN_IMG_MAX;
+				break;
+			}
+			cap *= 2u;
+		}
+		nb = (unsigned char *)realloc(image_buf, cap);
+		if (!nb)
+			return -1;
+		image_buf = nb;
+		image_cap = cap;
+	}
+	memcpy(image_buf + image_len, p, n);
+	image_len += n;
+	return 0;
+}
 
 static unsigned int s_len(const char *s)
 {
@@ -391,12 +427,6 @@ void _start(const char *arg)
 	}
 	s_copy(tmp, out, sizeof(tmp));
 	s_append(tmp, ".part", sizeof(tmp));
-	fd = u_open(tmp, SYS_O_WRONLY | SYS_O_CREAT | SYS_O_TRUNC);
-	if (fd < 0) {
-		u_puts("scan: cannot create output file\n");
-		scan_close(s);
-		u_exit(1);
-	}
 	u_puts("scan: ");
 	u_puts(devs[0].name);
 	u_puts(" -> ");
@@ -411,8 +441,6 @@ void _start(const char *arg)
 		u_puts("scan: ");
 		u_puts(scan_error(s));
 		u_puts("\n");
-		u_close(fd);
-		u_unlink(tmp);
 		scan_close(s);
 		u_exit(1);
 	}
@@ -429,8 +457,6 @@ void _start(const char *arg)
 				u_puts("scan: ");
 				u_puts(scan_error(s));
 				u_puts("\n");
-				u_close(fd);
-				u_unlink(tmp);
 				scan_cancel(s);
 				scan_close(s);
 				u_exit(1);
@@ -452,8 +478,7 @@ void _start(const char *arg)
 			u_puts("scan: ");
 			u_puts(scan_error(s));
 			u_puts("\n");
-			u_close(fd);
-			u_unlink(tmp);
+			free(image_buf);
 			scan_cancel(s);
 			scan_close(s);
 			u_exit(1);
@@ -461,10 +486,9 @@ void _start(const char *arg)
 		if (rd == 0)
 			break;
 		if (got) {
-			if (u_write_all(fd, buf, got) < 0) {
-				u_puts("scan: write failed\n");
-				u_close(fd);
-				u_unlink(tmp);
+			if (image_append(buf, got) != 0) {
+				u_puts("scan: image too large (64 MB limit) or out of memory\n");
+				free(image_buf);
 				scan_cancel(s);
 				scan_close(s);
 				u_exit(1);
@@ -478,6 +502,37 @@ void _start(const char *arg)
 			}
 		}
 	}
+	u_puts("scan: saving image...\n");
+	fd = u_open(tmp, SYS_O_WRONLY | SYS_O_CREAT | SYS_O_TRUNC);
+	if (fd < 0) {
+		u_puts("scan: cannot create output file\n");
+		free(image_buf);
+		scan_close(s);
+		u_exit(1);
+	}
+	{
+		unsigned int off = 0;
+
+		while (off < image_len) {
+			unsigned int n = image_len - off;
+
+			if (n > SCAN_SAVE_CHUNK)
+				n = SCAN_SAVE_CHUNK;
+			if (u_write_all(fd, image_buf + off, n) < 0) {
+				u_puts("scan: write failed\n");
+				u_close(fd);
+				u_unlink(tmp);
+				free(image_buf);
+				scan_close(s);
+				u_exit(1);
+			}
+			off += n;
+			if (off < image_len)
+				u_sleep_ms(1);
+		}
+	}
+	free(image_buf);
+	image_buf = 0;
 	if (u_close(fd) < 0) {
 		u_puts("scan: close failed\n");
 		u_unlink(tmp);
