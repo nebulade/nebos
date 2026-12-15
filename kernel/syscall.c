@@ -17,6 +17,7 @@
 #include "sys_info.h"
 #include "sys_mem.h"
 #include "sys_net.h"
+#include "sys_usb.h"
 #include "sys_wm.h"
 #include "terminal.h"
 #include "timer.h"
@@ -636,6 +637,8 @@ static int syscall_dispatch_locked(int num, int a1, int a2, int a3)
 			return -1;
 		return sys_net_select(name);
 	}
+	case SYS_USB:
+		return sys_usb((void *)a1);
 	case SYS_ALIVE:
 		return process_is_alive((unsigned int)a1);
 	case SYS_KILL:

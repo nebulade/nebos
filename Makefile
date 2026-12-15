@@ -71,7 +71,7 @@ EFI_LDFLAGS = -nostdlib -Wl,--subsystem,10 -Wl,-e,efi_main \
               -Wl,--image-base,0x0 -Wl,--dynamicbase \
               -Wl,--enable-reloc-section -Wl,--no-insert-timestamp
 
-.PHONY: size all clean run run-smp run-floppy run-cd run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-net-link test-listeners test-install test-net-install run-serial floppy iso usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-ngui test-ngui-asan test-svg test-touchpad test-hid test-ext test-fat test-chat test-chat-e2e test-wifi-store test-cursors test-devids test-tz test-mp3 test-browser-audio test-audio run-audio fonts appicons kernel-dev kernel-net-dev rootfs nowm
+.PHONY: size all clean run run-smp run-floppy run-cd run-usb run-uhci run-ehci run-ehci-asix run-xhci run-xhci-asix run-net run-rndis run-e1000 run-e100 run-ahci run-amd test-amd test-usb test-net-link test-listeners test-install test-net-install run-serial floppy iso usb uefi run-uefi test-uefi flash dev net-dev net-install cmds-dev net-cmds browser-dev gallery-dev compat-serve netmon monitor test-crypto test-wpa test-ccmp test-images test-images-asan test-libc test-js test-font test-font-asan test-ngui test-ngui-asan test-svg test-touchpad test-hid test-ext test-fat test-chat test-chat-e2e test-wifi-store test-cursors test-devids test-tz test-mp3 test-browser-audio test-audio run-audio fonts appicons kernel-dev kernel-net-dev rootfs nowm test-scan
 
 all: floppy.img usb.img final.bin nebos.iso root.img image.bin
 
@@ -114,7 +114,7 @@ $(B)/third_party/%.o: third_party/%.c
 # Link order is part of the image layout: keep it stable.  vesa_stage comes
 # from boot/ (it is the 0x7E00 entry), font_8x16/inflate from common/.
 KERNEL_LINK_ORDER = vesa_stage entry kernel timer switch sched process init mm \
-	kmalloc paging elf tss syscall sys_wm syscall_stub screen io tty rtc \
+	kmalloc paging elf tss syscall sys_usb sys_wm syscall_stub screen io tty rtc \
 	tzconf terminal wm reboot poweroff disk fat serial serial_ring_buf serial_loop \
 	vga blit cpu thermal it87 tpec smbios ec cros_ec ideapad sony power_src power vga_copy \
 	gfxbench gpu backlight snc hotkey ati cirrus via intel nvidia nv50 radeon mtrr \
@@ -164,10 +164,13 @@ $(B)/kernel/reboot.o: OPT = -Oz
 $(B)/kernel/terminal.o: OPT = -Oz
 # The GPU blit backends and their shared dispatcher are cold except for the
 # actual engine register writes; the kernel is close to the low-memory wall.
-$(addprefix $(B)/kernel/,$(addsuffix .o,ati paging cirrus via radeon blit gpu gfxbench display gfx fbtext net cursor mtrr syscall sys_wm vfs ext extformat gpt rtl8821au iwl_trans iwl_mvm iwl_dvm wifi usb usbmsc ehci uhci ohci xhci asix rndis e100 r8168 via_rhine 3c900 ne2000 install lspci peek dbg fat share sys_fs ramfs sys_info)): OPT = -Oz
+$(addprefix $(B)/kernel/,$(addsuffix .o,ati paging cirrus via radeon blit gpu gfxbench display gfx fbtext net cursor mtrr syscall sys_usb sys_wm vfs ext extformat gpt rtl8821au iwl_trans iwl_mvm iwl_dvm wifi usb usbmsc ehci uhci ohci xhci asix rndis e100 r8168 via_rhine 3c900 ne2000 install lspci peek dbg fat share sys_fs ramfs sys_info)): OPT = -Oz
 # process.o is the largest -O2 object and not on a drawing path; -Oz keeps
 # the kernel under the 0x90000 wall now that S5/reset live in it.
 $(B)/kernel/process.o: OPT = -Oz
+# Cold boot/exception and spawn helpers; -Oz keeps the loaded image inside the
+# 1024-sector P1 partition after the ring-3 USB client service was added.
+$(addprefix $(B)/kernel/,$(addsuffix .o,kernel elf kmalloc)): OPT = -Oz
 
 # ---- Image size report ----------------------------------------------------
 #
@@ -541,6 +544,14 @@ UJSON = $(UL)/ujson/ujson.o
 $(UHTTP_OBJS) $(UJSON): XFLAGS = $(SECTION_CFLAGS)
 $(UL)/uhttp/uhttp_cookie.o $(UJSON): OPT = -Os
 
+# Generic ring-3 USB client wrapper and scanner frontend/backends.  Shared by
+# the `scan` CLI and the `scanner` ngui app; the protocol is ring-3 code.
+USBDEV = $(UL)/usbdev/usbdev.o
+SCAN_OBJS = $(UL)/scan/scan.o $(UL)/scan/scan_http.o \
+            $(UL)/scan/scan_caps.o $(UL)/scan/scan_ledm.o
+$(USBDEV) $(SCAN_OBJS): OPT = -Os
+$(USBDEV) $(SCAN_OBJS): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
+
 # WiFi saved-network list (wifi, netmenu) and the WPA2-PSK supplicant.
 WIFI_STORE = $(UL)/wifi/wifi_store.o
 WPA_OBJS = $(UL)/wifi/wpa.o $(UL)/tls/wpa_crypto.o
@@ -560,7 +571,7 @@ UCMDS = cpuinfo ls cat save rm mkdir rmdir \
         netinfo netip netdns host dhcp \
         netsend netrecv ping pong netlog \
         netconsole netregs netloop netreset net100 netmac curl \
-        files view sensors powerinfo mines solitaire starship \
+        files view scanner scan sensors powerinfo mines solitaire starship \
         date tz gallery websrv browser chat \
         wifi netmenu settings disks membench init service play player
 
@@ -649,6 +660,14 @@ $(call app,starship).elf: $(call app,starship).o $(NGUI_APP) $(UCMD_LD) $(LIBC_A
 	$(ULINK)
 
 $(call app,view).elf: $(call app,view).o $(IMGLIB_OBJS) $(INFLATE) $(NGUI_APP) $(UCMD_LD) $(LIBC_A)
+	$(ULINK)
+
+# Scanner CLI and ngui app share libscan/usbdev; only the frontend differs.
+$(call app,scan).o $(call app,scanner).o: OPT = -Os
+$(call app,scan).o $(call app,scanner).o: XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
+$(call app,scan).elf: $(call app,scan).o $(SCAN_OBJS) $(USBDEV) $(UCMD_LD) $(LIBC_A)
+	$(ULINK)
+$(call app,scanner).elf: $(call app,scanner).o $(SCAN_OBJS) $(USBDEV) $(IMG_DECODE_OBJS) $(INFLATE) $(NGUI_APP) $(UCMD_LD) $(LIBC_A)
 	$(ULINK)
 
 $(call app,curl).elf: $(call app,curl).o $(UHTTP_OBJS) $(IMG_DECODE_OBJS) $(INFLATE) $(TLSLIB_OBJS) $(UCMD_LD) $(LIBC_A)
@@ -894,6 +913,16 @@ hid_report_test: kernel/hid_report_test.c kernel/hid_report.c kernel/hid_report.
 
 test-hid: hid_report_test
 	./hid_report_test
+
+# Host tests for the scanner HTTP/chunk framing and XML parsers.
+SCAN_TEST_SRCS = user/lib/scan/scan_test.c user/lib/scan/scan_http.c \
+                 user/lib/scan/scan_caps.c
+scan_test: $(SCAN_TEST_SRCS) user/lib/scan/scan_http.h \
+           user/lib/scan/scan_internal.h user/lib/scan/scan.h
+	gcc -O1 -g -Wall -Wextra -Iinclude -Iuser/lib/scan -o $@ $(SCAN_TEST_SRCS)
+
+test-scan: scan_test
+	./scan_test
 
 # Host test for the ext2/3/4 driver and the ext4-lite formatter (it creates
 # its own image, so no mke2fs is needed).  The 32-bit build matches the
@@ -1228,7 +1257,7 @@ PACK_FILES = $(foreach a,$(UCMDS),bin/$(a)=$(call app,$(a)).elf) \
 # (tz), audio playback carries minimp3 (play), and the two card games are
 # the largest self-contained GUI apps that are not part of the desktop's
 # core (solitaire, mines).  The gallery stays: it is the toolkit showcase.
-UCMDS_LITE_SKIP = tz play player solitaire mines starship
+UCMDS_LITE_SKIP = tz play player solitaire mines starship scan scanner
 PACK_GALLERY_LITE = bin/gallery.app=gallery.elf
 PACK_FILES_LITE = $(foreach a,$(filter-out $(UCMDS_LITE_SKIP),$(UCMDS)),bin/$(a)=$(call app,$(a)).elf) \
              bin/hello=$(HELLO_ELF) \
@@ -1789,7 +1818,7 @@ clean:
 	      ujson_test uhttp_cookie_test chat_login_test tls_test wpa_test fat_test \
 	      wifi_store_test ccmp_test img_test img_test_asan malloc_test \
 	      format_test math_test div64_test setjmp_test js_test tz_test mp3_test \
-	      browser_audio_test
+	      browser_audio_test scan_test
 
 # Compiler-generated header dependencies.
 -include $(shell find $(B) linux/build -name '*.d' 2>/dev/null)

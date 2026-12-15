@@ -978,6 +978,7 @@ static int device_probe(unsigned int ctrl, unsigned int addr,
 		rndis_restore_after_probe(&saved, ctrl, port, gen);
 		return 0;
 	}
+	usb_client_claim_device(ctrl, addr);
 
 	/* Do not run the RNDIS control handshake for a fresh boot-time probe:
 	 * an Ethernet NIC may be the active link.  If the phone was already

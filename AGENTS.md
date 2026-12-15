@@ -2898,6 +2898,49 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `power_src.c` tries the ThinkPad backend first, then the IdeaPad EC, then
   the Sony VAIO EC, then the Chrome EC, so the WM top bar and the
   `powerinfo`/`sensors` commands work on all four.
+- **Generic ring-3 USB client**: `kernel/sys_usb.c/h` (SYS_USB, 152) lets a
+  ring-3 process claim one enumerated interface that no kernel driver owns
+  and issue bounded control and bulk transfers (2048 bytes per call, through
+  one page-allocated lowmem bounce buffer).  `usb.c` keeps a page-allocated
+  table of up to 32 interface records from each configuration descriptor
+  (vendor/product, interface class/subclass/protocol, alternate setting,
+  bulk endpoints, config value); class 3 (HID) and class 8/6/0x50 (USB mass
+  storage) are marked kernel-owned automatically and the ASIX/RNDIS/RTLS
+  device probes mark their devices with `usb_client_claim_device()`.  The
+  table is reset by a full scan and updated by hotplug.  Each transfer takes
+  the USB bus with `usb_bus_claim_wait_hid()` (short-lived claim; HID
+  interrupt polling stays allowed while bulk transfers are serialized), and
+  bulk IN sleeps on 1 ms ticks inside the syscall until data or the caller's
+  timeout, then resets the endpoint.  Sessions are per-PID and released by
+  the reaper (`sys_usb_reap`).  The kernel stayed under the P1/P1-image
+  limits by moving the EHCI controller state (`ctrls`) and the USB mass
+  storage state (`msc`/names) to page-allocated memory and building
+  `kernel.o`, `elf.o` and `kmalloc.o` with `-Oz` (kernel.bin is exactly 1024
+  sectors, `_end` 0x9af20).
+- **Scanner**: `user/lib/usbdev/` wraps SYS_USB; `user/lib/scan/` is the
+  transport-neutral scanner frontend (`scan_discover/open/get_caps/start/
+  poll/read/cancel/close`) with XML/HTTP framing in `scan_http.c` and
+  `scan_caps.c`, and pluggable backends.  The first backend,
+  `scan_ledm.c`, drives HP LEDM scanners over the `ff/cc/00` bulk interface
+  (`0x01` OUT / `0x82` IN on the ENVY 110 series `03f0:a711`): HTTP GET
+  `/Scan/ScanCaps` (falling back to `.xml`), `/Scan/Status`, POST
+  `/Scan/Jobs` with HPLIP-compatible `ScanSettings` XML (JPEG/Color or
+  Gray/Platen/8-bit, dimensions in 1/300 inch) and the trailing zero-chunk
+  framing, polling the `Location` job URL until `<BinaryURL>` appears, then
+  streaming the hex chunk-size image framing to a file and cancelling with a
+  `PUT ... JobState Canceled` XML on failure/cancel.  It does not reset an
+  already-configured device (the printer's mass-storage interface shares the
+  configuration descriptor) and needs no firmware download.  `scan` is the
+  CLI (`scan info`; `scan [-r dpi] [-m color|gray|lineart] [-o path]
+  [path]`; default `/data/SCAN_001.JPG` else `/share/SCAN_001.JPG`; temp
+  `.part` then rename); `scanner` is the ngui app in the start menu *Scan*
+  with resolution/mode dropdowns, Scan/Cancel/Refresh/Open, progress,
+  fit-to-pane JPEG preview decoded with the image library, and `APP_ICON_SCANNER`
+  (`nebos-scan`).  Both commands are full-pack only (the floppy lite pack has
+  no room); `make test-scan` host-tests the HTTP/chunk and XML parsers.
+  Limits: USB bulk/control only (no interrupt or isochronous transfers in
+  SYS_USB), flatbed only, JPEG output (what the device returns), one scan at
+  a time, and network eSCL/other vendor backends are future additions.
 - **Ring-3 address space**: the ELF image and 128 KB (32-page) stack live in
   the 4 MB `USER_BASE` (`0x40000000`)..`USER_STACK_TOP` (`0x40400000`)
   window, which is too small for a full-frame image.  Their frames, and the
@@ -2959,7 +3002,8 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `-ffunction-sections`/`--gc-sections` keeps unused code out of the legacy
   pack.  Host tests: `make test-libc` (malloc, format/dtoa, math, div64,
   setjmp, the bounded `strlcpy`/`strlcat`/`strnlen` helpers).
-- **Ring-3 commands**: `ucmd_*.c`, `ucmd_lib.h`, `ucmd.ld`, `mkpack.c`,
+- **Ring-3 commands**: `ucmd_*.c` (including `user/apps/scan/ucmd_scan.c` and
+  `user/apps/scanner/ucmd_scanner.c`), `ucmd_lib.h`, `ucmd.ld`, `mkpack.c`,
   `rootfs.h`, `mkrootfs.c`, `ramfs.c/h` — static ELFs linked at
   `USER_BASE` (`0x40000000`), packed by `mkpack` into `cmds.pack` (as
   `bin/<name>`), gzipped to `cmds_pack_gz.bin` and wrapped by `mkrootfs`
@@ -4694,11 +4738,12 @@ briefly reporting disconnected.
   starts it and is not pre-armed for a later, possibly shorter chunk: a
   device that ends a transfer on a max-packet boundary without a zero-length
   packet (a USB stick's 512-byte READ(10) data stage) would otherwise leave a
-  larger qTD ACTIVE forever.  The two bulk QHs are shared by every device, so
-  the data toggle travels with the address (`bin_toggle`/`bout_toggle`,
-  page-allocated, 128 bytes each): resetting it to DATA0 on a device switch
-  made real hardware discard the first CBW/data packet (QEMU ignores
-  toggles).  A halted controller (`USBSTS.HALT`, typically a host-system
+  larger qTD ACTIVE forever.  The two bulk QHs are shared by every device and endpoint, so
+  the data toggle travels with `(address, endpoint)` (`bin_toggle`/`bout_toggle`,
+  page-allocated bit tables, 256 bytes each): resetting it to DATA0 on a
+  device switch made real hardware discard the first CBW/data packet, and
+  keying only by address broke multifunction devices whose interfaces use
+  different bulk endpoint pairs (QEMU ignores toggles).  A halted controller (`USBSTS.HALT`, typically a host-system
   error) is detected before transfers and in their wait loops: the driver
   restarts it, drops the bulk/int state, bumps the USB generation so the HID
   watcher re-enumerates, and fails the transfer at once instead of burning
@@ -5436,7 +5481,12 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `paging.o`, `radeon.o` and, after the LFN support, `vfs.o`, `ext.o` and
     the cold driver set build `-Oz` to keep the image at `_end 0x9be40`
     (448 B below the `0x9C000` wall; `.data` ends at `0x874ac`, 2900 B below
-    the next 4 KB BSS page move).  VRAM
+    the next 4 KB BSS page move).  The ring-3 USB client service and scanner
+    stack later moved the EHCI controller array and USB mass-storage state to
+    page-allocated memory and set `kernel.o`, `elf.o` and `kmalloc.o` to
+    `-Oz`; `make size` now reports `_end` 0x9af20 (4320 B below the wall),
+    `.data` ending at 0x87d30, and `kernel.bin` 524080 B = 1024 sectors
+    (0 left in P1).  VRAM
     surfaces are page-aligned so the WM's user mapping starts at the same
     byte as the engine's base; the software cursor draws into the WM draw
     surface in direct mode and its `vga_fb_present_rect()` copies that rect
@@ -6493,3 +6543,25 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     writes register 0 and busy-waits 20 ms with port-0x80 delays, so audio
     probe adds ~20 ms to the boot.  `third_party/minimp3` is CC0-1.0; keep it
     out of the GPL-incompatible alternatives (Helix/RPSL).
+
+55. Scanner and generic USB client limits (`kernel/sys_usb.c`, `usb.c`,
+    `user/lib/scan/`, `user/apps/scan/`, `user/apps/scanner/`): SYS_USB
+    exposes only control and bulk transfers (2048 bytes per call, one
+    page-allocated bounce buffer), no interrupt or isochronous endpoints;
+    interfaces owned by kernel drivers (HID, USB mass storage and the whole
+    device for ASIX/RNDIS/RTL8821AU) are refused.  A bulk IN blocks in the
+    syscall (polls HCD with 1 ms sleeps) until data or timeout, holding the
+    controller claim for that transfer; HID polling is allowed through it,
+    other bulk devices wait/fail during the transfer.  A timed-out transfer
+    resets the endpoint.  The interface table has 32 entries and is rebuilt
+    by a full scan; hotplug adds records but a disconnected device's record
+    remains until the next full scan (opening it then fails at the first
+    transfer).  The scanner stack supports flatbed HP LEDM interfaces
+    (`ff/cc/00`; the 03f0:a711/ENVY 110 series was hardware-validated on the
+    VIA board with a 200 dpi 1700x2338 JPEG scan), JPEG output only
+    (the device returns JPEG), one scan at a time, no ADF, no interrupt
+    status endpoint, no network eSCL and no other vendor backend yet.
+    `scan`/`scanner` are only in the full pack; a killed scan can leave a
+    `.part` file and relies on the reaper releasing the session (no cancel
+    HTTP request from the reaper).  `scan_test` covers the HTTP/chunk/XML
+    parsers on the host, not the LEDM state machine or real USB hardware.

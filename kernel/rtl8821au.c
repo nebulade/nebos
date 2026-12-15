@@ -1763,6 +1763,7 @@ static int device_probe(unsigned int ctrl, unsigned int addr,
 		R.present = 0;
 		return 0;
 	}
+	usb_client_claim_device(ctrl, addr);
 	if (!R.up)
 		R.fatal = 0;
 	R.state = "firmware not loaded";

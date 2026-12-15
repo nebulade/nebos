@@ -827,6 +827,69 @@ struct sys_joystick {
 	unsigned int buttons;   /* active-high, bit0 = trigger, bit1 = thumb */
 };
 
+/* Generic ring-3 USB client (see kernel/sys_usb.c).  A session claims one
+ * interface that no kernel driver owns; transfers use a lowmem bounce buffer
+ * and are serialized through the USB core's bus claim.  `open` and `info`
+ * describe the interface as enumerated, including its alternate setting and
+ * bulk endpoints.  Control and bulk transfers are bounded to 2048 bytes per
+ * call; callers split larger streams. */
+#define SYS_USB            152
+#define SYS_USB_OP_COUNT   0   /* -> number of interface records */
+#define SYS_USB_OP_INFO    1   /* index -> struct sys_usb_iface in buf */
+#define SYS_USB_OP_OPEN    2   /* index -> session handle in result */
+#define SYS_USB_OP_CLOSE   3   /* handle -> 0 */
+#define SYS_USB_OP_CTRL    4   /* control transfer, flags bit0 = IN */
+#define SYS_USB_OP_BULK_OUT 5
+#define SYS_USB_OP_BULK_IN  6
+#define SYS_USB_OP_RESET   7   /* clear halt + reset endpoint, flags bit0 = IN */
+
+#define SYS_USB_REQ_CTRL_IN    0x1
+#define SYS_USB_REQ_ZERO_PACKET 0x2
+#define SYS_USB_REQ_RESET_IN   0x1
+
+#define SYS_USB_IF_KERNEL  0x1
+
+#define SYS_USB_EBUSY      (-16)
+#define SYS_USB_ETIMEDOUT  (-17)
+#define SYS_USB_EACCESS    (-18)
+
+struct sys_usb_iface {
+	unsigned int ctrl;
+	unsigned int addr;
+	unsigned int mps;
+	unsigned int low_speed;
+	unsigned int port;
+	unsigned int vendor;
+	unsigned int product;
+	unsigned int config;
+	unsigned int iface;
+	unsigned int alt;
+	unsigned int cls;
+	unsigned int subcls;
+	unsigned int proto;
+	unsigned int ep_in;       /* bulk IN endpoint number 1..15, 0 = none */
+	unsigned int ep_in_mps;
+	unsigned int ep_out;      /* bulk OUT endpoint number 1..15, 0 = none */
+	unsigned int ep_out_mps;
+	unsigned int flags;       /* SYS_USB_IF_* */
+};
+
+struct sys_usb_req {
+	unsigned int op;
+	unsigned int index;       /* interface index or session handle */
+	unsigned int buf;         /* user buffer address */
+	unsigned int len;
+	unsigned int rt;
+	unsigned int request;
+	unsigned int value;
+	unsigned int w_index;
+	unsigned int ep;
+	unsigned int mps;
+	unsigned int timeout_ms;
+	unsigned int flags;
+	unsigned int result;      /* count, handle, bytes or negative error */
+};
+
 int syscall_dispatch(int num, int a1, int a2, int a3);
 
 #endif

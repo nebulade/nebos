@@ -39,6 +39,7 @@ Date & Time  GNOME/gnome-calendar          data/icons/hicolor/scalable/apps/org.
 Folder       GNOME/adwaita-icon-theme      Adwaita/scalable/places/folder.svg                      51.0                                       LGPL-3.0-only or CC-BY-SA-3.0
 Generic file GNOME/adwaita-icon-theme      Adwaita/scalable/mimetypes/text-x-generic.svg           51.0                                       LGPL-3.0-only or CC-BY-SA-3.0
 NebOS banner in-tree (docs/style.css .brand-mark)            nebos.svg                                  -                                          NebOS project
+Scanner      NebOS in-tree (flatbed scanner)                 nebos-scan.svg                             -                                          GPL-3.0-or-later
 
 The Folder and Generic file icons are the theme's generic file-manager
 artwork, used by the `files` icon view.  Their licence texts are next to the

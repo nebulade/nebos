@@ -584,6 +584,7 @@ static int device_probe(unsigned int ctrl, unsigned int addr,
 	if (!id)
 		return 0;
 
+	usb_client_claim_device(ctrl, addr);
 	dev.ctrl = ctrl;
 	dev.addr = addr;
 	dev.mps = mps;

@@ -18,6 +18,7 @@
 #include "sys_fs.h"
 #include "sys_mem.h"
 #include "sys_net.h"
+#include "sys_usb.h"
 #include "pcm.h"
 #include "syscall.h"
 #include "timer.h"
@@ -708,6 +709,7 @@ void process_reap_dead(void)
 		process_kill_children(p->pid);
 		sys_net_reap(p->pid);   /* release a held NIC */
 		pcm_reap(p->pid);       /* stop a stream it owns */
+		sys_usb_reap(p->pid);   /* release a ring-3 USB interface */
 		tty_reap(p->pid);       /* drop its terminal queue */
 		sys_fs_reap(p);         /* close its open file handles */
 		if (p->stack_base)

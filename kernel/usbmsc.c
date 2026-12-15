@@ -13,6 +13,7 @@
 #include "usbmsc.h"
 #include "blkdev.h"
 #include "io.h"
+#include "mm.h"
 #include "serial.h"
 #include "timer.h"
 #include "usb.h"
@@ -71,8 +72,12 @@ struct usb_msc {
 	char model[41];
 };
 
-static struct usb_msc msc[USB_MSC_MAX];
-static char msc_names[USB_MSC_MAX][6];
+/* Page-allocated state keeps the kernel BSS below the low-memory wall. */
+static struct usb_msc *msc;
+static char (*msc_names)[6];
+_Static_assert(sizeof(struct usb_msc) * USB_MSC_MAX +
+	       USB_MSC_MAX * 6 <= 4096,
+	       "USB MSC state must fit one page");
 static unsigned int msc_generation;
 static int msc_probe_only;
 /* The device the shared HCD bulk endpoint state was last configured for. */
@@ -92,6 +97,8 @@ void usbmsc_begin_full_scan(void)
 {
 	unsigned int i;
 
+	if (!msc)
+		return;
 	/* The next command must re-synchronise the bulk data toggles instead
 	 * of assuming the HCD's endpoint state still matches the device. */
 	msc_last_unit = -1;
@@ -105,7 +112,7 @@ void usbmsc_begin_full_scan(void)
 
 int usbmsc_slot_failed(unsigned int unit)
 {
-	return unit < USB_MSC_MAX && msc[unit].present && msc[unit].failed;
+	return msc && unit < USB_MSC_MAX && msc[unit].present && msc[unit].failed;
 }
 
 static unsigned int rd32le(const unsigned char *p)
@@ -751,6 +758,8 @@ static int device_probe(unsigned int ctrl, unsigned int addr,
 	(void)vendor;
 	(void)product;
 
+	if (!msc)
+		return 0;
 	/* A new bus scan re-enumerates every device with fresh addresses;
 	 * forget the old set on its first probe. */
 	{
@@ -882,6 +891,17 @@ void usbmsc_register(void)
 {
 	unsigned int i;
 
+	if (!msc) {
+		unsigned char *p = (unsigned char *)mm_alloc_page();
+
+		if (!p)
+			return;
+		for (i = 0; i < 4096; i++)
+			p[i] = 0;
+		msc = (struct usb_msc *)p;
+		msc_names = (char (*)[6])(p +
+					 sizeof(struct usb_msc) * USB_MSC_MAX);
+	}
 	for (i = 0; i < USB_MSC_MAX; i++) {
 		msc_names[i][0] = 'u';
 		msc_names[i][1] = 's';
@@ -900,6 +920,8 @@ void usbmsc_scan_begin(void)
 {
 	unsigned int i;
 
+	if (!msc)
+		return;
 	for (i = 0; i < USB_MSC_MAX; i++)
 		msc[i].present = 0;
 	msc_last_unit = -1;
@@ -909,6 +931,9 @@ void usbmsc_scan_begin(void)
 void usbmsc_blk_scan(void)
 {
 	unsigned int i;
+
+	if (!msc)
+		return;
 
 	/* A storage rescan does not re-enumerate the USB bus.  A root-port
 	 * device can still be checked directly: after an unplug its slot must
@@ -945,7 +970,7 @@ void usbmsc_blk_scan(void)
 
 static int msc_get(unsigned int unit, struct usb_msc **out)
 {
-	if (unit >= USB_MSC_MAX || !msc[unit].present)
+	if (!msc || unit >= USB_MSC_MAX || !msc[unit].present)
 		return -1;
 	*out = &msc[unit];
 	return 0;
@@ -1119,7 +1144,7 @@ static int msc_claim(unsigned int unit)
 	if (usb_bus_claim_wait(500) == 0)
 		return 0;
 	io_putstr("usbmsc: ");
-	io_putstr(unit < USB_MSC_MAX ? msc_names[unit] : "usb?");
+	io_putstr(msc && unit < USB_MSC_MAX ? msc_names[unit] : "usb?");
 	io_putstr(": USB bus busy\n");
 	return -1;
 }

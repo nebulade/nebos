@@ -219,19 +219,23 @@ struct ehci_ctrl {
 	int sched_refs;
 	int halt_logged;		/* a halted controller was already reported */
 	unsigned int last_async_ms;	/* last async transfer, for idle IAA */
-	/* The bulk QH is shared by every device, so the data toggle of the
-	 * device it last served must travel with the address; resetting it to
-	 * DATA0 on a switch makes real hardware discard the first packet.
-	 * Both 128-byte tables live in one page-allocated block (the kernel
-	 * BSS budget is below the 0x9C000 wall). */
+	/* The bulk QH is shared by every device and endpoint, so the data
+	 * toggle travels with (address, endpoint): 128 addresses x 16
+	 * endpoints bits per direction.  Resetting it to DATA0 on a switch
+	 * makes real hardware discard the first packet, and keying only by
+	 * address breaks multifunction devices whose interfaces use different
+	 * bulk endpoint pairs.  Both 256-byte tables live in one page-allocated
+	 * block (the kernel BSS budget is below the 0x9C000 wall). */
 	unsigned int toggle_page;
 	unsigned char *bin_toggle;
 	unsigned char *bout_toggle;
 	unsigned char addr_port[128];
 };
 
-static struct ehci_ctrl ctrls[USB_HCD_MAX_CTRL];
+static struct ehci_ctrl *ctrls;
 static unsigned int n_ctrls;
+_Static_assert(sizeof(struct ehci_ctrl) * USB_HCD_MAX_CTRL <= 4096,
+	       "EHCI controller state must fit one page");
 static struct ehci_int *slot_int[USB_HCD_INT_SLOTS];
 
 static int ehci_start(struct ehci_ctrl *c);
@@ -328,6 +332,37 @@ static void zero_region(unsigned int addr, unsigned int len)
 		*p++ = 0;
 		len -= 4;
 	}
+}
+
+static int ep_toggle_get(struct ehci_ctrl *c, int dir_in,
+			 unsigned int addr, unsigned int ep)
+{
+	unsigned char *t;
+	unsigned int idx;
+
+	if (!c->bin_toggle || addr >= 128 || ep < 1 || ep > 15)
+		return 0;
+	t = dir_in ? c->bin_toggle : c->bout_toggle;
+	idx = addr * 16u + ep;
+	return (t[idx >> 3] >> (idx & 7u)) & 1;
+}
+
+static void ep_toggle_set(struct ehci_ctrl *c, int dir_in,
+			  unsigned int addr, unsigned int ep, int v)
+{
+	unsigned char *t;
+	unsigned int idx;
+	unsigned char bit;
+
+	if (!c->bin_toggle || addr >= 128 || ep < 1 || ep > 15)
+		return;
+	t = dir_in ? c->bin_toggle : c->bout_toggle;
+	idx = addr * 16u + ep;
+	bit = (unsigned char)(1u << (idx & 7u));
+	if (v)
+		t[idx >> 3] |= bit;
+	else
+		t[idx >> 3] &= (unsigned char)~bit;
 }
 
 static void zero_ctrl(struct ehci_ctrl *c)
@@ -486,24 +521,16 @@ static void bulk_configure(struct ehci_bulk *b, unsigned int addr,
 		return;
 	bulk_stop(b);
 	/* A QH carries the endpoint data toggle, and this one is reused for
-	 * every device.  Save the outgoing device's toggle and restore the
-	 * incoming one, or the first packet after a switch is DATA0 while
-	 * the device still expects DATA1 (and silently discards it). */
-	if (b->addr < 128) {
-		if (dir_in)
-			c->bin_toggle[b->addr] = (unsigned char)b->toggle;
-		else
-			c->bout_toggle[b->addr] = (unsigned char)b->toggle;
-	}
+	 * every device and endpoint.  Save the outgoing (addr, ep) toggle and
+	 * restore the incoming one, or the first packet after a switch is
+	 * DATA0 while the device expects DATA1 (and silently discards it). */
+	ep_toggle_set(c, dir_in, b->addr, b->ep, (int)b->toggle);
 	b->addr = addr;
 	b->ep = ep;
 	b->mps = mps;
 	b->buf_len = buf_len;
 	b->armed_len = 0;
-	b->toggle = 0;                  /* first packet is DATA0 */
-	if (addr < 128)
-		b->toggle = dir_in ? c->bin_toggle[addr] :
-				     c->bout_toggle[addr];
+	b->toggle = (unsigned int)ep_toggle_get(c, dir_in, addr, ep);
 	qh_init(b->qh);                 /* keeps the link pointer out of it */
 	qh_configure(b->qh, addr, ep, mps, 0);
 	b->qh->token = 0;               /* DATA0, not halted */
@@ -529,7 +556,7 @@ static int ehci_recover(struct ehci_ctrl *c)
 		return -1;
 	bulk_reset(&c->bin);
 	bulk_reset(&c->bout);
-	for (i = 0; i < 128; i++) {
+	for (i = 0; i < 256; i++) {
 		c->bin_toggle[i] = 0;
 		c->bout_toggle[i] = 0;
 	}
@@ -823,11 +850,9 @@ static void ehci_bulk_reset(unsigned int ctrl, unsigned int addr,
 	b = dir_in ? &c->bin : &c->bout;
 	/* The caller has reset this device's endpoint toggle (CLEAR_FEATURE
 	 * or SET_CONFIGURATION), even when the shared QH currently serves a
-	 * different address. */
-	if (addr < 128) {
-		c->bin_toggle[addr] = 0;
-		c->bout_toggle[addr] = 0;
-	}
+	 * different address or endpoint.  Clearing one endpoint leaves the
+	 * device's other interface bulk pipe alone. */
+	ep_toggle_set(c, dir_in, addr, ep, 0);
 	if (b->addr == addr && b->ep == ep) {
 		unsigned int token = b->qtd->token;
 
@@ -1700,7 +1725,7 @@ static int ehci_setup_one(unsigned int bus, unsigned int dev,
 	zero_region(c->data_page, 4096);
 	zero_region(c->toggle_page, 4096);
 	c->bin_toggle = (unsigned char *)c->toggle_page;
-	c->bout_toggle = c->bin_toggle + 128;
+	c->bout_toggle = c->bin_toggle + 256;
 
 	ehci_sched_init(c);
 	if (ehci_start(c) < 0) {
@@ -1739,10 +1764,19 @@ fail:
 
 static int ehci_init(void)
 {
-	unsigned int bus, dev, func;
+	unsigned int bus, dev, func, i;
 
 	if (n_ctrls)
 		return (int)n_ctrls;
+	if (!ctrls) {
+		unsigned char *p = (unsigned char *)mm_alloc_page();
+
+		if (!p)
+			return 0;
+		for (i = 0; i < 4096; i++)
+			p[i] = 0;
+		ctrls = (struct ehci_ctrl *)p;
+	}
 
 	for (bus = 0; bus < 256 && n_ctrls < USB_HCD_MAX_CTRL; bus++) {
 		for (dev = 0; dev < 32; dev++) {

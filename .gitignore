@@ -55,3 +55,4 @@ firmware/
 /devids_test
 ext_test
 fat_test
+scan_test

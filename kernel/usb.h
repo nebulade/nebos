@@ -118,4 +118,16 @@ int usb_int_in_start(unsigned int ctrl, unsigned int slot, unsigned int addr,
 int usb_int_in_poll(unsigned int slot, unsigned char *buf, unsigned int len);
 void usb_int_in_stop(unsigned int slot);
 
+/* Generic ring-3 USB client support.  The enumerated interface records are
+ * kept in page-allocated memory and refreshed by every full bus scan; drivers
+ * that own an interface mark it kernel-owned so user sessions cannot open
+ * it.  usb_bus_claim_wait_hid() claims the controllers like
+ * usb_bus_claim_wait() but keeps HID interrupt polling alive (the HCD access
+ * is still serialized by the BKL). */
+struct sys_usb_iface;
+int usb_client_count(void);
+int usb_client_info(unsigned int index, struct sys_usb_iface *out);
+void usb_client_claim_device(unsigned int ctrl, unsigned int addr);
+int usb_bus_claim_wait_hid(unsigned int ms);
+
 #endif

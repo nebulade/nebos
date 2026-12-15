@@ -2,6 +2,7 @@
    and the hotplug watcher.  Controller-specific work goes through the
    usb_hcd_ops vtable (uhci.c / ohci.c / ehci.c / xhci.c). */
 
+#include "mm.h"
 #include "pci.h"
 #include "devids.h"
 #include "fatformat.h"
@@ -9,6 +10,7 @@
 #include "process.h"
 #include "sched.h"
 #include "serial.h"
+#include "syscall.h"
 #include "timer.h"
 #include "usb.h"
 #include "usb_hcd.h"
@@ -126,6 +128,187 @@ static unsigned int bus_depth;
 static unsigned int bus_owner_pid;
 static unsigned int bus_scan;           /* the current claim is a bus scan */
 static unsigned int bus_owner_kthread;  /* the owner is a BSP kernel thread */
+static unsigned int bus_hid_ok;         /* user transfer allows HID polling */
+
+/* Ring-3 USB interface table: one small page allocated on first use. */
+#define USB_CLIENT_MAX 32
+struct usb_client_rec {
+	struct sys_usb_iface info;
+};
+static struct usb_client_rec *usb_clients;
+
+static void usb_clients_ensure(void)
+{
+	unsigned int i;
+	unsigned char *p;
+
+	if (usb_clients)
+		return;
+	p = (unsigned char *)mm_alloc_page();
+	if (!p)
+		return;
+	for (i = 0; i < 4096; i++)
+		p[i] = 0;
+	usb_clients = (struct usb_client_rec *)p;
+}
+
+static void usb_client_reset(void)
+{
+	usb_clients_ensure();
+	if (usb_clients)
+		for (unsigned int i = 0; i < USB_CLIENT_MAX; i++)
+			usb_clients[i].info.ctrl = 0xFFFFFFFFu;
+}
+
+static int usb_iface_is_kernel(unsigned int cls, unsigned int subcls,
+			       unsigned int proto)
+{
+	if (cls == 0x03u)       /* HID */
+		return 1;
+	if (cls == 0x08u && subcls == 0x06u && proto == 0x50u)
+		return 1;           /* mass storage BOT */
+	return 0;
+}
+
+/* Parse one configuration descriptor into the ring-3 interface table. */
+static void usb_note_config(unsigned int ctrl, unsigned int addr,
+			    unsigned int mps, int low, unsigned int port,
+			    unsigned int vendor, unsigned int product,
+			    const unsigned char *cfg, unsigned int total)
+{
+	struct usb_client_rec *cur = 0;
+	unsigned int i = 0;
+
+	usb_clients_ensure();
+	if (!usb_clients)
+		return;
+
+	/* Drop old records for this address (hotplug re-enumeration). */
+	{
+		unsigned int w = 0;
+
+		for (i = 0; i < USB_CLIENT_MAX; i++) {
+			struct sys_usb_iface *in = &usb_clients[i].info;
+
+			if (in->ctrl == 0xFFFFFFFFu)
+				continue;
+			if (in->ctrl == ctrl && in->addr == addr)
+				continue;
+			if (w != i)
+				usb_clients[w] = usb_clients[i];
+			w++;
+		}
+		for (; w < USB_CLIENT_MAX; w++) {
+			usb_clients[w].info.ctrl = 0xFFFFFFFFu;
+			usb_clients[w].info.addr = 0;
+		}
+	}
+
+	cur = 0;
+	i = 0;
+	while (i + 2 <= total) {
+		unsigned int blen = cfg[i];
+		unsigned int btype = cfg[i + 1];
+
+		if (blen < 2 || i + blen > total)
+			break;
+		if (btype == 0x04u && blen >= 9) {
+			unsigned int n;
+
+			for (n = 0; n < USB_CLIENT_MAX; n++)
+				if (usb_clients[n].info.ctrl == 0xFFFFFFFFu)
+					break;
+			if (n < USB_CLIENT_MAX) {
+				struct sys_usb_iface *in = &usb_clients[n].info;
+
+				in->ctrl = ctrl;
+				in->addr = addr;
+				in->mps = mps;
+				in->low_speed = (unsigned int)low;
+				in->port = port;
+				in->vendor = vendor;
+				in->product = product;
+				in->config = cfg[5];
+				in->iface = cfg[i + 2];
+				in->alt = cfg[i + 3];
+				in->cls = cfg[i + 5];
+				in->subcls = cfg[i + 6];
+				in->proto = cfg[i + 7];
+				in->ep_in = in->ep_out = 0;
+				in->ep_in_mps = in->ep_out_mps = 0;
+				in->flags = usb_iface_is_kernel(in->cls, in->subcls,
+								in->proto) ?
+					SYS_USB_IF_KERNEL : 0;
+				cur = &usb_clients[n];
+			} else {
+				cur = 0;
+			}
+		} else if (btype == 0x05u && blen >= 7 && cur) {
+			unsigned int epa = cfg[i + 2];
+			unsigned int attr = cfg[i + 3] & 3u;
+			unsigned int epmps = ((unsigned int)cfg[i + 4] |
+					     ((unsigned int)cfg[i + 5] << 8)) &
+					     0x7FFu;
+
+			if (attr == 2u) {
+				if (epa & 0x80u) {
+					if (!cur->info.ep_in) {
+						cur->info.ep_in = epa & 0x0Fu;
+						cur->info.ep_in_mps = epmps;
+					}
+				} else if (!cur->info.ep_out) {
+					cur->info.ep_out = epa & 0x0Fu;
+					cur->info.ep_out_mps = epmps;
+				}
+			}
+		}
+		i += blen;
+	}
+}
+
+int usb_client_count(void)
+{
+	unsigned int i, n = 0;
+
+	usb_clients_ensure();
+	if (!usb_clients)
+		return 0;
+	for (i = 0; i < USB_CLIENT_MAX; i++)
+		if (usb_clients[i].info.ctrl != 0xFFFFFFFFu)
+			n++;
+	return (int)n;
+}
+
+int usb_client_info(unsigned int index, struct sys_usb_iface *out)
+{
+	unsigned int i, n = 0;
+
+	usb_clients_ensure();
+	if (!usb_clients || !out)
+		return 0;
+	for (i = 0; i < USB_CLIENT_MAX; i++) {
+		if (usb_clients[i].info.ctrl == 0xFFFFFFFFu)
+			continue;
+		if (n++ == index) {
+			*out = usb_clients[i].info;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+void usb_client_claim_device(unsigned int ctrl, unsigned int addr)
+{
+	unsigned int i;
+
+	usb_clients_ensure();
+	if (!usb_clients)
+		return;
+	for (i = 0; i < USB_CLIENT_MAX; i++)
+		if (usb_clients[i].info.ctrl == ctrl &&
+		    usb_clients[i].info.addr == addr)
+			usb_clients[i].info.flags |= SYS_USB_IF_KERNEL;
+}
 
 static unsigned int cur_pid(void)
 {
@@ -177,12 +360,21 @@ int usb_bus_claim_wait(unsigned int ms)
 	return -1;
 }
 
+int usb_bus_claim_wait_hid(unsigned int ms)
+{
+	if (usb_bus_claim_wait(ms) != 0)
+		return -1;
+	bus_hid_ok = 1;
+	return 0;
+}
+
 void usb_bus_release(void)
 {
 	if (bus_depth && !--bus_depth) {
 		bus_owner_pid = 0;
 		bus_scan = 0;
 		bus_owner_kthread = 0;
+		bus_hid_ok = 0;
 	}
 }
 
@@ -195,7 +387,7 @@ void usb_bus_release(void)
  * has no lock, so it still blocks HID polling. */
 int usb_hid_foreign(void)
 {
-	if (!bus_depth || cur_pid() == bus_owner_pid)
+	if (!bus_depth || cur_pid() == bus_owner_pid || bus_hid_ok)
 		return 0;
 	return bus_scan || !bus_owner_kthread;
 }
@@ -558,6 +750,8 @@ static int probe_config(unsigned int ctrl, unsigned int addr, unsigned int mps,
 		}
 		i += blen;
 	}
+	usb_note_config(ctrl, addr, mps, low, port, vendor, product,
+			conf_buf, total);
 	if (have_iface && info.ep_addr && current_probe)
 		current_probe(&info);
 	return 1;
@@ -1090,6 +1284,7 @@ int usb_scan(usb_probe_fn probe)
 		return -1;
 	}
 	generation++;
+	usb_client_reset();
 	usbmsc_scan_begin();
 	current_probe = probe;
 	print_devices = (probe == 0);
