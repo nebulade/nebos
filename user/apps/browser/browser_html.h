@@ -460,6 +460,10 @@ void br_parse_css_text(struct br_doc *d, const char *css, unsigned int len);
 int  br_parse_color(const char *s, unsigned int len, unsigned short *out);
 void br_parse_inline_css(struct br_doc *d);
 void br_reset_styles(struct br_doc *d);
+/* The style attribute of a root/body element changed: custom properties
+ * set on it update the document-wide variable table and re-expand rules
+ * that referenced them. */
+void br_runtime_style_changed(struct br_doc *d, unsigned int node);
 
 /* A node's style: parent inherited values, UA defaults, matching rules, then
  * the inline style attribute.  Results are cached in the node until

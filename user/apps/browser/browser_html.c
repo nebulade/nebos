@@ -8951,7 +8951,9 @@ static void parse_css(struct br_doc *d, const char *s, unsigned int len)
 
 			scope_flags = 0;
 			scope_off = 0;
-			if (sc) {
+			if (bend - bstart <= 4000 &&
+			    (sc || css_has_var(s + bstart,
+					       bend - bstart))) {
 				scope_off = store_raw(d, s + bstart,
 						      bend - bstart,
 						      bend - bstart);
@@ -9186,6 +9188,151 @@ void br_reset_styles(struct br_doc *d)
 		d->nodes[i].style_valid = 0;
 		d->nodes[i].pe_state = 0;
 	}
+}
+
+/* Does a raw declaration block contain var(--name ...)? */
+static int css_block_uses_var(const char *s, unsigned int len,
+			      const char *name, unsigned int nlen)
+{
+	unsigned int i;
+
+	for (i = 0; i + 4 < len; i++) {
+		unsigned int p;
+
+		if (!ci_eq_n(s + i, "var(", 4))
+			continue;
+		p = i + 4;
+		while (p < len && is_space(s[p]))
+			p++;
+		if (p + nlen <= len &&
+		    !memcmp(s + p, name, nlen)) {
+			p += nlen;
+			if (p >= len || s[p] == ',' || s[p] == ')' ||
+			    is_space(s[p]))
+				return 1;
+		}
+	}
+	return 0;
+}
+
+/* Re-expand every stored rule block that references a custom property just
+ * changed on the root inline style.  Declarations are rewritten in place
+ * when the new expansion still fits the old slice (the common case; e.g.
+ * border-radius keeps one declaration), otherwise a new slice is appended. */
+static void css_refresh_rules_for_var(struct br_doc *d, const char *name,
+				      unsigned int nlen)
+{
+	unsigned int i;
+
+	if (!d || !d->rules || !d->decls)
+		return;
+	for (i = 0; i < d->nrules; i++) {
+		struct br_rule *r = &d->rules[i];
+		const char *raw;
+		struct br_decl tmp[BR_DECLS];
+		unsigned int nd = 0, k;
+		int save_env;
+		unsigned int save_nlocal;
+
+		if (!r->raw_off || !r->raw_len)
+			continue;
+		raw = attr_ptr(d, r->raw_off);
+		if (!css_block_uses_var(raw, r->raw_len, name, nlen))
+			continue;
+		save_env = css_env_active;
+		save_nlocal = css_nlocal;
+		css_env_active = 0;
+		css_nlocal = 0;
+		parse_decls(d, raw, r->raw_len, tmp, &nd);
+		css_env_active = save_env;
+		css_nlocal = save_nlocal;
+		if (!nd)
+			continue;
+		if (nd <= r->nd && r->d_off + r->nd <= d->ndecls) {
+			for (k = 0; k < nd; k++)
+				d->decls[r->d_off + k] = tmp[k];
+			r->nd = (unsigned char)nd;
+		} else if (d->ndecls + nd <= d->decl_cap) {
+			unsigned int off = d->ndecls;
+
+			for (k = 0; k < nd; k++)
+				d->decls[off + k] = tmp[k];
+			d->ndecls += nd;
+			r->d_off = off;
+			r->nd = (unsigned char)nd;
+		}
+	}
+}
+
+/* Parse the custom properties of a root/body inline style and refresh the
+ * affected rules.  Called from style.setProperty/cssText/setAttribute. */
+void br_runtime_style_changed(struct br_doc *d, unsigned int node)
+{
+	const char *s;
+	unsigned int len, i = 0;
+	int changed = 0;
+
+	if (!d || node >= d->nnode || d->nodes[node].type != BR_NODE_ELEM)
+		return;
+	if (d->nodes[node].tag != BR_TAG_HTML &&
+	    d->nodes[node].tag != BR_TAG_BODY)
+		return;
+	s = br_find_attr(d, node, "style");
+	if (!s || !s[0])
+		return;
+	len = s_len(s);
+	while (i < len) {
+		unsigned int ps, pe, vs, ve, vi;
+
+		while (i < len && (is_space(s[i]) || s[i] == ';'))
+			i++;
+		ps = i;
+		while (i < len && s[i] != ':' && s[i] != ';')
+			i++;
+		pe = i;
+		if (i >= len || s[i] != ':') {
+			if (i < len)
+				i++;
+			continue;
+		}
+		i++;
+		vs = i;
+		i = css_value_end(s, len, i);
+		ve = i;
+		if (i < len)
+			i++;
+		while (ps < pe && is_space(s[ps]))
+			ps++;
+		while (pe > ps && is_space(s[pe - 1]))
+			pe--;
+		while (vs < ve && is_space(s[vs]))
+			vs++;
+		while (ve > vs && is_space(s[ve - 1]))
+			ve--;
+		if (ve - vs >= 10 &&
+		    ci_eq_n(s + ve - 10, "!important", 10)) {
+			ve -= 10;
+			while (ve > vs && is_space(s[ve - 1]))
+				ve--;
+		}
+		if (pe - ps < 3 || s[ps] != '-' || s[ps + 1] != '-' ||
+		    ve <= vs)
+			continue;
+		vi = css_var_find(d, s + ps, pe - ps);
+		if (vi < BR_MAX_VARS) {
+			const char *old = attr_ptr(d, d->var_val[vi]);
+			unsigned int vl = ve - vs;
+
+			if (old && s_len(old) == vl &&
+			    !memcmp(old, s + vs, vl))
+				continue;
+		}
+		css_var_set(d, s + ps, pe - ps, s + vs, ve - vs, 1);
+		css_refresh_rules_for_var(d, s + ps, pe - ps);
+		changed = 1;
+	}
+	if (changed)
+		br_reset_styles(d);
 }
 
 /* ---- selector matching ---- */

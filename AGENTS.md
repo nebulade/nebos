@@ -3057,7 +3057,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   non-root rule also defines (`BR_VAR_SCOPED`) keeps its raw block and is
   re-expanded per element in `br_style_for()` against the definitions of
   the element's own matched rules (`css_env_build()`; Infima's `.col--3`
-  sets `--ifm-col-width`, `.col[class*=col--]` uses it).  The flex shorthand
+  sets `--ifm-col-width`, `.col[class*=col--]` uses it).  Rules that
+  reference a custom property also keep their raw block, so a runtime
+  `style.setProperty` on `:root`/`html`/`body` (Pankow's border-radius
+  slider) updates the document-wide variable table, re-expands those rules
+  in place (`css_refresh_rules_for_var()`) and invalidates the style cache.  The flex shorthand
   and `flex-basis` map a definite basis onto the item width, and flex items
   are clamped by `min-width`/`max-width` (a capped growing item leaves its
   space to the others).  A single-line flex row takes its container's
@@ -5138,8 +5142,9 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     A non-uniform `background-size` uses the width scale for both axes.
     CSS custom properties (`var()`: one document-wide table, expanded when
     a sheet is parsed; a custom property changed at runtime through
-    `style.setProperty` updates the inline style attribute but is not
-    re-expanded into already-parsed rules; definitions on `:root`/`html`/`body`/`*`/`:host`
+    `style.setProperty`/`cssText` on `:root`/`html`/`body` re-expands every
+    rule that referenced it, while a change on a component element only
+    updates the inline style attribute; definitions on `:root`/`html`/`body`/`*`/`:host`
     win, a component-level definition applies only while no other rule
     gives the name a different value, otherwise `var()` uses its fallback
     -- Font Awesome's competing `--fa-width` values made every icon 100%

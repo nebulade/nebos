@@ -1283,6 +1283,7 @@ static void style_update(unsigned int node, const char *prop,
 	if (replaced && (remove || !value || !value[0])) {
 		arr[n] = '\0';
 		br_set_attr(D, node, "style", arr, n);
+		br_runtime_style_changed(D, node);
 		if (host.changed)
 			host.changed();
 		return;
@@ -1297,6 +1298,7 @@ static void style_update(unsigned int node, const char *prop,
 	}
 	arr[n] = '\0';
 	br_set_attr(D, node, "style", arr, n);
+	br_runtime_style_changed(D, node);
 	if (host.changed)
 		host.changed();
 }
@@ -1384,6 +1386,7 @@ static int style_put(js_State *state, void *p, const char *name)
 	value = js_tostring(state, -1);
 	if (!strcmp(name, "cssText")) {
 		br_set_attr(D, node, "style", value, (unsigned int)strlen(value));
+		br_runtime_style_changed(D, node);
 		if (host.changed)
 			host.changed();
 		return 1;
@@ -1848,6 +1851,8 @@ static void node_setattr(js_State *state)
 	}
 	lower[i] = '\0';
 	br_set_attr(D, node, lower, value, (unsigned int)strlen(value));
+	if (!strcmp(lower, "style"))
+		br_runtime_style_changed(D, node);
 	if (host.changed)
 		host.changed();
 }
@@ -1867,6 +1872,8 @@ static void node_removeattr(js_State *state)
 	}
 	lower[i] = '\0';
 	br_remove_attr(D, node, lower);
+	if (!strcmp(lower, "style"))
+		br_runtime_style_changed(D, node);
 	if (host.changed)
 		host.changed();
 }
@@ -2685,6 +2692,8 @@ static void node_set_string(unsigned int node, const char *name,
 			    const char *value)
 {
 	br_set_attr(D, node, name, value, (unsigned int)strlen(value));
+	if (!strcmp(name, "style"))
+		br_runtime_style_changed(D, node);
 	if (host.changed)
 		host.changed();
 }
