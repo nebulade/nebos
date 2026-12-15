@@ -169,7 +169,8 @@
 			(VIA and Radeon; both allocators have a reusable free list), each
 			window's RGB565 front canvas lives in such a surface when the screen
 			is 16&nbsp;bpp direct mode and the width matches the engine pitch
-			(a multiple of four on VIA, of 32 on Radeon).  The client still
+			(a multiple of eight on VIA, whose pitch is 128-bit aligned,
+			of 32 on Radeon).  The client still
 			draws into its fast RAM back buffer; <code>SYS_WIN_PRESENT</code>
 			copies only the damaged rectangle into the VRAM front canvas, and the
 			WM composites that surface directly into its back buffer through

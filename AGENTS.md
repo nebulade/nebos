@@ -1315,8 +1315,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `BLIT_CAP_VRAM_WINDOWS` (VIA and Radeon; both allocators keep a
   page-allocated reusable free list) stores each window's RGB565 front
   canvas in a VRAM surface when the screen is 16 bpp direct mode and the
-  surface pitch satisfies the engine alignment: a width multiple of four on
-  VIA (8-byte stride) and a multiple of 32 on Radeon (64-byte engine pitch).  `SYS_WIN_PRESENT` copies only the damaged rect from the client's
+  surface pitch satisfies the engine alignment: a width multiple of eight on
+  VIA (16-byte/128-bit engine pitch; a width with `w & 7 == 4` falls back to
+  the RAM canvas because the engine shifts odd scan lines with an 8-byte
+  pitch) and a multiple of 32 on Radeon (64-byte engine pitch).  `SYS_WIN_PRESENT` copies only the damaged rect from the client's
   RAM back buffer into that surface; the WM sees `wm_map_info.vram` and
   composites it with `SYS_GFX_CANVAS` (`struct wm_gfx_canvas`, syscall 145),
   which runs `blit_vram_copy()` on the engine from the window surface to

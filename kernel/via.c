@@ -3,8 +3,10 @@
  * Register semantics follow the Linux viafb hw_bitblt_1 path
  * (drivers/video/fbdev/via/accel.c and viafbdev.c): BAR0 is the framebuffer
  * and BAR1 the engine MMIO block.  The 2D engine addresses VRAM by byte
- * offset (8-byte aligned) and takes the destination/source positions
- * separately, so surfaces are just offsets in the framebuffer aperture.
+ * offset and takes the destination/source positions separately, so surfaces
+ * are just offsets in the framebuffer aperture.  Both pitches must be
+ * 128-bit (16-byte) aligned: an 8-byte-aligned pitch makes the engine shift
+ * odd scan lines horizontally.
  * Everything is polled; a bounded wait disables the backend if the engine
  * never goes idle, leaving the software path in charge.
  */
@@ -254,7 +256,7 @@ void via_init(unsigned int bus, unsigned int dev, unsigned int device_id)
 		via_ready = 1;
 		vga_screen_set_vram_offset(via_lfb_off);
 		via_next_off = via_lfb_off +
-			((vga_fb_pitch() * vga_fb_height() + 7u) & ~7u);
+			((vga_fb_pitch() * vga_fb_height() + 15u) & ~15u);
 		name = via_chip_name(device_id);
 		serial_puts(SERIAL_COM1, "via: 2D engine ");
 		serial_puts(SERIAL_COM1, name ? name : "?");
@@ -286,7 +288,7 @@ static int via_set_bpp(unsigned int bpp)
 
 static int via_check_pitch(unsigned int pitch)
 {
-	if (!pitch || (pitch & 7u) || pitch > 0x3FF8u)
+	if (!pitch || (pitch & 15u) || pitch > 0x3FF8u)
 		return -1;
 	return 0;
 }
@@ -407,8 +409,8 @@ static unsigned int via_vram_alloc(unsigned int w, unsigned int h,
 {
 	unsigned int off, need, i, spare;
 
-	(void)w; (void)h; (void)bpp; (void)pitch;
-	if (!via_ready)
+	(void)w; (void)h; (void)bpp;
+	if (!via_ready || via_check_pitch(pitch) != 0)
 		return 0;
 	if (!via_free_blocks)
 		via_free_blocks = (struct via_free_block *)mm_alloc_page();

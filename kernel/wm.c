@@ -425,7 +425,9 @@ static void wm_server_unmap_index(unsigned int idx)
 /* Window front canvas: prefer a VRAM surface on a direct-mode 16 bpp screen
  * so the WM composites it with a 2D-engine copy; otherwise a RAM gfx_canvas.
  * The width must be a multiple of four to keep the RGB565 stride at eight
- * bytes, matching gfx_canvas's tightly packed layout. */
+ * bytes, matching gfx_canvas's tightly packed layout.  Backends with a
+ * stricter pitch alignment reject the allocation: VIA needs a 16-byte
+ * (128-bit) pitch, so a width with w & 7 == 4 stays on the RAM canvas. */
 static int wm_front_alloc(struct gfx_canvas *c, struct surface *front,
 			  int *is_vram, unsigned int w, unsigned int h)
 {
