@@ -3,6 +3,7 @@
 #define WM_H
 
 #include "gfx.h"
+#include "vga.h"
 #include "sched.h"
 #include "wm_abi.h"
 
@@ -35,6 +36,10 @@ struct window {
 	/* Every window is a ring-3 canvas client. */
 	int canvas_window;
 	struct gfx_canvas canvas;
+	/* Front canvas storage: VRAM surface when the backend supports window
+	 * surfaces, else the RAM allocation behind canvas.px. */
+	struct surface front_vram;
+	int front_is_vram;
 	unsigned short *back;
 	unsigned int back_pages;
 	unsigned short *pending_back;   /* new canvas waiting for the app ACK */
@@ -89,6 +94,7 @@ int  wm_server_close(unsigned int index);
 int  wm_server_poll(struct wm_status *out);
 int  wm_server_begin(void);
 int  wm_server_present(const struct wm_present_info *in);
+int  wm_server_canvas_blit(const struct wm_gfx_canvas *in);
 int  wm_server_sync(void);
 int  wm_server_win_create(const struct win_create *in, struct win_info *out);
 int  wm_server_win_present(const struct wm_win_present *in);

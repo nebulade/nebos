@@ -749,6 +749,7 @@ struct sys_wifi_ptk {
  * ring is full).  SYS_AUDIO_CTL multiplexes the control ops. */
 #define SYS_GFX_FILL      143 /* (const struct wm_gfx_fill *in) -> 0/-1 */
 #define SYS_GFX_COPY      144 /* (const struct wm_gfx_copy *in) -> 0/-1 */
+#define SYS_GFX_CANVAS    145 /* (const struct wm_gfx_canvas *in) -> 0/-1 */
 
 #define SYS_AUDIO_CTL     136
 #define SYS_AUDIO_WRITE   137

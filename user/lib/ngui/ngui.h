@@ -125,6 +125,7 @@ struct ngui_scroll {
 	int bar_target;               /* requested visibility (0 or full) */
 	int bar_hot;                  /* pointer is over the scrollbar strip */
 	unsigned int bar_ms;          /* last animation step (u_ticks_ms) */
+	int last_offset;              /* offset of the last drawn frame */
 };
 
 /* A multi-line, soft-wrapping plain-text editor.  The caller owns the text
@@ -335,6 +336,10 @@ struct ngui {
 	 * motion keeps redrawing outside the window, so a scrollbar or
 	 * selection drag follows the pointer past the window edge. */
 	int held;
+	/* A scroll pane changed its offset during this frame: most of the
+	 * window is new, so present the whole canvas and skip the shadow
+	 * diff/copy (the next non-scroll frame refreshes the shadow). */
+	int frame_full;
 
 	/* Mouse cursor (enum cursor_shape): widgets set `cursor` while they
 	 * draw a frame (a text field under the pointer asks for the I-beam);

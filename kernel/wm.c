@@ -420,6 +420,82 @@ static void wm_server_unmap_index(unsigned int idx)
 }
 
 
+/* Window front canvas: prefer a VRAM surface on a direct-mode 16 bpp screen
+ * so the WM composites it with a 2D-engine copy; otherwise a RAM gfx_canvas.
+ * The width must be a multiple of four to keep the RGB565 stride at eight
+ * bytes, matching gfx_canvas's tightly packed layout. */
+static int wm_front_alloc(struct gfx_canvas *c, struct surface *front,
+			  int *is_vram, unsigned int w, unsigned int h)
+{
+	*is_vram = 0;
+	front->px = 0;
+	front->vram = 0;
+	if (vga_screen_direct() && vga_fb_bpp() == 16 &&
+	    (w & 3u) == 0 && (blit->caps & BLIT_CAP_VRAM_WINDOWS) &&
+	    blit_vram_surface(front, w, h, 16) == 0) {
+		if (front->pitch == w * 2u) {
+			c->px = (unsigned short *)front->px;
+			c->w = w;
+			c->h = h;
+			c->seq = 1;
+			c->drawn = 0;
+			if (blit_vram_fill(front, 0) != 0) {
+				unsigned int i;
+
+				for (i = 0; i < w * h; i++)
+					c->px[i] = 0;
+			}
+			*is_vram = 1;
+			return 0;
+		}
+		blit_vram_release(front);
+	}
+	return gfx_alloc(c, w, h);
+}
+
+static void wm_front_free(struct gfx_canvas *c, struct surface *front,
+			  int is_vram)
+{
+	if (is_vram) {
+		blit_vram_release(front);
+		c->px = 0;
+		c->w = c->h = 0;
+		c->seq = c->drawn = 0;
+		return;
+	}
+	gfx_free(c);
+}
+
+static void wm_copy_canvas_rect(unsigned short *dst, const unsigned short *src,
+				unsigned int w, unsigned int x, unsigned int y,
+				unsigned int rw, unsigned int rh)
+{
+	unsigned int row;
+
+	for (row = 0; row < rh; row++) {
+		unsigned short *d = dst + (unsigned long)(y + row) * w + x;
+		const unsigned short *s = src + (unsigned long)(y + row) * w + x;
+
+		if ((((unsigned long)d | (unsigned long)s) & 3) == 0 && rw >= 2) {
+			unsigned int n = rw >> 1;
+
+			__asm__ volatile ("cld; rep movsl"
+					  : "+D"(d), "+c"(n), "+S"(s)
+					  :
+					  : "memory");
+			if (rw & 1)
+				d[rw - 1] = s[rw - 1];
+		} else {
+			unsigned int n = rw;
+
+			__asm__ volatile ("cld; rep movsw"
+					  : "+D"(d), "+c"(n), "+S"(s)
+					  :
+					  : "memory");
+		}
+	}
+}
+
 /* A dead gfx session can coexist with a newer session on the same screen (the
  * old canvas is freed later).  Only drop the WM mapping when it still points
  * at *this* canvas, so collecting the old session cannot unmap the new one. */
@@ -459,7 +535,8 @@ static void wm_free_canvas_window(unsigned int idx)
 	w->pending_pages = 0;
 	w->resize_pending = 0;
 	w->canvas_dmg_w = w->canvas_dmg_h = 0;
-	gfx_free(&w->canvas);
+	wm_front_free(&w->canvas, &w->front_vram, w->front_is_vram);
+	w->front_is_vram = 0;
 	w->canvas_window = 0;
 }
 
@@ -521,12 +598,15 @@ int wm_server_win_create(const struct win_create *in, struct win_info *out)
 	}
 	w = &windows[i];
 	c = &w->canvas;
-	if (gfx_alloc(c, cw, ch) != 0)
+	w->front_is_vram = 0;
+	if (wm_front_alloc(c, &w->front_vram, &w->front_is_vram,
+			   cw, ch) != 0)
 		return -1;
 	pages = (cw * ch * 2 + PAGE_SIZE - 1) / PAGE_SIZE;
 	back = (unsigned short *)mm_alloc_pages(pages);
 	if (!back) {
-		gfx_free(c);
+		wm_front_free(c, &w->front_vram, w->front_is_vram);
+		w->front_is_vram = 0;
 		return -1;
 	}
 	for (j = 0; j < cw * ch; j++)
@@ -545,7 +625,8 @@ int wm_server_win_create(const struct win_create *in, struct win_info *out)
 						  (j ? j : 1) * PAGE_SIZE, 0);
 			for (i = 0; i < pages; i++)
 				mm_free_page((unsigned int)back + i * PAGE_SIZE);
-			gfx_free(c);
+			wm_front_free(c, &w->front_vram, w->front_is_vram);
+			w->front_is_vram = 0;
 			return -1;
 		}
 		invlpg_va(va + j * PAGE_SIZE);
@@ -629,7 +710,7 @@ int wm_server_win_present(const struct wm_win_present *in)
 	int idx = wm_cur_window();
 	struct window *w;
 	const unsigned short *src;
-	unsigned int x = 0, y = 0, rw, rh, row;
+	unsigned int x = 0, y = 0, rw, rh;
 
 	if (idx < 0)
 		return -1;
@@ -653,18 +734,9 @@ int wm_server_win_present(const struct wm_win_present *in)
 	}
 
 	src = (const unsigned short *)win_va(w);
-	for (row = 0; row < rh; row++) {
-		const unsigned short *s = src + (unsigned long)(y + row) *
-					       w->canvas.w + x;
-		unsigned short *d = w->canvas.px +
-				    (unsigned long)(y + row) * w->canvas.w + x;
-		unsigned int n = rw;
-
-		__asm__ volatile ("cld; rep movsw"
-				  : "+D"(d), "+c"(n), "+S"(s)
-				  :
-				  : "memory");
-	}
+	wm_copy_canvas_rect(w->canvas.px, src, w->canvas.w, x, y, rw, rh);
+	if (w->front_is_vram)
+		__asm__ volatile ("sfence" ::: "memory");
 
 	if (!w->canvas_dmg_w || !w->canvas_dmg_h) {
 		w->canvas_dmg_x = x;
@@ -948,6 +1020,7 @@ static void wm_carry_canvas(const struct gfx_canvas *old,
 				  :
 				  : "memory");
 	}
+	__asm__ volatile ("sfence" ::: "memory");
 }
 
 static int wm_resize_window(unsigned int index, unsigned int cw,
@@ -955,6 +1028,8 @@ static int wm_resize_window(unsigned int index, unsigned int cw,
 {
 	struct window *w;
 	struct gfx_canvas nf;
+	struct surface nfront;
+	int nvram;
 	unsigned short *nb;
 	unsigned int i, pages, pad, top;
 
@@ -971,12 +1046,12 @@ static int wm_resize_window(unsigned int index, unsigned int cw,
 		return -1;
 	if (cw + pad * 2 > vga_fb_width() || ch + top + pad > vga_fb_height())
 		return -1;
-	if (gfx_alloc(&nf, cw, ch) != 0)
+	if (wm_front_alloc(&nf, &nfront, &nvram, cw, ch) != 0)
 		return -1;
 	pages = (cw * ch * 2 + PAGE_SIZE - 1) / PAGE_SIZE;
 	nb = (unsigned short *)mm_alloc_pages(pages);
 	if (!nb) {
-		gfx_free(&nf);
+		wm_front_free(&nf, &nfront, nvram);
 		return -1;
 	}
 	for (i = 0; i < cw * ch; i++)
@@ -984,12 +1059,14 @@ static int wm_resize_window(unsigned int index, unsigned int cw,
 
 	wm_carry_canvas(&w->canvas, &nf, dx, dy);
 	wm_server_unmap_index(index);
-	gfx_free(&w->canvas);
+	wm_front_free(&w->canvas, &w->front_vram, w->front_is_vram);
 	if (w->pending_back) {
 		for (i = 0; i < w->pending_pages; i++)
 			mm_free_page((unsigned int)w->pending_back + i * PAGE_SIZE);
 	}
 	w->canvas = nf;
+	w->front_vram = nfront;
+	w->front_is_vram = nvram;
 	w->canvas.seq = 1;
 	w->canvas.drawn = 0;
 	w->canvas_dmg_x = w->canvas_dmg_y = 0;
@@ -1313,6 +1390,7 @@ int wm_server_map(unsigned int index, struct wm_map_info *out)
 		out->w = g->w;
 		out->h = g->h;
 		out->stride = stride;
+		out->vram = w->front_is_vram ? 1u : 0u;
 		return 0;
 	}
 
@@ -1322,9 +1400,21 @@ int wm_server_map(unsigned int index, struct wm_map_info *out)
 		return -1;
 	va = WM_CONTENT_VA_BASE + index * WM_CONTENT_SLOT;
 	for (i = 0; i < pages; i++) {
-		if (!paging_map_page(wm_cr3, va + i * PAGE_SIZE,
-				     (unsigned int)src + i * PAGE_SIZE,
-				     PTE_USER | PTE_PRESENT)) {
+		int ok;
+
+		if (w->front_is_vram) {
+			unsigned int phys = vga_fb_lfb_phys() +
+				(w->front_vram.vram_off - vga_screen_vram_offset()) +
+				i * PAGE_SIZE;
+
+			ok = paging_map_vram_page(wm_cr3, va + i * PAGE_SIZE,
+						  phys);
+		} else {
+			ok = paging_map_page(wm_cr3, va + i * PAGE_SIZE,
+					     (unsigned int)src + i * PAGE_SIZE,
+					     PTE_USER | PTE_PRESENT);
+		}
+		if (!ok) {
 			paging_release_user_range(wm_cr3, va,
 						  (i ? i : 1) * PAGE_SIZE, 0);
 			return -1;
@@ -1342,7 +1432,50 @@ int wm_server_map(unsigned int index, struct wm_map_info *out)
 	out->h = g->h;
 	out->stride = stride;
 	out->generation = w->content_gen;
+	out->vram = w->front_is_vram ? 1u : 0u;
 	return 0;
+}
+
+/* Engine-composite a window's VRAM front canvas into the WM draw surface.
+ * The userland WM calls this with screen coordinates; -1 means use the CPU
+ * mapped-canvas path instead. */
+int wm_server_canvas_blit(const struct wm_gfx_canvas *in)
+{
+	struct window *w;
+	struct surface *dst;
+	unsigned int idx;
+	int x0, y0, sx0 = 0, sy0 = 0, sx1, sy1;
+
+	if (!wm_server_is_wm() || !in)
+		return -1;
+	idx = in->index;
+	if (idx >= MAX_WINDOWS)
+		return -1;
+	w = &windows[idx];
+	if (!w->used || !w->canvas_window || !w->front_is_vram)
+		return -1;
+	dst = vga_wm_surface();
+	if (!dst || !dst->px || !dst->vram || dst->bpp != 16)
+		return -1;
+	x0 = in->x0;
+	y0 = in->y0;
+	sx1 = (int)w->canvas.w;
+	sy1 = (int)w->canvas.h;
+	if (in->cx > x0)
+		sx0 = in->cx - x0;
+	if (in->cy > y0)
+		sy0 = in->cy - y0;
+	if (in->cx + (int)in->cw < x0 + sx1)
+		sx1 = in->cx + (int)in->cw - x0;
+	if (in->cy + (int)in->ch < y0 + sy1)
+		sy1 = in->cy + (int)in->ch - y0;
+	if (sx1 <= sx0 || sy1 <= sy0)
+		return 0;
+	return blit_vram_copy(dst, (unsigned int)(x0 + sx0),
+			      (unsigned int)(y0 + sy0), &w->front_vram,
+			      (unsigned int)sx0, (unsigned int)sy0,
+			      (unsigned int)(sx1 - sx0),
+			      (unsigned int)(sy1 - sy0));
 }
 
 int wm_server_ack(unsigned int index, unsigned int seq)

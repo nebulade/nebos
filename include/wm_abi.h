@@ -140,6 +140,12 @@ struct wm_gfx_copy {
 	int dx, dy, sx, sy;
 	unsigned int w, h;
 };
+struct wm_gfx_canvas {
+	unsigned int index;
+	int x0, y0;                /* window content origin */
+	int cx, cy;                /* screen clip rectangle */
+	unsigned int cw, ch;
+};
 
 struct wm_mouse_info {
 	unsigned int x;
@@ -256,6 +262,7 @@ struct wm_map_info {
 	unsigned int w, h;
 	unsigned int stride;       /* bytes per row for gfx, cells*2 for text */
 	unsigned int generation;
+	unsigned int vram;         /* 1: canvas lives in a VRAM surface */
 };
 
 struct wm_rect {

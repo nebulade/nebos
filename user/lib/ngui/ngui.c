@@ -502,10 +502,25 @@ static void ngui_shadow_copy(struct ngui *ui, int x, int y, int w, int h)
 {
 	int row;
 
-	for (row = y; row < y + h; row++)
-		memcpy(ui->prev + (unsigned long)row * ui->w + x,
-		       ui->px + (unsigned long)row * ui->w + x,
-		       (size_t)w * 2u);
+	for (row = y; row < y + h; row++) {
+		unsigned short *d = ui->prev + (unsigned long)row * ui->w + x;
+		const unsigned short *s = ui->px + (unsigned long)row * ui->w + x;
+		unsigned int bytes = (unsigned int)w * 2u;
+
+#if defined(__i386__)
+		if ((((unsigned long)d | (unsigned long)s) & 3u) == 0 &&
+		    (bytes & 3u) == 0) {
+			unsigned int n = bytes >> 2;
+
+			__asm__ volatile ("cld; rep movsl"
+					  : "+D"(d), "+c"(n), "+S"(s)
+					  :
+					  : "memory");
+			continue;
+		}
+#endif
+		memcpy(d, s, bytes);
+	}
 }
 
 /* Publish the frame.  With a shadow we present only the bounding rectangle
@@ -516,6 +531,17 @@ static void ngui_present_frame(struct ngui *ui)
 {
 	struct ngui_rect d;
 
+	if (ui->frame_full) {
+		/* Scrolling shifts most of the visible pane: presenting the
+		 * whole canvas is cheaper than a full-window pixel diff plus
+		 * a second shadow copy, especially with a VRAM window canvas
+		 * the WM composites with the 2D engine.  The shadow is stale
+		 * now; the next non-scroll frame refreshes it in one pass. */
+		if (u_win_present() != 0)
+			ui->dirty = 1;
+		ui->prev_valid = 0;
+		return;
+	}
 	if (!ngui_shadow_alloc(ui)) {
 		if (u_win_present() != 0)
 			ui->dirty = 1;
@@ -587,6 +613,7 @@ void ngui_end_ex(struct ngui *ui, int present)
 	if (ui->released)
 		ui->active = 0;
 
+	ui->frame_full = 0;
 	ui->pressed = ui->released = 0;
 	ui->clicked = 0;
 	ui->focus_claimed = 0;
@@ -3924,6 +3951,14 @@ static void scroll_bar_drag(struct ngui_scroll *s,
 	scroll_clamp(s);
 }
 
+static void scroll_sync(struct ngui *ui, struct ngui_scroll *s)
+{
+	if (s->offset != s->last_offset) {
+		s->last_offset = s->offset;
+		ui->frame_full = 1;
+	}
+}
+
 void ngui_scroll_begin(struct ngui *ui, struct ngui_rect r,
 		       struct ngui_scroll *s)
 {
@@ -3960,6 +3995,7 @@ void ngui_scroll_begin(struct ngui *ui, struct ngui_rect r,
 		if (ui->released)
 			s->dragging = 0;
 	}
+	scroll_sync(ui, s);
 	ngui_push_clip(ui, r);
 }
 
@@ -3971,6 +4007,7 @@ void ngui_scroll_end(struct ngui *ui, struct ngui_rect r,
 	unsigned short color;
 
 	ngui_pop_clip(ui);
+	scroll_sync(ui, s);
 	/* content_h is often known only after drawing, so advance the state
 	 * here as well; a new target requests a follow-up frame. */
 	scroll_bar_update(ui, &r, s);
@@ -4003,6 +4040,7 @@ int ngui_scroll_wheel(struct ngui *ui, struct ngui_rect r,
 	    !ngui_rect_contains(&r, ui->mouse_x, ui->mouse_y))
 		return 0;
 	ngui_scroll_to(s, s->offset + ui->scroll_y);
+	scroll_sync(ui, s);
 	ui->scroll_y = 0;
 	return 1;
 }
@@ -4023,6 +4061,7 @@ int ngui_scroll_keys(struct ngui *ui, struct ngui_scroll *s)
 	else
 		s->offset += page;
 	scroll_clamp(s);
+	scroll_sync(ui, s);
 	return 1;
 }
 

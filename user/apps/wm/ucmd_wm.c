@@ -828,6 +828,40 @@ static void draw_bar(void)
 	}
 }
 
+/* Composite a window canvas from a VRAM surface with the 2D engine; returns
+ * 0 when the caller must use the mapped-canvas CPU path instead. */
+static int draw_canvas_gpu(unsigned int idx, int x0, int y0,
+			   int cx, int cy, unsigned int cw, unsigned int ch,
+			   const struct uwm_canvas *c)
+{
+	struct wm_gfx_canvas g;
+	int sx0 = 0, sy0 = 0, sx1 = (int)c->w, sy1 = (int)c->h;
+
+	if (!wins[idx].map.vram)
+		return 0;
+	g.index = idx;
+	g.x0 = x0;
+	g.y0 = y0;
+	g.cx = cx;
+	g.cy = cy;
+	g.cw = (int)cw;
+	g.ch = (int)ch;
+	if (u_wm_gfx_canvas(&g) != 0)
+		return 0;
+	if (cx > x0)
+		sx0 = cx - x0;
+	if (cy > y0)
+		sy0 = cy - y0;
+	if (cx + (int)cw < x0 + sx1)
+		sx1 = cx + (int)cw - x0;
+	if (cy + (int)ch < y0 + sy1)
+		sy1 = cy + (int)ch - y0;
+	if (sx1 > sx0 && sy1 > sy0)
+		usurf_pixels += (unsigned int)(sx1 - sx0) *
+				(unsigned int)(sy1 - sy0);
+	return 1;
+}
+
 /* A popover is a flat, chromeless panel: the canvas fills the window. */
 static void draw_popover_clip(unsigned int idx, int cx, int cy,
 			      unsigned int cw, unsigned int ch)
@@ -843,8 +877,9 @@ static void draw_popover_clip(unsigned int idx, int cx, int cy,
 		c.w = u->map.w;
 		c.h = u->map.h;
 		if (c.w == cwid && c.h == chei) {
-			usurf_canvas(&screen, &c, w->x, w->y,
-				     cx, cy, cw, ch);
+			if (!draw_canvas_gpu(idx, w->x, w->y, cx, cy, cw, ch, &c))
+				usurf_canvas(&screen, &c, w->x, w->y,
+					     cx, cy, cw, ch);
 			return;
 		}
 	}
@@ -907,11 +942,16 @@ static void draw_window_clip(unsigned int idx, int cx, int cy,
 		c.px = (const unsigned short *)u->map.va;
 		c.w = u->map.w;
 		c.h = u->map.h;
-		if (c.w != content_w || c.h != content_h)
+		if (c.w != content_w || c.h != content_h) {
 			fill_clip(content_x, cony, content_w, content_h,
 				  0x000000u, cx, cy, cw, ch);
-		usurf_canvas(&screen, &c, content_x, cony,
-			     cx, cy, cw, ch);
+			usurf_canvas(&screen, &c, content_x, cony,
+				     cx, cy, cw, ch);
+		} else if (!draw_canvas_gpu(idx, content_x, cony,
+					    cx, cy, cw, ch, &c)) {
+			usurf_canvas(&screen, &c, content_x, cony,
+				     cx, cy, cw, ch);
+		}
 	} else {
 		fill_clip(content_x, cony, content_w, content_h,
 			  0x000000u, cx, cy, cw, ch);

@@ -14,6 +14,7 @@
 #include "pci.h"
 #include "paging.h"
 #include "serial.h"
+#include "mm.h"
 #include "vga.h"
 
 #define VIA_VENDOR_ID 0x1106
@@ -70,6 +71,17 @@ static int via_ready;
 static int via_logged_busy;
 static unsigned int via_alloc_limit;
 
+/* Free list for VRAM surfaces.  Page-allocated so the kernel image does not
+ * carry another table; the 16 MB window after the display limits surfaces
+ * to about a handful of live windows. */
+#define VIA_FREE_MAX 128
+struct via_free_block {
+	unsigned int off;
+	unsigned int bytes;
+};
+static struct via_free_block *via_free_blocks;
+static unsigned int via_free_count;
+
 static const char *via_chip_name(unsigned int id)
 {
 	unsigned int i;
@@ -125,6 +137,7 @@ void via_init(unsigned int bus, unsigned int dev, unsigned int device_id)
 	via_mmio = 0;
 	via_ready = 0;
 	via_logged_busy = 0;
+	via_free_count = 0;
 	if (!via_chip_name(device_id))
 		return;
 	cmd = pci_cfg_read16(bus, dev, 0, 0x04);
@@ -392,29 +405,82 @@ static unsigned int via_vram_alloc(unsigned int w, unsigned int h,
 				   unsigned int bpp, unsigned int pitch,
 				   unsigned int bytes)
 {
-	unsigned int off;
+	unsigned int off, need, i, spare;
 
 	(void)w; (void)h; (void)bpp; (void)pitch;
 	if (!via_ready)
 		return 0;
+	if (!via_free_blocks)
+		via_free_blocks = (struct via_free_block *)mm_alloc_page();
+	need = (bytes + 0xFFFu) & ~0xFFFu;
+	if (via_free_blocks) {
+		for (i = 0; i < via_free_count; i++) {
+			struct via_free_block *b = &via_free_blocks[i];
+
+			if (b->bytes < need)
+				continue;
+			off = b->off;
+			spare = b->bytes - need;
+			if (spare >= 0x1000u) {
+				b->off += need;
+				b->bytes = spare;
+			} else {
+				for (; i + 1 < via_free_count; i++)
+					via_free_blocks[i] = via_free_blocks[i + 1];
+				via_free_count--;
+			}
+			return off;
+		}
+	}
 	off = (via_next_off + 0xFFFu) & ~0xFFFu;
 	if (off > 0xE0000000u || bytes > 0x1000000u ||
-	    off + bytes > via_alloc_limit || off < via_lfb_off ||
-	    off - via_lfb_off + bytes > (16u << 20))
+	    off + need > via_alloc_limit || off < via_lfb_off ||
+	    off - via_lfb_off + need > (16u << 20))
 		return 0;
-	via_next_off = off + bytes;
+	via_next_off = off + need;
 	return off;
 }
 
 static void via_vram_free(unsigned int off, unsigned int bytes)
 {
-	if (off && off + bytes == via_next_off)
+	unsigned int need = (bytes + 0xFFFu) & ~0xFFFu;
+
+	if (!off || !need)
+		return;
+	if (off + need == via_next_off) {
 		via_next_off = off;
+		/* Reclaim a tail block sitting in the free list next to it. */
+		if (via_free_blocks) {
+			unsigned int i = 0;
+
+			while (i < via_free_count) {
+				struct via_free_block *b = &via_free_blocks[i];
+
+				if (b->off + b->bytes == via_next_off) {
+					via_next_off = b->off;
+					for (; i + 1 < via_free_count; i++)
+						via_free_blocks[i] =
+							via_free_blocks[i + 1];
+					via_free_count--;
+					i = 0;
+					continue;
+				}
+				i++;
+			}
+		}
+		return;
+	}
+	if (via_free_blocks && via_free_count < VIA_FREE_MAX) {
+		via_free_blocks[via_free_count].off = off;
+		via_free_blocks[via_free_count].bytes = need;
+		via_free_count++;
+	}
 }
 
 static const struct blit_hw via_hw = {
 	"via",
-	BLIT_CAP_VRAM_FILL | BLIT_CAP_VRAM_COPY | BLIT_CAP_VRAM_SURFACE,
+	BLIT_CAP_VRAM_FILL | BLIT_CAP_VRAM_COPY | BLIT_CAP_VRAM_SURFACE |
+	BLIT_CAP_VRAM_WINDOWS,
 	via_vram_alloc,
 	via_vram_free,
 	via_fill_surface,

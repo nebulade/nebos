@@ -1018,16 +1018,28 @@ void usurf_canvas(struct usurf *s, const struct uwm_canvas *c,
 			}
 		} else if (s->bpp == 16) {
 			unsigned short *d = (unsigned short *)row + xx;
-			unsigned int cnt = n;
 
-			/* Same depth on both sides: a plain word copy.  The
-			 * per-pixel C loop below costs ~4 instructions per
-			 * two bytes, which is the whole window content on a
-			 * Pentium 1. */
-			__asm__ volatile ("cld; rep movsw"
-					  : "+D"(d), "+S"(src), "+c"(cnt)
-					  :
-					  : "memory");
+			/* Same depth on both sides.  Copy dwords when both rows
+			 * are 4-byte aligned and the span is even (the common
+			 * 16 bpp window case); a word copy handles the rest. */
+			if ((((unsigned long)d | (unsigned long)src) & 3u) == 0 &&
+			    n >= 2) {
+				unsigned int cnt = n >> 1;
+
+				__asm__ volatile ("cld; rep movsl"
+						  : "+D"(d), "+S"(src), "+c"(cnt)
+						  :
+						  : "memory");
+				if (n & 1u)
+					d[n - 1] = src[n - 1];
+			} else {
+				unsigned int cnt = n;
+
+				__asm__ volatile ("cld; rep movsw"
+						  : "+D"(d), "+S"(src), "+c"(cnt)
+						  :
+						  : "memory");
+			}
 		} else {
 			unsigned char *d = row + xx * 3;
 

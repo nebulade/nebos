@@ -8,6 +8,36 @@ void *memcpy(void *dst, const void *src, size_t n)
 	unsigned char *d = (unsigned char *)dst;
 	const unsigned char *s = (const unsigned char *)src;
 
+#if defined(__i386__)
+	if ((n & 3u) == 0 && (((unsigned long)d | (unsigned long)s) & 3u) == 0) {
+		unsigned int words = (unsigned int)(n >> 2);
+
+		__asm__ volatile ("cld; rep movsl"
+				  : "+D"(d), "+c"(words), "+S"(s)
+				  :
+				  : "memory");
+		return dst;
+	}
+	if ((n & 1u) == 0 && (((unsigned long)d | (unsigned long)s) & 1u) == 0 &&
+	    n >= 4) {
+		unsigned int words = (unsigned int)(n >> 1);
+
+		__asm__ volatile ("cld; rep movsw"
+				  : "+D"(d), "+c"(words), "+S"(s)
+				  :
+				  : "memory");
+		return dst;
+	}
+	if (n >= 8) {
+		unsigned int bytes = (unsigned int)n;
+
+		__asm__ volatile ("cld; rep movsb"
+				  : "+D"(d), "+c"(bytes), "+S"(s)
+				  :
+				  : "memory");
+		return dst;
+	}
+#endif
 	while (n--)
 		*d++ = *s++;
 	return dst;
@@ -18,15 +48,27 @@ void *memmove(void *dst, const void *src, size_t n)
 	unsigned char *d = (unsigned char *)dst;
 	const unsigned char *s = (const unsigned char *)src;
 
+	if (d == s || n == 0)
+		return dst;
 	if (d < s) {
-		while (n--)
-			*d++ = *s++;
-	} else if (d > s) {
-		d += n;
-		s += n;
-		while (n--)
-			*--d = *--s;
+		return memcpy(dst, src, n);
 	}
+	d += n;
+	s += n;
+#if defined(__i386__)
+	if ((n & 1u) == 0 && (((unsigned long)d | (unsigned long)s) & 1u) == 0 &&
+	    n >= 4) {
+		unsigned int words = (unsigned int)(n >> 1);
+
+		__asm__ volatile ("std; rep movsw; cld"
+				  : "+D"(d), "+c"(words), "+S"(s)
+				  :
+				  : "memory");
+		return dst;
+	}
+#endif
+	while (n--)
+		*--d = *--s;
 	return dst;
 }
 
@@ -34,6 +76,28 @@ void *memset(void *dst, int c, size_t n)
 {
 	unsigned char *d = (unsigned char *)dst;
 
+#if defined(__i386__)
+	unsigned char b = (unsigned char)c;
+
+	if (n >= 8) {
+		while (((unsigned long)d & 3u) != 0 && n) {
+			*d++ = b;
+			n--;
+		}
+		if (n >= 4) {
+			unsigned int v = (unsigned int)b;
+			unsigned int words = (unsigned int)(n >> 2);
+
+			v |= v << 8;
+			v |= v << 16;
+			__asm__ volatile ("cld; rep stosl"
+					  : "+D"(d), "+c"(words)
+					  : "a"(v)
+					  : "memory");
+			n &= 3u;
+		}
+	}
+#endif
 	while (n--)
 		*d++ = (unsigned char)c;
 	return dst;

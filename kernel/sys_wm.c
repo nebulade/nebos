@@ -161,6 +161,16 @@ int sys_wm_gfx_copy(const struct wm_gfx_copy *in)
 	return blit_screen_copy(c.dx, c.dy, c.sx, c.sy, c.w, c.h);
 }
 
+int sys_wm_gfx_canvas(const struct wm_gfx_canvas *in)
+{
+	struct wm_gfx_canvas c;
+
+	if (!wm_server_is_wm() || !user_ok(in, sizeof(c), 0))
+		return -1;
+	copy_from_user(&c, in, sizeof(c));
+	return wm_server_canvas_blit(&c);
+}
+
 int sys_wm_key_poll(void)
 {
 	return wm_server_key_poll();

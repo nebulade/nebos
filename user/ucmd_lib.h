@@ -333,6 +333,11 @@ static inline int u_gfx_copy(const struct wm_gfx_copy *c)
 	return u_syscall1(SYS_GFX_COPY, (int)c);
 }
 
+static inline int u_wm_gfx_canvas(const struct wm_gfx_canvas *c)
+{
+	return u_syscall1(SYS_GFX_CANVAS, (int)c);
+}
+
 static inline int u_wm_sync(void)
 {
 	return u_syscall0(SYS_WM_SYNC);

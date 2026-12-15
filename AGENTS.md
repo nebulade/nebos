@@ -1083,6 +1083,14 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `ngui_font_detach()` before the browser's `heap_reset()`, and dialog close)
   and presents only the bounding rectangle of changed pixels, or nothing when
   the frame is identical; allocation failure falls back to a full present.
+  When a scroll pane's offset changes from the last drawn frame (wheel,
+  page keys, scrollbar drag, ensure-visible, or a direct offset change caught
+  in `ngui_scroll_begin()`/`ngui_scroll_end()`), `ngui_scroll` sets
+  `ngui.frame_full`: `ngui_present_frame()` presents the whole canvas and
+  skips the full-window pixel diff and shadow copy, then refreshes the shadow
+  with one full present on the next non-scroll frame.  On a VRAM front
+  surface that turns a scroll step into one client RAM->VRAM copy, one
+  engine window copy and one engine display copy.
   `ufont` caches the per-face 26.6 advance table for one pixel size (the
   measurement path used to divide by `upem` per character) and the metrics,
   and `ufont_draw.c` (the clipped per-glyph loop, built `-Os` with the pack)
@@ -1247,8 +1255,20 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   back buffer: `usurf_fill`/`usurf_copy` call
   `SYS_GFX_FILL`/`SYS_GFX_COPY` (`struct wm_gfx_fill`/`struct wm_gfx_copy`;
   only the WM may call them), which clip and run the 2D engine on the back
-  buffer, while text, antialiasing and canvas blits draw through the user
-  mapping.  `wm_server_present()` then copies each present rectangle from
+  buffer, while text, antialiasing and non-VRAM canvas blits draw through
+  the user mapping.  A backend that also advertises
+  `BLIT_CAP_VRAM_WINDOWS` (VIA does; the allocator keeps a page-allocated
+  free list so window surfaces are reused) stores each window's RGB565
+  front canvas in a VRAM surface when the screen is 16 bpp direct mode and
+  the width is a multiple of four (8-byte pitch matching the packed canvas
+  layout).  `SYS_WIN_PRESENT` copies only the damaged rect from the client's
+  RAM back buffer into that surface; the WM sees `wm_map_info.vram` and
+  composites it with `SYS_GFX_CANVAS` (`struct wm_gfx_canvas`, syscall 145),
+  which runs `blit_vram_copy()` on the engine from the window surface to
+  the WM back buffer.  Odd-width windows, 24/32 bpp modes, backends without
+  the capability and allocation failures keep the original RAM front
+  canvas and the mapped-canvas CPU path; `wm_server_map()` also maps VRAM
+  front canvases so the CPU fallback still works.  `wm_server_present()` then copies each present rectangle from
   the back buffer to the display LFB with `blit_present_rect()` (the
   engine's two-surface copy; a CPU row fallback if the engine fails) before
   redrawing the software cursor, so partial redraws never reach the display
@@ -2767,7 +2787,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `math` is the x87
   double set used by QuickJS (plus the C99 additions `hypot`, `cbrt`,
   `log2`, `log1p`, `expm1`, the hyperbolic functions and `lrint`, and
-  `memchr`/`malloc_usable_size`).  The archive plus
+  `memchr`/`malloc_usable_size`).  `memcpy`/`memmove`/`memset` use
+  `rep movsl`/`rep movsw`/`rep stosl` fast paths for aligned buffers (with
+  byte fallbacks) instead of the old byte-at-a-time loops, which mattered
+  most to ngui's canvas shadow copies and app buffers on the C3.  The
+  archive plus
   `-ffunction-sections`/`--gc-sections` keeps unused code out of the legacy
   pack.  Host tests: `make test-libc` (malloc, format/dtoa, math, div64,
   setjmp, the bounded `strlcpy`/`strlcat`/`strnlen` helpers).
@@ -5161,9 +5185,10 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     The blit backend framework (`blit.c`), the Cirrus BitBLT and VIA 2D drivers
     and the `gfxbench` GPU surface test add about 8 KB of text; `cirrus.o`,
     `via.o`, `blit.o`, `gpu.o`, `gfxbench.o`, `display.o`, `gfx.o`, `fbtext.o`,
-    `net.o`, `cursor.o`, `mtrr.o`, `bootcon.o` and `syscall.o` build `-Oz` to
-    keep the image at `_end 0x9bd00` (768 B below the `0x9C000` wall; `.data`
-    ends at `0x834a8`, 2.9 KB below the next 4 KB BSS page move).  VRAM
+    `net.o`, `cursor.o`, `mtrr.o`, `bootcon.o`, `syscall.o` and `sys_wm.o`
+    build `-Oz` to keep the image at `_end 0x9bd00` (768 B below the `0x9C000`
+    wall; `.data` ends at `0x83ac8`, 1.3 KB below the next 4 KB BSS page
+    move).  VRAM
     surfaces are page-aligned so the WM's user mapping starts at the same
     byte as the engine's base; the software cursor draws into the WM draw
     surface in direct mode and its `vga_fb_present_rect()` copies that rect

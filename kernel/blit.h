@@ -17,6 +17,7 @@ struct gfx_canvas;
 #define BLIT_CAP_VRAM_FILL    (1u << 0)
 #define BLIT_CAP_VRAM_COPY    (1u << 1)
 #define BLIT_CAP_VRAM_SURFACE (1u << 3)
+#define BLIT_CAP_VRAM_WINDOWS (1u << 4)
 
 /* Low-level hardware hooks.  The generic wrapper table in blit.c clips,
  * dispatches on the target (a VRAM target runs the engine, anything else the
@@ -86,6 +87,12 @@ void blit_init(void);
 int blit_vram_surface(struct surface *s, unsigned int w, unsigned int h,
 		      unsigned int bpp);
 void blit_vram_release(struct surface *s);
+/* Fill a whole VRAM surface, or copy between two VRAM surfaces (engine
+ * first, -1 to let the caller fall back). */
+int blit_vram_fill(struct surface *s, unsigned int rgb);
+int blit_vram_copy(struct surface *dst, unsigned int dx, unsigned int dy,
+		   const struct surface *src, unsigned int sx,
+		   unsigned int sy, unsigned int w, unsigned int h);
 
 /* Recovery / A/B toggle: force the software backend, or probe again. */
 void blit_select_software(void);

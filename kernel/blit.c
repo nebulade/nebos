@@ -498,3 +498,35 @@ void blit_vram_release(struct surface *s)
 	s->vram = 0;
 	s->vram_off = 0;
 }
+
+int blit_vram_fill(struct surface *s, unsigned int rgb)
+{
+	if (!hw || !s || !s->px || !s->vram || !s->w || !s->h ||
+	    !(blit->caps & BLIT_CAP_VRAM_FILL))
+		return -1;
+	if (hw->fill_surface(s, 0, 0, s->w, s->h, rgb) != 0)
+		return -1;
+	blit_hw_done++;
+	return 0;
+}
+
+int blit_vram_copy(struct surface *dst, unsigned int dx, unsigned int dy,
+		   const struct surface *src, unsigned int sx,
+		   unsigned int sy, unsigned int w, unsigned int h)
+{
+	if (!hw || !dst || !src || !dst->px || !src->px || !dst->vram ||
+	    !src->vram || dst->bpp != src->bpp || !w || !h ||
+	    !(blit->caps & BLIT_CAP_VRAM_COPY))
+		return -1;
+	if (dx >= dst->w || dy >= dst->h || sx >= src->w || sy >= src->h)
+		return -1;
+	if (w > dst->w - dx) w = dst->w - dx;
+	if (w > src->w - sx) w = src->w - sx;
+	if (h > dst->h - dy) h = dst->h - dy;
+	if (h > src->h - sy) h = src->h - sy;
+	if (!w || !h ||
+	    hw->copy_rect(dst, dx, dy, src, sx, sy, w, h) != 0)
+		return -1;
+	blit_hw_done++;
+	return 0;
+}

@@ -158,7 +158,18 @@
 			active backend; <code>display blit sw</code> forces software for
 			recovery and <code>display blit auto</code> probes again.
 			<code>blit_vram_surface()</code> allocates offscreen VRAM surfaces in
-			the 16 MB LFB mapping for tests and a future retained compositor.
+			the 16 MB LFB mapping.  On backends that advertise window surfaces
+			(VIA; the allocator has a reusable free list), each window's RGB565
+			front canvas lives in such a surface when the screen is 16&nbsp;bpp
+			direct mode and the width is a multiple of four.  The client still
+			draws into its fast RAM back buffer; <code>SYS_WIN_PRESENT</code>
+			copies only the damaged rectangle into the VRAM front canvas, and the
+			WM composites that surface directly into its back buffer through
+			<code>SYS_GFX_CANVAS</code>
+			(<code>struct wm_gfx_canvas</code>, syscall 145) and
+			<code>blit_vram_copy()</code>.  Odd widths, other pixel formats,
+			backends without the capability and allocation failures fall back to
+			the original RAM front canvas and mapped CPU path.
 			When a backend supports VRAM fill/copy and the framebuffer fits the
 			16 MB mapping (and is not 32bpp RGBX), <code>vga_shadow_init()</code>
 			allocates a VRAM back buffer after the visible framebuffer and makes
@@ -168,9 +179,9 @@
 			<code>SYS_GFX_FILL</code>/<code>SYS_GFX_COPY</code>
 			(<code>struct wm_gfx_fill</code>/<code>struct wm_gfx_copy</code>, WM
 			only) so those bulk operations run on the 2D engine.  Text,
-			antialiasing and window-canvas blits draw through the user mapping.
-			At present the kernel copies each presented rectangle from the back
-			buffer to the display LFB with the engine's two-surface copy
+			antialiasing and non-VRAM canvas blits draw through the user mapping.
+			The kernel copies each presented rectangle from the back buffer to
+			the display LFB with the engine's two-surface copy
 			(<code>blit_present_rect()</code>) before redrawing the software cursor,
 			so partial redraws are never visible and the dock and menus stay
 			stable.  The boot console is disabled when the WM attaches so late log
@@ -774,7 +785,11 @@
 			blink or scrollbar step no longer copies and composites the whole
 			window; the shadow is freed on resize/ack, dialog close and
 			<code>ngui_font_detach()</code>, and a failed allocation falls back to
-			a full present. In
+			a full present.  When a scroll pane changes its offset, ngui marks the
+			frame full and skips the full-window diff and shadow copy, presenting
+			the whole canvas directly; the next non-scroll frame refreshes the
+			shadow.  On the VIA boards that makes a scroll step one client
+			RAM-to-VRAM copy plus the engine window and display copies. In
 			<a class="file" href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/ufont/ufont.c" target="_blank" rel="noopener">ufont.c</a>
 			the 26.6 advance of codepoints below 256 is cached per face and pixel
 			size (the measurement path previously divided by <code>upem</code> for
