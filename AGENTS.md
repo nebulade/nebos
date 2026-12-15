@@ -5187,7 +5187,7 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     `via.o`, `blit.o`, `gpu.o`, `gfxbench.o`, `display.o`, `gfx.o`, `fbtext.o`,
     `net.o`, `cursor.o`, `mtrr.o`, `bootcon.o`, `syscall.o` and `sys_wm.o`
     build `-Oz` to keep the image at `_end 0x9bd00` (768 B below the `0x9C000`
-    wall; `.data` ends at `0x83ac8`, 1.3 KB below the next 4 KB BSS page
+    wall; `.data` ends at `0x83ae8`, 1.3 KB below the next 4 KB BSS page
     move).  VRAM
     surfaces are page-aligned so the WM's user mapping starts at the same
     byte as the engine's base; the software cursor draws into the WM draw

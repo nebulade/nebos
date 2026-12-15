@@ -479,12 +479,12 @@ static void wm_copy_canvas_rect(unsigned short *dst, const unsigned short *src,
 		if ((((unsigned long)d | (unsigned long)s) & 3) == 0 && rw >= 2) {
 			unsigned int n = rw >> 1;
 
+			if (rw & 1)
+				d[rw - 1] = s[rw - 1];
 			__asm__ volatile ("cld; rep movsl"
 					  : "+D"(d), "+c"(n), "+S"(s)
 					  :
 					  : "memory");
-			if (rw & 1)
-				d[rw - 1] = s[rw - 1];
 		} else {
 			unsigned int n = rw;
 

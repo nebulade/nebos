@@ -1026,12 +1026,12 @@ void usurf_canvas(struct usurf *s, const struct uwm_canvas *c,
 			    n >= 2) {
 				unsigned int cnt = n >> 1;
 
+				if (n & 1u)
+					d[n - 1] = src[n - 1];
 				__asm__ volatile ("cld; rep movsl"
 						  : "+D"(d), "+S"(src), "+c"(cnt)
 						  :
 						  : "memory");
-				if (n & 1u)
-					d[n - 1] = src[n - 1];
 			} else {
 				unsigned int cnt = n;
 
