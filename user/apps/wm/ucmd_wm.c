@@ -1683,57 +1683,137 @@ static int visible_clip(struct orect *out, int x, int y, int w, int h)
 	return 1;
 }
 
-/* A focused window is topmost, so the draw surface contains exactly its
- * pixels in the old visible rectangle, unless an overlay covers part of it.
- * Move the on-screen intersection with the (engine) block copy and repaint
- * only the exposed strips, so a window dragged past a screen edge is as fast
- * as one that stays fully on-screen. */
+/* Collect the screen rectangles currently covered by floating overlays
+ * (dock, brightness OSD, Alt+Tab strip, app runner).  Window pixels under
+ * them are not present in the draw surface, so block copies must not use
+ * them as a source. */
+static int collect_overlays(struct orect *ov)
+{
+	int n = 0;
+
+	if (dock.visual.w && dock.visual.h) {
+		ov[n].x = dock.visual.x;
+		ov[n].y = dock.visual.y;
+		ov[n].w = dock.visual.w;
+		ov[n].h = dock.visual.h;
+		n++;
+	}
+	if (osd_visible) {
+		ov[n].x = osd_x; ov[n].y = osd_y;
+		ov[n].w = osd_w; ov[n].h = osd_h;
+		n++;
+	}
+	if (sw_visible) {
+		ov[n].x = sw_x; ov[n].y = sw_y;
+		ov[n].w = sw_w; ov[n].h = sw_h;
+		n++;
+	}
+	if (run_visible) {
+		ov[n].x = run_x; ov[n].y = run_y;
+		ov[n].w = run_w; ov[n].h = run_h;
+		n++;
+	}
+	return n;
+}
+
+/* A focused window is topmost, so the draw surface contains its pixels in
+ * the old visible rectangle except where a floating overlay covers them.
+ * Copy every safe part of the visible intersection with the engine block
+ * copy and repaint only the parts that could not be copied (exposed desktop
+ * strips and window areas whose old pixels were hidden by an overlay or were
+ * off-screen). */
 static void move_window_pixels(struct uwin *u, int ox, int oy, int nx, int ny)
 {
 	struct wm_present_info present;
-	struct orect oldv, newv, pieces[4], npieces[4];
-	unsigned int np, k;
+	struct orect oldv, newv, ov[4], safe[16], tmp[32], moved[16];
+	struct orect pieces[32], nxt[64];
+	unsigned int ns, nm = 0, np, k, j, ncols;
 	int w = (int)u->info.w, h = (int)u->info.h;
 	int dx = nx - ox, dy = ny - oy;
 	int old_vis = visible_clip(&oldv, ox, oy, w, h);
 	int new_vis = visible_clip(&newv, nx, ny, w, h);
-	int overlay = old_vis && shadow_overlay_covers(oldv.x, oldv.y,
-						       (int)oldv.w, (int)oldv.h);
+	int ncol = collect_overlays(ov);
+	int overflow = 0;
 
 	if (u_wm_begin() != 0)
 		return;
 	remap_window_contents();
-	if (old_vis && new_vis && !overlay) {
-		struct orect moved;
-		int x0 = newv.x > oldv.x + dx ? newv.x : oldv.x + dx;
-		int y0 = newv.y > oldv.y + dy ? newv.y : oldv.y + dy;
-		int x1 = newv.x + (int)newv.w < oldv.x + (int)oldv.w + dx ?
-			 newv.x + (int)newv.w : oldv.x + (int)oldv.w + dx;
-		int y1 = newv.y + (int)newv.h < oldv.y + (int)oldv.h + dy ?
-			 newv.y + (int)newv.h : oldv.y + (int)oldv.h + dy;
-
-		moved.x = moved.y = 0;
-		moved.w = moved.h = 0;
-		if (x1 > x0 && y1 > y0) {
-			usurf_copy(&screen, x0, y0, x0 - dx, y0 - dy,
-				   (unsigned int)(x1 - x0),
-				   (unsigned int)(y1 - y0));
-			moved.x = x0;
-			moved.y = y0;
-			moved.w = (unsigned int)(x1 - x0);
-			moved.h = (unsigned int)(y1 - y0);
+	if (old_vis && new_vis) {
+		safe[0] = oldv;
+		ns = 1;
+		for (j = 0; j < (unsigned int)ncol && ns; j++) {
+			ncols = 0;
+			for (k = 0; k < ns; k++) {
+				if (ncols + 4 > 16) {
+					overflow = 1;
+					break;
+				}
+				ncols += rect_sub(&tmp[ncols], &safe[k],
+						  &ov[j]);
+			}
+			if (overflow)
+				break;
+			for (k = 0; k < ncols; k++)
+				safe[k] = tmp[k];
+			ns = ncols;
 		}
-		np = rect_sub(pieces, &oldv, &newv);
-		for (k = 0; k < np; k++)
-			draw_rect(pieces[k].x, pieces[k].y,
-				  pieces[k].w, pieces[k].h);
-		/* Any visible window area the copy did not fill (including a
-		 * part that was off-screen before and is now revealed inside
-		 * the old screen rectangle) must come from the canvas. */
-		np = rect_sub(npieces, &newv, &moved);
-		for (k = 0; k < np; k++)
-			draw_rect(npieces[k].x, npieces[k].y,
-				  npieces[k].w, npieces[k].h);
+		if (!overflow) {
+			for (k = 0; k < ns; k++) {
+				struct orect d;
+				int x0 = safe[k].x + dx;
+				int y0 = safe[k].y + dy;
+				int x1 = x0 + (int)safe[k].w;
+				int y1 = y0 + (int)safe[k].h;
+
+				if (x0 < newv.x) x0 = newv.x;
+				if (y0 < newv.y) y0 = newv.y;
+				if (x1 > newv.x + (int)newv.w)
+					x1 = newv.x + (int)newv.w;
+				if (y1 > newv.y + (int)newv.h)
+					y1 = newv.y + (int)newv.h;
+				if (x1 <= x0 || y1 <= y0)
+					continue;
+				usurf_copy(&screen, x0, y0, x0 - dx, y0 - dy,
+					   (unsigned int)(x1 - x0),
+					   (unsigned int)(y1 - y0));
+				if (nm < 16) {
+					d.x = x0; d.y = y0;
+					d.w = (unsigned int)(x1 - x0);
+					d.h = (unsigned int)(y1 - y0);
+					moved[nm++] = d;
+				}
+			}
+			np = rect_sub(pieces, &oldv, &newv);
+			for (k = 0; k < np; k++)
+				draw_rect(pieces[k].x, pieces[k].y,
+					  pieces[k].w, pieces[k].h);
+			pieces[0] = newv;
+			np = 1;
+			for (j = 0; j < nm && np; j++) {
+				ncols = 0;
+				for (k = 0; k < np; k++) {
+					if (ncols + 4 > 32) {
+						overflow = 1;
+						break;
+					}
+					ncols += rect_sub(&nxt[ncols],
+							  &pieces[k], &moved[j]);
+				}
+				if (overflow)
+					break;
+				for (k = 0; k < ncols; k++)
+					pieces[k] = nxt[k];
+				np = ncols;
+			}
+		}
+		if (overflow) {
+			draw_rect(oldv.x, oldv.y, oldv.w, oldv.h);
+			draw_rect(newv.x, newv.y, newv.w, newv.h);
+		} else {
+			for (k = 0; k < np; k++)
+				draw_rect(pieces[k].x, pieces[k].y,
+					  pieces[k].w, pieces[k].h);
+		}
 	} else {
 		if (old_vis)
 			draw_rect(oldv.x, oldv.y, oldv.w, oldv.h);

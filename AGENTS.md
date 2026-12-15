@@ -5170,9 +5170,10 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     to the display through the engine.  `wm_show_display()` copies the whole
     back buffer to the display at boot release, `via_wait_idle()` waits for
     both the VIA queue-empty flag and the busy bits, and `move_window_pixels`
-    clips the old/new window rectangles to the screen and engine-copies their
-    visible intersection, so dragging a window past a screen edge only
-    repaints the exposed strips.
+    clips the old/new window rectangles to the screen, subtracts the floating
+    overlay rectangles from the copy source, and engine-copies the remaining
+    visible intersection, so dragging a window past a screen edge or under the
+    dock only repaints the exposed strips and the occluded parts.
     The remaining limit is kernel code/buffers only.
 
 22. Browser limits: JavaScript runs inline and external classic scripts on
