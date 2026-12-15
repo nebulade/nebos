@@ -17,6 +17,7 @@
 
 #include "rndis.h"
 #include "io.h"
+#include "mm.h"
 #include "netdev.h"
 #include "serial.h"
 #include "timer.h"
@@ -104,7 +105,10 @@ struct rndis_dev {
 	unsigned char ctrl_buf[RNDIS_CTRL_MAX] __attribute__((aligned(64)));
 };
 
-static struct rndis_dev dev;
+/* The device state (mostly USB bounce buffers) lives in page-allocated
+ * lowmem: the kernel image has no room for another 8.7 KB of BSS. */
+static struct rndis_dev *devp;
+#define dev (*devp)
 static unsigned char cfg_buf[RNDIS_CFG_MAX] __attribute__((aligned(64)));
 
 /* Small part of the device state needed to undo a probe of an unrelated USB
@@ -700,7 +704,7 @@ static int rndis_choose_config(void)
 
 static void rndis_check(void)
 {
-	if (!dev.present)
+	if (!devp || !dev.present)
 		return;
 	if (dev.gen != usb_generation() ||
 	    (dev.port != 0xFFu && !usb_port_connected(dev.ctrl, dev.port))) {
@@ -712,6 +716,8 @@ static void rndis_check(void)
 
 static int net_init(void)
 {
+	if (!devp)
+		return -1;
 	rndis_check();
 	if (!dev.present)
 		return -1;
@@ -724,12 +730,19 @@ static void net_get_mac(unsigned char mac[6])
 {
 	unsigned int i;
 
+	if (!devp) {
+		for (i = 0; i < 6; i++)
+			mac[i] = 0;
+		return;
+	}
 	for (i = 0; i < 6; i++)
 		mac[i] = dev.mac[i];
 }
 
 static int net_rx(unsigned char *buf, unsigned int maxlen)
 {
+	if (!devp)
+		return -1;
 	rndis_check();
 	if (!dev.present || !dev.ready)
 		return -1;
@@ -830,6 +843,8 @@ static int net_tx(const unsigned char *buf, unsigned int len)
 {
 	unsigned int i;
 
+	if (!devp)
+		return -1;
 	rndis_check();
 	if (!dev.present || !dev.ready || len > 1514)
 		return -1;
@@ -856,8 +871,12 @@ static int net_tx(const unsigned char *buf, unsigned int len)
 
 static void net_print_info(void)
 {
-	rndis_check();
 	io_putstr("Android USB tethering (RNDIS)\n");
+	if (!devp) {
+		io_putstr("  not attached\n");
+		return;
+	}
+	rndis_check();
 	io_putstr("  MAC ");
 	put_mac_io();
 	io_putstr("\n");
@@ -875,6 +894,8 @@ static void net_print_info(void)
 
 static void net_reset(void)
 {
+	if (!devp)
+		return;
 	dev.ready = 0;
 	dev.link = 0;
 	dev.rx_pos = dev.rx_len = 0;
@@ -892,6 +913,8 @@ static void net_reset(void)
 
 static void net_stop(void)
 {
+	if (!devp)
+		return;
 	dev.ready = 0;
 	dev.link = 0;
 	dev.rx_pos = dev.rx_len = 0;
@@ -922,6 +945,8 @@ static int device_probe(unsigned int ctrl, unsigned int addr,
 			unsigned int vendor, unsigned int product)
 {
 	struct rndis_saved saved;
+	if (!devp)
+		return 0;
 	unsigned int gen = usb_generation();
 	int was_ready = dev.ready;
 
@@ -973,5 +998,15 @@ static int device_probe(unsigned int ctrl, unsigned int addr,
 
 void rndis_register(void)
 {
+	if (!devp) {
+		unsigned int p = mm_alloc_pages(3);
+		unsigned int i;
+
+		if (!p)
+			return;
+		for (i = 0; i < 3 * 4096; i++)
+			((volatile unsigned char *)p)[i] = 0;
+		devp = (struct rndis_dev *)p;
+	}
 	usb_register_device_probe(device_probe);
 }

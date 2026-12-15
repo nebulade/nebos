@@ -12,6 +12,7 @@
 #include "serial.h"
 #include "ac97_ich.h"
 #include "ac97_via.h"
+#include "sb16.h"
 
 static struct audio_dev *active;
 
@@ -69,6 +70,8 @@ void audio_init(void)
 	if (try_dev(ac97_via_dev()) == 0)
 		return;
 	if (try_dev(ac97_ich_dev()) == 0)
+		return;
+	if (try_dev(sb16_dev()) == 0)
 		return;
 	if (try_dev(pcspk_dev()) == 0)
 		return;

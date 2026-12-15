@@ -2643,6 +2643,26 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   re-arms the bus master when DCH is set; the position is CIV * period +
   PICB samples.  QEMU's `-device AC97` is this controller, so `make
   run-audio`/`test-audio` exercise it on the host.
+  `sb16.c/h` drives an ISA Sound Blaster 16 and the CT4170 Vibra 16XV on the
+  Pentium 1 board.  With BIOS `Plug & Play O/S = No` the card is already
+  active: the driver scans the SB base ports with the DSP reset/version
+  handshake, reads the assigned CSN/logical-device ports/IRQ/DMA from the
+  ISA PnP config registers (`0x279`/`0xA79`, read-data port `0x213`; it
+  writes no PnP resource and returns to wait-for-key) and falls back to the
+  mixer `0x80`/`0x81` readback when PnP is absent.  The CT4170 has no real
+  16-bit DMA channel: the DSP sends 16-bit samples through the selected low
+  8-bit 8237 channel (D1/H1), so the controller gets a byte count and the DSP
+  auto-init `0xB6` command a word count (`bytes/2 - 1`); a normal SB16 high
+  channel 5-7 is also handled on the slave 8237.  The 128 KiB PCM ring cannot
+  be an ISA DMA buffer (64 KiB boundary), so the backend owns a page-aligned
+  32 KiB bounce buffer inside one 64 KiB page, runs it in auto-init mode and
+  refills it from the ring behind playback as `sb_pos()` follows the 8237
+  current address and `sb_limits()` copies the valid periods ahead.  The
+  card's IRQ stays masked at the PIC; the 16-bit IRQ latch is acknowledged
+  by reading `base+0x0F` on each wrap.  The 5-bit master/PCM mixer registers
+  `0x30..0x33` are set from the 0..100 volume, sample rate is clamped to
+  44.1 kHz, and the CT4170 card is PnP-only (no jumpers); `sound regs` dumps
+  its resources and DMA state.
   `pcspk.c` is the tone-only fallback (PIT channel 2): `sound tone` and
   `play --tone` work, `play <file>` reports that there is no PCM device.
   `user/apps/play/ucmd_play.c` (`play`) decodes WAV (RIFF PCM 8/16-bit,
@@ -5224,6 +5244,12 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     dock only repaints the exposed strips and the occluded parts.  The split
     copy pieces are ordered so a destination never overwrites an unprocessed
     piece's source when the movement overlaps.
+    The SB16 backend pushed the image into the wall; the RNDIS device state
+    (8.7 KB of USB bounce buffers, `rndis.c`) moved from BSS to three
+    page-allocated lowmem pages in `rndis_register()`.  `make size` currently
+    reports `_end` 0x9aa40 (5.5 KB below the 0x9C000 wall), `.data` ending
+    632 B below the next 4 KB BSS page, so a few hundred bytes of code/string
+    growth would move the BSS page by 4 KB again.
     The remaining limit is kernel code/buffers only.
 
 22. Browser limits: JavaScript runs inline and external classic scripts on
@@ -6212,11 +6238,17 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     that value collides with the stereo bit, so 48 kHz is `0xfffff` and
     anything else is the Linux `via82xx` formula.
 
-54. Audio limits (`ac97_via.c`, `ac97_ich.c`, `pcm.c`, `play`): AC'97 only
-    (VIA VT8233/8235/8237 and the Intel 82801 family); Intel HD Audio (the
-    Yoga 720, AT3IONT-I and 970A-DS3P onboard codecs), USB audio and the
-    pre-iwlwifi laptops have no driver, so those machines are silent apart
-    from the PC-speaker tone.  One stream at a time, 16-bit signed
+54. Audio limits (`ac97_via.c`, `ac97_ich.c`, `sb16.c`, `pcm.c`, `play`):
+    AC'97 (VIA VT8233/8235/8237 and the Intel 82801 family) and ISA Sound
+    Blaster 16 (including the PnP-only CT4170 Vibra 16XV, whose 16-bit
+    samples travel over a low 8-bit DMA channel because the board has no
+    high DMA channel; a normal SB16 high channel 5-7 also works).
+    Intel HD Audio (the Yoga 720, AT3IONT-I and 970A-DS3P onboard codecs),
+    USB audio and the pre-iwlwifi laptops have no driver, so those machines
+    are silent apart from the PC-speaker tone.  The Sound Blaster path is
+    playback only: no recording, OPL/FM synthesis, gameport or MPU-401, and
+    it leaves its IRQ masked and polls the 8237/auto-init buffer every 2 ms
+    (so a kworker stall longer than the 32 KiB bounce window can gap).  One stream at a time, 16-bit signed
     little-endian stereo, no capture/recording, no mixer beyond Master and
     PCM Out, no hardware volume persistence across reboot and no mixing of two
     processes (a second opener gets `SYS_AUDIO_EBUSY` while the first is
