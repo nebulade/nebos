@@ -340,6 +340,14 @@ struct ngui {
 	 * window is new, so present the whole canvas and skip the shadow
 	 * diff/copy (the next non-scroll frame refreshes the shadow). */
 	int frame_full;
+	/* Explicit damage rectangles for this frame (ngui_damage_rect()).
+	 * When non-empty and the shadow is valid, ngui_end_ex() presents and
+	 * refreshes only these rectangles instead of scanning the whole
+	 * canvas for the changed bounding box.  More than four rectangles
+	 * falls back to the normal diff. */
+#define NGUI_FRAME_DMG_MAX 4
+	struct ngui_rect frame_dmg[NGUI_FRAME_DMG_MAX];
+	int frame_dmg_n;
 
 	/* Mouse cursor (enum cursor_shape): widgets set `cursor` while they
 	 * draw a frame (a text field under the pointer asks for the I-beam);
@@ -479,6 +487,11 @@ void ngui_end(struct ngui *ui);
  * presented frame itself publishes only the rectangle that changed. */
 void ngui_end_ex(struct ngui *ui, int present);
 void ngui_invalidate(struct ngui *ui);
+/* Tell ngui_end_ex() which rectangle(s) this frame changed, so a frame
+ * with a known small update skips the full-canvas damage scan.  Call after
+ * ngui_begin() and before ngui_end_ex(); five rectangles fall back to the
+ * diff. */
+void ngui_damage_rect(struct ngui *ui, struct ngui_rect r);
 void ngui_set_focus(struct ngui *ui, unsigned int id);
 unsigned int ngui_focus(struct ngui *ui);
 int  ngui_key(struct ngui *ui);

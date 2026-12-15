@@ -336,6 +336,11 @@ static int page_gutter = 0;
 static unsigned short *page_backbuf;
 static int pagebuf_w, pagebuf_h;
 static int page_cache_valid;
+static int page_frame_dirty;
+static struct ngui_rect page_frame_rect;
+static int page_overlay_prev;
+static int paint_dirty_valid;
+static struct ngui_rect paint_dirty_rect;
 static int page_cache_scroll;
 static unsigned int page_cache_nnode;
 static int page_cache_x, page_cache_y, page_cache_w, page_cache_h;
@@ -1047,6 +1052,7 @@ static int heap_start(void)
 	pagebuf_w = page_backbuf ? ui.w : 0;
 	pagebuf_h = page_backbuf ? ui.h : 0;
 	page_cache_valid = 0;
+	paint_dirty_valid = 0;
 	return 0;
 }
 
@@ -1073,6 +1079,7 @@ static void heap_clear(void)
 	page_backbuf = 0;
 	pagebuf_w = pagebuf_h = 0;
 	page_cache_valid = 0;
+	paint_dirty_valid = 0;
 }
 
 static void browser_rules_alloc(void)
@@ -1368,9 +1375,143 @@ static void js_host_changed(void)
 	/* The mutation itself queued the style invalidation it needs
 	 * (browser_html.c, dirty_flush()); only the layout is stale. */
 	layout_valid = 0;
+	paint_dirty_valid = 0;
 	/* Script-built content (Angular's ng-repeat cards) brings new images
 	 * and inline background styles: rescan once the main loop is idle. */
 	preload_rescan = 1;
+	ngui_invalidate(&ui);
+}
+
+static void paint_rect_union(struct ngui_rect *acc, int *have,
+			     int x, int y, int w, int h)
+{
+	int x0, y0, x1, y1;
+
+	if (w <= 0 || h <= 0)
+		return;
+	x0 = x > page_rect.x ? x : page_rect.x;
+	y0 = y > page_rect.y ? y : page_rect.y;
+	x1 = x + w;
+	if (x1 > page_rect.x + page_rect.w)
+		x1 = page_rect.x + page_rect.w;
+	y1 = y + h;
+	if (y1 > page_rect.y + page_rect.h)
+		y1 = page_rect.y + page_rect.h;
+	if (x1 <= x0 || y1 <= y0)
+		return;
+	if (!*have) {
+		*acc = (struct ngui_rect){x0, y0, x1 - x0, y1 - y0};
+		*have = 1;
+		return;
+	}
+	{
+		int ax1 = acc->x + acc->w, ay1 = acc->y + acc->h;
+
+		if (x0 < acc->x) acc->x = x0;
+		if (y0 < acc->y) acc->y = y0;
+		if (x1 > ax1) ax1 = x1;
+		if (y1 > ay1) ay1 = y1;
+		acc->w = ax1 - acc->x;
+		acc->h = ay1 - acc->y;
+	}
+}
+
+/* Union of the painted boxes of `node` and its subtree, clipped to the
+ * page viewport.  A plain paint-only style change only needs this region
+ * of the cached page re-rendered. */
+static void subtree_paint_union(unsigned int node, struct ngui_rect *acc,
+				int *have)
+{
+	unsigned int c = node;
+	unsigned int guard = 0;
+
+	if (node >= doc.nnode || node >= BR_MAX_NODES)
+		return;
+	for (;;) {
+		if (c >= doc.nnode || c >= BR_MAX_NODES ||
+		    ++guard > 200000)
+			break;
+		if (layout_boxes[c].valid && layout_boxes[c].w > 0 &&
+		    layout_boxes[c].h > 0)
+			paint_rect_union(acc, have, layout_boxes[c].x,
+					 layout_boxes[c].y, layout_boxes[c].w,
+					 layout_boxes[c].h);
+		if (doc.nodes[c].first) {
+			c = doc.nodes[c].first;
+			continue;
+		}
+		while (c != node) {
+			if (doc.nodes[c].next) {
+				c = doc.nodes[c].next;
+				break;
+			}
+			c = doc.nodes[c].parent;
+			if (c == 0 && node != 0)
+				return;
+		}
+		if (c == node)
+			break;
+	}
+}
+
+static void js_host_paint_changed(unsigned int node, int flags)
+{
+	struct ngui_rect r;
+	int have = 0;
+
+	if (flags & 1)
+		preload_rescan = 1;
+	if (!layout_valid || !page_cache_valid || !page_backbuf ||
+	    pagebuf_w != ui.w || pagebuf_h != ui.h) {
+		paint_dirty_valid = 0;
+		ngui_invalidate(&ui);
+		return;
+	}
+	if (page_cache_nnode != doc.nnode ||
+	    page_cache_scroll != page_scroll.offset) {
+		paint_dirty_valid = 0;
+		ngui_invalidate(&ui);
+		return;
+	}
+	if (flags & 2) {
+		r = page_rect;
+		have = 1;
+	} else {
+		subtree_paint_union(node, &r, &have);
+		if (!have) {
+			r = page_rect;
+			have = 1;
+		} else {
+			/* Antialiased edges and transformed descendants can
+			 * reach a pixel past the layout box. */
+			r.x -= 2;
+			r.y -= 2;
+			r.w += 4;
+			r.h += 4;
+			if (r.x < page_rect.x) {
+				r.w -= page_rect.x - r.x;
+				r.x = page_rect.x;
+			}
+			if (r.y < page_rect.y) {
+				r.h -= page_rect.y - r.y;
+				r.y = page_rect.y;
+			}
+			if (r.x + r.w > page_rect.x + page_rect.w)
+				r.w = page_rect.x + page_rect.w - r.x;
+			if (r.y + r.h > page_rect.y + page_rect.h)
+				r.h = page_rect.y + page_rect.h - r.y;
+		}
+	}
+	if (!paint_dirty_valid) {
+		paint_dirty_rect = r;
+		paint_dirty_valid = 1;
+	} else {
+		int have2 = 1;
+		struct ngui_rect acc = paint_dirty_rect;
+
+		paint_rect_union(&acc, &have2, r.x, r.y, r.w, r.h);
+		paint_dirty_rect = acc;
+	}
 	ngui_invalidate(&ui);
 }
 
@@ -3074,6 +3215,7 @@ static void run_page_scripts(void)
 	host.report = js_host_report;
 	host.navigate = js_host_navigate;
 	host.changed = js_host_changed;
+	host.paint_changed = js_host_paint_changed;
 	host.rect = js_host_rect;
 	host.visible_rect = js_host_visible_rect;
 	host.form_value = js_host_form_value;
@@ -12609,7 +12751,76 @@ static void anim_after_frame(void)
 		checked_seq = render_seq;
 	}
 	if (nanims) {
-		page_cache_valid = 0;
+		/* Transitions only animate opacity and translate.  Repaint the
+		 * union of their boxes (expanded by the translate range) through
+		 * the cached-page partial path instead of re-rendering the whole
+		 * page on every frame. */
+		if (page_cache_valid && layout_valid) {
+			struct ngui_rect acc;
+			int have = 0, forced = 0, k;
+
+			for (k = 0; k < nanims; k++) {
+				struct anim *a = &anims[k];
+				struct ngui_rect r;
+				int rh = 0, extra = 0;
+				int x0, y0, x1, y1;
+
+				subtree_paint_union(a->node, &r, &rh);
+				if (!rh) {
+					forced = 1;
+					break;
+				}
+				if (a->prop == ANIM_TX) {
+					int f = a->from < 0 ? -a->from : a->from;
+					int t = a->to < 0 ? -a->to : a->to;
+
+					extra = f > t ? f : t;
+				} else if (a->prop == ANIM_TY) {
+					int f = a->from < 0 ? -a->from : a->from;
+					int t = a->to < 0 ? -a->to : a->to;
+
+					extra = f > t ? f : t;
+				}
+				x0 = r.x;
+				y0 = r.y;
+				x1 = r.x + r.w;
+				y1 = r.y + r.h;
+				if (a->prop == ANIM_TX) {
+					x0 -= extra;
+					x1 += extra;
+				} else if (a->prop == ANIM_TY) {
+					y0 -= extra;
+					y1 += extra;
+				}
+				if (x0 < page_rect.x) x0 = page_rect.x;
+				if (y0 < page_rect.y) y0 = page_rect.y;
+				if (x1 > page_rect.x + page_rect.w)
+					x1 = page_rect.x + page_rect.w;
+				if (y1 > page_rect.y + page_rect.h)
+					y1 = page_rect.y + page_rect.h;
+				if (x1 <= x0 || y1 <= y0)
+					continue;
+				paint_rect_union(&acc, &have, x0, y0,
+						 x1 - x0, y1 - y0);
+			}
+			if (forced || !have) {
+				acc = page_rect;
+				have = 1;
+			}
+			if (!paint_dirty_valid) {
+				paint_dirty_rect = acc;
+				paint_dirty_valid = 1;
+			} else {
+				struct ngui_rect merged = paint_dirty_rect;
+				int mhave = 1;
+
+				paint_rect_union(&merged, &mhave, acc.x, acc.y,
+						 acc.w, acc.h);
+				paint_dirty_rect = merged;
+			}
+		} else {
+			page_cache_valid = 0;
+		}
 		ngui_invalidate(&ui);
 	}
 	nanim_ended = 0;
@@ -19560,22 +19771,28 @@ static int page_hover_node(void)
 	}
 }
 
-static void blit_page(struct ngui_rect page, unsigned short *src, int sw)
+static void blit_page_rect(int x, int y, int w, int h,
+			   unsigned short *src, int sw)
 {
-	int x, y, w = page.w, h = page.h;
+	int row;
 
 	if (!src || w <= 0 || h <= 0)
 		return;
-	for (y = 0; y < h; y++) {
-		unsigned short *s = src + (page.y + y) * sw + page.x;
-		unsigned short *d = ui.px + (page.y + y) * ui.w + page.x;
+	for (row = 0; row < h; row++) {
+		unsigned short *s = src + (y + row) * sw + x;
+		unsigned short *d = ui.px + (y + row) * ui.w + x;
+		int i = 0;
 
-		for (x = 0; x + 1 < w; x += 2) {
-			*(unsigned int *)(d + x) = *(unsigned int *)(s + x);
-		}
-		if (x < w)
-			d[x] = s[x];
+		for (; i + 1 < w; i += 2)
+			*(unsigned int *)(d + i) = *(unsigned int *)(s + i);
+		if (i < w)
+			d[i] = s[i];
 	}
+}
+
+static void blit_page(struct ngui_rect page, unsigned short *src, int sw)
+{
+	blit_page_rect(page.x, page.y, page.w, page.h, src, sw);
 }
 
 /* Pointer position over an inner scroll container: the innermost one (the
@@ -19686,6 +19903,8 @@ static void draw_page(struct ngui_rect page)
 	unsigned int t0 = u_ticks_ms();
 
 	page_rect = page;
+	page_frame_dirty = 1;
+	page_frame_rect = page;
 	{
 		unsigned int root = doc.nnode > 1 ?
 			br_find_tag(&doc, BR_TAG_HTML) : 0;
@@ -19739,7 +19958,7 @@ static void draw_page(struct ngui_rect page)
 		}
 	}
 	if (page_backbuf && pagebuf_w == ui.w && pagebuf_h == ui.h &&
-	    page_cache_valid && layout_valid &&
+	    page_cache_valid && layout_valid && !paint_dirty_valid &&
 	    !ui.pressed && !(ui.buttons & 1) && !ui.released &&
 	    !(ui.scroll_y &&
 	      ngui_rect_contains(&page, ui.mouse_x, ui.mouse_y)) &&
@@ -19747,11 +19966,83 @@ static void draw_page(struct ngui_rect page)
 	    page_cache_nnode == doc.nnode &&
 	    page_cache_x == page.x && page_cache_y == page.y &&
 	    page_cache_w == page.w && page_cache_h == page.h) {
-		blit_page(page, page_backbuf, pagebuf_w);
+		/* A cached page is still in ui.px unless an in-page popup
+		 * (URL suggestions, downloads, context menu) was drawn over
+		 * it on the previous frame or is drawn this frame.  A pure
+		 * toolbar/status redraw then needs no page copy or present. */
+		if (page_overlay_prev || sug_visible() || dl_panel_open ||
+		    ctx_open) {
+			blit_page(page, page_backbuf, pagebuf_w);
+		} else {
+			page_frame_dirty = 0;
+		}
 		if (img_stat_n)
 			img_stat_paint += u_ticks_ms() - t0;
 		return;
 	}
+	saved_px = ui.px;
+	saved_w = ui.w;
+	saved_h = ui.h;
+	use_buf = page_backbuf && pagebuf_w == ui.w && pagebuf_h == ui.h;
+	/* No gutter of our own: the body's UA margin provides it.  A page
+	 * that can scroll keeps the right gutter clear for the scrollbar
+	 * (page_rect.w - page_gutter); an app-shell page with overflow:hidden
+	 * has no scrollbar and uses the full width. */
+	left = page.x;
+	right = page.x + page.w - page_gutter;
+	if (paint_dirty_valid && use_buf && layout_valid &&
+	    !ui.scroll_y && !ui.scroll_x &&
+	    left == layout_left && right == layout_right &&
+	    layout_nnode == doc.nnode &&
+	    page_cache_nnode == doc.nnode &&
+	    page_scroll.offset == page_cache_scroll &&
+	    page_cache_x == page.x && page_cache_y == page.y &&
+	    page_cache_w == page.w && page_cache_h == page.h) {
+		struct ngui_rect dr = paint_dirty_rect;
+		int x0 = dr.x > page.x ? dr.x : page.x;
+		int y0 = dr.y > page.y ? dr.y : page.y;
+		int x1 = dr.x + dr.w;
+		int y1 = dr.y + dr.h;
+
+		if (x1 > page.x + page.w)
+			x1 = page.x + page.w;
+		if (y1 > page.y + page.h)
+			y1 = page.y + page.h;
+		dr = (struct ngui_rect){x0, y0, x1 - x0, y1 - y0};
+		paint_dirty_valid = 0;
+		if (dr.w <= 0 || dr.h <= 0) {
+			page_frame_dirty = 0;
+			if (img_stat_n)
+				img_stat_paint += u_ticks_ms() - t0;
+			return;
+		}
+		ui.px = page_backbuf;
+		ui.w = pagebuf_w;
+		ui.h = pagebuf_h;
+		ngui_fill_rect(&ui, dr, page_bg);
+		render_bg = page_bg;
+		ngui_push_clip(&ui, dr);
+		render_page(left, right, page.y - page_scroll.offset);
+		ngui_pop_clip(&ui);
+		ui.px = saved_px;
+		ui.w = saved_w;
+		ui.h = saved_h;
+		blit_page_rect(dr.x, dr.y, dr.w, dr.h, page_backbuf,
+			       pagebuf_w);
+		page_cache_valid = 1;
+		page_cache_scroll = page_scroll.offset;
+		page_cache_nnode = doc.nnode;
+		page_cache_x = page.x;
+		page_cache_y = page.y;
+		page_cache_w = page.w;
+		page_cache_h = page.h;
+		page_frame_dirty = 1;
+		page_frame_rect = dr;
+		if (img_stat_n)
+			img_stat_paint += u_ticks_ms() - t0;
+		return;
+	}
+	paint_dirty_valid = 0;
 	ngui_fill_rect(&ui, page, page_bg);
 	render_bg = page_bg;
 	if (!doc.nnode || (page_loading && doc.nnode <= 1)) {
@@ -19769,24 +20060,13 @@ static void draw_page(struct ngui_rect page)
 		return;
 	}
 
-	saved_px = ui.px;
-	saved_w = ui.w;
-	saved_h = ui.h;
-	use_buf = page_backbuf && pagebuf_w == ui.w && pagebuf_h == ui.h;
 	if (use_buf) {
 		ui.px = page_backbuf;
 		ui.w = pagebuf_w;
 		ui.h = pagebuf_h;
 		ngui_fill_rect(&ui, page, page_bg);
-	render_bg = page_bg;
 	}
 
-	/* No gutter of our own: the body's UA margin provides it.  A page
-	 * that can scroll keeps the right gutter clear for the scrollbar
-	 * (page_rect.w - page_gutter); an app-shell page with overflow:hidden
-	 * has no scrollbar and uses the full width. */
-	left = page.x;
-	right = page.x + page.w - page_gutter;
 	if (!layout_valid || left != layout_left || right != layout_right ||
 	    layout_nnode != doc.nnode) {
 		unsigned int tm = u_ticks_ms();
@@ -20296,6 +20576,21 @@ static void draw(unsigned int *action)
 		sug_rect.w = 0;
 	draw_downloads(page);
 	draw_context();
+	page_overlay_prev = sug_visible() || dl_panel_open || ctx_open;
+	/* Every browser frame redraws the toolbar and status strips; the
+	 * page is either cached and untouched, fully repainted, or partially
+	 * repainted.  Explicit rects skip the full-canvas diff. */
+	if (page_frame_dirty && page_frame_rect.x == page.x &&
+	    page_frame_rect.y == page.y && page_frame_rect.w == page.w &&
+	    page_frame_rect.h == page.h) {
+		ngui_damage_rect(&ui, (struct ngui_rect){0, 0, ui.w,
+							 ui.h});
+	} else {
+		ngui_damage_rect(&ui, toolbar);
+		ngui_damage_rect(&ui, status);
+		if (page_frame_dirty)
+			ngui_damage_rect(&ui, page_frame_rect);
+	}
 }
 
 static void redraw_now(void)
@@ -21974,6 +22269,23 @@ static void media_paint_progress(void)
 	ui.px = saved_px;
 	ui.w = saved_w;
 	ui.h = saved_h;
+	if (media_box_n) {
+		struct ngui_rect u = {media_boxes[0].x, media_boxes[0].y,
+				      media_boxes[0].w, media_boxes[0].h};
+
+		for (i = 1; i < media_box_n; i++) {
+			struct media_box *b = &media_boxes[i];
+			int x0 = b->x < u.x ? b->x : u.x;
+			int y0 = b->y < u.y ? b->y : u.y;
+			int x1 = b->x + b->w > u.x + u.w ? b->x + b->w :
+				 u.x + u.w;
+			int y1 = b->y + b->h > u.y + u.h ? b->y + b->h :
+				 u.y + u.h;
+
+			u = (struct ngui_rect){x0, y0, x1 - x0, y1 - y0};
+		}
+		ngui_damage_rect(&ui, u);
+	}
 }
 
 static void media_events(void)

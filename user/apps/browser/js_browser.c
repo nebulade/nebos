@@ -1235,6 +1235,41 @@ static unsigned int style_span(const char *style, unsigned int i)
 	return i;
 }
 
+/* Properties whose change only repaints the affected box; none of them
+ * changes layout.  transform also only paints (the engine applies
+ * translate/scale/rotate at paint time), but its box may move outside the
+ * old layout rectangle, so the host repaints the page for it. */
+static int style_paint_flags(const char *prop)
+{
+	static const char *const paint[] = {
+		"opacity", "color", "visibility", "background",
+		"background-color", "background-image", "background-position",
+		"background-size", "background-repeat", "border-color",
+		"border-top-color", "border-right-color",
+		"border-bottom-color", "border-left-color"
+	};
+	unsigned int i;
+
+	for (i = 0; i < sizeof(paint) / sizeof(paint[0]); i++)
+		if (!strcmp(prop, paint[i]))
+			return (i >= 3 && i <= 8) ? 1 : 0;
+	if (!strcmp(prop, "transform") || !strcmp(prop, "transform-origin"))
+		return 2;
+	return -1;
+}
+
+static void style_notify_host(unsigned int node, const char *prop)
+{
+	int flags = style_paint_flags(prop);
+
+	if (flags >= 0 && host.paint_changed) {
+		host.paint_changed(node, flags);
+		return;
+	}
+	if (host.changed)
+		host.changed();
+}
+
 static void style_update(unsigned int node, const char *prop,
 			 const char *value, int remove)
 {
@@ -1285,8 +1320,7 @@ static void style_update(unsigned int node, const char *prop,
 		arr[n] = '\0';
 		br_set_attr(D, node, "style", arr, n);
 		br_runtime_style_changed(D, node);
-		if (host.changed)
-			host.changed();
+		style_notify_host(node, prop);
 		return;
 	}
 	if (value && value[0] && n + nl + strlen(value) + 3 < sizeof(arr)) {
@@ -1300,8 +1334,7 @@ static void style_update(unsigned int node, const char *prop,
 	arr[n] = '\0';
 	br_set_attr(D, node, "style", arr, n);
 	br_runtime_style_changed(D, node);
-	if (host.changed)
-		host.changed();
+	style_notify_host(node, prop);
 }
 
 static void style_getproperty(js_State *state)

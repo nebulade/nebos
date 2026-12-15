@@ -36,6 +36,12 @@ struct js_browser_host {
 	void (*report)(const char *msg);
 	void (*navigate)(const char *url);
 	void (*changed)(void);
+	/* A style update that changes only how `node` is painted (opacity,
+	 * colour, background, visibility, transform), leaving layout valid.
+	 * flags bit 0: rescan for lazy images; bit 1: repaint the whole page
+	 * (transform changes move the box outside its old rect).  NULL falls
+	 * back to changed(). */
+	void (*paint_changed)(unsigned int node, int flags);
 	/* Viewport-relative border box for getBoundingClientRect(); returns 0
 	 * when the node has no laid-out box. */
 	int (*rect)(unsigned int node, int *x, int *y, int *w, int *h);

@@ -174,6 +174,19 @@ void ngui_invalidate(struct ngui *ui)
 	ui->dirty = 1;
 }
 
+void ngui_damage_rect(struct ngui *ui, struct ngui_rect r)
+{
+	if (!ui || r.w <= 0 || r.h <= 0)
+		return;
+	if (ui->frame_dmg_n < 0)
+		return;
+	if (ui->frame_dmg_n >= NGUI_FRAME_DMG_MAX) {
+		ui->frame_dmg_n = -1;
+		return;
+	}
+	ui->frame_dmg[ui->frame_dmg_n++] = r;
+}
+
 /* Arm the earliest tick at which an animated widget needs the next frame.
  * ngui_begin() turns a due deadline into `want`, so a window with no input
  * still redraws just often enough for the animation and stays idle
@@ -241,6 +254,7 @@ int ngui_begin(struct ngui *ui)
 	int i, k;
 
 	ui->dirty = 0;
+	ui->frame_dmg_n = 0;
 	ui->pressed = ui->released = 0;
 	ui->right_pressed = ui->right_released = 0;
 	ui->clicked = 0;
@@ -556,6 +570,36 @@ static void ngui_present_frame(struct ngui *ui)
 		ui->prev_valid = 1;
 		return;
 	}
+	if (ui->frame_dmg_n > 0) {
+		int i;
+
+		for (i = 0; i < ui->frame_dmg_n; i++) {
+			struct ngui_rect r = ui->frame_dmg[i];
+
+			if (r.x < 0) {
+				r.w += r.x;
+				r.x = 0;
+			}
+			if (r.y < 0) {
+				r.h += r.y;
+				r.y = 0;
+			}
+			if (r.x + r.w > ui->w)
+				r.w = ui->w - r.x;
+			if (r.y + r.h > ui->h)
+				r.h = ui->h - r.y;
+			if (r.w <= 0 || r.h <= 0)
+				continue;
+			if (u_win_present_rect(r.x, r.y, (unsigned int)r.w,
+					       (unsigned int)r.h) != 0) {
+				ui->dirty = 1;
+				ui->prev_valid = 0;
+				return;
+			}
+			ngui_shadow_copy(ui, r.x, r.y, r.w, r.h);
+		}
+		return;
+	}
 	if (!ngui_diff_rect(ui->px, ui->prev, ui->w, ui->h, &d))
 		return;
 	if (u_win_present_rect(d.x, d.y, (unsigned int)d.w,
@@ -579,9 +623,16 @@ void ngui_end_ex(struct ngui *ui, int present)
 	drawn = present;
 	/* The open dropdown popup belongs above every widget, so it is
 	 * painted now rather than where the control sits in the draw order. */
-	if (ui->dropdown && ui->dropdown->open)
-		dropdown_paint(ui, ui->dropdown);
-	ui->dropdown = 0;
+	{
+		int had_dropdown = ui->dropdown && ui->dropdown->open;
+
+		if (had_dropdown)
+			dropdown_paint(ui, ui->dropdown);
+		ui->dropdown = 0;
+		/* A popup paints outside the app's rectangles. */
+		if (had_dropdown)
+			ui->frame_dmg_n = 0;
+	}
 	if (present)
 		ngui_present_frame(ui);
 	/* Only a redrawn frame has evaluated every widget's hover state. */
@@ -614,6 +665,7 @@ void ngui_end_ex(struct ngui *ui, int present)
 		ui->active = 0;
 
 	ui->frame_full = 0;
+	ui->frame_dmg_n = 0;
 	ui->pressed = ui->released = 0;
 	ui->clicked = 0;
 	ui->focus_claimed = 0;

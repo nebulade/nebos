@@ -1083,6 +1083,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   `ngui_font_detach()` before the browser's `heap_reset()`, and dialog close)
   and presents only the bounding rectangle of changed pixels, or nothing when
   the frame is identical; allocation failure falls back to a full present.
+  An app that knows its damage can call `ngui_damage_rect()` after
+  `ngui_begin()` (up to four rects): `ngui_present_frame()` then presents and
+  shadow-copies exactly those rects instead of scanning the whole canvas
+  (more than four, or an ngui dropdown popup painted after the widgets,
+  falls back to the diff).
   When a scroll pane's offset changes from the last drawn frame (wheel,
   page keys, scrollbar drag, ensure-visible, or a direct offset change caught
   in `ngui_scroll_begin()`/`ngui_scroll_end()`), `ngui_scroll` sets
@@ -3835,6 +3840,24 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   (`FORCE_LAYOUT_PER_PASS`, 8 per main-loop pass), not a time budget: on
   the ION one cloudron.io re-layout takes longer than any sensible budget,
   and a refused reflow left Bootstrap placing its tooltip from stale boxes.
+  **Partial page updates**: the browser presents explicit damage rects
+  instead of running the full-canvas diff: toolbar/status strips and the
+  page rect on a full render (or the whole window when the page covers all
+  of it), and only toolbar/status when the cached page is still in `ui.px`
+  (toolbar typing/hover no longer recopies or presents the page; an
+  in-page popup forces a page blit for its frame and the next one).  Inline
+  `style` changes to paint-only properties (`opacity`, colours, backgrounds,
+  border colours, visibility, transform) report through `host.paint_changed`
+  instead of `host.changed`: layout stays valid, `measure_page()` is skipped
+  and `draw_page()` clears, re-renders and blits only the union of the
+  node's/subtree's painted boxes clipped to the viewport (transform uses the
+  whole page rect because the moved box is not known).  Running
+  `opacity`/`translate` transitions mark the union of their subtree boxes
+  (expanded by the translate range) as a partial paint instead of clearing
+  `page_cache_valid`, so intermediate transition frames no longer re-render
+  and recopy the whole page.  Other DOM/class/layout mutations still run
+  the full measure + render pass (offscreen blocks are measured, while many
+  paint paths cull pixel writes outside the viewport).
   `documentElement.clientWidth/Height` are the viewport.
   **Hover**: each frame the element under the pointer (`hover_target()`:
   the innermost box, or the link/control hit inside it) is compared with
