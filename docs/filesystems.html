@@ -517,7 +517,7 @@
 		<ul>
 			<li><strong>Concurrency.</strong> One active connection plus a small backlog (three backlog/closing slots in the current TCP server). Parallel clients queue with a zero window until the active request finishes.</li>
 			<li><strong>Bodies.</strong> Whole-file buffering, because the VFS has no open/read/write-at interface. The buffer is allocated from the request's own size (growing in 64 KB steps, reused across requests) up to a 64 MB cap, so a multi-megabyte upload fits without a fixed reservation; a larger PUT gets 413, and an allocation failure gets 507. GET and MOVE use the same buffer, so a file above the cap cannot be served either. The request read timeout is an idle timeout, so a large upload is not cut off by it.</li>
-			<li><strong>Methods.</strong> GET, PUT, DELETE, MKCOL, PROPFIND and MOVE to the extent described; directory <code>MOVE</code> is 501 and <code>PROPPATCH</code> is answered 200 without persisting.</li>
+			<li><strong>Methods.</strong> GET, HEAD, PUT, DELETE, MKCOL, PROPFIND, PROPPATCH, MOVE, COPY, LOCK and UNLOCK. A <code>PUT</code> with an empty body (zero <code>Content-Length</code>, empty chunked body, or no body headers) creates a zero-byte file, so WebDAV clients can create new files; PUT creates files with VFAT long names. <code>MOVE</code> uses VFS rename (including directories and cross-directory moves) and falls back to recursive copy + delete across mounts; <code>COPY</code> copies files or directories recursively (Depth 0 copies a collection as an empty directory), with <code>Overwrite: F</code> returning 412. Directory listings hide FAT's <code>.</code>/<code>..</code> entries and keep full long names; chunked request bodies are reassembled without data loss. PROPFIND includes <code>supportedlock</code>/<code>lockdiscovery</code>; the lock token is not enforced and <code>PROPPATCH</code> is a 200 no-op.</li>
 			<li><strong>No auth.</strong> This is a trusted-LAN service; <code>/share</code> is writable by anyone who can reach it.</li>
 		</ul>
 		<p>
@@ -568,7 +568,7 @@
 		<h2>Limits</h2>
 		<ul>
 			<li><strong>Whole-file service.</strong> Commands read a complete file into memory; there is no stream API for general files.</li>
-			<li><strong>FAT names.</strong> VFAT long names are supported (255 UTF-16 units, UTF-8 conversion, case-insensitive matching, Windows-forbidden characters and trailing dots/spaces rejected). FAT still has no permissions/symlinks/journal, and rename/delete power loss can leave leaked clusters without an fsck.</li>
+			<li><strong>FAT names.</strong> VFAT long names are supported (255 UTF-16 units, UTF-8 conversion, case-insensitive matching, Windows-forbidden characters and trailing dots/spaces rejected). FAT still has no permissions/symlinks/journal, and rename/delete power loss can leave leaked clusters without an fsck. WebDAV still has no real lock enforcement, ETag or real modification timestamps, treats Depth: infinity as one level, and caps whole-file operations at 64 MB.</li>
 			<li><strong>ramfs is read-only.</strong> Writes return <code>SYS_EROFS</code>; use <code>/share</code> for volatile data and <code>/data</code> for persistent files.</li>
 			<li><strong>Pack volatile at runtime.</strong> Runtime pack replacement is RAM only; a cold boot uses the flashed rootfs.</li>
 			<li><strong>Directory listing cache.</strong> Only the first 8 entries of the last FAT directory are cached; a very large directory still costs a walk.</li>

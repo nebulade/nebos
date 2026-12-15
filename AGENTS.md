@@ -4277,9 +4277,24 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   is the writable target).  While listening, `SYS_TCP_ACCEPT` also answers
   ARP/ICMP and captures a KXN2/KXNP header through `net_pump()`, so
   `make net-dev`/`make net-cmds` interrupts the server cleanly instead of
-  waiting for header retries.  The body is buffered whole from the
+  waiting for header retries.  `PUT` creates or overwrites a file; an empty
+  body (zero `Content-Length`, an empty chunked body, or no body headers at
+  all) creates a zero-byte file, which is how WebDAV clients implement
+  "new file".  `MOVE` uses the VFS rename (including directory renames and
+  cross-directory moves) and falls back to a recursive copy + delete across
+  mounts; `COPY` copies files or directories recursively (a `Depth: 0`
+  collection copy creates an empty directory), with `Overwrite: F` returning
+  412 and self/descendant destinations refused.  Directory listings skip
+  FAT's `.`/`..` entries so PROPFIND does not expose them and recursive
+  DELETE/COPY/MOVE terminate cleanly; child names are kept up to the full
+  VFS name length (not the old 63-byte buffer).  PROPFIND reports
+  `supportedlock`/`lockdiscovery` (exclusive write locks) alongside the basic
+  properties; LOCK/UNLOCK remain a lightweight token without actual conflict
+  enforcement, and `getlastmodified` is a fixed date (no ETag yet).  Request
+  bodies are buffered whole from the
   per-process arena, in a buffer sized from the request and grown in 64 KB
-  steps up to 64 MB (a larger PUT gets 413, an allocation failure 507); the
+  steps up to 64 MB (a larger PUT gets 413, an allocation failure 507); a
+  chunked body reallocates while preserving the bytes read so far; the
   TCP receive path sends a window update whenever the application drains the
   queue (otherwise a full receive queue deadlocks until the peer's
   zero-window probe).  No auth: it is a trusted-LAN service, and `/share` is
@@ -5281,13 +5296,17 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
     connections system-wide, four-slot backlog per listener, each queued
     connection holding its first 1 KB with a zero window),
     files are buffered whole (the buffer is sized from the request and grown
-    in 64 KB steps, capped at 64 MB; a larger PUT gets 413, an allocation
-    failure 507), directory
-    `MOVE` is 501, `PROPPATCH` is answered 200 without persisting, and there
-    is no authentication.  Sends use a four-segment window, and keep-alive is
-    off, so parallel gvfs clients serialize but do not wedge.  The body read
-    timeout is an idle timeout (progress restarts it), so uploading a large
-    file is bounded by the link speed rather than a fixed total time.
+    in 64 KB steps, capped at 64 MB; a larger PUT/COPY gets 413, an allocation
+    failure 507), so MOVE/COPY across mounts (and COPY of a larger file or
+    tree) is bounded by that 64 MB per-file buffer; PROPFIND treats Depth:
+    infinity as one level, ignores requested property lists and returns a
+    fixed `getlastmodified` with no ETag; LOCK/UNLOCK return a token but do
+    not actually block conflicting writes; PROPPATCH is answered 200 without
+    persisting; there is no authentication.  Sends use a four-segment window,
+    and keep-alive is off, so parallel gvfs clients serialize but do not
+    wedge.  The body read timeout is an idle timeout (progress restarts it),
+    so uploading a large file is bounded by the link speed rather than a
+    fixed total time.
 18. FAT limits: VFAT long names are read and written (UTF-8 converted to
     UTF-16, at most 255 UTF-16 units; Windows-forbidden characters and
     trailing spaces/dots are refused), but there is still no permissions,

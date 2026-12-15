@@ -811,6 +811,8 @@ static int body_reserve(unsigned int n)
 	p = (unsigned char *)malloc(want);
 	if (!p)
 		return -1;
+	if (body && body_cap)
+		mem_copy(p, body, body_cap);
 	free(body);
 	body = p;
 	body_cap = want;
@@ -1157,6 +1159,9 @@ static int emit_prop(const char *p, int is_dir, unsigned int size,
 	xa_esc(display);
 	xa("</D:displayname>");
 	xa("<D:getlastmodified>Thu, 01 Jan 2026 00:00:00 GMT</D:getlastmodified>");
+	xa("<D:supportedlock><D:lockentry><D:lockscope><D:exclusive/>"
+	   "</D:lockscope><D:locktype><D:write/></D:locktype>"
+	   "</D:lockentry></D:supportedlock><D:lockdiscovery/>");
 	xa("</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>");
 	xa("</D:response>");
 	if (xml_len > sizeof(batch))
@@ -1168,26 +1173,41 @@ static int emit_prop(const char *p, int is_dir, unsigned int size,
 	return 0;
 }
 
-static int list_child(unsigned int index, const char *dir, char *out,
+static int is_dot_name(const char *n)
+{
+	if (n[0] == '.' && (n[1] == '\0' || n[1] == ' '))
+		return 1;
+	return n[0] == '.' && n[1] == '.' &&
+	       (n[2] == '\0' || n[2] == ' ');
+}
+
+/* Fetch the next non-dot child of `dir`, advancing *index past skipped
+ * entries.  FAT directories contain "." and ".." entries, but WebDAV
+ * listings/deletes/copies must not expose or recurse into them. */
+static int list_child(unsigned int *index, const char *dir, char *out,
 		      int *is_dir, unsigned int *size)
 {
-	struct sys_dirent d;
-	char disp[64];
+	for (;;) {
+		struct sys_dirent d;
+		char disp[PATH_MAX];
+		unsigned int idx = *index;
 
-	if (u_syscall3(SYS_LIST_DIR, (int)vpath(dir), (int)index,
-		       (int)&d) != 1)
-		return 0;
-	if (d.raw_83)
-		u_fat_name(d.name, disp, sizeof(disp));
-	else
-		s_copy(disp, d.name, sizeof(disp));
-	if (!disp[0])
-		return 0;
-	if (join_path(dir, disp, out, PATH_MAX) != 0)
-		return 0;
-	*is_dir = (int)d.is_dir;
-	*size = d.size;
-	return 1;
+		if (u_syscall3(SYS_LIST_DIR, (int)vpath(dir), (int)idx,
+			       (int)&d) != 1)
+			return 0;
+		*index = idx + 1;
+		if (d.raw_83)
+			u_fat_name(d.name, disp, sizeof(disp));
+		else
+			s_copy(disp, d.name, sizeof(disp));
+		if (!disp[0] || is_dot_name(disp))
+			continue;
+		if (join_path(dir, disp, out, PATH_MAX) != 0)
+			return 0;
+		*is_dir = (int)d.is_dir;
+		*size = d.size;
+		return 1;
+	}
 }
 
 /* ---- method handlers ---- */
@@ -1198,7 +1218,7 @@ static void do_options2(void)
 	ra("HTTP/1.1 200 OK\r\nServer: NebOS/0.2.0\r\n");
 	ra("DAV: 1, 2\r\nMS-Author-Via: DAV\r\n");
 	ra("Allow: OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, PROPFIND, "
-	   "PROPPATCH, MOVE, LOCK, UNLOCK\r\n");
+	   "PROPPATCH, MOVE, COPY, LOCK, UNLOCK\r\n");
 	ra(rq.keep_alive ? "Connection: keep-alive\r\n"
 			 : "Connection: close\r\n");
 	ra("Cache-Control: no-store\r\n");
@@ -1267,10 +1287,9 @@ static void do_put(void)
 		send_error(403);
 		return;
 	}
-	if (!rq.have_len && !rq.chunked) {
-		send_error(411);
-		return;
-	}
+	/* A missing Content-Length/Transfer-Encoding is an empty body (RFC
+	 * 7230 3.3.3), so a bare PUT creates a zero-byte file.  Clients doing
+	 * WebDAV "new file" sometimes send it without Content-Length. */
 	if (rq.have_len && rq.content_len > BODY_MAX) {
 		/* Drain a body that is already on the wire (not when the client
 		 * is still waiting for 100 Continue), then refuse cleanly: a
@@ -1371,7 +1390,6 @@ static void do_mkcol(void)
 static int delete_tree(const char *p, unsigned int depth)
 {
 	struct sys_stat st;
-	unsigned int i;
 	int r;
 
 	if (depth > 8)
@@ -1379,12 +1397,16 @@ static int delete_tree(const char *p, unsigned int depth)
 	if (u_stat(vpath(p), &st) != 0)
 		return SYS_ENOENT;
 	if (st.is_dir) {
-		for (i = 0; ; i++) {
+		for (;;) {
 			char child[PATH_MAX];
 			int is_dir;
-			unsigned int size;
+			unsigned int size, idx = 0;
 
-			if (!list_child(i, p, child, &is_dir, &size))
+			/* Re-read from index 0: deleting a child shifts the
+			 * remaining entries down, so an advancing index would
+			 * skip every other entry and leave the directory non-
+			 * empty. */
+			if (!list_child(&idx, p, child, &is_dir, &size))
 				break;
 			r = delete_tree(child, depth + 1);
 			if (r != 0)
@@ -1411,83 +1433,179 @@ static void do_delete(void)
 	send_empty(204);
 }
 
-static void do_move(void)
+static int path_within(const char *path, const char *base)
 {
-	struct sys_stat st, dst;
-	unsigned int len;
-	int existed = 0, r;
+	unsigned int i, n = s_len(base);
 
-	if (!rq.path[0] || path_ro(rq.path)) {
+	if (!n)
+		return 1;
+	if (s_len(path) < n)
+		return 0;
+	for (i = 0; i < n; i++)
+		if (path[i] != base[i])
+			return 0;
+	return path[n] == '\0' || path[n] == '/';
+}
+
+#define COPY_ETOOLARGE (-1000)
+
+/* Recursive copy through the VFS (files read/written whole, directories
+ * recreated).  Returns 0, a SYS_E* code or COPY_ETOOLARGE.  The caller
+ * cleans up a partially written destination. */
+static int copy_tree(const char *src, const char *dst, unsigned int depth)
+{
+	struct sys_stat st;
+	int r;
+
+	if (depth > 8)
+		return SYS_EINVAL;
+	if (u_stat(src, &st) != 0)
+		return SYS_ENOENT;
+	if (st.is_dir) {
+		unsigned int idx = 0;
+
+		r = u_syscall1(SYS_MKDIR, (int)dst);
+		if (r != 0)
+			return r;
+		for (;;) {
+			char child[PATH_MAX], dchild[PATH_MAX];
+			int is_dir;
+			unsigned int size;
+
+			if (!list_child(&idx, src, child, &is_dir, &size))
+				break;
+			if (join_path(dst, base_name(child), dchild,
+				      PATH_MAX) != 0)
+				return SYS_EINVAL;
+			r = copy_tree(child, dchild, depth + 1);
+			if (r != 0)
+				return r;
+		}
+		return 0;
+	}
+	if (st.size > BODY_MAX)
+		return COPY_ETOOLARGE;
+	if (body_reserve(st.size ? st.size : 1) != 0)
+		return SYS_ENOSPC;
+	{
+		int n = u_read_file(src, body, body_cap ? body_cap : 1);
+
+		if (n < 0)
+			return n;
+		return u_syscall3(SYS_WRITE_FILE, (int)dst, (int)body, n);
+	}
+}
+
+static int dest_prepare(struct sys_stat *st, struct sys_stat *dst,
+			int *existed)
+{
+	if (!rq.path[0] || is_mount_root(rq.path) || path_ro(rq.path)) {
 		send_error(403);
-		return;
+		return -1;
 	}
-	if (!rq.have_dest || !rq.dest[0]) {
-		send_error(400);
-		return;
-	}
-	if (s_eq(rq.path, rq.dest)) {
-		send_empty(204);
-		return;
-	}
-	if (path_ro(rq.dest)) {
+	if (!rq.have_dest || !rq.dest[0] || is_mount_root(rq.dest) ||
+	    path_ro(rq.dest)) {
 		send_error(403);
-		return;
+		return -1;
 	}
 	if (path_on_fat(rq.dest) && !fat_path_ok(rq.dest)) {
 		send_refuse(409, "Invalid FAT destination name");
-		return;
+		return -1;
 	}
-	if (u_stat(vpath(rq.path), &st) != 0) {
+	if (s_eq(rq.path, rq.dest)) {
+		if (s_eq(rq.method, "MOVE"))
+			send_empty(204);
+		else
+			send_error(403);
+		return -1;
+	}
+	if (u_stat(vpath(rq.path), st) != 0) {
 		send_error(404);
-		return;
+		return -1;
 	}
-	if (st.is_dir) {
-		send_error(501);   /* directory renames are not supported */
-		return;
-	}
-	if (st.size > BODY_MAX) {
-		send_error(413);
-		return;
-	}
-	if (body_reserve(st.size ? st.size : 1) != 0) {
-		send_error(507);
-		return;
+	if (st->is_dir && path_within(rq.dest, rq.path)) {
+		send_error(403);   /* into its own subtree */
+		return -1;
 	}
 	{
 		char parent[PATH_MAX];
 
 		parent_path(rq.dest, parent, sizeof(parent));
 		if (parent[0] &&
-		    (u_stat(vpath(parent), &dst) != 0 || !dst.is_dir)) {
-			send_refuse(409, "MOVE destination parent is missing");
-			return;
+		    (u_stat(vpath(parent), dst) != 0 || !dst->is_dir)) {
+			send_refuse(409, "destination parent is missing");
+			return -1;
 		}
 	}
-	if (u_stat(vpath(rq.dest), &dst) == 0) {
-		if (dst.is_dir) {
-			send_refuse(409, "MOVE destination is a directory");
-			return;
+	*existed = 0;
+	if (u_stat(vpath(rq.dest), dst) == 0) {
+		if (dst->is_dir && path_within(rq.path, rq.dest)) {
+			send_error(403);   /* would delete the source */
+			return -1;
 		}
 		if (!rq.overwrite) {
 			send_error(412);
-			return;
+			return -1;
 		}
-		existed = 1;
+		*existed = 1;
+		{
+			int r = delete_tree(rq.dest, 0);
+
+			if (r != 0) {
+				send_error(http_from_vfs(r));
+				return -1;
+			}
+		}
 	}
-	r = u_read_file(rq.path, body, body_cap);
-	if (r < 0) {
+	return 0;
+}
+
+static void do_move(void)
+{
+	struct sys_stat st, dst;
+	int existed = 0, r;
+
+	if (dest_prepare(&st, &dst, &existed) != 0)
+		return;
+	r = u_rename(rq.path, rq.dest);
+	if (r == 0) {
+		send_empty(existed ? 204 : 201);
+		return;
+	}
+	if (r != SYS_EXDEV) {
 		send_error(http_from_vfs(r));
 		return;
 	}
-	len = (unsigned int)r;
-	r = u_syscall3(SYS_WRITE_FILE, (int)rq.dest, (int)body, (int)len);
+	/* Different mounts: copy the tree and remove the source. */
+	r = copy_tree(rq.path, rq.dest, 0);
+	if (r != 0) {
+		(void)delete_tree(rq.dest, 0);
+		send_error(r == COPY_ETOOLARGE ? 413 : http_from_vfs(r));
+		return;
+	}
+	r = delete_tree(rq.path, 0);
 	if (r != 0) {
 		send_error(http_from_vfs(r));
 		return;
 	}
-	r = u_syscall1(SYS_UNLINK, (int)rq.path);
-	if (r != 0 && r != SYS_ENOENT) {
-		send_error(http_from_vfs(r));
+	send_empty(existed ? 204 : 201);
+}
+
+static void do_copy(void)
+{
+	struct sys_stat st, dst;
+	int existed = 0, r;
+
+	if (dest_prepare(&st, &dst, &existed) != 0)
+		return;
+	if (st.is_dir && rq.depth == 0) {
+		r = u_syscall1(SYS_MKDIR, (int)rq.dest);
+	} else {
+		r = copy_tree(rq.path, rq.dest, 0);
+	}
+	if (r != 0) {
+		(void)delete_tree(rq.dest, 0);
+		send_error(r == COPY_ETOOLARGE ? 413 : http_from_vfs(r));
 		return;
 	}
 	send_empty(existed ? 204 : 201);
@@ -1534,12 +1652,12 @@ static void do_propfind(void)
 		return;
 	}
 	if (st.is_dir && rq.depth) {
-		for (i = 0; ; i++) {
+		for (i = 0; ; ) {
 			char child[PATH_MAX];
 			int is_dir;
 			unsigned int size;
 
-			if (!list_child(i, rq.path, child, &is_dir, &size))
+			if (!list_child(&i, rq.path, child, &is_dir, &size))
 				break;
 			if (emit_prop(child, is_dir, size,
 				      base_name(child)) != 0)
@@ -1612,7 +1730,8 @@ static int serve(void)
 	 * otherwise it would be parsed as the next request. */
 	if ((s_eq(rq.method, "GET") || s_eq(rq.method, "HEAD") ||
 	     s_eq(rq.method, "OPTIONS") || s_eq(rq.method, "DELETE") ||
-	     s_eq(rq.method, "MKCOL") || s_eq(rq.method, "MOVE")) &&
+	     s_eq(rq.method, "MKCOL") || s_eq(rq.method, "MOVE") ||
+	     s_eq(rq.method, "COPY")) &&
 	    (rq.have_len || rq.chunked)) {
 		if (drain_body() != 0)
 			return 0;
@@ -1636,6 +1755,8 @@ static int serve(void)
 		do_proppatch();
 	else if (s_eq(rq.method, "MOVE"))
 		do_move();
+	else if (s_eq(rq.method, "COPY"))
+		do_copy();
 	else if (s_eq(rq.method, "LOCK"))
 		do_lock();
 	else if (s_eq(rq.method, "UNLOCK")) {
