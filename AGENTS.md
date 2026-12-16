@@ -165,8 +165,9 @@ make clean
   `ubuntu-latest` runner on a `v*` tag push.  It fails unless the tag is
   `v<OS_VERSION>` from `include/version.h`, installs the toolchain
   (`gcc-multilib`, `binutils`, `mtools`, `genisoimage`,
-  `gcc-mingw-w64-x86-64`, `zstd`, `linux-firmware`, and `libdeflate-tools`
-  when available), runs `make -j all uefi`, and fails if any of the four WiFi
+  `gcc-mingw-w64-x86-64`, `zstd`, `linux-firmware`, `hwdata`/`pciutils`/
+  `usbutils` for the PCI/USB name tables, and `libdeflate-tools` when
+  available), runs `make -j all uefi`, and fails if any of the four WiFi
   firmware files or the five release images is missing (the Makefile
   silently omits absent firmware).  It writes `SHA256SUMS` and uploads
   `floppy.img`, `root.img`, `usb.img`, `usb-efi.img`, `nebos.iso` and
@@ -179,7 +180,11 @@ make clean
   GitHub token with write access to that repository); there is no
   GitHub-side mirror workflow any more.
 - Build flags (in `Makefile`): `-m32 -march=i586 -ffreestanding -fno-pie -nostdlib
-  -fno-stack-protector -mno-sse -mno-sse2 -mno-mmx -O2`.  The ring-3 WM and
+  -fno-stack-protector -U_FORTIFY_SOURCE -mno-sse -mno-sse2 -mno-mmx -O2`.
+  The freestanding build has no `_chk` runtime, so `-U_FORTIFY_SOURCE` keeps
+  host glibc headers (used by objects compiled without `LIBC_INC`) from
+  redirecting `memcpy`/`strcpy` to `__memcpy_chk` on distro GCCs that enable
+  fortify by default.  The ring-3 WM and
   viewer are per-object `-Os` with function sections, like the other size-
   sensitive GUIs, to keep the gzip rootfs pack small (its cap is 4.5 MB).
   `uwm_blit.o` (the dock blend/sprite loops and uncached-VRAM row staging) is

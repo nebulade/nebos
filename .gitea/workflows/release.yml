@@ -59,7 +59,8 @@ jobs:
           $sudo apt-get update
           $sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             binutils ca-certificates curl gcc-multilib genisoimage gzip \
-            gcc-mingw-w64-x86-64 linux-firmware make mtools python3 zstd
+            gcc-mingw-w64-x86-64 hwdata linux-firmware make mtools \
+            pciutils python3 usbutils zstd
           if apt-cache show libdeflate-tools >/dev/null 2>&1; then
             $sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libdeflate-tools
           else

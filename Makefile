@@ -24,6 +24,7 @@ B = build
 
 # -march=i586: first-gen Pentium (P5); avoids CMOV etc. (P6+)
 CFLAGS   = -ffreestanding -fno-pie -m32 -march=i586 -nostdlib -fno-stack-protector \
+           -U_FORTIFY_SOURCE \
            -fno-asynchronous-unwind-tables -mno-sse -mno-sse2 -mno-mmx \
            -Wall -Wextra -O2 -c
 # Ring-3 objects are compiled with function sections so the browser link can
@@ -764,7 +765,6 @@ BROWSER_OBJS = $(BR)/browser.o $(BR)/browser_html.o $(BR)/browser_audio.o \
                $(BR)/svg_raster.o $(BR)/js_browser.o $(BR)/js_mu.o
 $(BROWSER_OBJS): OPT = -Os
 $(BROWSER_OBJS): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
-$(BR)/browser_html.o: XFLAGS = $(SECTION_CFLAGS)
 $(BR)/browser_audio.o: XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC) \
 	-Iuser/lib/audio
 $(BR)/js_mu.o: XFLAGS = $(SECTION_CFLAGS) -Wno-unused-parameter $(LIBC_INC) -I$(QJS_DIR)
