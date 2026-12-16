@@ -17,9 +17,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+        env:
+          GITEA_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          GITEA_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GITEA_TOKEN" ]; then
+            echo "error: no Gitea token available to fetch the repository" >&2
+            exit 1
+          fi
+          gitea_auth=$(printf 'x-access-token:%s' "$GITEA_TOKEN" | base64 -w0)
+          git init -q .
+          git remote add origin "$GITEA_URL"
+          git -c "http.extraheader=Authorization: Basic $gitea_auth" \
+            fetch --tags origin "+refs/heads/*:refs/remotes/origin/*"
+          tag="${GITHUB_REF#refs/tags/}"
+          git checkout -q "$tag"
 
       - name: Check tag matches OS_VERSION
         run: |

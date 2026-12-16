@@ -16,22 +16,28 @@ jobs:
   mirror:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Push master to GitHub mirror
+      - name: Mirror master to GitHub
         env:
+          GITEA_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          GITEA_TOKEN: ${{ github.token }}
           GH_MIRROR_TOKEN: ${{ secrets.GH_MIRROR_TOKEN }}
           GH_MIRROR_REPO: nebulade/nebos
         run: |
           set -euo pipefail
+          if [ -z "$GITEA_TOKEN" ]; then
+            echo "error: no Gitea token available to fetch the repository" >&2
+            exit 1
+          fi
           if [ -z "$GH_MIRROR_TOKEN" ]; then
             echo "error: GH_MIRROR_TOKEN repository secret is missing" >&2
             exit 1
           fi
-          auth=$(printf 'x-access-token:%s' "$GH_MIRROR_TOKEN" | base64 -w0)
-          git -c "http.extraheader=Authorization: Basic $auth" \
+          gitea_auth=$(printf 'x-access-token:%s' "$GITEA_TOKEN" | base64 -w0)
+          git init -q .
+          git -c "http.extraheader=Authorization: Basic $gitea_auth" \
+            fetch --no-tags "$GITEA_URL" "+refs/heads/master:refs/remotes/origin/master"
+          git checkout -q -B master refs/remotes/origin/master
+          gh_auth=$(printf 'x-access-token:%s' "$GH_MIRROR_TOKEN" | base64 -w0)
+          git -c "http.extraheader=Authorization: Basic $gh_auth" \
             push --force "https://github.com/${GH_MIRROR_REPO}.git" \
             HEAD:refs/heads/master
