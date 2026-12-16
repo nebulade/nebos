@@ -536,25 +536,29 @@ static void ata_log_failure(int write, unsigned int lba, unsigned int count,
 	serial_putc(SERIAL_COM1, '\n');
 }
 
-/* Use explicit 16-bit port reads/writes instead of `rep ins/outs`.  The
- * string form writes through ES:EDI; the C loop uses the normal data
- * segment and is the same path IDENTIFY already uses successfully on the
- * real MCP79 board.  A sector is only 256 words, so the speed difference
- * is small compared with the drive's PIO timing. */
+/* String I/O for whole sectors: one rep insw/outsw instead of 256 port
+ * instructions per sector.  ES is the flat kernel data selector in every
+ * kernel context, so the read side writes the right buffer. */
 static void ata_insw(unsigned short port, void *dst, unsigned int count)
 {
-	unsigned short *p = (unsigned short *)dst;
+	unsigned int d = (unsigned int)dst;
+	unsigned short p = port;
 
-	while (count--)
-		*p++ = port_inw(port);
+	__asm__ volatile ("cld; rep insw"
+			  : "+D"(d), "+c"(count)
+			  : "d"(p)
+			  : "memory");
 }
 
 static void ata_outsw(unsigned short port, const void *src, unsigned int count)
 {
-	const unsigned short *p = (const unsigned short *)src;
+	unsigned int s = (unsigned int)src;
+	unsigned short p = port;
 
-	while (count--)
-		port_outw(port, *p++);
+	__asm__ volatile ("cld; rep outsw"
+			  : "+S"(s), "+c"(count)
+			  : "d"(p)
+			  : "memory");
 }
 
 static int ata_xfer(int bus, int unit, unsigned int lba, void *buf,

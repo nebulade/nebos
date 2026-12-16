@@ -9,6 +9,22 @@
 
 static unsigned char sector_buf[SECTOR_SIZE];
 
+/* Small read cache for FAT and directory sectors.  Reading a file through
+ * the fd API refreshes its directory entry and walks the cluster chain in
+ * 16 KB chunks; without a cache each chunk rereads the directory sector and
+ * every cluster link is a separate sector read (a head seek on a real disk).
+ * Metadata writes go through fat_write_sector(), which updates a cached
+ * copy, and fat_mount() drops stale entries.  Data bulk writes do not use
+ * this path. */
+#define FAT_SCACHE 4
+struct fat_scache {
+	fat_fs_t *fs;
+	unsigned int lba;
+	unsigned char data[SECTOR_SIZE];
+};
+static struct fat_scache fat_scache[FAT_SCACHE];
+static unsigned int fat_scache_next;
+
 static unsigned int rd16(const unsigned char *p)
 {
 	return (unsigned int)p[0] | ((unsigned int)p[1] << 8);
@@ -31,8 +47,48 @@ static int fat_read_sector(fat_fs_t *fs, unsigned int lba)
 
 static int fat_write_sector(fat_fs_t *fs, unsigned int lba)
 {
+	unsigned int i;
+
 	if (blk_write(fs->dev, fs->part_lba + lba, sector_buf, 1) != 0)
 		return -2;
+	for (i = 0; i < FAT_SCACHE; i++) {
+		struct fat_scache *c = &fat_scache[i];
+
+		if (c->fs == fs && c->lba == lba) {
+			unsigned int k;
+
+			for (k = 0; k < SECTOR_SIZE; k++)
+				c->data[k] = sector_buf[k];
+		}
+	}
+	return 0;
+}
+
+/* Cached wrapper for metadata (FAT and directory) sectors. */
+static int fat_read_meta(fat_fs_t *fs, unsigned int lba)
+{
+	unsigned int i, k;
+
+	for (i = 0; i < FAT_SCACHE; i++) {
+		struct fat_scache *c = &fat_scache[i];
+
+		if (c->fs == fs && c->lba == lba) {
+			for (k = 0; k < SECTOR_SIZE; k++)
+				sector_buf[k] = c->data[k];
+			return 0;
+		}
+	}
+	if (fat_read_sector(fs, lba) != 0)
+		return -2;
+	{
+		struct fat_scache *c =
+			&fat_scache[fat_scache_next++ & (FAT_SCACHE - 1)];
+
+		c->fs = fs;
+		c->lba = lba;
+		for (k = 0; k < SECTOR_SIZE; k++)
+			c->data[k] = sector_buf[k];
+	}
 	return 0;
 }
 
@@ -83,14 +139,14 @@ static int fat_entry_get(fat_fs_t *fs, unsigned int cluster, unsigned int *value
 	sec = fs->reserved + byte_off / SECTOR_SIZE;
 	within = byte_off % SECTOR_SIZE;
 
-	if (fat_read_sector(fs, sec) != 0)
+	if (fat_read_meta(fs, sec) != 0)
 		return -2;
 	for (i = 0; i < nbytes; i++) {
 		unsigned int idx = within + i;
 		if (idx < SECTOR_SIZE) {
 			b[i] = sector_buf[idx];
 		} else {
-			if (idx == SECTOR_SIZE && fat_read_sector(fs, sec + 1) != 0)
+			if (idx == SECTOR_SIZE && fat_read_meta(fs, sec + 1) != 0)
 				return -2;
 			b[i] = sector_buf[idx - SECTOR_SIZE];
 		}
@@ -118,14 +174,14 @@ static int fat_entry_set(fat_fs_t *fs, unsigned int cluster, unsigned int value)
 	within = byte_off % SECTOR_SIZE;
 
 	/* Read current bytes (may load sec+1 on a straddle). */
-	if (fat_read_sector(fs, sec) != 0)
+	if (fat_read_meta(fs, sec) != 0)
 		return -2;
 	for (i = 0; i < nbytes; i++) {
 		unsigned int idx = within + i;
 		if (idx < SECTOR_SIZE) {
 			b[i] = sector_buf[idx];
 		} else {
-			if (idx == SECTOR_SIZE && fat_read_sector(fs, sec + 1) != 0)
+			if (idx == SECTOR_SIZE && fat_read_meta(fs, sec + 1) != 0)
 				return -2;
 			b[i] = sector_buf[idx - SECTOR_SIZE];
 		}
@@ -157,7 +213,7 @@ static int fat_entry_set(fat_fs_t *fs, unsigned int cluster, unsigned int value)
 		unsigned int fsec = sec + i * fs->sec_per_fat;
 		unsigned int k;
 
-		if (fat_read_sector(fs, fsec) != 0)
+		if (fat_read_meta(fs, fsec) != 0)
 			return -2;
 		for (k = 0; k < nbytes; k++) {
 			unsigned int idx = within + k;
@@ -168,7 +224,7 @@ static int fat_entry_set(fat_fs_t *fs, unsigned int cluster, unsigned int value)
 		if (fat_write_sector(fs, fsec) != 0)
 			return -2;
 		if (within + nbytes > SECTOR_SIZE) {
-			if (fat_read_sector(fs, fsec + 1) != 0)
+			if (fat_read_meta(fs, fsec + 1) != 0)
 				return -2;
 			for (k = 0; k < nbytes; k++) {
 				unsigned int idx = within + k;
@@ -195,6 +251,12 @@ int fat_mount(blk_dev_t *dev, unsigned int part_lba, fat_fs_t *fs)
 	if (!dev || !fs)
 		return -1;
 
+	{
+		unsigned int i;
+
+		for (i = 0; i < FAT_SCACHE; i++)
+			fat_scache[i].fs = 0;
+	}
 	fs->dev = dev;
 	fs->part_lba = part_lba;
 	fs->mounted = 0;
@@ -1266,7 +1328,7 @@ int fat_read_at(fat_fs_t *fs, unsigned int first, unsigned int size,
 	}
 
 	while (done < len) {
-		unsigned int boff, n, lba, next;
+		unsigned int boff, n, lba, next, last;
 
 		if (cluster < 2 || fat_is_eoc(fs, cluster))
 			break;          /* a shorter chain than the size says */
@@ -1275,17 +1337,32 @@ int fat_read_at(fat_fs_t *fs, unsigned int first, unsigned int size,
 		if (n > len - done)
 			n = len - done;
 		lba = fs->data_start + (cluster - 2) * fs->sectors_per_cluster;
+		/* Coalesce a contiguous run of whole clusters into one disk
+		 * command instead of issuing a read per cluster. */
+		last = cluster;
+		if (boff == 0 && n == csize) {
+			while (done + n + csize <= len) {
+				if (fat_entry_get(fs, last, &next) != 0)
+					return -2;
+				if (next != last + 1)
+					break;
+				last = next;
+				n += csize;
+			}
+		}
 		if (fat_read_span(fs, lba, boff, dst + done, n) != 0)
 			return -2;
 		done += n;
 		off += n;
+		if (n >= csize)
+			coff += n - csize;
 		/* The cursor points at the cluster the next chunk continues
 		 * in; a read that ends mid-cluster keeps this one. */
-		*cur = cluster;
+		*cur = last;
 		*cur_off = coff;
 		if (done >= len)
 			break;
-		if (fat_entry_get(fs, cluster, &next) != 0)
+		if (fat_entry_get(fs, last, &next) != 0)
 			return -2;
 		cluster = next;
 		coff += csize;
@@ -2107,7 +2184,7 @@ int fat_handle_refresh(fat_fs_t *fs, struct fat_handle *h)
 	if (h->entry_valid) {
 		unsigned char *e;
 
-		if (fat_read_sector(fs, h->entry_lba) != 0)
+		if (fat_read_meta(fs, h->entry_lba) != 0)
 			return -2;
 		e = sector_buf + h->entry_off;
 		if (e[0] != 0x00 && e[0] != 0xE5 &&

@@ -42,6 +42,13 @@ static unsigned int file_len;
 static struct afile af;
 static int have_file;
 
+/* A file opened from the UI or argv is read in chunks from the main loop so
+ * the window paints immediately and shows progress while disk I/O runs. */
+#define LOAD_CHUNK 65536u
+static int loading;
+static int load_fd = -1;
+static unsigned int load_done, load_size, load_pct;
+
 static char path[256];
 static char title[300];
 
@@ -161,91 +168,169 @@ static int open_device(unsigned int rate)
 	return 0;
 }
 
-static unsigned char *load_file(const char *p, unsigned int *len_out)
+static void unload_current(void)
+{
+	if (loading) {
+		if (load_fd >= 0)
+			u_close(load_fd);
+		load_fd = -1;
+		loading = 0;
+	}
+	if (have_file) {
+		close_stream();
+		afile_close(&af);
+		have_file = 0;
+	}
+	if (file_data) {
+		free(file_data);
+		file_data = 0;
+	}
+	file_len = 0;
+}
+
+/* Begin loading `p`; returns 1 when the chunked read was started (or the
+ * file was rejected, with the reason in the status line).  The first frame
+ * is drawn by the main loop before load_step() does any disk I/O. */
+static int open_path(const char *p)
 {
 	struct sys_stat st;
 	unsigned char *buf;
-	int r;
+	int fd;
+	unsigned int i;
 
+	unload_current();
 	if (u_stat(p, &st) != 0) {
 		char msg[96];
-		unsigned int n, i = 0;
+		unsigned int n = 0;
 
 		strcpy(msg, "Not found: ");
 		n = (unsigned int)strlen(msg);
+		i = 0;
 		while (n + 1 < sizeof(msg) && p[i])
 			msg[n++] = p[i++];
 		msg[n] = '\0';
 		set_status(msg, 1);
+		ngui_invalidate(&ui);
 		return 0;
 	}
 	if (st.is_dir) {
 		set_status("That is a directory", 1);
+		ngui_invalidate(&ui);
 		return 0;
 	}
 	if (st.size > FILE_MAX) {
 		set_status("File too large (64 MB)", 1);
+		ngui_invalidate(&ui);
 		return 0;
 	}
 	if (!st.size) {
 		set_status("Empty file", 1);
+		ngui_invalidate(&ui);
 		return 0;
 	}
 	buf = (unsigned char *)malloc(st.size);
 	if (!buf) {
 		set_status("Out of memory", 1);
+		ngui_invalidate(&ui);
 		return 0;
 	}
-	r = u_read_file(p, buf, st.size);
-	if (r < 0 || (unsigned int)r != st.size) {
+	fd = u_open(p, SYS_O_RDONLY);
+	if (fd < 0) {
 		free(buf);
-		set_status("Read failed", 1);
+		set_status("Cannot open that file", 1);
+		ngui_invalidate(&ui);
 		return 0;
 	}
-	*len_out = st.size;
-	return buf;
-}
-
-static void open_path(const char *p)
-{
-	unsigned char *data;
-	unsigned int len = 0;
-	unsigned int i;
-
-	if (have_file) {
-		close_stream();
-		afile_close(&af);
-		free(file_data);
-		file_data = 0;
-		have_file = 0;
-	}
-	data = load_file(p, &len);
-	if (!data)
-		return;
-	if (afile_open(&af, data, len) != 0) {
-		free(data);
-		set_status("Not a supported audio file (WAV or MP3)", 1);
-		return;
-	}
-	file_data = data;
-	file_len = len;
-	have_file = 1;
 	for (i = 0; i + 1 < sizeof(path) && p[i]; i++)
 		path[i] = p[i];
 	path[i] = '\0';
 	for (i = 0; i + 1 < sizeof(title) && p[i]; i++)
 		title[i] = p[i];
 	title[i] = '\0';
+	file_data = buf;
+	file_len = st.size;
+	load_size = st.size;
+	load_done = 0;
+	load_pct = 0;
+	load_fd = fd;
+	loading = 1;
+	pos = 0;
+	playing = 0;
+	seek_set = 0;
+	set_status("Loading 0%", 0);
+	ngui_invalidate(&ui);
+	return 1;
+}
+
+static void finish_load(void)
+{
+	u_close(load_fd);
+	load_fd = -1;
+	loading = 0;
+	if (afile_open(&af, file_data, file_len) != 0) {
+		free(file_data);
+		file_data = 0;
+		file_len = 0;
+		set_status("Not a supported audio file (WAV or MP3)", 1);
+		ngui_invalidate(&ui);
+		return;
+	}
+	have_file = 1;
 	pos = 0;
 	playing = 0;
 	seek_set = 0;
 	if (open_device(af.rate) != 0) {
 		set_status("No audio output device", 1);
+		ngui_invalidate(&ui);
 		return;
 	}
 	playing = 1;
 	set_status("Playing", 0);
 	ngui_invalidate(&ui);
+}
+
+static void load_step(void)
+{
+	unsigned int n = load_size - load_done;
+	int r;
+
+	if (n > LOAD_CHUNK)
+		n = LOAD_CHUNK;
+	r = u_read(load_fd, file_data + load_done, n);
+	if (r <= 0) {
+		u_close(load_fd);
+		load_fd = -1;
+		loading = 0;
+		free(file_data);
+		file_data = 0;
+		file_len = 0;
+		set_status("Read failed", 1);
+		ngui_invalidate(&ui);
+		return;
+	}
+	load_done += (unsigned int)r;
+	if (load_done >= load_size) {
+		finish_load();
+		return;
+	}
+	{
+		unsigned int pct = (unsigned int)(((unsigned long long)load_done * 100u) /
+						  load_size);
+
+		if (pct >= load_pct + 10) {
+			char msg[32];
+			unsigned int i = 0;
+
+			strcpy(msg, "Loading ");
+			put_num(msg + 8, pct);
+			i = (unsigned int)strlen(msg);
+			msg[i++] = '%';
+			msg[i] = '\0';
+			load_pct = pct;
+			set_status(msg, 0);
+			ngui_invalidate(&ui);
+		}
+	}
 }
 
 static void do_seek(unsigned int sec)
@@ -416,7 +501,7 @@ static void draw(void)
 		     0, 0);
 	y += 20;
 	ngui_text_ellipsis_utf8(&ui, (struct ngui_rect){ x, y, w - 32, 22 },
-				x, y, have_file ? title : "No file open",
+				x, y, (have_file || loading) ? title : "No file open",
 				ui.theme.text);
 	y += 28;
 
@@ -511,8 +596,7 @@ static void run_dialogs(void)
 		return;
 	switch (ngui_file_dialog(&ui, &fd)) {
 	case NGUI_FILE_ACCEPTED:
-		open_path(ngui_file_dialog_result(&fd));
-		if (have_file && playing)
+		if (open_path(ngui_file_dialog_result(&fd)))
 			ngui_file_dialog_close(&fd);
 		else
 			ngui_file_dialog_error(&fd, status[0] ? status :
@@ -585,8 +669,9 @@ void _start(const char *arg)
 			break;
 		if (want) {
 			draw();
-			feed();
-		} else {
+			if (!loading)
+				feed();
+		} else if (!loading) {
 			feed();
 		}
 		if (seek_set && !(ui.buttons & 1) &&
@@ -596,6 +681,10 @@ void _start(const char *arg)
 		}
 		ngui_end_ex(&ui, want);
 		run_dialogs();
+		if (loading) {
+			load_step();
+			continue;
+		}
 		if (status_until &&
 		    (int)(u_ticks_ms() - status_until) >= 0) {
 			status[0] = '\0';

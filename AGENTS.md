@@ -1635,9 +1635,10 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   four disks, so the EPIA boot spent ~90 s in mount timeouts and registered
   non-existent `ide0..3` entries;
   multi-sector PIO waits for DRQ before every sector, since drives drop it
-  between sectors, polls the command-block status rather than the alt-status
-  BAR, and falls back to single-sector commands when a bridge leaves DRQ
-  pending after a multi-sector transfer),
+  between sectors, uses `rep insw`/`rep outsw` for the sector data, polls
+  the command-block status rather than the alt-status BAR, and falls back
+  to single-sector commands when a bridge leaves DRQ pending after a
+  multi-sector transfer),
   `disk.c` (FDC + ISA DMA ch2, retries).  For USB devices,
   `blk_read`/`blk_write` copy any buffer outside the identity-mapped low
   1 GB through a lowmem page run: the USB HCDs program DMA with the buffer
@@ -1673,7 +1674,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   per update) and its chain tail/sequential write cursor, so appending a
   file in chunks extends the chain and updates the entry without re-walking
   the whole chain each time; a changed size or chain identity resets the
-  cached cursor.  A remount, format, unlink,
+  cached cursor.  FAT reads keep a small 4-sector metadata cache (FAT and
+  directory sectors, updated on writes and cleared by `fat_mount`) and
+  `fat_read_at()` coalesces a contiguous run of whole clusters into one
+  block-device read, so a sequential file read no longer seeks to the FAT
+  and directory for every chunk/cluster.  A remount, format, unlink,
   rename or rmdir bumps the mount generation; stale handles return
   `SYS_ESTALE` instead of touching freed FAT chains or ext inodes.  Handles
   are not inherited by children; unlink-while-open (POSIX deferred unlink)
@@ -1707,8 +1712,9 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   holds the BKL for one chunk, not for the whole file: `u_read_file()` in
   `ucmd_lib.h` reads 16 KB at a time (every whole-file caller, including the
   browser's local pages, `view`, `websrv` and `textedit`, gets that for
-  free), the players load a track into the heap in 16 KB chunks and decode
-  it from RAM (`u_read_file`; `play`, `player`), and
+  free), `play` loads a track into the heap in 16 KB chunks and decodes
+  it from RAM (`u_read_file`), the GUI `player` reads its file in 64 KB
+  chunks from its main loop and decodes it from RAM, and
   `sys_fs_load_file()` loads a spawned ELF in 16 KB chunks
   (re-resolving the path and checking the handle generation between them).
   A 16 KB read is ~16 ms on a 1 MB/s USB stick and a few milliseconds on a
@@ -3090,9 +3096,11 @@ it to `0x7E00`.  The kernel region itself only has one wall (`_end` below
   when `SYS_AUDIO_CTL INFO` reports `SYS_AUDIO_CAP_PCM16`) and
   `m:ss / m:ss`.  It decodes through the shared
   `user/lib/audio/afile.c` (WAV PCM 8/16-bit mono/stereo and MP3 via minimp3,
-  with the MP3 frame index) from the heap buffer that `u_read_file` filled
-  in 16 KB chunks (a disk-backed track no longer stalls the rest of the
-  system while it loads).  Each main-loop pass decodes one chunk and writes
+  with the MP3 frame index) from the heap buffer.  Opening a file starts a
+  chunked load (64 KB per main-loop pass, with a `Loading N%` status) and
+  returns immediately so the first frame is drawn before any disk I/O; the
+  decoder and playback start once the file is complete.  Each main-loop
+  pass then decodes one chunk and writes
   it with `SYS_AUDIO_WRITE`, which blocks while the ring is full and paces
   the loop to real time (an earlier non-blocking reserve check let the ring
   drain under the 10 ms passes on the Pentium 1); the window repaints only
