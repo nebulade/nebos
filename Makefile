@@ -459,7 +459,9 @@ INFLATE = $(B)/common/inflate.o
 UFONT_OBJS = $(addprefix $(UL)/ufont/,ufont.o ufont_ttf.o ufont_draw.o ufont_file.o)
 $(UFONT_OBJS): OPT = -Os
 $(UFONT_OBJS): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
-$(UL)/ufont/ufont_ttf.o: OPT = -O2
+# The TrueType outline/parser is linked into every GUI app; -Os saves a
+# couple of KB per ELF, which adds up to ~30 KB in the gzip pack.
+$(UL)/ufont/ufont_ttf.o: OPT = -Os
 # WOFF 1.0/2.0 unwrapping needs inflate and Brotli, so only the browser
 # links these.  ufont_woff2.o rebuilds glyf/loca from the transformed WOFF2
 # tables; the Brotli decoder is vendored in third_party/brotli.
@@ -525,6 +527,7 @@ IMG_DECODE_OBJS = $(addprefix $(UL)/img/,img.o img_mem.o img_blit.o img_png.o \
                   img_bmp.o img_gif.o img_jpeg.o img_tga.o img_pnm.o img_ico.o \
                   img_pam.o)
 $(IMGLIB_OBJS): XFLAGS = $(SECTION_CFLAGS)
+$(IMGLIB_OBJS): OPT = -Os
 # The integer IDCT deliberately relies on 32-bit wrap-around.
 $(UL)/img/img_jpeg.o: XFLAGS = $(SECTION_CFLAGS) -fwrapv
 
@@ -535,6 +538,7 @@ $(UL)/img/img_jpeg.o: XFLAGS = $(SECTION_CFLAGS) -fwrapv
 TLSLIB_OBJS = $(addprefix $(UL)/tls/,tls_sha256.o tls_chacha20.o tls_x25519.o \
               tls_gcm.o tls_p256.o wpa_crypto.o tls_rng.o tls.o)
 $(TLSLIB_OBJS): XFLAGS = $(SECTION_CFLAGS)
+$(filter-out $(UL)/tls/wpa_crypto.o,$(TLSLIB_OBJS)): OPT = -Os
 $(UL)/tls/wpa_crypto.o: OPT = -O2
 
 # Shared HTTP/TLS client (curl, the browser and chat), its cookie jar and the
@@ -542,7 +546,7 @@ $(UL)/tls/wpa_crypto.o: OPT = -O2
 UHTTP_OBJS = $(UL)/uhttp/uhttp.o $(UL)/uhttp/uhttp_cookie.o
 UJSON = $(UL)/ujson/ujson.o
 $(UHTTP_OBJS) $(UJSON): XFLAGS = $(SECTION_CFLAGS)
-$(UL)/uhttp/uhttp_cookie.o $(UJSON): OPT = -Os
+$(UHTTP_OBJS) $(UJSON): OPT = -Os
 
 # Generic ring-3 USB client wrapper and scanner frontend/backends.  Shared by
 # the `scan` CLI and the `scanner` ngui app; the protocol is ring-3 code.
@@ -602,6 +606,15 @@ $(call app,textedit).o: XFLAGS = $(LIBC_INC)
 $(call app,wm).o: XFLAGS = $(SECTION_CFLAGS)
 $(call app,view).o: XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
 $(call app,wm).o $(call app,view).o: OPT = -Os
+# The lite pack's larger GUI/server commands are size-sensitive too: build
+# them -Os with function sections so the pack-wide link drops unused code.
+SIZE_APPS = files process netmenu disks textedit term
+$(foreach a,$(SIZE_APPS),$(call app,$(a)).o): OPT = -Os
+$(foreach a,$(SIZE_APPS),$(call app,$(a)).o): XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
+$(call app,curl).o $(call app,websrv).o: OPT = -Os
+$(call app,curl).o $(call app,websrv).o: XFLAGS = $(SECTION_CFLAGS) $(LIBC_INC)
+$(U)/apps/gallery/gallery.o: OPT = -Os
+$(U)/apps/gallery/gallery.o: XFLAGS = $(SECTION_CFLAGS)
 
 # membench times memcpy/memset over a libc heap buffer.
 $(call app,membench).elf: $(call app,membench).o $(UCMD_LD) $(LIBC_A)

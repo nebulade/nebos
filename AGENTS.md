@@ -185,7 +185,12 @@ make clean
   `uwm_blit.o` (the dock blend/sprite loops and uncached-VRAM row staging) is
   the one drawing object built `-O2`; the `ngui_blit.o` span/damage/sprite paths and `ufont_draw.o` glyph
   blits stay `-Os` because the lite floppy pack is at its ceiling, and their
-  hot parts are explicit `rep stos`/`cmps` or a clipped inner loop.
+  hot parts are explicit `rep stos`/`cmps` or a clipped inner loop.  The
+  shared image library, TLS stack (except `wpa_crypto.o`, which stays `-O2`),
+  HTTP client and `ufont_ttf.o`, plus the larger lite GUI/server commands
+  (`files`, `process`, `netmenu`, `disks`, `textedit`, `term`, `curl`,
+  `websrv`, `gallery`), build `-Os` with function sections so the gzip lite
+  pack stays inside the floppy image.
 - `make browser-linux` is a development-only harness, not part of the images: it
   builds `browser.c`, ngui, the image/TLS stack and QuickJS as a 32-bit Linux
   program against the same `SYS_*` ABI (`linux/syscall.c`, an SDL3 window,
@@ -219,12 +224,12 @@ make clean
   in both packs; `bin/tz`, `bin/play` and `bin/player` are in the full pack
   only (the lite pack's 1.44 MB wall; the Settings Date & Time page sets the
   zone and a floppy boot can still `sound tone`).  The current lite gzip pack is
-  ~2.23 MB raw / ~965 KB gzip and the floppy image has ~46 KB free
-  (`make size` prints the live number), which covers the ~11 KB audio kernel;
-  a new always-linked helper still needs a size check.  The kernel
+  ~2.16 MB raw / ~925 KB gzip and the floppy image has ~23 KB free
+  (`make size` prints the live number); a new always-linked helper still
+  needs a size check.  The kernel
   itself no longer carries the pack; the boot path loads it into RAM and
   `ramfs_init` takes a private copy (`bin/<name>` mounted at `/ramfs`).  The
-  full pack is ~4.31 MB gzip / ~10.09 MB raw (WiFi firmware, the device
+  full pack is ~4.27 MB gzip / ~10.01 MB raw (WiFi firmware, the device
   names and `sounds/welcome.wav`, and the browser's WOFF2/Brotli code); the
   raw pack cap is
   `RAMFS_MAX_DECOMPRESSED` (10 MB, `ramfs.c`),
@@ -5359,8 +5364,8 @@ and the WM falls back to polling (`io_keyboard_irq_masked()`).
    bytes), the 18 full-colour app icons, the pci.ids/usb.ids name bundle
    (1,531,755 bytes, ~0.5 MB gzip), the startup chime (91,434 bytes, ~82 KB
    gzip) and `install/kernel.bin` is
-   ~4.31 MB gzip (~406 KB under the cap), inflating to ~10.09 MB, which adds
-   about two seconds to the boot; the floppy lite pack is ~981 KB gzip
+   ~4.27 MB gzip (~444 KB under the cap), inflating to ~10.01 MB, which adds
+   about two seconds to the boot; the floppy lite pack is ~926 KB gzip
    (vendors and classes only, no device names) and deliberately omits the
    firmware, the cursor bundle, `install/kernel.bin`, `bin/tz`, the startup
    chime and the browser
