@@ -1,0 +1,72 @@
+name: Deploy documentation
+
+on:
+  push:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        env:
+          GITEA_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          GITEA_TOKEN: ${{ github.token }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GITEA_TOKEN" ]; then
+            echo "error: no Gitea token available to fetch the repository" >&2
+            exit 1
+          fi
+          gitea_auth=$(printf 'x-access-token:%s' "$GITEA_TOKEN" | base64 -w0)
+          git init -q .
+          git -c "http.extraheader=Authorization: Basic $gitea_auth" \
+            fetch --no-tags "$GITEA_URL" "+refs/heads/master:refs/remotes/origin/master"
+          git checkout -q "$COMMIT_SHA"
+
+      - name: Deploy docs to nebos.dev
+        env:
+          SURFER_USERNAME: ${{ secrets.SURFER_USERNAME }}
+          SURFER_PASSWORD: ${{ secrets.SURFER_PASSWORD }}
+          SURFER_SERVER: https://nebos.dev
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SURFER_USERNAME" ] || [ -z "$SURFER_PASSWORD" ]; then
+            echo "error: set the SURFER_USERNAME and SURFER_PASSWORD repository secrets" >&2
+            exit 1
+          fi
+          if [ ! -f docs/index.html ]; then
+            echo "error: docs/index.html is missing" >&2
+            exit 1
+          fi
+          archive=$(mktemp)
+          response=$(mktemp)
+          trap 'rm -f "$archive" "$response"' EXIT
+          # Same gzip tarball upload as `surfer deploy docs` from @cloudron/surfer.
+          tar -czf "$archive" -C docs .
+          message=$(git log -1 --format='%h %s' "$COMMIT_SHA")
+          encoded=$(MESSAGE="$message" python3 -c 'import os, urllib.parse; print(urllib.parse.quote(os.environ["MESSAGE"], safe=""))')
+          status=$(curl -sS -o "$response" -w '%{http_code}' \
+            -X POST \
+            -u "${SURFER_USERNAME}:${SURFER_PASSWORD}" \
+            -H "Content-Type: application/gzip" \
+            -H "Surfer-Message: $encoded" \
+            --data-binary "@$archive" \
+            "$SURFER_SERVER/api/deploy")
+          if [ "$status" != "201" ]; then
+            echo "error: Surfer deploy failed (HTTP $status):" >&2
+            cat "$response" >&2
+            echo >&2
+            exit 1
+          fi
+          echo "deployed docs/ ($message) to $SURFER_SERVER"

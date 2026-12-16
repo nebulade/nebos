@@ -180,7 +180,13 @@ make clean
   same Gitea runner and force-pushes `master` to the GitHub mirror
   (`nebulade/nebos`) using the `GH_MIRROR_TOKEN` repository secret (a
   GitHub token with write access to that repository); there is no
-  GitHub-side mirror workflow any more.
+  GitHub-side mirror workflow any more.  `.gitea/workflows/deploy-docs.yml`
+  also runs on every push to `master` and replaces the static site on the
+  Cloudron Surfer instance at `https://nebos.dev` with `docs/` (the same
+  gzip tarball POST to `/api/deploy` that the `@cloudron/surfer deploy` CLI
+  sends), using the `SURFER_USERNAME` and `SURFER_PASSWORD` repository
+  secrets (the Cloudron username and a Cloudron app password); the Surfer
+  site must have public access control enabled.
 - Build flags (in `Makefile`): `-m32 -march=i586 -ffreestanding -fno-pie -nostdlib
   -fno-stack-protector -U_FORTIFY_SOURCE -mno-sse -mno-sse2 -mno-mmx -O2`.
   The freestanding build has no `_chk` runtime, so `-U_FORTIFY_SOURCE` keeps

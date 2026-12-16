@@ -460,6 +460,16 @@ make net-cmds                   # replace /ramfs only</code></pre>
 			</table>
 		</div>
 		<p>
+			Pushing <code>master</code> deploys <code>docs/</code> to <a href="https://nebos.dev">nebos.dev</a>
+			through the Cloudron Surfer instance at that domain.  The
+			<code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/.gitea/workflows/deploy-docs.yml" target="_blank" rel="noopener">.gitea/workflows/deploy-docs.yml</a></code>
+			workflow on the Gitea runner posts a gzip tarball of the directory to
+			Surfer's <code>/api/deploy</code> endpoint with the
+			<code>SURFER_USERNAME</code> (Cloudron username) and
+			<code>SURFER_PASSWORD</code> (Cloudron app password) repository secrets,
+			and records the commit as the deploy message.
+		</p>
+		<p>
 			<code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a></code> repeats the rule and lists the same page map.
 			Numbers in charts must come from a source constant or table; if a
 			constant moves, update the chart caption and the source file that
@@ -471,6 +481,7 @@ make net-cmds                   # replace /ramfs only</code></pre>
 		<h2>Source map</h2>
 		<ul class="filelist">
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/Makefile" target="_blank" rel="noopener">Makefile</a></code> — targets and image rules</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/.gitea/workflows/deploy-docs.yml" target="_blank" rel="noopener">.gitea/workflows/deploy-docs.yml</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/.gitea/workflows/release.yml" target="_blank" rel="noopener">release.yml</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/.gitea/workflows/mirror-github.yml" target="_blank" rel="noopener">mirror-github.yml</a></code> — Gitea runner workflows (docs deploy, tagged release, GitHub mirror)</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/include/app_icon_abi.h" target="_blank" rel="noopener">include/app_icon_abi.h</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/mkappicons.c" target="_blank" rel="noopener">tools/mkappicons.c</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/assets/icons/apps" target="_blank" rel="noopener">assets/icons/apps/</a></code> — full-colour app icon list and the <code>NBAPP1</code> build pipeline (committed PNGs; the SVG-to-PNG step is maintainer-only)</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/lib/libc" target="_blank" rel="noopener">user/lib/libc/</a></code>, <code>libc.a</code> — optional ring-3 libc and its host test</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/third_party/quickjs" target="_blank" rel="noopener">third_party/quickjs/</a></code> (see its <code>VENDOR</code>), <code>user/apps/browser/js_mu.c/h</code>, <code>user/apps/browser/js_browser.c/h</code> — vendored JavaScript engine, its MuJS-style stack API and the browser bindings; <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/user/apps/browser/js_test.c" target="_blank" rel="noopener">user/apps/browser/js_test.c</a></code> host tests</li>
