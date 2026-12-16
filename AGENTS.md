@@ -172,9 +172,12 @@ make clean
   `floppy.img`, `root.img`, `usb.img`, `usb-efi.img`, `nebos.iso` and
   `SHA256SUMS` to the Gitea release via the API (`RELEASE_TOKEN` secret,
   falling back to the automatic `GITEA_TOKEN`/`GITHUB_TOKEN`), reusing an
-  existing release for the tag and replacing same-named assets.  The
-  GitHub mirror workflow `.github/workflows/mirror-nebos.yml` is guarded with
-  `github.server_url == 'https://github.com'` so the Gitea runner skips it.
+  existing release for the tag and replacing same-named assets.
+  `.gitea/workflows/mirror-github.yml` runs on every push to `master` on the
+  same Gitea runner and force-pushes `master` to the GitHub mirror
+  (`nebulade/nebos`) using the `GH_MIRROR_TOKEN` repository secret (a
+  GitHub token with write access to that repository); there is no
+  GitHub-side mirror workflow any more.
 - Build flags (in `Makefile`): `-m32 -march=i586 -ffreestanding -fno-pie -nostdlib
   -fno-stack-protector -mno-sse -mno-sse2 -mno-mmx -O2`.  The ring-3 WM and
   viewer are per-object `-Os` with function sections, like the other size-

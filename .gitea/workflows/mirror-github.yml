@@ -1,0 +1,37 @@
+name: Mirror master to GitHub
+
+on:
+  push:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Push master to GitHub mirror
+        env:
+          GH_MIRROR_TOKEN: ${{ secrets.GH_MIRROR_TOKEN }}
+          GH_MIRROR_REPO: nebulade/nebos
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_MIRROR_TOKEN" ]; then
+            echo "error: GH_MIRROR_TOKEN repository secret is missing" >&2
+            exit 1
+          fi
+          auth=$(printf 'x-access-token:%s' "$GH_MIRROR_TOKEN" | base64 -w0)
+          git -c "http.extraheader=Authorization: Basic $auth" \
+            push --force "https://github.com/${GH_MIRROR_REPO}.git" \
+            HEAD:refs/heads/master
