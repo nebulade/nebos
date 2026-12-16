@@ -89,7 +89,7 @@ jobs:
           set -euo pipefail
           make -j"$(nproc)" all uefi
           for f in firmware/iwlwifi-7265D-29.ucode firmware/iwlwifi-8265-36.ucode \
-                   firmware/iwlwifi-6000-4.ucode firmware/rtl8821a_fw.bin \
+                   firmware/iwlwifi-6000-4.ucode firmware/rtw8821a_fw.bin \
                    firmware/rtl8821a.tbl; do
             if [ ! -s "$f" ]; then
               echo "error: $f was not built; the runner is missing the linux-firmware input" >&2
