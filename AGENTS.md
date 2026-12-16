@@ -164,7 +164,7 @@ make clean
 - **Tagged releases**: `.gitea/workflows/release.yml` runs on Gitea's
   `ubuntu-latest` runner on a `v*` tag push.  It fails unless the tag is
   `v<OS_VERSION>` from `include/version.h`, installs the toolchain
-  (`gcc-multilib`, `binutils`, `mtools`, `genisoimage`,
+  (`gcc-multilib`, `binutils`, `mtools`, `dosfstools`, `genisoimage`,
   `gcc-mingw-w64-x86-64`, `zstd`, `linux-firmware`, `hwdata`/`pciutils`/
   `usbutils` for the PCI/USB name tables, and `libdeflate-tools` when
   available), runs `make -j all uefi`, and fails if any of the four WiFi
