@@ -161,6 +161,20 @@ make fonts      # regenerate fonts/*.ttf with pyftsubset + system fonts
 make clean
 ```
 
+- **Tagged releases**: `.gitea/workflows/release.yml` runs on Gitea's
+  `ubuntu-latest` runner on a `v*` tag push.  It fails unless the tag is
+  `v<OS_VERSION>` from `include/version.h`, installs the toolchain
+  (`gcc-multilib`, `binutils`, `mtools`, `genisoimage`,
+  `gcc-mingw-w64-x86-64`, `zstd`, `linux-firmware`, and `libdeflate-tools`
+  when available), runs `make -j all uefi`, and fails if any of the four WiFi
+  firmware files or the five release images is missing (the Makefile
+  silently omits absent firmware).  It writes `SHA256SUMS` and uploads
+  `floppy.img`, `root.img`, `usb.img`, `usb-efi.img`, `nebos.iso` and
+  `SHA256SUMS` to the Gitea release via the API (`RELEASE_TOKEN` secret,
+  falling back to the automatic `GITEA_TOKEN`/`GITHUB_TOKEN`), reusing an
+  existing release for the tag and replacing same-named assets.  The
+  GitHub mirror workflow `.github/workflows/mirror-nebos.yml` is guarded with
+  `github.server_url == 'https://github.com'` so the Gitea runner skips it.
 - Build flags (in `Makefile`): `-m32 -march=i586 -ffreestanding -fno-pie -nostdlib
   -fno-stack-protector -mno-sse -mno-sse2 -mno-mmx -O2`.  The ring-3 WM and
   viewer are per-object `-Os` with function sections, like the other size-

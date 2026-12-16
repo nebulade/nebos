@@ -391,7 +391,7 @@ install auto self                # the only installed non-USB NebOS disk</code><
 	<section id="downloads">
 		<h2>Prebuilt images</h2>
 		<div class="note">
-			<p><strong>Not published yet.</strong> The release plan is to attach the exact images below to a tagged release, together with a <code>SHA256SUMS</code> file, so preparing media does not require a build host. Until then, clone <a href="https://git.nebulon.de/nebulon/nebos">git.nebulon.de/nebulon/nebos</a> and run <code>make all</code> / <code>make uefi</code> on a Linux machine to produce them. Nothing on this page depends on a download.</p>
+			<p><strong>Tagged builds.</strong> Pushing a <code>v*</code> tag whose name matches <code>OS_VERSION</code> in <code>include/version.h</code> builds the images below on the Gitea runner and attaches them, with <code>SHA256SUMS</code>, to the release at <a href="https://git.nebulon.de/nebulon/nebos/releases" target="_blank" rel="noopener">git.nebulon.de/nebulon/nebos/releases</a>. You can also clone <a href="https://git.nebulon.de/nebulon/nebos">git.nebulon.de/nebulon/nebos</a> and run <code>make all</code> / <code>make uefi</code> on a Linux machine instead.</p>
 		</div>
 		<div class="table-wrap">
 			<table>
@@ -433,6 +433,7 @@ sudo dd if=usb-efi.img of=/dev/sdX bs=4M conv=fsync status=progress</code></pre>
 		<h2>Source map</h2>
 		<ul class="filelist">
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/Makefile" target="_blank" rel="noopener">Makefile</a></code> — image rules, <code>flash</code>, OVMF and QEMU targets</li>
+			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/.gitea/workflows/release.yml" target="_blank" rel="noopener">.gitea/workflows/release.yml</a></code> — tagged release build and Gitea release upload</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/tools/flash.sh" target="_blank" rel="noopener">tools/flash.sh</a></code> — safe USB writer, 512-byte-sector and ESP checks</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/boot/boot.S" target="_blank" rel="noopener">boot/boot.S</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/boot/mbr.S" target="_blank" rel="noopener">boot/mbr.S</a></code>, <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/boot/vesa_stage.S" target="_blank" rel="noopener">boot/vesa_stage.S</a></code> — the legacy chain and the <code>MBR hdd/fdd/CHS</code> messages</li>
 			<li><code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/boot/efi" target="_blank" rel="noopener">boot/efi/</a></code> — <code>BOOTX64.EFI</code>, the GOP mode choice and the embedded fallback payload</li>

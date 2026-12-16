@@ -7,6 +7,8 @@ on:
 
 jobs:
   mirror:
+    # Gitea Actions also scans .github/workflows; this mirror is GitHub-only.
+    if: github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     permissions:
       contents: write
