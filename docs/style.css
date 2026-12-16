@@ -384,6 +384,66 @@ li > ol {
 	white-space: nowrap;
 }
 
+/* ---- release downloads ----------------------------------------------- */
+
+.release {
+	margin-top: 1.1rem;
+	padding: 0.9rem 0.95rem 1rem;
+	border: 1px solid color-mix(in srgb, var(--green) 38%, var(--line));
+	border-radius: var(--radius-sm);
+	background: var(--green-dim);
+}
+
+.release-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 0.3rem 0.85rem;
+	margin-bottom: 0.75rem;
+}
+
+.release-label {
+	color: var(--green);
+	font: 600 0.7rem/1.4 var(--mono);
+	letter-spacing: 0.12em;
+	text-transform: uppercase;
+}
+
+.release-links {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+	gap: 0.5rem;
+}
+
+.release-link {
+	display: flex;
+	flex-direction: column;
+	gap: 0.12rem;
+	padding: 0.55rem 0.7rem;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-sm);
+	background: var(--panel);
+	color: var(--text);
+	text-decoration: none;
+}
+
+.release-link:hover {
+	border-color: var(--green);
+	color: var(--text);
+}
+
+.release-link strong {
+	color: var(--text);
+	font: 600 0.82rem/1.35 var(--mono);
+	overflow-wrap: anywhere;
+}
+
+.release-link span {
+	color: var(--muted);
+	font-size: 0.76rem;
+	line-height: 1.4;
+}
+
 /* ---- contributor banner ---------------------------------------------- */
 
 .contrib-banner {

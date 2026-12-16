@@ -147,9 +147,10 @@
 	<section id="build">
 		<h2>Build the images</h2>
 		<p>
-			There are no downloadable images yet, so a build host produces them.
-			A normal GNU 32-bit toolchain is enough; the UEFI loader is the only
-			64-bit piece and needs the mingw cross compiler.
+			Prebuilt images are available from the latest tagged release — see
+			<a href="#downloads">Prebuilt images</a> below. To build them
+			yourself, a normal GNU 32-bit toolchain is enough; the UEFI loader
+			is the only 64-bit piece and needs the mingw cross compiler.
 		</p>
 		<div class="table-wrap">
 			<table>
@@ -391,7 +392,7 @@ install auto self                # the only installed non-USB NebOS disk</code><
 	<section id="downloads">
 		<h2>Prebuilt images</h2>
 		<div class="note">
-			<p><strong>Tagged builds.</strong> Pushing a <code>v*</code> tag whose name matches <code>OS_VERSION</code> in <code>include/version.h</code> builds the images below on the Gitea runner and attaches them, with <code>SHA256SUMS</code>, to the release at <a href="https://git.nebulon.de/nebulon/nebos/releases" target="_blank" rel="noopener">git.nebulon.de/nebulon/nebos/releases</a>. You can also clone <a href="https://git.nebulon.de/nebulon/nebos">git.nebulon.de/nebulon/nebos</a> and run <code>make all</code> / <code>make uefi</code> on a Linux machine instead.</p>
+			<p><strong>Tagged builds.</strong> The latest release is <a href="https://git.nebulon.de/nebulon/nebos/releases/tag/v0.2.0" target="_blank" rel="noopener">v0.2.0</a>; every file in the table below links to its asset on that release. Pushing a <code>v*</code> tag whose name matches <code>OS_VERSION</code> in <code>include/version.h</code> builds the images on the Gitea runner and attaches them, with <a href="https://git.nebulon.de/nebulon/nebos/releases/download/v0.2.0/SHA256SUMS" target="_blank" rel="noopener"><code>SHA256SUMS</code></a>, to the release at <a href="https://git.nebulon.de/nebulon/nebos/releases" target="_blank" rel="noopener">git.nebulon.de/nebulon/nebos/releases</a>. You can also clone <a href="https://git.nebulon.de/nebulon/nebos">git.nebulon.de/nebulon/nebos</a> and run <code>make all</code> / <code>make uefi</code> on a Linux machine instead.</p>
 		</div>
 		<div class="table-wrap">
 			<table>
@@ -399,16 +400,17 @@ install auto self                # the only installed non-USB NebOS disk</code><
 					<tr><th>File</th><th>Media</th><th>Size now</th><th>Write with</th></tr>
 				</thead>
 				<tbody>
-					<tr><td><code>floppy.img</code></td><td>1.44 MB floppy, or a USB superfloppy</td><td>1,474,560 bytes</td><td><code>dd</code>, <code>make flash FLASH_IMG=floppy.img</code></td></tr>
-					<tr><td><code>root.img</code></td><td>Second 1.44 MB floppy (browser fallback)</td><td>1,474,560 bytes</td><td><code>dd</code></td></tr>
-					<tr><td><code>usb.img</code></td><td>USB stick, legacy BIOS only</td><td>~9 MB</td><td><code>dd</code>, <code>make flash FLASH_IMG=usb.img</code></td></tr>
-					<tr><td><code>usb-efi.img</code></td><td>USB stick, legacy BIOS + UEFI</td><td>~17 MB</td><td><code>dd</code>, <code>make flash</code></td></tr>
-					<tr><td><code>nebos.iso</code></td><td>CD-R (El Torito floppy emulation)</td><td>~1.8 MB</td><td><code>wodim</code>/<code>cdrecord</code></td></tr>
+					<tr><td><a href="https://git.nebulon.de/nebulon/nebos/releases/download/v0.2.0/floppy.img"><code>floppy.img</code></a></td><td>1.44 MB floppy, or a USB superfloppy</td><td>1,474,560 bytes</td><td><code>dd</code>, <code>make flash FLASH_IMG=floppy.img</code></td></tr>
+					<tr><td><a href="https://git.nebulon.de/nebulon/nebos/releases/download/v0.2.0/root.img"><code>root.img</code></a></td><td>Second 1.44 MB floppy (browser fallback)</td><td>1,474,560 bytes</td><td><code>dd</code></td></tr>
+					<tr><td><a href="https://git.nebulon.de/nebulon/nebos/releases/download/v0.2.0/usb.img"><code>usb.img</code></a></td><td>USB stick, legacy BIOS only</td><td>~9 MB</td><td><code>dd</code>, <code>make flash FLASH_IMG=usb.img</code></td></tr>
+					<tr><td><a href="https://git.nebulon.de/nebulon/nebos/releases/download/v0.2.0/usb-efi.img"><code>usb-efi.img</code></a></td><td>USB stick, legacy BIOS + UEFI</td><td>~17 MB</td><td><code>dd</code>, <code>make flash</code></td></tr>
+					<tr><td><a href="https://git.nebulon.de/nebulon/nebos/releases/download/v0.2.0/nebos.iso"><code>nebos.iso</code></a></td><td>CD-R (El Torito floppy emulation)</td><td>~1.8 MB</td><td><code>wodim</code>/<code>cdrecord</code></td></tr>
+					<tr><td><a href="https://git.nebulon.de/nebulon/nebos/releases/download/v0.2.0/SHA256SUMS"><code>SHA256SUMS</code></a></td><td>Checksums for the release images</td><td>380 bytes</td><td><code>sha256sum -c SHA256SUMS</code></td></tr>
 				</tbody>
 			</table>
 		</div>
 		<p>
-			Once a release exists, verify the download before writing anything:
+			Verify the downloaded release assets before writing anything:
 		</p>
 		<pre><code>sha256sum -c SHA256SUMS
 sudo dd if=usb-efi.img of=/dev/sdX bs=4M conv=fsync status=progress</code></pre>
@@ -447,7 +449,7 @@ sudo dd if=usb-efi.img of=/dev/sdX bs=4M conv=fsync status=progress</code></pre>
 
 <footer class="site-footer">
 	<div class="inner">
-		<p><strong>NebOS 0.2.0</strong> · Architecture documentation · <a href="index.html">overview</a> · <a href="https://git.nebulon.de/nebulon/nebos">source</a> · <a href="https://www.gnu.org/licenses/gpl-3.0.html">GPL-3.0-or-later</a></p>
+		<p><strong>NebOS 0.2.0</strong> · Architecture documentation · <a href="index.html">overview</a> · <a href="https://git.nebulon.de/nebulon/nebos">source</a> · <a href="https://git.nebulon.de/nebulon/nebos/releases/tag/v0.2.0">releases</a> · <a href="https://www.gnu.org/licenses/gpl-3.0.html">GPL-3.0-or-later</a></p>
 		<p>Maintain alongside <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a></code> and the source files listed on each page.</p>
 	</div>
 </footer>

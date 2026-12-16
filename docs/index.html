@@ -76,6 +76,38 @@
 			</div>
 			<code class="repo-clone">git clone https://git.nebulon.de/nebulon/nebos.git</code>
 		</div>
+		<div class="release" aria-label="Latest release downloads">
+			<div class="release-head">
+				<span class="release-label">Latest release · v0.2.0</span>
+				<a href="https://git.nebulon.de/nebulon/nebos/releases/tag/v0.2.0" target="_blank" rel="noopener">Release notes &amp; all assets&nbsp;&#8599;</a>
+			</div>
+			<div class="release-links">
+				<a class="release-link" href="https://git.nebulon.de/nebulon/nebos/releases/download/v0.2.0/usb-efi.img">
+					<strong>usb-efi.img</strong>
+					<span>USB stick · BIOS + UEFI · ~17 MB</span>
+				</a>
+				<a class="release-link" href="https://git.nebulon.de/nebulon/nebos/releases/download/v0.2.0/usb.img">
+					<strong>usb.img</strong>
+					<span>USB stick · legacy BIOS · ~9 MB</span>
+				</a>
+				<a class="release-link" href="https://git.nebulon.de/nebulon/nebos/releases/download/v0.2.0/floppy.img">
+					<strong>floppy.img</strong>
+					<span>1.44 MB floppy or USB superfloppy</span>
+				</a>
+				<a class="release-link" href="https://git.nebulon.de/nebulon/nebos/releases/download/v0.2.0/root.img">
+					<strong>root.img</strong>
+					<span>Second 1.44 MB floppy (browser fallback)</span>
+				</a>
+				<a class="release-link" href="https://git.nebulon.de/nebulon/nebos/releases/download/v0.2.0/nebos.iso">
+					<strong>nebos.iso</strong>
+					<span>CD-R · El Torito floppy emulation · ~1.8 MB</span>
+				</a>
+				<a class="release-link" href="https://git.nebulon.de/nebulon/nebos/releases/download/v0.2.0/SHA256SUMS">
+					<strong>SHA256SUMS</strong>
+					<span>Checksums for all release images</span>
+				</a>
+			</div>
+		</div>
 		<div class="meta">
 			<span class="pill accent">i586 · 32-bit</span>
 			<span class="pill">freestanding kernel · ring-3 libc</span>
@@ -134,9 +166,12 @@
 			</a>
 		</div>
 		<p>
-			Prebuilt images are not published yet; <a href="hardware.html">the
-			deployment guide</a> lists the exact files a build produces, so the
-			media commands stay the same once release downloads exist. The source
+			Prebuilt images are published with each tagged release; the current
+			release is <a href="https://git.nebulon.de/nebulon/nebos/releases/tag/v0.2.0">v0.2.0</a>
+			and its files are linked above. <a href="hardware.html">The
+			deployment guide</a> covers writing and booting each image, and
+			<a href="hardware.html#downloads">its prebuilt-images section</a>
+			lays out the release assets with sizes and checksums. The source
 			lives at
 			<a href="https://git.nebulon.de/nebulon/nebos">git.nebulon.de/nebulon/nebos</a>,
 			and its build section starts from a clone. Not sure
@@ -410,7 +445,7 @@
 
 <footer class="site-footer">
 	<div class="inner">
-		<p><strong>NebOS 0.2.0</strong> · Architecture documentation · <a href="index.html">overview</a> · <a href="https://git.nebulon.de/nebulon/nebos">source</a> · <a href="https://www.gnu.org/licenses/gpl-3.0.html">GPL-3.0-or-later</a></p>
+		<p><strong>NebOS 0.2.0</strong> · Architecture documentation · <a href="index.html">overview</a> · <a href="https://git.nebulon.de/nebulon/nebos">source</a> · <a href="https://git.nebulon.de/nebulon/nebos/releases/tag/v0.2.0">releases</a> · <a href="https://www.gnu.org/licenses/gpl-3.0.html">GPL-3.0-or-later</a></p>
 		<p>Maintain alongside <code><a href="https://git.nebulon.de/nebulon/nebos/src/branch/master/AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a></code> and the source files listed on each page.</p>
 	</div>
 </footer>
