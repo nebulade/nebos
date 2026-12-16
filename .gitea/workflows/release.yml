@@ -67,6 +67,23 @@ jobs:
             echo "note: libdeflate-tools not available; using gzip fallback"
           fi
 
+      - name: Ensure Realtek RTL8821A firmware is available
+        run: |
+          set -euo pipefail
+          if [ -e /usr/lib/firmware/rtw88/rtw8821a_fw.bin.zst ] || \
+             [ -e /usr/lib/firmware/rtw88/rtw8821a_fw.bin ] || \
+             [ -e /lib/firmware/rtw88/rtw8821a_fw.bin.zst ] || \
+             [ -e /lib/firmware/rtw88/rtw8821a_fw.bin ]; then
+            echo "Realtek RTL8821A firmware found in linux-firmware"
+            exit 0
+          fi
+          echo "Realtek RTL8821A firmware not in linux-firmware; fetching from kernel.org"
+          mkdir -p /tmp/nebos-firmware
+          curl -fsSL --retry 3 \
+            "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/rtw88/rtw8821a_fw.bin" \
+            -o /tmp/nebos-firmware/rtw8821a_fw.bin
+          echo "WIFI_FW_8821A=/tmp/nebos-firmware/rtw8821a_fw.bin" >> "$GITHUB_ENV"
+
       - name: Build images
         run: |
           set -euo pipefail

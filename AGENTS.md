@@ -169,7 +169,9 @@ make clean
   `usbutils` for the PCI/USB name tables, and `libdeflate-tools` when
   available), runs `make -j all uefi`, and fails if any of the four WiFi
   firmware files or the five release images is missing (the Makefile
-  silently omits absent firmware).  It writes `SHA256SUMS` and uploads
+  silently omits absent firmware).  If the distro's `linux-firmware` lacks
+  `rtw88/rtw8821a_fw.bin`, the workflow fetches it from the kernel.org
+  linux-firmware repository and passes `WIFI_FW_8821A` to the build.  It writes `SHA256SUMS` and uploads
   `floppy.img`, `root.img`, `usb.img`, `usb-efi.img`, `nebos.iso` and
   `SHA256SUMS` to the Gitea release via the API (`RELEASE_TOKEN` secret,
   falling back to the automatic `GITEA_TOKEN`/`GITHUB_TOKEN`), reusing an

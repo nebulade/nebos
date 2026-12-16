@@ -1335,6 +1335,7 @@ $(eval $(call wifi_fw_rule,iwlwifi-6000-4.ucode,$(WIFI_FW_6000)))
 WIFI_FW_8821A ?= $(firstword $(wildcard \
 	/usr/lib/firmware/rtw88/rtw8821a_fw.bin.zst \
 	/usr/lib/firmware/rtw88/rtw8821a_fw.bin \
+	/lib/firmware/rtw88/rtw8821a_fw.bin.zst \
 	/lib/firmware/rtw88/rtw8821a_fw.bin))
 $(eval $(call wifi_fw_rule,rtw8821a_fw.bin,$(WIFI_FW_8821A)))
 WIFI_FW_FILE += firmware/rtl8821a.tbl
